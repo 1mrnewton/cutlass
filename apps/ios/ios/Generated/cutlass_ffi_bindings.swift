@@ -2128,6 +2128,58 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func slipLook(clipId: String, movedUs: Int64, fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double) throws  -> SlipLook
     
     /**
+     * Turn Reduce noise on or off for the clip, and Enhance voice on at
+     * `enhance` (0 to 100) or off with nil: one undo step. When the
+     * project lacks the clip's cleaned sound it is made first, which is
+     * slow and needs the voice model: call it off the main thread.
+     */
+    func cleanVoice(clipId: String, reduceNoise: Bool, enhance: Double?, progress: AiProgress) throws 
+    
+    /**
+     * Take the clip's normalize gain off: one undo step.
+     */
+    func clearNormalize(clipId: String) throws 
+    
+    /**
+     * The clip's sound settings; nil for a clip that holds no sound or is
+     * on a locked row.
+     */
+    func clipSound(clipId: String) throws  -> ClipSoundSettings?
+    
+    /**
+     * Put the clip's voice, and with `keep_rest` everything else, on
+     * clips of their own under it; the clip goes silent: one undo step.
+     * Slow, and it needs the voice model: call it off the main thread.
+     */
+    func isolateVoice(clipId: String, keepRest: Bool, progress: AiProgress) throws 
+    
+    /**
+     * Bring the clip to `target` LUFS (from `normalize_targets`): one
+     * undo step. The clip is measured first, which reads its whole sound:
+     * call it off the main thread.
+     */
+    func normalize(clipId: String, target: Double, progress: AiProgress) throws 
+    
+    /**
+     * Play `side` of the clip's sound in both ears, or each side where it
+     * is with nil: one undo step.
+     */
+    func setFillChannel(clipId: String, side: FillSide?) throws 
+    
+    /**
+     * Change the clip's voice to `voice` (an id from `voice_filters` or
+     * `voice_characters`) at `amount`, 0 to 1, or back to its own with
+     * nil: one undo step.
+     */
+    func setVoice(clipId: String, voice: String?, amount: Double) throws 
+    
+    /**
+     * The clip's Reduce noise, Enhance voice and Isolate voice; nil for a
+     * clip with no sound of its own.
+     */
+    func voiceToolsOf(clipId: String) throws  -> ClipVoiceTools?
+    
+    /**
      * Hear clip `clip_id` with speech model `model` in `language` (empty
      * for the model to tell) and place its words as caption clips, which
      * record the model and the language heard: one undo step. Slow: call
@@ -5305,6 +5357,126 @@ nonisolated open func slipLook(clipId: String, movedUs: Int64, fromUs: Int64, to
 }
     
     /**
+     * Turn Reduce noise on or off for the clip, and Enhance voice on at
+     * `enhance` (0 to 100) or off with nil: one undo step. When the
+     * project lacks the clip's cleaned sound it is made first, which is
+     * slow and needs the voice model: call it off the main thread.
+     */
+nonisolated open func cleanVoice(clipId: String, reduceNoise: Bool, enhance: Double?, progress: AiProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clean_voice(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(reduceNoise),
+        FfiConverterOptionDouble.lower(enhance),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Take the clip's normalize gain off: one undo step.
+     */
+nonisolated open func clearNormalize(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clear_normalize(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip's sound settings; nil for a clip that holds no sound or is
+     * on a locked row.
+     */
+nonisolated open func clipSound(clipId: String)throws  -> ClipSoundSettings?  {
+    return try  FfiConverterOptionTypeClipSoundSettings.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clip_sound(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Put the clip's voice, and with `keep_rest` everything else, on
+     * clips of their own under it; the clip goes silent: one undo step.
+     * Slow, and it needs the voice model: call it off the main thread.
+     */
+nonisolated open func isolateVoice(clipId: String, keepRest: Bool, progress: AiProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_isolate_voice(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(keepRest),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Bring the clip to `target` LUFS (from `normalize_targets`): one
+     * undo step. The clip is measured first, which reads its whole sound:
+     * call it off the main thread.
+     */
+nonisolated open func normalize(clipId: String, target: Double, progress: AiProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_normalize(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterDouble.lower(target),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Play `side` of the clip's sound in both ears, or each side where it
+     * is with nil: one undo step.
+     */
+nonisolated open func setFillChannel(clipId: String, side: FillSide?)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_fill_channel(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterOptionTypeFillSide.lower(side),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Change the clip's voice to `voice` (an id from `voice_filters` or
+     * `voice_characters`) at `amount`, 0 to 1, or back to its own with
+     * nil: one undo step.
+     */
+nonisolated open func setVoice(clipId: String, voice: String?, amount: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_voice(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterOptionString.lower(voice),
+        FfiConverterDouble.lower(amount),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip's Reduce noise, Enhance voice and Isolate voice; nil for a
+     * clip with no sound of its own.
+     */
+nonisolated open func voiceToolsOf(clipId: String)throws  -> ClipVoiceTools?  {
+    return try  FfiConverterOptionTypeClipVoiceTools.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_voice_tools_of(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Hear clip `clip_id` with speech model `model` in `language` (empty
      * for the model to tell) and place its words as caption clips, which
      * record the model and the language heard: one undo step. Slow: call
@@ -7811,6 +7983,119 @@ nonisolated public func FfiConverterTypeClipReframe_lower(_ value: ClipReframe) 
 
 
 /**
+ * A clip's own sound settings.
+ */
+nonisolated public struct ClipSoundSettings: Equatable, Hashable {
+    /**
+     * The loudness the clip was normalized to, in LUFS; nil when it is
+     * not normalized.
+     */
+    public var normalizeTarget: Double?
+    /**
+     * The gain that brought it there, in dB; 0 when it is not normalized.
+     */
+    public var normalizeGainDb: Double
+    /**
+     * The side played in both ears; nil for each side where it is.
+     */
+    public var fill: FillSide?
+    /**
+     * The voice on the clip, by id; nil for its own.
+     */
+    public var voice: String?
+    /**
+     * How much of the voice, 0 to 1; 1 with none on.
+     */
+    public var voiceAmount: Double
+    /**
+     * Whether a voice can go on it: a compound clip's voice is changed
+     * on the clips inside it.
+     */
+    public var takesVoice: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The loudness the clip was normalized to, in LUFS; nil when it is
+         * not normalized.
+         */normalizeTarget: Double?, 
+        /**
+         * The gain that brought it there, in dB; 0 when it is not normalized.
+         */normalizeGainDb: Double, 
+        /**
+         * The side played in both ears; nil for each side where it is.
+         */fill: FillSide?, 
+        /**
+         * The voice on the clip, by id; nil for its own.
+         */voice: String?, 
+        /**
+         * How much of the voice, 0 to 1; 1 with none on.
+         */voiceAmount: Double, 
+        /**
+         * Whether a voice can go on it: a compound clip's voice is changed
+         * on the clips inside it.
+         */takesVoice: Bool) {
+        self.normalizeTarget = normalizeTarget
+        self.normalizeGainDb = normalizeGainDb
+        self.fill = fill
+        self.voice = voice
+        self.voiceAmount = voiceAmount
+        self.takesVoice = takesVoice
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ClipSoundSettings: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeClipSoundSettings: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipSoundSettings {
+        return
+            try ClipSoundSettings(
+                normalizeTarget: FfiConverterOptionDouble.read(from: &buf), 
+                normalizeGainDb: FfiConverterDouble.read(from: &buf), 
+                fill: FfiConverterOptionTypeFillSide.read(from: &buf), 
+                voice: FfiConverterOptionString.read(from: &buf), 
+                voiceAmount: FfiConverterDouble.read(from: &buf), 
+                takesVoice: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipSoundSettings, into buf: inout [UInt8]) {
+        FfiConverterOptionDouble.write(value.normalizeTarget, into: &buf)
+        FfiConverterDouble.write(value.normalizeGainDb, into: &buf)
+        FfiConverterOptionTypeFillSide.write(value.fill, into: &buf)
+        FfiConverterOptionString.write(value.voice, into: &buf)
+        FfiConverterDouble.write(value.voiceAmount, into: &buf)
+        FfiConverterBool.write(value.takesVoice, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipSoundSettings_lift(_ buf: RustBuffer) throws -> ClipSoundSettings {
+    return try FfiConverterTypeClipSoundSettings.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipSoundSettings_lower(_ value: ClipSoundSettings) -> RustBuffer {
+    return FfiConverterTypeClipSoundSettings.lower(value)
+}
+
+
+/**
  * How a clip plays its source.
  */
 nonisolated public struct ClipSpeed: Equatable, Hashable {
@@ -8095,6 +8380,93 @@ nonisolated public func FfiConverterTypeClipState_lift(_ buf: RustBuffer) throws
 #endif
 nonisolated public func FfiConverterTypeClipState_lower(_ value: ClipState) -> RustBuffer {
     return FfiConverterTypeClipState.lower(value)
+}
+
+
+/**
+ * A clip's Reduce noise, Enhance voice and Isolate voice.
+ */
+nonisolated public struct ClipVoiceTools: Equatable, Hashable {
+    public var reduceNoise: Bool
+    /**
+     * Enhance voice's intensity, 0 to 100; nil when it is off.
+     */
+    public var enhance: Double?
+    /**
+     * A tool is on and the clip plays its cleaned sound. False with a
+     * tool on, the clip plays its file until the sound is made again.
+     */
+    public var made: Bool
+    /**
+     * Why the clip's voice cannot go on a clip of its own; empty when it
+     * can.
+     */
+    public var isolateRefusal: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(reduceNoise: Bool, 
+        /**
+         * Enhance voice's intensity, 0 to 100; nil when it is off.
+         */enhance: Double?, 
+        /**
+         * A tool is on and the clip plays its cleaned sound. False with a
+         * tool on, the clip plays its file until the sound is made again.
+         */made: Bool, 
+        /**
+         * Why the clip's voice cannot go on a clip of its own; empty when it
+         * can.
+         */isolateRefusal: String) {
+        self.reduceNoise = reduceNoise
+        self.enhance = enhance
+        self.made = made
+        self.isolateRefusal = isolateRefusal
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ClipVoiceTools: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeClipVoiceTools: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipVoiceTools {
+        return
+            try ClipVoiceTools(
+                reduceNoise: FfiConverterBool.read(from: &buf), 
+                enhance: FfiConverterOptionDouble.read(from: &buf), 
+                made: FfiConverterBool.read(from: &buf), 
+                isolateRefusal: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipVoiceTools, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.reduceNoise, into: &buf)
+        FfiConverterOptionDouble.write(value.enhance, into: &buf)
+        FfiConverterBool.write(value.made, into: &buf)
+        FfiConverterString.write(value.isolateRefusal, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipVoiceTools_lift(_ buf: RustBuffer) throws -> ClipVoiceTools {
+    return try FfiConverterTypeClipVoiceTools.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipVoiceTools_lower(_ value: ClipVoiceTools) -> RustBuffer {
+    return FfiConverterTypeClipVoiceTools.lower(value)
 }
 
 
@@ -12884,6 +13256,63 @@ nonisolated public func FfiConverterTypeUndoState_lower(_ value: UndoState) -> R
 
 
 /**
+ * One voice the Voice changer offers.
+ */
+nonisolated public struct VoiceChoice: Equatable, Hashable {
+    public var id: String
+    public var name: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension VoiceChoice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeVoiceChoice: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceChoice {
+        return
+            try VoiceChoice(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VoiceChoice, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceChoice_lift(_ buf: RustBuffer) throws -> VoiceChoice {
+    return try FfiConverterTypeVoiceChoice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceChoice_lower(_ value: VoiceChoice) -> RustBuffer {
+    return FfiConverterTypeVoiceChoice.lower(value)
+}
+
+
+/**
  * One clip's sound: a level, 0 to 1, per point from `first`, points from
  * the clip's left edge. `ready` is false while the file is still read.
  */
@@ -12971,6 +13400,10 @@ nonisolated public enum AiModelKind: Equatable, Hashable {
      * Auto beats.
      */
     case beats
+    /**
+     * Reduce noise, Enhance voice and Isolate voice.
+     */
+    case voice
 
 
 
@@ -12996,6 +13429,8 @@ nonisolated public struct FfiConverterTypeAiModelKind: FfiConverterRustBuffer {
         
         case 2: return .beats
         
+        case 3: return .voice
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -13010,6 +13445,10 @@ nonisolated public struct FfiConverterTypeAiModelKind: FfiConverterRustBuffer {
         
         case .beats:
             writeInt(&buf, Int32(2))
+        
+        
+        case .voice:
+            writeInt(&buf, Int32(3))
         
         }
     }
@@ -13513,6 +13952,75 @@ nonisolated public func FfiConverterTypeExportQuality_lift(_ buf: RustBuffer) th
 #endif
 nonisolated public func FfiConverterTypeExportQuality_lower(_ value: ExportQuality) -> RustBuffer {
     return FfiConverterTypeExportQuality.lower(value)
+}
+
+
+
+/**
+ * The side of a clip's sound Fill channel plays in both ears.
+ */
+
+nonisolated public enum FillSide: Equatable, Hashable {
+    
+    case left
+    case right
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension FillSide: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeFillSide: FfiConverterRustBuffer {
+    typealias SwiftType = FillSide
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FillSide {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .left
+        
+        case 2: return .right
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FillSide, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .left:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .right:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFillSide_lift(_ buf: RustBuffer) throws -> FillSide {
+    return try FfiConverterTypeFillSide.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFillSide_lower(_ value: FillSide) -> RustBuffer {
+    return FfiConverterTypeFillSide.lower(value)
 }
 
 
@@ -15132,6 +15640,12 @@ nonisolated public enum ToolKind: Equatable, Hashable {
     case deselectAll
     case slip
     case frameless
+    case normalize
+    case fillChannel
+    case voiceChanger
+    case reduceNoise
+    case enhanceVoice
+    case isolateVoice
 
 
 
@@ -15272,6 +15786,18 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         case 59: return .slip
         
         case 60: return .frameless
+        
+        case 61: return .normalize
+        
+        case 62: return .fillChannel
+        
+        case 63: return .voiceChanger
+        
+        case 64: return .reduceNoise
+        
+        case 65: return .enhanceVoice
+        
+        case 66: return .isolateVoice
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -15519,6 +16045,30 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case .frameless:
             writeInt(&buf, Int32(60))
+        
+        
+        case .normalize:
+            writeInt(&buf, Int32(61))
+        
+        
+        case .fillChannel:
+            writeInt(&buf, Int32(62))
+        
+        
+        case .voiceChanger:
+            writeInt(&buf, Int32(63))
+        
+        
+        case .reduceNoise:
+            writeInt(&buf, Int32(64))
+        
+        
+        case .enhanceVoice:
+            writeInt(&buf, Int32(65))
+        
+        
+        case .isolateVoice:
+            writeInt(&buf, Int32(66))
         
         }
     }
@@ -15927,6 +16477,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeClipReframe: FfiConverterRu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeClipSoundSettings: FfiConverterRustBuffer {
+    typealias SwiftType = ClipSoundSettings?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipSoundSettings.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipSoundSettings.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeClipSpeed: FfiConverterRustBuffer {
     typealias SwiftType = ClipSpeed?
 
@@ -15967,6 +16541,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeClipState: FfiConverterRust
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeClipState.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeClipVoiceTools: FfiConverterRustBuffer {
+    typealias SwiftType = ClipVoiceTools?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipVoiceTools.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipVoiceTools.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -16255,6 +16853,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeTextPattern: FfiConverterRu
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeTextPattern.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeFillSide: FfiConverterRustBuffer {
+    typealias SwiftType = FillSide?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFillSide.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFillSide.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -17683,6 +18305,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeTransitionChoice: FfiConv
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeVoiceChoice: FfiConverterRustBuffer {
+    typealias SwiftType = [VoiceChoice]
+
+    public static func write(_ value: [VoiceChoice], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeVoiceChoice.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [VoiceChoice] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [VoiceChoice]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeVoiceChoice.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeWave: FfiConverterRustBuffer {
     typealias SwiftType = [Wave]
 
@@ -18640,6 +19287,47 @@ nonisolated public func maxMoveBlur() -> Double  {
 })
 }
 /**
+ * Enhance voice's intensity when it is first turned on, 0 to 100.
+ */
+nonisolated public func enhanceVoiceDefault() -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_enhance_voice_default(uniffiCallStatus
+    )
+})
+}
+/**
+ * The loudness targets Normalize offers, in LUFS, the default first.
+ */
+nonisolated public func normalizeTargets() -> [Double]  {
+    return try!  FfiConverterSequenceDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_normalize_targets(uniffiCallStatus
+    )
+})
+}
+/**
+ * The voice characters, the voice made into someone else's, in the
+ * desktop's order.
+ */
+nonisolated public func voiceCharacters() -> [VoiceChoice]  {
+    return try!  FfiConverterSequenceTypeVoiceChoice.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_voice_characters(uniffiCallStatus
+    )
+})
+}
+/**
+ * The voice filters, a sound put over the voice, in the desktop's order.
+ */
+nonisolated public func voiceFilters() -> [VoiceChoice]  {
+    return try!  FfiConverterSequenceTypeVoiceChoice.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_voice_filters(uniffiCallStatus
+    )
+})
+}
+/**
  * The user said Not now to speech model `model`'s faster encoder in the
  * Cutlass folder at `root`: it is not offered again.
  */
@@ -19159,6 +19847,18 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur() != 51672) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_enhance_voice_default() != 62535) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_normalize_targets() != 43269) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_characters() != 3576) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_filters() != 41068) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_decline_speech_speedup() != 19858) {
@@ -19843,6 +20543,30 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look() != 64310) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clean_voice() != 40947) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_normalize() != 28905) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clip_sound() != 1109) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_isolate_voice() != 59939) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_normalize() != 48158) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_fill_channel() != 13816) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_voice() != 40530) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_voice_tools_of() != 27582) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe_with() != 22624) {

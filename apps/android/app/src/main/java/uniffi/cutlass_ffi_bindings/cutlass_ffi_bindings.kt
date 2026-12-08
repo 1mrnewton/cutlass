@@ -933,6 +933,14 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_enhance_voice_default(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_normalize_targets(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_voice_characters(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_voice_filters(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_decline_speech_speedup(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model_of(
@@ -1388,6 +1396,22 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_slip(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clean_voice(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_normalize(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clip_sound(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_isolate_voice(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_normalize(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_fill_channel(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_voice(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_voice_tools_of(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe_with(
     ): Int
@@ -1903,6 +1927,22 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_slip_look(`ptr`: Long,`clipId`: RustBuffer.ByValue,`movedUs`: Long,`fromUs`: Long,`toUs`: Long,`pixelSize`: Double,`height`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clean_voice(`ptr`: Long,`clipId`: RustBuffer.ByValue,`reduceNoise`: Byte,`enhance`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clear_normalize(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clip_sound(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_isolate_voice(`ptr`: Long,`clipId`: RustBuffer.ByValue,`keepRest`: Byte,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_normalize(`ptr`: Long,`clipId`: RustBuffer.ByValue,`target`: Double,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_fill_channel(`ptr`: Long,`clipId`: RustBuffer.ByValue,`side`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_voice(`ptr`: Long,`clipId`: RustBuffer.ByValue,`voice`: RustBuffer.ByValue,`amount`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_voice_tools_of(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_transcribe_with(`ptr`: Long,`clipId`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`language`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_change_pitch(`ptr`: Long,`clipId`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
@@ -2155,6 +2195,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_max_move_blur(uniffi_out_err: UniffiRustCallStatus, 
     ): Double
+    external fun uniffi_cutlass_ffi_bindings_fn_func_enhance_voice_default(uniffi_out_err: UniffiRustCallStatus, 
+    ): Double
+    external fun uniffi_cutlass_ffi_bindings_fn_func_normalize_targets(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_voice_characters(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_voice_filters(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_decline_speech_speedup(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_download_speech_model_of(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2553,6 +2601,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur() and 0xFFFF) != 51672) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_enhance_voice_default() and 0xFFFF) != 62535) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_normalize_targets() and 0xFFFF) != 43269) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voice_characters() and 0xFFFF) != 3576) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voice_filters() and 0xFFFF) != 41068) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_decline_speech_speedup() and 0xFFFF) != 19858) {
@@ -3237,6 +3297,30 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look() and 0xFFFF) != 64310) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_clean_voice() and 0xFFFF) != 40947) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_normalize() and 0xFFFF) != 28905) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_clip_sound() and 0xFFFF) != 1109) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_isolate_voice() and 0xFFFF) != 59939) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_normalize() and 0xFFFF) != 48158) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_fill_channel() and 0xFFFF) != 13816) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_voice() and 0xFFFF) != 40530) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_voice_tools_of() and 0xFFFF) != 27582) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe_with() and 0xFFFF) != 22624) {
@@ -5456,6 +5540,58 @@ public interface EditorInterface {
      * then. Nothing is recorded.
      */
     fun `slipLook`(`clipId`: kotlin.String, `movedUs`: kotlin.Long, `fromUs`: kotlin.Long, `toUs`: kotlin.Long, `pixelSize`: kotlin.Double, `height`: kotlin.Double): SlipLook
+    
+    /**
+     * Turn Reduce noise on or off for the clip, and Enhance voice on at
+     * `enhance` (0 to 100) or off with nil: one undo step. When the
+     * project lacks the clip's cleaned sound it is made first, which is
+     * slow and needs the voice model: call it off the main thread.
+     */
+    fun `cleanVoice`(`clipId`: kotlin.String, `reduceNoise`: kotlin.Boolean, `enhance`: kotlin.Double?, `progress`: AiProgress)
+    
+    /**
+     * Take the clip's normalize gain off: one undo step.
+     */
+    fun `clearNormalize`(`clipId`: kotlin.String)
+    
+    /**
+     * The clip's sound settings; nil for a clip that holds no sound or is
+     * on a locked row.
+     */
+    fun `clipSound`(`clipId`: kotlin.String): ClipSoundSettings?
+    
+    /**
+     * Put the clip's voice, and with `keep_rest` everything else, on
+     * clips of their own under it; the clip goes silent: one undo step.
+     * Slow, and it needs the voice model: call it off the main thread.
+     */
+    fun `isolateVoice`(`clipId`: kotlin.String, `keepRest`: kotlin.Boolean, `progress`: AiProgress)
+    
+    /**
+     * Bring the clip to `target` LUFS (from `normalize_targets`): one
+     * undo step. The clip is measured first, which reads its whole sound:
+     * call it off the main thread.
+     */
+    fun `normalize`(`clipId`: kotlin.String, `target`: kotlin.Double, `progress`: AiProgress)
+    
+    /**
+     * Play `side` of the clip's sound in both ears, or each side where it
+     * is with nil: one undo step.
+     */
+    fun `setFillChannel`(`clipId`: kotlin.String, `side`: FillSide?)
+    
+    /**
+     * Change the clip's voice to `voice` (an id from `voice_filters` or
+     * `voice_characters`) at `amount`, 0 to 1, or back to its own with
+     * nil: one undo step.
+     */
+    fun `setVoice`(`clipId`: kotlin.String, `voice`: kotlin.String?, `amount`: kotlin.Double)
+    
+    /**
+     * The clip's Reduce noise, Enhance voice and Isolate voice; nil for a
+     * clip with no sound of its own.
+     */
+    fun `voiceToolsOf`(`clipId`: kotlin.String): ClipVoiceTools?
     
     /**
      * Hear clip `clip_id` with speech model `model` in `language` (empty
@@ -9698,6 +9834,166 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Turn Reduce noise on or off for the clip, and Enhance voice on at
+     * `enhance` (0 to 100) or off with nil: one undo step. When the
+     * project lacks the clip's cleaned sound it is made first, which is
+     * slow and needs the voice model: call it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `cleanVoice`(`clipId`: kotlin.String, `reduceNoise`: kotlin.Boolean, `enhance`: kotlin.Double?, `progress`: AiProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_clean_voice(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterBoolean.lower(`reduceNoise`),
+        FfiConverterOptionalDouble.lower(`enhance`),
+        FfiConverterTypeAiProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Take the clip's normalize gain off: one undo step.
+     */
+    @Throws(EditorException::class)override fun `clearNormalize`(`clipId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_clear_normalize(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The clip's sound settings; nil for a clip that holds no sound or is
+     * on a locked row.
+     */
+    @Throws(EditorException::class)override fun `clipSound`(`clipId`: kotlin.String): ClipSoundSettings? {
+            return FfiConverterOptionalTypeClipSoundSettings.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_clip_sound(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Put the clip's voice, and with `keep_rest` everything else, on
+     * clips of their own under it; the clip goes silent: one undo step.
+     * Slow, and it needs the voice model: call it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `isolateVoice`(`clipId`: kotlin.String, `keepRest`: kotlin.Boolean, `progress`: AiProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_isolate_voice(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterBoolean.lower(`keepRest`),
+        FfiConverterTypeAiProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Bring the clip to `target` LUFS (from `normalize_targets`): one
+     * undo step. The clip is measured first, which reads its whole sound:
+     * call it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `normalize`(`clipId`: kotlin.String, `target`: kotlin.Double, `progress`: AiProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_normalize(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterDouble.lower(`target`),
+        FfiConverterTypeAiProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Play `side` of the clip's sound in both ears, or each side where it
+     * is with nil: one undo step.
+     */
+    @Throws(EditorException::class)override fun `setFillChannel`(`clipId`: kotlin.String, `side`: FillSide?)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_fill_channel(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterOptionalTypeFillSide.lower(`side`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Change the clip's voice to `voice` (an id from `voice_filters` or
+     * `voice_characters`) at `amount`, 0 to 1, or back to its own with
+     * nil: one undo step.
+     */
+    @Throws(EditorException::class)override fun `setVoice`(`clipId`: kotlin.String, `voice`: kotlin.String?, `amount`: kotlin.Double)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_voice(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterOptionalString.lower(`voice`),
+        FfiConverterDouble.lower(`amount`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The clip's Reduce noise, Enhance voice and Isolate voice; nil for a
+     * clip with no sound of its own.
+     */
+    @Throws(EditorException::class)override fun `voiceToolsOf`(`clipId`: kotlin.String): ClipVoiceTools? {
+            return FfiConverterOptionalTypeClipVoiceTools.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_voice_tools_of(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Hear clip `clip_id` with speech model `model` in `language` (empty
      * for the model to tell) and place its words as caption clips, which
      * record the model and the language heard: one undo step. Slow: call
@@ -12374,6 +12670,87 @@ public object FfiConverterTypeClipReframe: FfiConverterRustBuffer<ClipReframe> {
 
 
 /**
+ * A clip's own sound settings.
+ */
+data class ClipSoundSettings (
+    /**
+     * The loudness the clip was normalized to, in LUFS; nil when it is
+     * not normalized.
+     */
+    var `normalizeTarget`: kotlin.Double?
+    , 
+    /**
+     * The gain that brought it there, in dB; 0 when it is not normalized.
+     */
+    var `normalizeGainDb`: kotlin.Double
+    , 
+    /**
+     * The side played in both ears; nil for each side where it is.
+     */
+    var `fill`: FillSide?
+    , 
+    /**
+     * The voice on the clip, by id; nil for its own.
+     */
+    var `voice`: kotlin.String?
+    , 
+    /**
+     * How much of the voice, 0 to 1; 1 with none on.
+     */
+    var `voiceAmount`: kotlin.Double
+    , 
+    /**
+     * Whether a voice can go on it: a compound clip's voice is changed
+     * on the clips inside it.
+     */
+    var `takesVoice`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeClipSoundSettings: FfiConverterRustBuffer<ClipSoundSettings> {
+    override fun read(buf: ByteBuffer): ClipSoundSettings {
+        return ClipSoundSettings(
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterOptionalTypeFillSide.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ClipSoundSettings) = (
+            FfiConverterOptionalDouble.allocationSize(value.`normalizeTarget`) +
+            FfiConverterDouble.allocationSize(value.`normalizeGainDb`) +
+            FfiConverterOptionalTypeFillSide.allocationSize(value.`fill`) +
+            FfiConverterOptionalString.allocationSize(value.`voice`) +
+            FfiConverterDouble.allocationSize(value.`voiceAmount`) +
+            FfiConverterBoolean.allocationSize(value.`takesVoice`)
+    )
+
+    override fun write(value: ClipSoundSettings, buf: ByteBuffer) {
+            FfiConverterOptionalDouble.write(value.`normalizeTarget`, buf)
+            FfiConverterDouble.write(value.`normalizeGainDb`, buf)
+            FfiConverterOptionalTypeFillSide.write(value.`fill`, buf)
+            FfiConverterOptionalString.write(value.`voice`, buf)
+            FfiConverterDouble.write(value.`voiceAmount`, buf)
+            FfiConverterBoolean.write(value.`takesVoice`, buf)
+    }
+}
+
+
+
+/**
  * How a clip plays its source.
  */
 data class ClipSpeed (
@@ -12603,6 +12980,68 @@ public object FfiConverterTypeClipState: FfiConverterRustBuffer<ClipState> {
             FfiConverterBoolean.write(value.`canSplice`, buf)
             FfiConverterBoolean.write(value.`canAiRemove`, buf)
             FfiConverterBoolean.write(value.`isPhoto`, buf)
+    }
+}
+
+
+
+/**
+ * A clip's Reduce noise, Enhance voice and Isolate voice.
+ */
+data class ClipVoiceTools (
+    var `reduceNoise`: kotlin.Boolean
+    , 
+    /**
+     * Enhance voice's intensity, 0 to 100; nil when it is off.
+     */
+    var `enhance`: kotlin.Double?
+    , 
+    /**
+     * A tool is on and the clip plays its cleaned sound. False with a
+     * tool on, the clip plays its file until the sound is made again.
+     */
+    var `made`: kotlin.Boolean
+    , 
+    /**
+     * Why the clip's voice cannot go on a clip of its own; empty when it
+     * can.
+     */
+    var `isolateRefusal`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeClipVoiceTools: FfiConverterRustBuffer<ClipVoiceTools> {
+    override fun read(buf: ByteBuffer): ClipVoiceTools {
+        return ClipVoiceTools(
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ClipVoiceTools) = (
+            FfiConverterBoolean.allocationSize(value.`reduceNoise`) +
+            FfiConverterOptionalDouble.allocationSize(value.`enhance`) +
+            FfiConverterBoolean.allocationSize(value.`made`) +
+            FfiConverterString.allocationSize(value.`isolateRefusal`)
+    )
+
+    override fun write(value: ClipVoiceTools, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`reduceNoise`, buf)
+            FfiConverterOptionalDouble.write(value.`enhance`, buf)
+            FfiConverterBoolean.write(value.`made`, buf)
+            FfiConverterString.write(value.`isolateRefusal`, buf)
     }
 }
 
@@ -16320,6 +16759,47 @@ public object FfiConverterTypeUndoState: FfiConverterRustBuffer<UndoState> {
 
 
 /**
+ * One voice the Voice changer offers.
+ */
+data class VoiceChoice (
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVoiceChoice: FfiConverterRustBuffer<VoiceChoice> {
+    override fun read(buf: ByteBuffer): VoiceChoice {
+        return VoiceChoice(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: VoiceChoice) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`)
+    )
+
+    override fun write(value: VoiceChoice, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+    }
+}
+
+
+
+/**
  * One clip's sound: a level, 0 to 1, per point from `first`, points from
  * the clip's left edge. `ready` is false while the file is still read.
  */
@@ -16394,7 +16874,11 @@ enum class AiModelKind {
     /**
      * Auto beats.
      */
-    BEATS;
+    BEATS,
+    /**
+     * Reduce noise, Enhance voice and Isolate voice.
+     */
+    VOICE;
 
     
 
@@ -16734,6 +17218,43 @@ public object FfiConverterTypeExportQuality: FfiConverterRustBuffer<ExportQualit
     override fun allocationSize(value: ExportQuality) = 4UL
 
     override fun write(value: ExportQuality, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * The side of a clip's sound Fill channel plays in both ears.
+ */
+
+enum class FillSide {
+    
+    LEFT,
+    RIGHT;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFillSide: FfiConverterRustBuffer<FillSide> {
+    override fun read(buf: ByteBuffer) = try {
+        FillSide.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FillSide) = 4UL
+
+    override fun write(value: FillSide, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -18120,7 +18641,13 @@ enum class ToolKind {
     CAPTION_PRESETS,
     DESELECT_ALL,
     SLIP,
-    FRAMELESS;
+    FRAMELESS,
+    NORMALIZE,
+    FILL_CHANNEL,
+    VOICE_CHANGER,
+    REDUCE_NOISE,
+    ENHANCE_VOICE,
+    ISOLATE_VOICE;
 
     
 
@@ -18666,6 +19193,38 @@ public object FfiConverterOptionalTypeClipReframe: FfiConverterRustBuffer<ClipRe
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeClipSoundSettings: FfiConverterRustBuffer<ClipSoundSettings?> {
+    override fun read(buf: ByteBuffer): ClipSoundSettings? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeClipSoundSettings.read(buf)
+    }
+
+    override fun allocationSize(value: ClipSoundSettings?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeClipSoundSettings.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ClipSoundSettings?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeClipSoundSettings.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeClipSpeed: FfiConverterRustBuffer<ClipSpeed?> {
     override fun read(buf: ByteBuffer): ClipSpeed? {
         if (buf.get().toInt() == 0) {
@@ -18720,6 +19279,38 @@ public object FfiConverterOptionalTypeClipState: FfiConverterRustBuffer<ClipStat
         } else {
             buf.put(1)
             FfiConverterTypeClipState.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeClipVoiceTools: FfiConverterRustBuffer<ClipVoiceTools?> {
+    override fun read(buf: ByteBuffer): ClipVoiceTools? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeClipVoiceTools.read(buf)
+    }
+
+    override fun allocationSize(value: ClipVoiceTools?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeClipVoiceTools.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ClipVoiceTools?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeClipVoiceTools.write(value, buf)
         }
     }
 }
@@ -19104,6 +19695,38 @@ public object FfiConverterOptionalTypeTextPattern: FfiConverterRustBuffer<TextPa
         } else {
             buf.put(1)
             FfiConverterTypeTextPattern.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFillSide: FfiConverterRustBuffer<FillSide?> {
+    override fun read(buf: ByteBuffer): FillSide? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFillSide.read(buf)
+    }
+
+    override fun allocationSize(value: FillSide?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFillSide.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FillSide?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFillSide.write(value, buf)
         }
     }
 }
@@ -20730,6 +21353,34 @@ public object FfiConverterSequenceTypeTransitionChoice: FfiConverterRustBuffer<L
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeVoiceChoice: FfiConverterRustBuffer<List<VoiceChoice>> {
+    override fun read(buf: ByteBuffer): List<VoiceChoice> {
+        val len = buf.getInt()
+        return List<VoiceChoice>(len) {
+            FfiConverterTypeVoiceChoice.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<VoiceChoice>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeVoiceChoice.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<VoiceChoice>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeVoiceChoice.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     override fun read(buf: ByteBuffer): List<Wave> {
         val len = buf.getInt()
@@ -21931,6 +22582,59 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterDouble.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_max_move_blur(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * Enhance voice's intensity when it is first turned on, 0 to 100.
+         */ fun `enhanceVoiceDefault`(): kotlin.Double {
+            return FfiConverterDouble.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_enhance_voice_default(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The loudness targets Normalize offers, in LUFS, the default first.
+         */ fun `normalizeTargets`(): List<kotlin.Double> {
+            return FfiConverterSequenceDouble.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_normalize_targets(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The voice characters, the voice made into someone else's, in the
+         * desktop's order.
+         */ fun `voiceCharacters`(): List<VoiceChoice> {
+            return FfiConverterSequenceTypeVoiceChoice.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_voice_characters(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The voice filters, a sound put over the voice, in the desktop's order.
+         */ fun `voiceFilters`(): List<VoiceChoice> {
+            return FfiConverterSequenceTypeVoiceChoice.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_voice_filters(
     
         _status)
 }

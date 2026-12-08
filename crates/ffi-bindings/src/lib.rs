@@ -38,6 +38,7 @@ mod sticker_sets;
 mod template;
 mod text_catalog;
 mod undo;
+mod voice;
 
 /// Why a call left the project as it was.
 #[derive(Debug, uniffi::Error)]

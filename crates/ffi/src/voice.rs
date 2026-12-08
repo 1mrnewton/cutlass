@@ -282,7 +282,11 @@ mod tests {
         let made = temp.path.join("af_heart-0123.wav");
         tone(&made, 2);
         let revision = host.revision();
-        assert_eq!(host.land_speech(&lines, &[made.clone()]).unwrap(), 1);
+        assert_eq!(
+            host.land_speech(&lines, std::slice::from_ref(&made))
+                .unwrap(),
+            1
+        );
         assert_eq!(host.revision(), revision + 1);
         let placed = sounds(&host);
         assert_eq!(placed.len(), 1);

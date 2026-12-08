@@ -16,6 +16,7 @@ mod bin;
 mod camera;
 mod camera_preset;
 mod clip;
+mod clip_sound;
 mod compound_file;
 mod draft;
 mod enums;
@@ -52,6 +53,7 @@ pub use camera_preset::{
     CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,
 };
 pub use clip::{Clip, Flip, Point, Space, UniformScale};
+pub use clip_sound::{FillChannel, Normalize, VoiceChange};
 pub use compound_file::{compounds_from_file, compounds_to_file};
 pub use draft::{COVER_FILE, CanvasConfig, Cover, Draft, DraftConfig, Mastering, THUMBNAIL_FILE};
 pub use enums::{

@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use cutlass_model::{
-    AnimType, CommonKeyframeGroup, Cover, Crop, FreezeInfo, MaterialAudio, MaterialDraft,
-    MaterialId, MaterialTransition, MaterialVideo, MatteMode, Micros, Segment, SegmentId,
-    ShapeKind, ShapePoint, SpeedPoint, TemplateMark, TimeRange, TrackId, TrackType, WordColumns,
+    AnimType, CommonKeyframeGroup, Cover, Crop, FillChannel, FreezeInfo, MaterialAudio,
+    MaterialDraft, MaterialId, MaterialTransition, MaterialVideo, MatteMode, Micros, Normalize,
+    Segment, SegmentId, ShapeKind, ShapePoint, SpeedPoint, TemplateMark, TimeRange, TrackId,
+    TrackType, VoiceChange, WordColumns,
 };
 
 /// A media record stored in the library. A segment places it later.
@@ -371,6 +372,28 @@ pub enum Request {
     SetFrameless { segment_id: SegmentId, on: bool },
     /// Set the segment gain. This is not mute, solo, or a fade.
     SetVolume { segment_id: SegmentId, volume: f64 },
+    /// Store the loudness a sound clip was brought to and the gain, in dB,
+    /// a measure of its sound found for it; `None` takes it off. The gain
+    /// plays under the clip's volume.
+    SetNormalize {
+        segment_id: SegmentId,
+        #[serde(default)]
+        normalize: Option<Normalize>,
+    },
+    /// Play one side of a stereo clip in both ears; `None` plays each side
+    /// where it is.
+    SetFillChannel {
+        segment_id: SegmentId,
+        #[serde(default)]
+        side: Option<FillChannel>,
+    },
+    /// Change a clip's voice with a voice filter or character, by id, and
+    /// an amount from 0 to 1; `None` is the original voice.
+    SetVoice {
+        segment_id: SegmentId,
+        #[serde(default)]
+        voice: Option<VoiceChange>,
+    },
     /// Store fade-in and fade-out durations. The segment volume stays.
     SetFade {
         segment_id: SegmentId,

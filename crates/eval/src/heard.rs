@@ -1,19 +1,23 @@
 //! PCM for one media segment at one timeline time.
 //!
 //! The bytes stay at the file rate. The mix resamples, stretches, and applies
-//! volume. A muted track never reaches this module. A path that leaves the
+//! volume. A clip with a changed voice is changed here, on its own sound
+//! before its speed: a [`Voice`] runs on from one window to the next of the
+//! same clip, and one that starts mid-clip first hears the sound just
+//! before, so playback and export hear the same voice wherever they start. A muted track never reaches this module. A path that leaves the
 //! project folder is not opened. A missing file is a hole the playback clock
 //! skips.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
+use cutlass_audio::{Voice, downmix};
 use cutlass_codec::access::{ChannelLayout, Pcm};
 use cutlass_engine::{
     ClipPcm, EngineError, MapError, Media, ReaderFactory, map_timeline, mean_speed, media_path,
     placement_of,
 };
-use cutlass_model::{Draft, DraftId, Micros, Segment, SegmentId};
+use cutlass_model::{Draft, DraftId, Micros, Segment, SegmentId, VoiceChange};
 
 use crate::AudioError;
 
@@ -44,6 +48,8 @@ pub struct Heard {
     revision: u64,
     bound: bool,
     open: HashMap<String, Media>,
+    /// Each clip's running voice, by segment id.
+    voices: HashMap<String, Voice>,
 }
 
 impl Default for Heard {
@@ -59,12 +65,14 @@ impl Heard {
             revision: 0,
             bound: false,
             open: HashMap::new(),
+            voices: HashMap::new(),
         }
     }
 
     /// Drops every open file.
     pub fn clear(&mut self) {
         self.open.clear();
+        self.voices.clear();
         self.revision = 0;
         self.bound = false;
     }
@@ -96,7 +104,8 @@ impl Heard {
         let Some(at) = source_at(owner, segment, ask.time, span) else {
             return Ok(ClipPcm::Missing);
         };
-        let Ok(media) = self.cached(ask.readers, &path) else {
+        let voices = &mut self.voices;
+        let Ok(media) = Self::cached(&mut self.open, ask.readers, &path) else {
             return Ok(ClipPcm::Missing);
         };
         let file_rate = media
@@ -110,10 +119,29 @@ impl Heard {
         if count == 0 {
             return Ok(ClipPcm::Missing);
         }
+        let change = segment.voice.as_ref().filter(|_| at.read != Read::Silent);
+        let index = at.index(file_rate);
+        let mut voice = change.and_then(|change| {
+            let held = voices.remove(ask.segment.as_str());
+            ready_voice(change, held, media, &at, index, file_rate)
+        });
         let read = match at.read {
             Read::Silent => silence(file_rate, count),
             Read::Forward => media.audio_from(at.source, count).ok(),
             Read::Backward(first) => backward(media, at.source, first, count, file_rate),
+        };
+        let read = match (read, change, voice.as_mut()) {
+            (Some(pcm), Some(change), Some(running)) => {
+                let voiced = run_voice(change, running, pcm, index, file_rate);
+                if voices.len() >= MAX_OPEN {
+                    voices.clear();
+                }
+                if let Some(running) = voice {
+                    voices.insert(ask.segment.as_str().to_owned(), running);
+                }
+                Some(voiced)
+            }
+            (read, _, _) => read,
         };
         Ok(read.map_or(ClipPcm::Missing, ClipPcm::Ready))
     }
@@ -130,22 +158,25 @@ impl Heard {
         self.bound = true;
     }
 
-    fn cached(&mut self, readers: &ReaderFactory, path: &Path) -> Result<&mut Media, EngineError> {
+    fn cached<'a>(
+        open: &'a mut HashMap<String, Media>,
+        readers: &ReaderFactory,
+        path: &Path,
+    ) -> Result<&'a mut Media, EngineError> {
         let key = path.to_string_lossy().into_owned();
         // A proxy made or removed since the file opened changes what it reads.
-        if self
-            .open
+        if open
             .get(&key)
             .is_some_and(|media| media.opened() != readers.stand_in(path))
         {
-            self.open.remove(&key);
+            open.remove(&key);
         }
-        if self.open.contains_key(&key) {
-            return self.open.get_mut(&key).ok_or(EngineError::MissingSegment);
+        if open.contains_key(&key) {
+            return open.get_mut(&key).ok_or(EngineError::MissingSegment);
         }
         let media = readers.open(path)?;
-        self.open.insert(key.clone(), media);
-        self.open.get_mut(&key).ok_or(EngineError::MissingSegment)
+        open.insert(key.clone(), media);
+        open.get_mut(&key).ok_or(EngineError::MissingSegment)
     }
 }
 
@@ -191,6 +222,23 @@ struct SourceAt {
     source: Micros,
     speed: f64,
     read: Read,
+    /// The clip's source range: where its sound starts and ends in the file.
+    first: Micros,
+    end: Micros,
+}
+
+impl SourceAt {
+    /// The window's first frame as heard, counted at `rate` from the
+    /// clip's first: from the source start going forward, from its end
+    /// going backward.
+    fn index(&self, rate: u32) -> u64 {
+        let micros = match self.read {
+            Read::Backward(_) => self.end.0.saturating_sub(self.source.0),
+            Read::Forward | Read::Silent => self.source.0.saturating_sub(self.first.0),
+        };
+        let frames = (i128::from(micros.max(0)) * i128::from(rate) + 500_000) / 1_000_000;
+        u64::try_from(frames).unwrap_or(0)
+    }
 }
 
 /// Where the window that starts at `time` and runs `span` microseconds
@@ -218,6 +266,8 @@ fn source_at(draft: &Draft, segment: &Segment, time: Micros, span: i64) -> Optio
                 source,
                 speed,
                 read,
+                first: map.source.start,
+                end: Micros(map.source.start.0.saturating_add(map.source.duration.0)),
             })
         }
         Err(MapError::NoSource) => {
@@ -226,10 +276,83 @@ fn source_at(draft: &Draft, segment: &Segment, time: Micros, span: i64) -> Optio
                 source: Micros(elapsed),
                 speed: 1.0,
                 read: Read::Forward,
+                first: Micros(0),
+                end: Micros(segment.target.duration.0),
             })
         }
         Err(_) => None,
     }
+}
+
+/// The voice that changes the window at frame `index`: the one held from
+/// the clip's last window when it runs on from there, or a new one. A new
+/// one going forward first hears the frames just before the window, as
+/// many as its echoes and rooms remember, so it sounds as a run from the
+/// clip's start would. `None` for a voice this build does not know.
+fn ready_voice(
+    change: &VoiceChange,
+    held: Option<Voice>,
+    media: &mut Media,
+    at: &SourceAt,
+    index: u64,
+    rate: u32,
+) -> Option<Voice> {
+    if let Some(held) = held
+        && held.is(&change.id, change.amount, rate, held.channels())
+        && held.next().abs_diff(index) <= 1
+    {
+        return Some(held);
+    }
+    let mut fresh = Voice::new(&change.id, change.amount, rate, 1)?;
+    let lead = match at.read {
+        Read::Forward => fresh.lead_frames().min(index),
+        Read::Backward(_) | Read::Silent => 0,
+    };
+    let heard = u32::try_from(lead)
+        .ok()
+        .filter(|lead| *lead > 0)
+        .and_then(|lead| {
+            let back = i64::from(lead) * 1_000_000 / i64::from(rate.max(1));
+            media
+                .audio_from(Micros(at.source.0.saturating_sub(back)), lead)
+                .ok()
+        });
+    if let Some(heard) = heard.as_ref().and_then(stereo_at_most)
+        && let Some(mut warm) = Voice::new(&change.id, change.amount, rate, heard.layout.len())
+    {
+        warm.start(index.saturating_sub(u64::from(heard.samples)));
+        if warm.run(&heard).is_ok() {
+            return Some(warm);
+        }
+    }
+    fresh.start(index);
+    Some(fresh)
+}
+
+/// `pcm` changed by `voice`, which then runs on past it. A sound wider
+/// than the voice was made for starts the voice again at `index` for its
+/// width; a sound no voice takes plays as it is.
+fn run_voice(change: &VoiceChange, voice: &mut Voice, pcm: Pcm, index: u64, rate: u32) -> Pcm {
+    let Some(narrow) = stereo_at_most(&pcm) else {
+        return pcm;
+    };
+    let channels = narrow.layout.len();
+    if !voice.is(&change.id, change.amount, rate, channels) {
+        let Some(mut fresh) = Voice::new(&change.id, change.amount, rate, channels) else {
+            return pcm;
+        };
+        fresh.start(index);
+        *voice = fresh;
+    }
+    voice.run(&narrow).unwrap_or(pcm)
+}
+
+/// `pcm` folded to stereo when it is wider, as the mix would fold it.
+fn stereo_at_most(pcm: &Pcm) -> Option<Pcm> {
+    if pcm.layout.len() <= 2 {
+        return Some(pcm.clone());
+    }
+    downmix(pcm, &ChannelLayout::stereo()).ok()
 }
 
 /// `count` frames of mono silence, so an export still has every clip ready.
@@ -500,6 +623,132 @@ mod tests {
             .iter()
             .map(|sample| (sample * 32_768.0).round() as i32)
             .collect()
+    }
+
+    /// Two seconds of a buzz that swells and falls, as a voice does.
+    fn voice_file(name: &str) -> PathBuf {
+        let path = temp(name);
+        let samples: Vec<i16> = (0..96_000_i32)
+            .map(|n| {
+                let t = f64::from(n) / 48_000.0;
+                let swell = (std::f64::consts::PI * t * 3.0).sin().abs();
+                let buzz = (std::f64::consts::TAU * 150.0 * t).sin()
+                    + 0.5 * (std::f64::consts::TAU * 450.0 * t).sin();
+                (buzz * swell * 9_000.0) as i16
+            })
+            .collect();
+        write_tone(&path, &samples);
+        path
+    }
+
+    fn voiced_draft(path: &Path, id: &str) -> Draft {
+        let mut draft = audio_draft(&path.display().to_string(), 1.0, false);
+        draft.duration = Micros(2_000_000);
+        let segment = &mut draft.tracks[0].segments[0];
+        segment.target = TimeRange::new(0, 2_000_000);
+        segment.source_range = Some(TimeRange::new(0, 2_000_000));
+        segment.voice = Some(cutlass_model::VoiceChange::new(id, 1.0));
+        draft
+    }
+
+    /// The mix from `start` to `end`, asked in windows whose edges are
+    /// `edges` apart in microseconds, through one `Heard`, as a player or
+    /// an export asks it.
+    fn mixed_in_windows(draft: &Draft, start: i64, end: i64, edges: i64) -> Vec<f32> {
+        let readers = readers();
+        let mut heard = Heard::new();
+        let mut out = Vec::new();
+        let mut time = start;
+        let frame = |micros: i64| micros * 48 / 1_000;
+        while time < end {
+            let next = (time + edges).min(end);
+            let frames = u32::try_from(frame(next) - frame(time)).expect("frames");
+            let mixed = audio_slice(
+                &Snapshot::new(draft),
+                Micros(time),
+                MixWindow {
+                    rate: 48_000,
+                    limiter: 0,
+                    frames,
+                },
+                ClockKind::Export,
+                |segment, time, frames, rate| {
+                    heard.clip(ClipAsk {
+                        readers: &readers,
+                        draft,
+                        revision: 1,
+                        segment,
+                        time,
+                        frames,
+                        rate,
+                        root: None,
+                    })
+                },
+            )
+            .expect("mix");
+            let samples = mixed.pcm.as_f32().expect("f32");
+            assert_eq!(samples.len(), frames as usize * mixed.pcm.layout.len());
+            out.extend_from_slice(samples);
+            time = next;
+        }
+        out
+    }
+
+    #[test]
+    fn a_voice_sounds_the_same_in_playback_windows_and_export_frames() {
+        let path = voice_file("voice-windows");
+        for id in ["echo", "church", "deep", "robot_character"] {
+            let draft = voiced_draft(&path, id);
+            // Playback's 20 ms windows and a 30 fps export's frames.
+            let played = mixed_in_windows(&draft, 0, 2_000_000, 20_000);
+            let exported = mixed_in_windows(&draft, 0, 2_000_000, 33_333);
+            assert_eq!(played.len(), 96_000);
+            assert!(played == exported, "{id} differs between the two");
+            let mut plain = draft.clone();
+            plain.tracks[0].segments[0].voice = None;
+            let dry = mixed_in_windows(&plain, 0, 2_000_000, 20_000);
+            assert!(played != dry, "{id} changed nothing");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_voice_started_mid_clip_hears_the_sound_before_it() {
+        let path = voice_file("voice-seek");
+        for id in ["echo", "hall", "deep"] {
+            let draft = voiced_draft(&path, id);
+            let whole = mixed_in_windows(&draft, 0, 2_000_000, 20_000);
+            let seek = mixed_in_windows(&draft, 1_500_000, 1_600_000, 20_000);
+            let from = 72_000;
+            let off = seek
+                .iter()
+                .zip(&whole[from..])
+                .fold(0.0_f32, |off, (a, b)| off.max((a - b).abs()));
+            assert!(off < 2.0e-3, "{id} is {off} off after a seek");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_ear_voice_makes_a_mono_file_stereo_and_an_unknown_voice_plays_it_as_it_is() {
+        let path = voice_file("voice-ear");
+        let draft = voiced_draft(&path, "left_ear");
+        let ClipPcm::Ready(pcm) = ask_at(&draft, 0, 480) else {
+            panic!("not ready");
+        };
+        assert_eq!(pcm.layout, ChannelLayout::stereo());
+        let samples = pcm.as_f32().expect("f32");
+        assert!(samples.chunks(2).all(|pair| pair[1] == 0.0));
+        assert!(samples.chunks(2).any(|pair| pair[0] != 0.0));
+
+        let unknown = voiced_draft(&path, "speech_to_song");
+        let mut plain = unknown.clone();
+        plain.tracks[0].segments[0].voice = None;
+        assert_eq!(
+            values(&ask_at(&unknown, 0, 480)),
+            values(&ask_at(&plain, 0, 480))
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

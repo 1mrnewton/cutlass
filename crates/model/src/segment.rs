@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::clip::{Clip, UniformScale};
+use crate::clip_sound::{FillChannel, Normalize, VoiceChange};
 use crate::enums::{SegmentSource, TrackAttribute};
 use crate::id::{MaterialId, SegmentId};
 use crate::keyframe::CommonKeyframeGroup;
@@ -217,6 +218,30 @@ pub struct Segment {
         skip_serializing_if = "is_false"
     )]
     pub frameless: bool,
+    /// The loudness the clip was normalized to and the gain that brings
+    /// it there. `None` leaves its sound as recorded. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_normalize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub normalize: Option<Normalize>,
+    /// The side of a stereo clip that plays in both ears. `None` plays
+    /// each side where it is. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_fill_channel",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fill_channel: Option<FillChannel>,
+    /// The voice filter or character the clip's sound is changed by.
+    /// `None` is the original voice. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_voice",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub voice: Option<VoiceChange>,
     /// Keys this model does not name yet. Video-only fields land here.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -300,6 +325,9 @@ impl Segment {
             template_mark: None,
             matte: None,
             frameless: false,
+            normalize: None,
+            fill_channel: None,
+            voice: None,
             rest: Map::new(),
         }
     }

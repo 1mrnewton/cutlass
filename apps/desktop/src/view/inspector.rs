@@ -352,19 +352,15 @@ fn video_panel(
                 return;
             }
             if state.page == 1 {
-                later_note(ui, "Voice changer");
+                super::clip_sound::voice_tab(shell, ui, state);
                 return;
             }
             sound_section(shell, ui, state, inspection);
-            for label in [
-                "Loudness normalization",
-                "Enhance voice",
-                "Reduce noise",
-                "Isolate voice",
-                "Fill channel",
-            ] {
+            super::clip_sound::normalize_section(shell, ui, state);
+            for label in ["Enhance voice", "Reduce noise", "Isolate voice"] {
                 later_row(ui, label);
             }
+            super::clip_sound::fill_channel_section(shell, ui, state);
         }
         2 if still => note(ui, "A photo has no speed."),
         2 => super::speed::speed_tab(shell, ui, state, inspection),

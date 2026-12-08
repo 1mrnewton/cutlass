@@ -893,6 +893,7 @@ dependencies = [
 name = "cutlass-eval"
 version = "0.8.0"
 dependencies = [
+ "cutlass-audio",
  "cutlass-captions",
  "cutlass-codec",
  "cutlass-color",

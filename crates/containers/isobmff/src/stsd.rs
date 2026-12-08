@@ -267,11 +267,17 @@ fn parse_audio(
         bits = facts.bits;
         rate = facts.rate;
     }
+    if codec == CodecId::Aac
+        && let Some(stated) = aac_rate(&configured.extradata)
+    {
+        // The configuration states the decoded rate: with SBR the entry
+        // holds the core rate, half of it, as Apple's encoder writes it.
+        rate = stated;
+    }
     if rate == 0 {
         // The 16.16 rate field stops at 65535, and some writers store 0
         // above it. The codec configuration states the rate itself.
         rate = match codec {
-            CodecId::Aac => aac_rate(&configured.extradata).unwrap_or(0),
             // Opus decodes at 48 kHz whatever the input rate in `dOps` was.
             CodecId::Opus => 48_000,
             _ => 0,
@@ -354,6 +360,10 @@ const AAC_RATES: [u32; 13] = [
 
 /// The output rate an `AudioSpecificConfig` states: the extension rate when
 /// it signals SBR or PS explicitly, as FFmpeg reports it, or the core rate.
+/// Explicit signalling is either hierarchical, object type 5 or 29 first
+/// (ISO/IEC 14496-3 1.6.2.1), or backward compatible: a sync extension
+/// `0x2b7` with object type 5 and `sbrPresentFlag` after the core's
+/// `GASpecificConfig` (1.6.5.2).
 fn aac_rate(config: &[u8]) -> Option<u32> {
     let mut bits = Bits {
         data: config,
@@ -361,11 +371,40 @@ fn aac_rate(config: &[u8]) -> Option<u32> {
     };
     let object = aac_object(&mut bits)?;
     let core = aac_frequency(&mut bits)?;
-    let _channels = bits.take(4)?;
+    let channels = bits.take(4)?;
     if matches!(object, 5 | 29) {
         return aac_frequency(&mut bits).or(Some(core));
     }
-    Some(core)
+    Some(aac_sync_extension(&mut bits, object, channels).unwrap_or(core))
+}
+
+/// The extension rate of a backward-compatible SBR signal after a
+/// `GASpecificConfig`, table 4.1, or `None` when there is none. A program
+/// config element (channel configuration 0) or an object type without a
+/// `GASpecificConfig` is not walked.
+fn aac_sync_extension(bits: &mut Bits<'_>, object: u32, channels: u32) -> Option<u32> {
+    if !matches!(object, 1 | 2 | 3 | 4 | 6 | 7) || channels == 0 {
+        return None;
+    }
+    let _frame_length = bits.take(1)?;
+    if bits.take(1)? == 1 {
+        let _core_coder_delay = bits.take(14)?;
+    }
+    let extension = bits.take(1)?;
+    if object == 6 {
+        let _layer = bits.take(3)?;
+    }
+    if extension == 1 {
+        // Only extensionFlag3 follows for these object types.
+        let _extension3 = bits.take(1)?;
+    }
+    if bits.take(11)? != 0x2b7 || aac_object(bits)? != 5 {
+        return None;
+    }
+    if bits.take(1)? == 0 {
+        return None;
+    }
+    aac_frequency(bits)
 }
 
 fn aac_object(bits: &mut Bits<'_>) -> Option<u32> {
@@ -1088,6 +1127,19 @@ mod tests {
         // An escaped object type (32 + 10) still reads its frequency.
         assert_eq!(aac_rate(&[0xF9, 0x46, 0x20]), Some(48_000));
         // Empty, cut short, a reserved index, and a written rate of 0.
+        // Apple's HE-AAC: AAC-LC at 22.05 kHz, then the sync extension
+        // to SBR at 44.1 kHz; with PS; and at 16 to 32 kHz.
+        assert_eq!(aac_rate(&[0x13, 0x90, 0x56, 0xE5, 0xA0]), Some(44_100));
+        assert_eq!(
+            aac_rate(&[0x13, 0x88, 0x56, 0xE5, 0xA5, 0x48, 0x80]),
+            Some(44_100)
+        );
+        assert_eq!(aac_rate(&[0x14, 0x10, 0x56, 0xE5, 0xA8]), Some(32_000));
+        // The same extension with sbrPresentFlag clear keeps the core rate.
+        assert_eq!(aac_rate(&[0x13, 0x90, 0x56, 0xE5, 0x20]), Some(22_050));
+        // A truncated or foreign extension keeps the core rate.
+        assert_eq!(aac_rate(&[0x13, 0x90, 0x56]), Some(22_050));
+        assert_eq!(aac_rate(&[0x13, 0x90, 0x00, 0x00, 0x00]), Some(22_050));
         assert_eq!(aac_rate(&[]), None);
         assert_eq!(aac_rate(&[0x10]), None);
         assert_eq!(aac_rate(&[0x16, 0x90]), None);
@@ -1104,7 +1156,8 @@ mod tests {
         other[4] = 0x84;
         assert_eq!(flac_rate_of(&other), None);
 
-        // The entry's own rate wins when it has one.
+        // AAC's configuration wins over the entry, as in FFmpeg's isom.c;
+        // other codecs keep the entry's own rate when it has one.
         let esds = |config: &[u8]| {
             let mut decoder = vec![0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
             decoder.extend(descriptor(0x05, config));
@@ -1121,7 +1174,18 @@ mod tests {
         );
         assert_eq!(
             audio(&sound(b"mp4a", 0, 2, 16, 44_100, &config)).sample_rate,
+            96_000
+        );
+        // Apple's HE-AAC entry holds the core rate; the sync extension
+        // names the decoded rate.
+        let he = esds(&[0x13, 0x90, 0x56, 0xE5, 0xA0]);
+        assert_eq!(
+            audio(&sound(b"mp4a", 0, 2, 16, 22_050, &he)).sample_rate,
             44_100
+        );
+        assert_eq!(
+            audio(&sound(b"mp4a", 0, 2, 16, 22_050, &esds(&[0x13, 0x90]))).sample_rate,
+            22_050
         );
         assert_eq!(
             audio(&sound(b"fLaC", 0, 2, 16, 0, &boxed(b"dfLa", &dfla))).sample_rate,

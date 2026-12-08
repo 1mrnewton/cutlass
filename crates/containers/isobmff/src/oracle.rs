@@ -448,6 +448,91 @@ fn ffmpeg_decodes_flac_written_from_each_form_of_configuration() {
 }
 
 /// FFmpeg's MD5 of the decoded sound of `path`, or what it said on failure.
+/// Apple's HE-AAC files keep the core rate in the sample entry and name the
+/// decoded rate in the sync extension of the `AudioSpecificConfig`: the
+/// stream reports the rate ffprobe reports.
+#[test]
+fn apple_he_aac_reports_the_rate_ffprobe_reports() {
+    let (Some(ffmpeg), Some(ffprobe), Some(afconvert)) =
+        (tool("ffmpeg"), tool("ffprobe"), tool("afconvert"))
+    else {
+        eprintln!("not available: ffmpeg, ffprobe or afconvert");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("isobmff-he-aac-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, rate, channels, format) in [
+        ("he1", 44_100, "2", "aach"),
+        ("he2", 44_100, "2", "aacp"),
+        ("he1_32", 32_000, "2", "aach"),
+        ("he1_48", 48_000, "1", "aach"),
+    ] {
+        let wav = dir.join(format!("{name}.wav"));
+        let m4a = dir.join(format!("{name}.m4a"));
+        let source = format!("sine=frequency=440:duration=1:sample_rate={rate}");
+        run(
+            &ffmpeg,
+            &[
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &source,
+                "-ac",
+                channels,
+                wav.to_str().unwrap(),
+            ],
+        );
+        let bitrate = if format == "aacp" || channels == "1" {
+            "32000"
+        } else {
+            "48000"
+        };
+        run(
+            &afconvert,
+            &[
+                "-f",
+                "m4af",
+                "-d",
+                format,
+                "-b",
+                bitrate,
+                wav.to_str().unwrap(),
+                m4a.to_str().unwrap(),
+            ],
+        );
+        let output = Command::new(&ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=sample_rate",
+                "-of",
+                "csv=p=0",
+                m4a.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        let probed: u32 = String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let (params, _) = packets_of(&m4a);
+        assert_eq!(probed, rate, "{name}: ffprobe");
+        let MediaKind::Audio(audio) = params.kind else {
+            panic!("{name}: not a sound track");
+        };
+        assert_eq!(audio.sample_rate, probed, "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn pcm_md5(ffmpeg: &Path, path: &Path) -> String {
     let output = Command::new(ffmpeg)
         .args(["-v", "error", "-i"])

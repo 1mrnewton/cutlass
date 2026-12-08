@@ -281,3 +281,79 @@ fn a_photo_is_searched_once_and_keeps_the_faces_of_its_one_picture() {
     movie.still = false;
     assert!(find_faces(&readers, &detector, &movie, &mut |_| true).is_err());
 }
+
+/// How long the face search takes on this machine, for the sample-rate
+/// rule in `cutlass_eval::faces_rate`: the whole job on a real movie at
+/// each rate, and the detector alone. Run it in a release build:
+/// `cargo test -p cutlass-vision --release -- --ignored face_search_cost --nocapture`.
+#[test]
+#[ignore = "a measurement, on real files"]
+fn face_search_cost() {
+    let dir = local_models();
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+    if !dir.join(crate::FACE_WEIGHTS).is_file() {
+        eprintln!("skipped: the face detector is missing");
+        return;
+    }
+    let detector = Detector::load(&dir, Part::Face).unwrap();
+    for name in [
+        "16929689_1920_1080_30fps.mp4",
+        "7150172-hd_720_1280_50fps.mp4",
+        "12129324_3840_2160_30fps.mp4",
+    ] {
+        let source = files.join(name);
+        if !source.is_file() {
+            eprintln!("skipped: {name} is missing");
+            continue;
+        }
+        let Ok(media) = readers().open(&source) else {
+            eprintln!("skipped: {name} does not open with the test readers");
+            continue;
+        };
+        let length = media
+            .info()
+            .duration
+            .map_or(10_000_000, |d| d.0)
+            .min(20_000_000);
+        drop(media);
+        for rate in [10.0, 5.0] {
+            let ask = FacesAsk {
+                source: source.clone(),
+                range: TimeRange::new(0, length),
+                rate,
+                still: false,
+            };
+            let started = std::time::Instant::now();
+            let found = find_faces(&readers(), &detector, &ask, &mut |_| true);
+            let took = started.elapsed();
+            match found {
+                Ok(faces) => {
+                    let samples = faces.track.samples.len();
+                    eprintln!(
+                        "{name}: {rate}/s, {samples} samples of {:.1} s in {took:.2?}: \
+                         {:.1} ms a sample, {:.2} s for each second of video",
+                        length as f64 / 1e6,
+                        took.as_secs_f64() * 1e3 / samples as f64,
+                        took.as_secs_f64() / (length as f64 / 1e6),
+                    );
+                }
+                Err(error) => eprintln!("{name}: {error}"),
+            }
+        }
+    }
+    if let Some((detector, width, height, rgb)) = face_frame() {
+        let image = Image {
+            width,
+            height,
+            rgb: &rgb,
+        };
+        let started = std::time::Instant::now();
+        for _ in 0..50 {
+            detector.faces_with_points(&image).unwrap();
+        }
+        eprintln!(
+            "the detector alone on a {width} by {height} frame: {:.1} ms",
+            started.elapsed().as_secs_f64() * 1e3 / 50.0
+        );
+    }
+}

@@ -80,7 +80,10 @@ pub use media::OpenClips;
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
 pub use relight::{RELIGHT_MODEL, RelightAsk, relight_ask};
 pub use removal::{REMOVE_METHOD, REMOVE_STILL_METHOD, RemoveAsk, removal_ask, removal_ask_with};
-pub use retouch::{FACES_MODEL, FACES_RATE, FacesAsk, faces_ask, wants_faces};
+pub use retouch::{
+    FACES_LONG, FACES_MODEL, FACES_RATE, FACES_RATE_LONG, FACES_RATES, FacesAsk, FacesFound,
+    faces_ask, faces_found, faces_rate, kept_faces, missing_faces, wants_faces,
+};
 pub use scenes::{blend_blocks, kept_cuts, scene_split_times};
 pub use stable::{
     StableAsk, StableError, camera_measured, measure_camera, stable_ask, stable_key, steady_clip,

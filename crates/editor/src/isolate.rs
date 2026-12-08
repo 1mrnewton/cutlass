@@ -15,8 +15,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use cutlass_model::{
-    CommonKeyframeGroup, Draft, MaterialAudio, MaterialId, Micros, Segment, SegmentId, TimeRange,
-    TrackAttribute, TrackId, TrackType, VOLUME_KEY, put_key, segment_speed_curve,
+    CommonKeyframeGroup, Draft, MaterialAudio, MaterialId, MaterialRef, Micros, Segment, SegmentId,
+    TimeRange, TrackAttribute, TrackId, TrackType, VOLUME_KEY, put_key, segment_speed_curve,
 };
 use cutlass_session::{ImportedMedium, Request};
 
@@ -32,25 +32,29 @@ pub struct IsolatedSounds {
 }
 
 impl IsolatedSounds {
-    /// The sounds at `voice` and `rest`, made from the file `source` for a
-    /// clip the user knows as `clip_name`, as the project at `root` stores
-    /// them: a sound inside the project is named from the project's
-    /// folder, so the project moves with its sounds, and a clip named by
-    /// its file is named by it without its extension.
+    /// The sounds at `voice` and `rest`, made from the file `source` for
+    /// clip `source_id`, as the project at `root` stores them: a sound
+    /// inside the project is named from the project's folder, so the
+    /// project moves with its sounds. They are named for the clip: its
+    /// sound's own name, or its file's without the extension.
     #[must_use]
-    pub fn in_project(
+    pub fn for_clip(
+        draft: &Draft,
         root: &Path,
-        clip_name: &str,
+        source_id: &SegmentId,
         source: &Path,
         voice: &Path,
         rest: Option<&Path>,
         duration: Micros,
     ) -> Self {
-        let name = match Path::new(clip_name).file_stem() {
-            Some(stem) if source.file_name() == Some(OsStr::new(clip_name)) => {
+        let clip_name = clip(draft, source_id)
+            .map(|segment| clip_name(draft, segment))
+            .unwrap_or_default();
+        let name = match Path::new(&clip_name).file_stem() {
+            Some(stem) if source.file_name() == Some(OsStr::new(&clip_name)) => {
                 stem.to_string_lossy().into_owned()
             }
-            _ => clip_name.to_owned(),
+            _ => clip_name,
         };
         Self {
             name,
@@ -59,6 +63,25 @@ impl IsolatedSounds {
             duration,
         }
     }
+}
+
+/// What the user knows a clip with a sound of its own as: a sound's name,
+/// else its file's, else the clip's id.
+fn clip_name(draft: &Draft, segment: &Segment) -> String {
+    let file = |path: &str| {
+        Path::new(path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    let named = match draft.materials.get(segment.material_id.as_str()) {
+        Some(MaterialRef::Video(video)) => file(&video.path),
+        Some(MaterialRef::Audio(audio)) => audio
+            .name()
+            .map(str::to_owned)
+            .or_else(|| file(&audio.path)),
+        _ => None,
+    };
+    named.unwrap_or_else(|| segment.id.as_str().to_owned())
 }
 
 /// `path` as a material stores it: inside the project `root`, from the

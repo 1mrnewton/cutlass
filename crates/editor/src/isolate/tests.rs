@@ -264,22 +264,57 @@ fn sounds_in_the_project_are_stored_from_its_folder_and_named_by_the_clip() {
     std::fs::write(&voice, b"v").unwrap();
     let outside = std::env::temp_dir().join(format!("cutlass-rest-{}.wav", std::process::id()));
     std::fs::write(&outside, b"r").unwrap();
-    let source = Path::new("/media/Talk.take.mp4");
-    let sounds = IsolatedSounds::in_project(
+    // Clip `a` plays /film.mp4: named by its file, it loses the extension.
+    // Inside the project the sound is stored from the project's folder,
+    // outside it whole.
+    let mut session = open();
+    let clip = SegmentId::new("a");
+    let sounds = IsolatedSounds::for_clip(
+        session.draft(),
         &root,
-        "Talk.take.mp4",
-        source,
+        &clip,
+        Path::new("/film.mp4"),
         &voice,
         Some(&outside),
         Micros(7),
     );
-    // Named by its file, the clip loses the extension; inside the project
-    // the sound is stored from the project's folder, outside it whole.
-    assert_eq!(sounds.name, "Talk.take");
+    assert_eq!(sounds.name, "film");
     assert_eq!(sounds.voice, "Resources/audio_separated/v.wav");
     assert_eq!(sounds.rest.as_deref(), outside.to_str());
     assert_eq!(sounds.duration, Micros(7));
-    let renamed = IsolatedSounds::in_project(&root, "My talk.v2", source, &voice, None, Micros(7));
+    // A sound with a name of its own keeps it whole, dots and all.
+    let mut named = MaterialAudio {
+        id: MaterialId::new("take"),
+        path: "/takes/1.wav".to_owned(),
+        duration: Micros(5_000_000),
+        ..MaterialAudio::default()
+    };
+    named.set_name("My talk.v2");
+    let mut placed = Segment::new("b", "take", TimeRange::new(4_000_000, 1_000_000));
+    placed.source_range = Some(TimeRange::new(0, 1_000_000));
+    session
+        .apply(
+            1,
+            &[
+                Request::Import {
+                    medium: ImportedMedium::Audio(Box::new(named)),
+                },
+                Request::Place {
+                    track_id: TrackId::new("music"),
+                    segment: Box::new(placed),
+                },
+            ],
+        )
+        .unwrap();
+    let renamed = IsolatedSounds::for_clip(
+        session.draft(),
+        &root,
+        &SegmentId::new("b"),
+        Path::new("/takes/1.wav"),
+        &voice,
+        None,
+        Micros(7),
+    );
     assert_eq!(renamed.name, "My talk.v2");
     assert_eq!(renamed.rest, None);
     std::fs::remove_dir_all(&root).unwrap();

@@ -305,12 +305,10 @@ impl Shell {
                 "the clip changed while its voice was isolated".to_owned(),
             ));
         }
-        let name = placed(draft, segment_id)
-            .map(|(segment, _)| super::clip_name(draft, segment))
-            .unwrap_or_default();
-        let sounds = IsolatedSounds::in_project(
+        let sounds = IsolatedSounds::for_clip(
+            draft,
             root,
-            &name,
+            segment_id,
             &ask.source,
             &isolated.voice,
             isolated.rest.as_deref(),

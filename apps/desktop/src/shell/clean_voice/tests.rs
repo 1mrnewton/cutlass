@@ -183,18 +183,3 @@ fn isolate_voice_puts_the_voice_and_the_rest_under_the_clip_in_one_undo_step() {
     assert_eq!(shell.draft().unwrap(), &before);
     let _ = std::fs::remove_dir_all(&temp);
 }
-
-#[test]
-fn a_material_path_inside_the_project_is_kept_from_its_folder() {
-    let temp = std::env::temp_dir().join(format!("cutlass-voice-path-{}", std::process::id()));
-    std::fs::create_dir_all(temp.join("Resources")).unwrap();
-    let inside = temp.join("Resources/v.wav");
-    std::fs::write(&inside, b"x").unwrap();
-    assert_eq!(stored_path(&temp, &inside), "Resources/v.wav");
-    let outside = std::env::temp_dir().join("cutlass-voice-elsewhere.wav");
-    assert_eq!(
-        stored_path(&temp, &outside),
-        outside.to_string_lossy().into_owned()
-    );
-    let _ = std::fs::remove_dir_all(&temp);
-}

@@ -48,6 +48,7 @@ fn open() -> Session {
 
 fn sounds(rest: bool) -> IsolatedSounds {
     IsolatedSounds {
+        name: "Talk".to_owned(),
         voice: "Resources/audio_separated/v.wav".to_owned(),
         rest: rest.then(|| "Resources/audio_separated/r.wav".to_owned()),
         duration: Micros(2_000_000),
@@ -120,6 +121,14 @@ fn the_voice_and_the_rest_go_on_rows_of_their_own_in_one_undo_step() {
             "Resources/audio_separated/r.wav"
         ]
     );
+    let names: Vec<Option<&str>> = draft
+        .materials
+        .audios
+        .iter()
+        .filter(|audio| audio.path.starts_with("Resources"))
+        .map(MaterialAudio::name)
+        .collect();
+    assert_eq!(names, [Some("Talk voice"), Some("Talk rest")]);
     // The clip is silent, and its new clips follow it.
     assert_eq!(find(draft, "a").1.volume, 0.0);
     let linked = draft

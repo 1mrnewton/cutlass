@@ -16,9 +16,11 @@ use cutlass_model::{
 use cutlass_session::{ImportedMedium, Request};
 
 /// The sounds Isolate voice made for a clip: where each is stored, as the
-/// material's path says it, and how long they last.
+/// material's path says it, how long they last, and the clip's name, which
+/// names them "<name> voice" and "<name> rest".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IsolatedSounds {
+    pub name: String,
     pub voice: String,
     pub rest: Option<String>,
     pub duration: Micros,
@@ -83,17 +85,19 @@ pub fn isolate_requests(
 ) -> Result<Vec<Request>, IsolateRefusal> {
     isolable(draft, source_id)?;
     let source = clip(draft, source_id)?;
-    let files = std::iter::once(&sounds.voice).chain(&sounds.rest);
+    let files = std::iter::once((&sounds.voice, "voice"))
+        .chain(sounds.rest.iter().map(|rest| (rest, "rest")));
     let mut requests = Vec::new();
     let mut taken: Vec<TrackId> = Vec::new();
-    for path in files {
+    for (path, part) in files {
         let material_id = MaterialId::new(fresh("voice"));
-        let material = MaterialAudio {
+        let mut material = MaterialAudio {
             id: material_id.clone(),
             path: path.clone(),
             duration: sounds.duration,
             ..MaterialAudio::default()
         };
+        material.set_name(format!("{} {part}", sounds.name).trim());
         requests.push(Request::Import {
             medium: ImportedMedium::Audio(Box::new(material)),
         });

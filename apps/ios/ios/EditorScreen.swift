@@ -58,7 +58,7 @@ struct EditorScreen: View {
         case stickers, draw, transitions, shapeStyle
         case basic, layers, effectSettings, chromaKey, stabilize, template, templateMark
         case deflicker, reframe
-        case removeBg, aiRemove, tracking
+        case removeBg, aiRemove, tracking, retouch
         case captionList, captionPresets
         case slip, frameless
         /// Add text, or change the text clip with this id.
@@ -466,6 +466,10 @@ struct EditorScreen: View {
             AiRemovePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .retouch, let clip = model.selectedClip {
+            RetouchPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .tracking, let clip = model.selectedClip {
             TrackingPanel(model: model, item: clip) { self.panel = nil }
                 .id(clip)
@@ -511,7 +515,7 @@ struct EditorScreen: View {
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
                      .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
                      .templateMark, .captionList, .captionPresets, .deflicker, .reframe,
-                     .removeBg, .aiRemove, .tracking, .slip, .frameless:
+                     .removeBg, .aiRemove, .tracking, .retouch, .slip, .frameless:
                     EmptyView()
                 }
             }
@@ -638,6 +642,9 @@ struct EditorScreen: View {
         case .aiRemove:
             model.pause()
             panel = .aiRemove
+        case .retouch:
+            model.pause()
+            panel = .retouch
         case .tracking:
             model.pause()
             panel = .tracking

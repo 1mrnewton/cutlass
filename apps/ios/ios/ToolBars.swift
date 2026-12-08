@@ -108,6 +108,7 @@ extension ToolKind {
         case .autoReframe: "autoReframe"
         case .removeBg: "removeBg"
         case .aiRemove: "aiRemove"
+        case .retouch: "retouch"
         case .tracking: "tracking"
         case .autoBeats: "autoBeats"
         case .template: "templates"

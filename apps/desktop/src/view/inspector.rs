@@ -498,7 +498,17 @@ fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                 .on_hover_text("Hear this caption's clip again, keeping its look")
                 .on_disabled_hover_text("This caption was not heard from a clip on the timeline")
                 .clicked();
-            later_button(ui, "Translate");
+            let translating = state.open.contains(TRANSLATE_ROW);
+            if ui
+                .add(ui::Button::new("Translate").text_size(12.0).on(translating))
+                .on_hover_text(
+                    "Translate these captions onto a new lane with the assistant's model",
+                )
+                .clicked()
+                && !state.open.remove(TRANSLATE_ROW)
+            {
+                state.open.insert(TRANSLATE_ROW.to_owned());
+            }
             let query = state.fields.entry("caption search".to_owned()).or_default();
             ui::Field::new(query).hint("Search").icon("search").show(ui);
         });
@@ -508,6 +518,9 @@ fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     }
     if state.open.contains(REPLACE_ROW) {
         replace_row(shell, ui, state);
+    }
+    if state.open.contains(TRANSLATE_ROW) && !rows.is_empty() {
+        translate_row(shell, ui, state);
     }
     let query = state
         .fields
@@ -584,10 +597,142 @@ fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
 /// What the Captions list's "?" says.
 const CAPTION_LIST_HELP: &str = "Search shows the captions that say it. Replace swaps what the \
 search finds in every caption, as one undo step. Re-run hears the clip a caption was heard from \
-again and keeps its look. Click a line to type over it; + adds a caption after it.";
+again and keeps its look. Translate puts the captions, in another language, on a new lane with \
+the same times and look, using the assistant's model. Click a line to type over it; + adds a caption after it.";
 
 /// The Captions list's replace row opens under the search.
 const REPLACE_ROW: &str = "caption replace";
+
+/// The Captions list's translate row opens under the search.
+const TRANSLATE_ROW: &str = "caption translate";
+
+/// The language Translate is set to, by name, among the fields.
+const TRANSLATE_LANGUAGE: &str = "caption translate language";
+
+/// Where Translate's language search is typed, among the fields.
+const TRANSLATE_SEARCH: &str = "caption translate search";
+
+/// Which captions Translate sends, among the chips: 0 the lane's, 1 the
+/// selected ones.
+const TRANSLATE_SCOPE: &str = "caption translate scope";
+
+/// Translate's choice: which model translates and where the words go (or
+/// how to set a model up), the language, searchable, and the captions,
+/// all of the lane or the selected ones. The button starts the job, which
+/// shows its progress and its stop with the window's other jobs.
+fn translate_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
+    ui.add_space(4.0);
+    let note = crate::assistant::translator_note(shell.settings());
+    let (text, color) = match &note {
+        Ok(text) => (text.as_str(), tokens::MUTED),
+        Err(help) => (help.as_str(), tokens::TEXT),
+    };
+    ui.add(egui::Label::new(RichText::new(text).size(11.0).color(color)).wrap());
+    if note.is_err() {
+        return;
+    }
+    ui.add_space(4.0);
+    let search = state.fields.entry(TRANSLATE_SEARCH.to_owned()).or_default();
+    ui::Field::new(search)
+        .hint("Search languages")
+        .icon("search")
+        .show(ui);
+    let query = search.trim().to_lowercase();
+    let chosen = state
+        .fields
+        .get(TRANSLATE_LANGUAGE)
+        .cloned()
+        .unwrap_or_default();
+    let mut pick = None;
+    egui::ScrollArea::vertical()
+        .id_salt("caption translate languages")
+        .max_height(120.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (code, name) in crate::shell::translation_languages() {
+                if !query.is_empty() && !name.to_lowercase().contains(&query) && code != query {
+                    continue;
+                }
+                let on = chosen == name;
+                let label =
+                    RichText::new(name)
+                        .size(12.0)
+                        .color(if on { ACCENT } else { tokens::TEXT });
+                if ui.selectable_label(on, label).clicked() {
+                    pick = Some(name);
+                }
+            }
+        });
+    if let Some(name) = pick {
+        state
+            .fields
+            .insert(TRANSLATE_LANGUAGE.to_owned(), name.to_owned());
+    }
+    let all = shell.captions_to_translate(false).len();
+    let selected = shell.captions_to_translate(true).len();
+    let scope = state.chips.entry(TRANSLATE_SCOPE).or_insert(0);
+    if selected == 0 {
+        *scope = 0;
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let noun = if all == 1 { "caption" } else { "captions" };
+        if ui
+            .add(
+                ui::Button::new(format!("All {all} {noun}"))
+                    .text_size(12.0)
+                    .on(*scope == 0),
+            )
+            .clicked()
+        {
+            *scope = 0;
+        }
+        let picked = ui
+            .add_enabled(
+                selected > 0,
+                ui::Button::new(format!("Selected {selected}"))
+                    .text_size(12.0)
+                    .on(*scope == 1),
+            )
+            .on_disabled_hover_text("Select captions on this lane to translate only those")
+            .clicked();
+        if picked {
+            *scope = 1;
+        }
+    });
+    let only_selected = *scope == 1;
+    let language = state
+        .fields
+        .get(TRANSLATE_LANGUAGE)
+        .cloned()
+        .unwrap_or_default();
+    let busy = shell.job().is_some();
+    ui.add_space(4.0);
+    let label = if language.is_empty() {
+        "Choose a language".to_owned()
+    } else {
+        format!("Translate into {language}")
+    };
+    let go = ui
+        .add_enabled(
+            !language.is_empty() && !busy,
+            ui::Button::new(label).text_size(12.0),
+        )
+        .on_disabled_hover_text(if busy {
+            "Another job is running"
+        } else {
+            "Choose a language above"
+        })
+        .clicked();
+    if go {
+        match shell.translate_captions(&language, only_selected) {
+            Ok(()) => {
+                state.open.remove(TRANSLATE_ROW);
+            }
+            Err(error) => shell.notice_error(&error),
+        }
+    }
+}
 
 /// Replace what the search finds, in every caption on the lane, as one
 /// undo step. The list below shows the captions it will reach.
@@ -4105,11 +4250,6 @@ pub(super) fn note(ui: &mut Ui, text: &str) {
     ui.add_space(8.0);
     ui.label(RichText::new(text).size(12.0).color(tokens::MUTED));
     ui.add_space(ROW_GAP);
-}
-
-fn later_button(ui: &mut Ui, label: &str) {
-    ui.add_space(6.0);
-    ui.add_enabled(false, ui::Button::new(label).text_size(12.0).tip(LATER));
 }
 
 /// "Apply to all main captions", on a caption of the main row.

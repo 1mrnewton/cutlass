@@ -617,14 +617,6 @@ fn core_ml_units() -> Option<cutlass_platform_apple::ComputeUnits> {
 const DEFAULT_UNITS: cutlass_platform_apple::ComputeUnits =
     cutlass_platform_apple::ComputeUnits::CpuAndNeuralEngine;
 
-/// Whisper with its encoder on Core ML, when the compiled encoder is in
-/// `dir`'s [`crate::fast::FOLDER`] and its rows have matched ours on this
-/// device ([`crate::fast::trusted`], remembered when `owned`). `None`
-/// sends the caller to our own encoder. `first_time` is called before a
-/// load whose check has not been recorded for this case or ran in this
-/// process ([`crate::fast::first_time`]): a load that compiles the encoder
-/// for this device.
-#[cfg(target_vendor = "apple")]
 /// Whether `file` is in `models` whole: a download is renamed into place
 /// only once its checksum matched, so its size is enough.
 fn in_place(file: &ModelFile, models: &Path) -> bool {
@@ -640,6 +632,7 @@ fn speedup_declined(dir: &Path) -> bool {
 /// Whether the Core ML encoder in Whisper's folder `dir` is complete: a
 /// download still coming in leaves files missing, and Core ML is not asked
 /// to load it.
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn core_ml_complete(dir: &Path) -> bool {
     WHISPER_COREML_FILES
         .iter()
@@ -658,6 +651,14 @@ fn in_model_folder(file: &ModelFile, dir: &Path) -> bool {
         .is_ok_and(|found| found.is_file() && found.len() == file.bytes)
 }
 
+/// Whisper with its encoder on Core ML, when the compiled encoder is in
+/// `dir`'s [`crate::fast::FOLDER`] and its rows have matched ours on this
+/// device ([`crate::fast::trusted`], remembered when `owned`). `None`
+/// sends the caller to our own encoder. `first_time` is called before a
+/// load whose check has not been recorded for this case or ran in this
+/// process ([`crate::fast::first_time`]): a load that compiles the encoder
+/// for this device.
+#[cfg(target_vendor = "apple")]
 fn whisper_on_core_ml(dir: &Path, owned: bool, first_time: &dyn Fn()) -> Option<Whisper> {
     use crate::fast;
 

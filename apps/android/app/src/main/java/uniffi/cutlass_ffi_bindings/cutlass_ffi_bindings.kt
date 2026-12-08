@@ -18453,6 +18453,7 @@ enum class ToolKind {
     STABILIZE,
     REMOVE_BG,
     AI_REMOVE,
+    RETOUCH,
     TRACKING,
     DEFLICKER,
     AUTO_REFRAME,

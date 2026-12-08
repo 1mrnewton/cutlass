@@ -15491,6 +15491,7 @@ nonisolated public enum ToolKind: Equatable, Hashable {
     case stabilize
     case removeBg
     case aiRemove
+    case retouch
     case tracking
     case deflicker
     case autoReframe
@@ -15618,33 +15619,35 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case 46: return .aiRemove
         
-        case 47: return .tracking
+        case 47: return .retouch
         
-        case 48: return .deflicker
+        case 48: return .tracking
         
-        case 49: return .autoReframe
+        case 49: return .deflicker
         
-        case 50: return .autoBeats
+        case 50: return .autoReframe
         
-        case 51: return .template
+        case 51: return .autoBeats
         
-        case 52: return .templateMark
+        case 52: return .template
         
-        case 53: return .compound
+        case 53: return .templateMark
         
-        case 54: return .openCompound
+        case 54: return .compound
         
-        case 55: return .ungroup
+        case 55: return .openCompound
         
-        case 56: return .captionList
+        case 56: return .ungroup
         
-        case 57: return .captionPresets
+        case 57: return .captionList
         
-        case 58: return .deselectAll
+        case 58: return .captionPresets
         
-        case 59: return .slip
+        case 59: return .deselectAll
         
-        case 60: return .frameless
+        case 60: return .slip
+        
+        case 61: return .frameless
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -15838,60 +15841,64 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(46))
         
         
-        case .tracking:
+        case .retouch:
             writeInt(&buf, Int32(47))
         
         
-        case .deflicker:
+        case .tracking:
             writeInt(&buf, Int32(48))
         
         
-        case .autoReframe:
+        case .deflicker:
             writeInt(&buf, Int32(49))
         
         
-        case .autoBeats:
+        case .autoReframe:
             writeInt(&buf, Int32(50))
         
         
-        case .template:
+        case .autoBeats:
             writeInt(&buf, Int32(51))
         
         
-        case .templateMark:
+        case .template:
             writeInt(&buf, Int32(52))
         
         
-        case .compound:
+        case .templateMark:
             writeInt(&buf, Int32(53))
         
         
-        case .openCompound:
+        case .compound:
             writeInt(&buf, Int32(54))
         
         
-        case .ungroup:
+        case .openCompound:
             writeInt(&buf, Int32(55))
         
         
-        case .captionList:
+        case .ungroup:
             writeInt(&buf, Int32(56))
         
         
-        case .captionPresets:
+        case .captionList:
             writeInt(&buf, Int32(57))
         
         
-        case .deselectAll:
+        case .captionPresets:
             writeInt(&buf, Int32(58))
         
         
-        case .slip:
+        case .deselectAll:
             writeInt(&buf, Int32(59))
         
         
-        case .frameless:
+        case .slip:
             writeInt(&buf, Int32(60))
+        
+        
+        case .frameless:
+            writeInt(&buf, Int32(61))
         
         }
     }

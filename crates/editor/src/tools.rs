@@ -103,6 +103,8 @@ pub enum ToolId {
     RemoveBg,
     /// Take an object out of a video and fill where it was.
     AiRemove,
+    /// Touch up the skin of the faces in a video or a photo.
+    Retouch,
     /// Follow a face, body, hand or picked region of the video underneath.
     Tracking,
     /// Remove flicker from a video.
@@ -186,6 +188,7 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::ChromaKey, "Chroma key"),
     ready(T::RemoveBg, "Remove BG"),
     ready(T::AiRemove, "AI remove"),
+    ready(T::Retouch, "Retouch"),
     ready(T::Mirror, "Mirror"),
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),
@@ -222,6 +225,7 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::ChromaKey, "Chroma key"),
     ready(T::RemoveBg, "Remove BG"),
     ready(T::AiRemove, "AI remove"),
+    ready(T::Retouch, "Retouch"),
     ready(T::Mirror, "Mirror"),
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),
@@ -519,6 +523,18 @@ mod tests {
         }
         assert!(has(Bar::CompoundClip, ToolId::Frameless));
         assert!(!has(Bar::MainClip, ToolId::Frameless));
+        // Retouch is for a video or a photo, on the main row or over it.
+        for bar in [Bar::MainClip, Bar::OverlayClip] {
+            assert!(has(bar, ToolId::Retouch), "{bar:?} lacks Retouch");
+        }
+        for bar in [
+            Bar::AudioClip,
+            Bar::TextClip,
+            Bar::StickerClip,
+            Bar::AdjustClip,
+        ] {
+            assert!(!has(bar, ToolId::Retouch), "{bar:?} has no face");
+        }
         // The Basic page holds Move blur, so every picture bar opens it.
         for bar in [
             Bar::MainClip,

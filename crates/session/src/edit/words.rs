@@ -4,7 +4,7 @@ use cutlass_model::{
 };
 
 use super::EditError;
-use crate::request::{HeardBy, SubtitleCue};
+use crate::request::{HeardBy, SubtitleCue, TranslatedLine};
 
 /// Join word text with single spaces. Empty pieces are skipped.
 fn caption_text(words: &[String]) -> String {
@@ -285,6 +285,138 @@ pub fn insert_caption(
     draft.materials.texts.push(text);
     super::place::place(draft, &track_id, segment)?;
     set_words(draft, &cue.material_id, cue.words.clone())
+}
+
+/// The most characters one translated caption line may hold.
+pub const MAX_TRANSLATED_LINE: usize = 2_000;
+
+/// Words saying `text`, spread over `length_ms` by their letters. A line
+/// break in `text` becomes a `"\n"` word at the time it falls, so the
+/// caption breaks its line there.
+#[must_use]
+pub fn words_over(text: &str, length_ms: i64) -> WordColumns {
+    let lines: Vec<Vec<&str>> = text
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let letters: i64 = lines
+        .iter()
+        .flatten()
+        .map(|word| i64::try_from(word.chars().count()).unwrap_or(i64::MAX))
+        .fold(0, i64::saturating_add)
+        .max(1);
+    let at = |done: i64| {
+        let scaled = i128::from(length_ms.max(0)) * i128::from(done) / i128::from(letters);
+        i64::try_from(scaled).unwrap_or(length_ms)
+    };
+    let mut words = WordColumns::default();
+    let mut done = 0_i64;
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            words.start_time.push(at(done));
+            words.end_time.push(at(done));
+            words.text.push("\n".to_owned());
+        }
+        for word in line {
+            words.start_time.push(at(done));
+            done = done.saturating_add(i64::try_from(word.chars().count()).unwrap_or(i64::MAX));
+            words.end_time.push(at(done));
+            words.text.push((*word).to_owned());
+        }
+    }
+    words
+}
+
+/// The clip `segment_id` is linked to and follows, if any.
+fn owner_of(draft: &Draft, segment_id: &SegmentId) -> Option<SegmentId> {
+    draft
+        .relationships
+        .iter()
+        .filter(|relationship| relationship.kind == "linkage")
+        .flat_map(|relationship| &relationship.id_to_id)
+        .find(|pair| &pair.dependent == segment_id)
+        .map(|pair| pair.owner.clone())
+}
+
+/// Place `lines` on a new subtitle lane `track_id` named `name`, each
+/// looking like, timed like and linked like the caption it translates. See
+/// [`crate::Request::TranslateCaptions`].
+pub fn translate_captions(
+    draft: &mut Draft,
+    track_id: &TrackId,
+    name: &str,
+    lines: &[TranslatedLine],
+) -> Result<(), EditError> {
+    if lines.is_empty()
+        || lines.iter().any(|line| {
+            line.text.trim().is_empty() || line.text.chars().count() > MAX_TRANSLATED_LINE
+        })
+    {
+        return Err(EditError::WordShape);
+    }
+    if draft.tracks.iter().any(|track| &track.id == track_id) {
+        return Err(EditError::TrackKind);
+    }
+    // Every caption is read before the lane opens, so a missing one
+    // leaves nothing half made.
+    let mut planned = Vec::with_capacity(lines.len());
+    for line in lines {
+        let (track_index, segment_index) = super::locate(draft, &line.like)?;
+        let track = &draft.tracks[track_index];
+        let model = &track.segments[segment_index];
+        let Some(MaterialRef::Text(look)) = draft.materials.get(model.material_id.as_str()) else {
+            return Err(EditError::TrackKind);
+        };
+        let caption = matches!(
+            track.flag,
+            TrackFlag::TextSubtitle
+                | TrackFlag::TextLyric
+                | TrackFlag::VideoSubtitle
+                | TrackFlag::AudioSubtitle
+                | TrackFlag::AiScriptSubtitle
+        ) || matches!(look.kind.as_str(), CAPTION_KIND | "lyrics");
+        if !caption {
+            return Err(EditError::TrackKind);
+        }
+        if draft.materials.get(line.material_id.as_str()).is_some() {
+            return Err(EditError::duplicate_material(line.material_id.as_str()));
+        }
+        let mut text = look.clone();
+        text.id = line.material_id.clone();
+        text.caption_keywords.clear();
+        record_heard(&mut text, None);
+        let mut segment = Segment::new(
+            line.segment_id.clone(),
+            line.material_id.clone(),
+            model.target.clone(),
+        );
+        segment.clip = model.clip.clone();
+        segment.uniform_scale = model.uniform_scale.clone();
+        segment.render_index = model.render_index;
+        let length_ms = model.target.duration.0 / 1_000;
+        planned.push((text, segment, owner_of(draft, &line.like), length_ms));
+    }
+    super::track::insert_track(draft, track_id, &TrackType::Text)?;
+    if let Some(track) = draft.tracks.iter_mut().find(|track| &track.id == track_id) {
+        track.flag = TrackFlag::TextSubtitle;
+    }
+    super::track::rename_track(draft, track_id, name)?;
+    for ((text, segment, owner, length_ms), line) in planned.into_iter().zip(lines) {
+        let material_id = text.id.clone();
+        let segment_id = segment.id.clone();
+        // Two lines with one material id: the second finds the first.
+        if draft.materials.get(material_id.as_str()).is_some() {
+            return Err(EditError::duplicate_material(material_id.as_str()));
+        }
+        draft.materials.texts.push(text);
+        super::place::place(draft, track_id, segment)?;
+        set_words(draft, &material_id, words_over(&line.text, length_ms))?;
+        if let Some(owner) = owner {
+            super::linkage::link(draft, &owner, &segment_id)?;
+        }
+    }
+    Ok(())
 }
 
 /// Replace the captions linked to `source_id` on `like`'s lane with
@@ -1154,5 +1286,210 @@ mod tests {
         }
         session.apply(revision, &[none]).unwrap();
         assert!(faces(&session).contains(&("none".to_owned(), String::new())));
+    }
+
+    fn translated(like: &str, id: &str, text: &str) -> TranslatedLine {
+        TranslatedLine {
+            like: like.into(),
+            segment_id: id.into(),
+            material_id: id.into(),
+            text: text.to_owned(),
+        }
+    }
+
+    fn translate(track: &str, lines: Vec<TranslatedLine>) -> Request {
+        Request::TranslateCaptions {
+            track_id: track.into(),
+            name: "French".to_owned(),
+            lines,
+        }
+    }
+
+    #[test]
+    fn a_translation_lands_on_a_new_named_lane_timed_styled_and_linked_like_its_captions() {
+        use crate::Session;
+        let mut session = Session::open(draft_with_picture());
+        session
+            .apply(
+                0,
+                &[
+                    line("one", 0, 1_200_000, "one"),
+                    line("two", 1_200_000, 800_000, "two"),
+                ],
+            )
+            .unwrap();
+        let mut look = session.draft().clone();
+        for text in &mut look.materials.texts {
+            text.caption_style = "pop".to_owned();
+            text.font_size = 42.0;
+            text.caption_keywords = vec![0];
+            text.speech_model = "parakeet-unified-en-0.6b".to_owned();
+            text.language = Kept::Set("en".to_owned());
+        }
+        look.tracks
+            .iter_mut()
+            .find(|track| track.id.as_str() == "captions")
+            .unwrap()
+            .segments[1]
+            .clip
+            .transform
+            .y = -0.6;
+        let mut session = Session::open(look);
+        let before = session.draft().clone();
+        session
+            .apply(
+                0,
+                &[translate(
+                    "captions-fr",
+                    vec![
+                        translated("one", "un", "un deux"),
+                        translated("two", "deux", "trois\nquatre"),
+                    ],
+                )],
+            )
+            .unwrap();
+        let draft = session.draft();
+        // The captions it came from are as they were.
+        for id in ["one", "two"] {
+            let was = before.materials.get(id);
+            assert_eq!(draft.materials.get(id), was, "{id}");
+        }
+        assert_eq!(lane(draft), lane(&before));
+        let lane = draft
+            .tracks
+            .iter()
+            .find(|track| track.id.as_str() == "captions-fr")
+            .unwrap();
+        assert_eq!(lane.name, "French");
+        assert!(!lane.is_default_name);
+        assert_eq!(lane.flag, TrackFlag::TextSubtitle);
+        let times: Vec<_> = lane.segments.iter().map(|s| s.target.clone()).collect();
+        assert_eq!(
+            times,
+            [
+                TimeRange::new(0, 1_200_000),
+                TimeRange::new(1_200_000, 800_000)
+            ]
+        );
+        assert_eq!(lane.segments[1].clip.transform.y, -0.6);
+        let text = |id: &str| match draft.materials.get(id) {
+            Some(MaterialRef::Text(text)) => text.clone(),
+            _ => panic!("no text {id}"),
+        };
+        let un = text("un");
+        assert_eq!(un.content, "un deux");
+        assert_eq!(un.caption_style, "pop");
+        assert_eq!(un.font_size, 42.0);
+        assert!(un.caption_keywords.is_empty());
+        // The words are new, so nothing records hearing them.
+        assert!(un.speech_model.is_empty());
+        assert_eq!(un.language, Kept::Absent);
+        assert_eq!(un.words.start_time, [0, 400]);
+        assert_eq!(un.words.end_time, [400, 1_200]);
+        let deux = text("deux");
+        assert_eq!(deux.content, "trois\nquatre");
+        assert_eq!(deux.words.text, ["trois", "\n", "quatre"]);
+        // They follow the clip the captions follow.
+        let owned = owners(draft);
+        for id in ["un", "deux"] {
+            assert!(
+                owned.contains(&("picture".to_owned(), id.to_owned())),
+                "{owned:?}"
+            );
+        }
+        // One undo takes the whole translation off.
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+    }
+
+    #[test]
+    fn a_bad_translation_leaves_the_draft() {
+        use crate::Session;
+        let mut session = Session::open(draft_with_picture());
+        session
+            .apply(
+                0,
+                &[
+                    line("one", 0, 1_200_000, "one"),
+                    line("two", 1_200_000, 800_000, "two"),
+                ],
+            )
+            .unwrap();
+        let before = session.draft().clone();
+        let revision = session.revision();
+        let long = "a".repeat(MAX_TRANSLATED_LINE + 1);
+        for (request, error) in [
+            (translate("fr", Vec::new()), EditError::WordShape),
+            (
+                translate("fr", vec![translated("one", "un", "  ")]),
+                EditError::WordShape,
+            ),
+            (
+                translate("fr", vec![translated("one", "un", &long)]),
+                EditError::WordShape,
+            ),
+            // An existing lane, a clip that is not a caption, and one that is not there.
+            (
+                translate("captions", vec![translated("one", "un", "un")]),
+                EditError::TrackKind,
+            ),
+            (
+                translate("fr", vec![translated("picture", "un", "un")]),
+                EditError::TrackKind,
+            ),
+            (
+                translate("fr", vec![translated("gone", "un", "un")]),
+                EditError::MissingSegment,
+            ),
+            // An id the draft holds, and two lines over one caption.
+            (
+                translate("fr", vec![translated("one", "two", "un")]),
+                EditError::duplicate_material("two"),
+            ),
+        ] {
+            assert_eq!(session.apply(revision, &[request]), Err(error));
+            assert_eq!(session.draft(), &before);
+        }
+        // Two lines over one caption overlap on the new lane.
+        assert!(
+            session
+                .apply(
+                    revision,
+                    &[translate(
+                        "fr",
+                        vec![
+                            translated("one", "un", "un"),
+                            translated("one", "deux", "deux")
+                        ],
+                    )],
+                )
+                .is_err()
+        );
+        assert_eq!(session.draft(), &before);
+        // A later line with the first line's id is refused too.
+        assert_eq!(
+            session.apply(
+                revision,
+                &[translate(
+                    "fr",
+                    vec![
+                        translated("one", "un", "un"),
+                        translated("two", "un", "deux")
+                    ],
+                )],
+            ),
+            Err(EditError::duplicate_material("un"))
+        );
+        assert_eq!(session.draft(), &before);
+    }
+
+    #[test]
+    fn words_over_spreads_by_letters_and_breaks_lines() {
+        let words = words_over("ab cd\n\nefgh", 800);
+        assert_eq!(words.text, ["ab", "cd", "\n", "efgh"]);
+        assert_eq!(words.start_time, [0, 200, 400, 400]);
+        assert_eq!(words.end_time, [200, 400, 400, 800]);
+        assert!(words_over("  ", 500).text.is_empty());
+        assert_eq!(words_over("x", -5).end_time, [0]);
     }
 }

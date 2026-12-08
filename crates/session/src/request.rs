@@ -36,6 +36,20 @@ pub struct SubtitleCue {
     pub words: WordColumns,
 }
 
+/// One line of a caption translation: the caption it translates and what
+/// it says in the new language.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslatedLine {
+    /// The caption this line translates. The line takes its time, its look,
+    /// its place on the canvas and the clip it follows.
+    pub like: SegmentId,
+    pub segment_id: SegmentId,
+    pub material_id: MaterialId,
+    /// What the line says. A line break breaks the caption's line; the
+    /// words are spread over the caption by their letters.
+    pub text: String,
+}
+
 /// The speech model and the language a caption's words were heard with,
 /// recorded on the caption so hearing it again uses the same ones. An empty
 /// field records nothing.
@@ -171,6 +185,18 @@ pub enum Request {
     /// canvas, then takes `cue`'s words. `like` must be a caption on an
     /// unlocked text lane, and the cue must fit beside the lane's clips.
     InsertCaption { like: SegmentId, cue: SubtitleCue },
+    /// Place a translation of captions on a new subtitle lane `track_id`
+    /// named `name`. Each line copies the look, canvas place, time and link
+    /// of the caption it translates and says its own text, so the captions
+    /// it came from stay as they are. No lines, a blank or overlong line, a
+    /// `like` that is not a caption, and an existing `track_id` are refused.
+    TranslateCaptions {
+        track_id: TrackId,
+        /// The lane's name, such as the language; empty keeps the default.
+        #[serde(default)]
+        name: String,
+        lines: Vec<TranslatedLine>,
+    },
     /// Give the clip `source_id` was heard from new caption lines: every
     /// caption linked to it on `like`'s lane comes off, and each line is
     /// placed there looking like `like`, linked to `source_id`. `like` must

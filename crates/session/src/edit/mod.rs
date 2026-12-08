@@ -74,7 +74,7 @@ pub use text::{
 };
 pub use track::{lane_fits, new_lane_index};
 pub use trim::trim;
-pub use words::{CAPTION_KIND, set_words};
+pub use words::{CAPTION_KIND, MAX_TRANSLATED_LINE, set_words, words_over};
 
 /// Why one request did not change the draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -758,6 +758,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             face,
         } => words::add_subtitles(draft, track_id, cues, face),
         Request::InsertCaption { like, cue } => words::insert_caption(draft, like, cue),
+        Request::TranslateCaptions {
+            track_id,
+            name,
+            lines,
+        } => words::translate_captions(draft, track_id, name, lines),
         Request::RecaptionClip {
             source_id,
             like,

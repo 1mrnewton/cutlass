@@ -31,10 +31,12 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -66,10 +68,16 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.cutlass_ffi_bindings.AiModelKind
+import uniffi.cutlass_ffi_bindings.AiProgress
+import uniffi.cutlass_ffi_bindings.Editor
 import uniffi.cutlass_ffi_bindings.ExportOptions
 import uniffi.cutlass_ffi_bindings.ExportProgress
 import uniffi.cutlass_ffi_bindings.ExportQuality
 import uniffi.cutlass_ffi_bindings.exportRates
+import uniffi.cutlass_ffi_bindings.aiModelQuestion
+import uniffi.cutlass_ffi_bindings.aiModelReady
+import uniffi.cutlass_ffi_bindings.downloadAiModel
 import uniffi.cutlass_ffi_bindings.exportSides
 
 /**
@@ -95,7 +103,10 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
     var rate by remember { mutableStateOf(0u) }
     var quality by remember { mutableStateOf(ExportQuality.RECOMMENDED) }
     var phase by remember { mutableStateOf<ExportSheetPhase>(ExportSheetPhase.Choosing) }
-    val busy = phase is ExportSheetPhase.Writing || phase is ExportSheetPhase.Saving
+    // The voice model's download question, while it is asked.
+    var question by remember { mutableStateOf<String?>(null) }
+    val busy = phase is ExportSheetPhase.Cleaning || phase is ExportSheetPhase.Writing ||
+        phase is ExportSheetPhase.Saving
     val busyNow = rememberUpdatedState(busy)
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
@@ -117,6 +128,13 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
         onDispose {
             exportRun.closed = true
             val listener = exportRun.listener
+            exportRun.cleaner?.stop()
+            // Gone while the sounds were still cleaned: no movie is being
+            // written, so the editor goes back now.
+            if (listener == null && exportRun.editor != null) {
+                exportRun.editor = null
+                model.endExport()
+            }
             if (listener != null) listener.stop() else removeExportFolder(folder)
         }
     }
@@ -136,13 +154,7 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
     }
 
     /** Write the movie off the main thread, then save it to Movies. */
-    fun start() {
-        val editor = model.beginExport()
-        if (editor == null) {
-            close()
-            return
-        }
-        removeExportFolder(folder)
+    fun write(editor: Editor) {
         val file = exportFileNamed(folder, name)
         val options = ExportOptions(shortSide = side, frameRate = rate, quality = quality)
         phase = ExportSheetPhase.Writing(0.0)
@@ -169,6 +181,7 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
                 }
             } finally {
                 ExportService.end(context)
+                exportRun.editor = null
                 model.endExport()
                 exportRun.listener = null
                 if (exportRun.closed) removeExportFolder(folder)
@@ -184,6 +197,98 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
                 ExportSheetPhase.Failed(error.message ?: error.toString())
             }
         }
+    }
+
+    /** Hand the editor back without a movie, and show `next`. */
+    fun giveBack(next: ExportSheetPhase) {
+        exportRun.editor = null
+        exportRun.cleaner = null
+        model.endExport()
+        phase = next
+    }
+
+    /**
+     * Download the voice model when asked to, make the cleaned sounds the
+     * project lacks, then write the movie. A clip with Reduce noise or
+     * Enhance voice on must not go out playing its file uncleaned, and
+     * Rust refuses to write such a movie.
+     */
+    fun clean(download: Boolean) {
+        question = null
+        val editor = exportRun.editor ?: return
+        phase = ExportSheetPhase.Cleaning(if (download) "Downloading the model" else "Cleaning sound", if (download) 0.0 else null)
+        val cleaner = ExportSheetCleaner { step, share ->
+            scope.launch {
+                val now = phase as? ExportSheetPhase.Cleaning ?: return@launch
+                // The download names no steps of its own.
+                phase = ExportSheetPhase.Cleaning(
+                    if (download) now.step else step ?: now.step,
+                    if (step == null) share ?: now.share else null,
+                )
+            }
+        }
+        exportRun.cleaner = cleaner
+        val root = Places.root
+        scope.launch {
+            val made = withContext(Dispatchers.Default) {
+                runCatching {
+                    if (download) downloadAiModel(root, AiModelKind.VOICE, cleaner) else editor.sweepVoices(true, cleaner)
+                }
+            }
+            exportRun.cleaner = null
+            val error = made.exceptionOrNull()
+            when {
+                error == null && download -> clean(download = false)
+                error == null -> write(editor)
+                cleaner.stopped -> giveBack(ExportSheetPhase.Choosing)
+                else -> giveBack(ExportSheetPhase.Failed(error.rustError.message ?: error.toString()))
+            }
+        }
+    }
+
+    /** Take the editor for the export and see whether cleaned sounds are missing: make them first, or go straight to the frames. */
+    fun start() {
+        // The sweep after an edit gives way: this one makes what is left.
+        if (model.ai?.tool == AI_SWEEP) model.stopAI()
+        val editor = model.beginExport()
+        if (editor == null) {
+            close()
+            return
+        }
+        exportRun.editor = editor
+        removeExportFolder(folder)
+        phase = ExportSheetPhase.Cleaning("Checking the sound", null)
+        scope.launch {
+            val due = withContext(Dispatchers.Default) { runCatching { editor.voiceSweepDue(true) }.getOrDefault(0u) }
+            when {
+                due == 0u -> write(editor)
+                aiModelReady(Places.root, AiModelKind.VOICE) -> clean(download = false)
+                else -> question = aiModelQuestion(AiModelKind.VOICE)
+            }
+        }
+    }
+
+    // Without the model the sounds cannot be made, and the movie does not
+    // go out uncleaned: back to the choices.
+    question?.let { asked ->
+        val decline = {
+            question = null
+            giveBack(ExportSheetPhase.Choosing)
+        }
+        AlertDialog(
+            onDismissRequest = decline,
+            containerColor = Palette.panel,
+            titleContentColor = Palette.text,
+            textContentColor = Palette.muted,
+            title = { Text("Download the model?") },
+            text = { Text(asked) },
+            confirmButton = {
+                TextButton(onClick = { clean(download = true) }) { Text("Download", color = Palette.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = decline) { Text("Not now", color = Palette.text) }
+            },
+        )
     }
 
     ModalBottomSheet(
@@ -232,6 +337,11 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
                         chooseQuality = { quality = it },
                         start = { start() },
                     )
+                    is ExportSheetPhase.Cleaning -> ExportSheetCleaning(
+                        step = now.step,
+                        share = now.share,
+                        stop = exportRun.cleaner?.let { cleaner -> { cleaner.stop() } },
+                    )
                     is ExportSheetPhase.Writing -> ExportSheetWriting(
                         share = now.share,
                         saving = false,
@@ -259,6 +369,9 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
 private sealed interface ExportSheetPhase {
     data object Choosing : ExportSheetPhase
 
+    /** Cleaned sounds are made first: the step, and its share once known. */
+    data class Cleaning(val step: String, val share: Double?) : ExportSheetPhase
+
     /** The share of the frames written, 0 to 1. */
     data class Writing(val share: Double) : ExportSheetPhase
 
@@ -276,6 +389,12 @@ private enum class ExportSheetSave { Saved, Denied, Failed }
 /** What the running export and the permission prompt leave behind for the sheet. */
 private class ExportSheetRun {
     var listener: ExportSheetListener? = null
+
+    /** The editor while the sheet holds it for an export. */
+    var editor: Editor? = null
+
+    /** Hears the sounds cleaned before the frames, and keeps their Stop. */
+    var cleaner: ExportSheetCleaner? = null
 
     /** The sheet has left the screen. */
     var closed = false
@@ -429,6 +548,51 @@ private fun ExportSheetWriting(share: Double, saving: Boolean, stop: () -> Unit)
     }
 }
 
+/** The sounds cleaned before the frames: the step, its share once known, and a Stop once it can stop. */
+@Composable
+private fun ExportSheetCleaning(step: String, share: Double?, stop: (() -> Unit)?) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(Palette.raised),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth((share ?: 0.0).toFloat().coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .background(Palette.accent),
+            )
+        }
+        Text(
+            if (share == null) "$step…" else "$step ${(share * 100).toInt()}%",
+            color = Palette.muted,
+            fontSize = 13.sp,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+        )
+        if (stop != null) {
+            Text(
+                "Stop",
+                color = Palette.text,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .clickable(onClick = stop)
+                    .semantics { role = Role.Button },
+            )
+        }
+    }
+}
+
 @Composable
 private fun ExportSheetFinished(saved: ExportSheetSave, share: () -> Unit, done: () -> Unit) {
     Column(
@@ -519,6 +683,35 @@ private fun exportFileNamed(folder: File, name: String): File {
  * Hears Rust's progress on the editor's thread. Reports only whole
  * percents, so the main thread is not woken for every frame.
  */
+/**
+ * Hears the voice model's download or the cleaning on Rust's threads: a
+ * step's name, or the share done. A stop is kept here for Rust to read.
+ */
+private class ExportSheetCleaner(private val report: (String?, Double?) -> Unit) : AiProgress {
+    private val stopping = AtomicBoolean(false)
+
+    @Volatile private var shown = -1f
+
+    val stopped: Boolean get() = stopping.get()
+
+    fun stop() {
+        stopping.set(true)
+    }
+
+    override fun stage(text: String) {
+        shown = -1f
+        report(text, null)
+    }
+
+    override fun fraction(done: Float): Boolean {
+        if (done - shown >= 0.01f || done >= 1f) {
+            shown = done
+            report(null, done.toDouble())
+        }
+        return !stopping.get()
+    }
+}
+
 private class ExportSheetListener(private val report: (Double) -> Unit) : ExportProgress {
     private val stopping = AtomicBoolean(false)
     private val percent = AtomicInteger(-1)

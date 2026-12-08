@@ -68,6 +68,18 @@ fn sound_project(temp: &Temp) -> (PhoneHost, SegmentId) {
     (host, clip)
 }
 
+/// How loud the cut's mix is, in LUFS, as export hears it; `None` when it
+/// is too quiet to read.
+fn loudness(host: &PhoneHost) -> Option<f64> {
+    host.measure_mix(crate::PhoneMastering {
+        ceiling: None,
+        loudness: None,
+    })
+    .unwrap()
+    .levels
+    .integrated
+}
+
 fn volume(host: &PhoneHost, clip: &SegmentId) -> f64 {
     clip::locate(host.draft(), clip).unwrap().0.volume
 }
@@ -185,6 +197,7 @@ fn a_cleaned_sound_lands_its_setting_in_one_undo_step() {
     };
     let (mut host, clip) = sound_project(&temp);
     let revision = host.revision();
+    let recorded = loudness(&host).unwrap();
 
     // Stopped, the job changes nothing.
     let mut stopped = host.cleaning_voice(&clip, true, None).unwrap().unwrap();
@@ -203,16 +216,22 @@ fn a_cleaned_sound_lands_its_setting_in_one_undo_step() {
     assert!(on.reduce_noise && on.made);
     assert_eq!(on.enhance, None);
     let landed = host.revision();
+    // The cut now plays the cleaned sound, not the file: a bare tone is
+    // noise to the model, and most of it is gone.
+    let cleaned = loudness(&host);
+    println!("recorded {recorded:.1} LUFS, cleaned {cleaned:?}");
+    assert!(cleaned.is_none_or(|cleaned| cleaned < recorded - 6.0));
     // The same setting, its sound made: no job and no step.
     assert!(host.cleaning_voice(&clip, true, None).unwrap().is_none());
     assert_eq!(host.revision(), landed);
 
     // Its sound gone from the project (made on another device, say), the
     // same setting makes it again and stores nothing new.
-    let cleaned = host.root().join("Resources").join("audio_voice");
-    assert!(cleaned.is_dir(), "{}", cleaned.display());
-    std::fs::remove_dir_all(&cleaned).unwrap();
+    let sounds = host.root().join("Resources").join("audio_voice");
+    assert!(sounds.is_dir(), "{}", sounds.display());
+    std::fs::remove_dir_all(&sounds).unwrap();
     assert!(!host.clean_voice_of(&clip).unwrap().made);
+    assert_eq!(loudness(&host), Some(recorded), "it plays its file meanwhile");
     let mut again = host.cleaning_voice(&clip, true, None).unwrap().unwrap();
     again.run(&models, &Watch::new(usize::MAX)).unwrap();
     host.land_voice(&again).unwrap();

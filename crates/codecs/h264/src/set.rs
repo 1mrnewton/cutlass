@@ -1657,7 +1657,8 @@ pub(crate) fn parse_pps_in(
     if bits.more_rbsp() {
         transform_8x8 = bits.bit()?;
         if bits.bit()? {
-            let fallback = sps.scaling_present.then_some((&sps.weight4, &sps.weight8));
+            let lists = (sps.weight4, sps.weight8);
+            let fallback = sps.scaling_present.then_some(&lists);
             (weight4, weight8) =
                 scaling_lists(&mut bits, transform_8x8, sps.chroma == 3, fallback)?;
         }
@@ -1781,7 +1782,7 @@ fn scaling_lists(
     bits: &mut Bits<'_>,
     with8: bool,
     chroma444: bool,
-    fallback: Option<(&[[u8; 16]; 6], &[[u8; 64]; 6])>,
+    fallback: Option<&Scaling>,
 ) -> Result<Scaling, CodecError> {
     let mut w4 = flat4();
     let mut w8 = flat8();
@@ -1999,7 +2000,7 @@ mod fallback {
 
         fn rbsp(mut self) -> Vec<u8> {
             self.bit(true);
-            while self.bits.len() % 8 != 0 {
+            while !self.bits.len().is_multiple_of(8) {
                 self.bit(false);
             }
             self.bits

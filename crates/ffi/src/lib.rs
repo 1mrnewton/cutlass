@@ -20,6 +20,7 @@ mod chroma;
 mod clip;
 mod codecs;
 mod compound;
+mod content;
 mod cover;
 mod effect;
 mod error;
@@ -80,9 +81,15 @@ pub use chroma::PhoneChroma;
 pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_for};
 pub use codecs::{decoders, readers};
 pub use compound::PhoneCompoundText;
+pub use content::{
+    content_library, download_sticker_set, load_sticker_sets, offered_sticker_sets,
+    refresh_sticker_index, remove_sticker_set,
+};
 pub use cover::PhoneCover;
 pub use cutlass_ai::bench::time_model as time_ai_model;
 pub use cutlass_ai::{AiModel, AiTool, Device as AiDevice, Job as AiJobProgress};
+pub use cutlass_content::{Library as ContentLibrary, OfferedSet};
+pub use cutlass_download::Http;
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
     add_curve_point, clock, curve_height, curve_line, curve_point_near, curve_speed_of_height,
@@ -2186,10 +2193,18 @@ mod tests {
 
     /// The few stickers of each published set the stickers crate keeps for
     /// tests, read in as a phone reads its downloaded sets.
-    pub(crate) fn read_test_sticker_sets() {
+    /// The catalog is the process's, so the answer holds it for the test
+    /// that reads it: a test that changes it changes it back before it lets
+    /// go.
+    pub(crate) fn read_test_sticker_sets() -> std::sync::MutexGuard<'static, ()> {
+        static CATALOG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let held = CATALOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stickers/testdata/sets");
         let problems = cutlass_stickers::load_sets(&sets);
         assert!(problems.is_empty(), "{problems:?}");
+        held
     }
     use crate::{
         AnimationSide, FfiError, PhoneAnimation, animation_choices, animation_presets, start_log,
@@ -2252,7 +2267,7 @@ mod tests {
             import_own_sticker, phone_own_stickers, phone_stickers, phone_stickers_in,
             remove_own_sticker, sticker_sets,
         };
-        read_test_sticker_sets();
+        let _catalog = read_test_sticker_sets();
         let temp = Temp::new();
         let roots = Roots::new(&temp);
         let mut host = roots.create();
@@ -2313,6 +2328,10 @@ mod tests {
                 bundle,
                 cache,
             }
+        }
+
+        pub(crate) fn project(&self) -> &Path {
+            &self.project
         }
 
         pub(crate) fn create(&self) -> PhoneHost {
@@ -3506,7 +3525,7 @@ mod tests {
 
     #[test]
     fn stickers_shapes_and_strokes_go_on_a_sticker_row_at_the_playhead() {
-        read_test_sticker_sets();
+        let _catalog = read_test_sticker_sets();
         let temp = Temp::new();
         let roots = Roots::new(&temp);
         let mut host = roots.create();

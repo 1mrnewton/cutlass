@@ -5,12 +5,12 @@
 //! YuNet finds each face's box and five points; `cutlass_motion::link_faces`
 //! links them from sample to sample, fills short misses, drops one-sample
 //! false finds and smooths each face's path. The job needs no session and
-//! writes no draft; the shell keeps what it finds with
-//! `cutlass_store::save_faces`.
+//! writes no draft; [`keep_faces`] is the job every shell runs, which
+//! keeps what it finds in the project with `cutlass_store::save_faces`.
 
 use cutlass_eval::{EnhanceError, EnhanceFrames, FacesAsk, ReaderFactory};
 use cutlass_motion::{MAX_FACES, Seen, link_faces};
-use cutlass_store::ClipFaces;
+use cutlass_store::{ClipFaces, save_faces};
 
 use crate::enhance_job::rgb_of;
 use crate::{Detector, EnhanceJobError, FaceFound, Image};
@@ -71,6 +71,30 @@ pub fn find_faces(
         height: size.1,
         track: link_faces(&seen),
     })
+}
+
+/// Find `ask`'s faces as [`find_faces`] does and keep them in project
+/// `root`, where the preview and export read them. A search that finds no
+/// face is kept too, so it is not made again and a shell can say so.
+///
+/// # Errors
+///
+/// As [`find_faces`], or [`EnhanceJobError::Clip`] when the faces could
+/// not be kept.
+pub fn keep_faces(
+    readers: &ReaderFactory,
+    detector: &Detector,
+    ask: &FacesAsk,
+    root: &std::path::Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<ClipFaces, EnhanceJobError> {
+    let faces = find_faces(readers, detector, ask, progress)?;
+    save_faces(root, &ask.key(), &faces).map_err(|error| {
+        EnhanceJobError::Clip(EnhanceError::Frame {
+            reason: format!("the faces found were not kept: {error}"),
+        })
+    })?;
+    Ok(faces)
 }
 
 /// The faces `found` in a `size` frame as shares of it, the first

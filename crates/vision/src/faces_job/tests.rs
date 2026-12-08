@@ -219,11 +219,19 @@ fn a_face_in_every_sample_is_one_face_followed_through_the_clip() {
         // The same face from sample to sample.
         assert_eq!(near.id, faces.track.samples[0][0].id);
     }
-    // Stopped half way: nothing.
+    // Stopped half way: nothing, and nothing kept.
     assert!(matches!(
-        find_faces(&readers(), &detector, &ask, &mut |done| done < 0.5),
+        keep_faces(&readers(), &detector, &ask, &temp.0, &mut |done| done < 0.5),
         Err(EnhanceJobError::Stopped)
     ));
+    assert_eq!(cutlass_eval::kept_faces(&temp.0, &ask), None);
+    // Run to its end, the job keeps what it found where eval reads it.
+    let kept = keep_faces(&readers(), &detector, &ask, &temp.0, &mut |_| true).unwrap();
+    assert_eq!(kept, faces);
+    assert_eq!(
+        cutlass_eval::faces_found(&temp.0, &ask),
+        cutlass_eval::FacesFound::Faces
+    );
     // A file that is gone.
     fs::remove_file(temp.0.join("face.mp4")).unwrap();
     assert!(matches!(

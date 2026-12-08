@@ -11,6 +11,8 @@ struct EditorScreen: View {
     @State private var panel: Panel?
     /// The bar shown while nothing is selected.
     @State private var openBar: ToolBar = .root
+    /// The bar a tool on the selected clip's bar opened, such as Sound.
+    @State private var clipBar: ToolBar?
     @State private var exporting = false
     /// The overlay picker is open, and what it picked.
     @State private var pickingOverlay = false
@@ -125,6 +127,7 @@ struct EditorScreen: View {
         .animation(.easeOut(duration: 0.2), value: panel)
         .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
         .animation(.easeOut(duration: 0.15), value: openBar)
+        .animation(.easeOut(duration: 0.15), value: clipBar)
         .background(Color(white: 0.06))
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
@@ -200,6 +203,7 @@ struct EditorScreen: View {
                 }
         }
         .onChange(of: model.selectedClip) { _, id in
+            clipBar = nil
             let stays: [Panel] = [
                 .text(nil), .effects, .ratio, .background, .filters, .stickers, .draw, .transitions,
             ]
@@ -554,6 +558,9 @@ struct EditorScreen: View {
                 tap: use
             )
             .id("picked")
+        } else if model.selectionBar != nil, let bar = clipBar {
+            ToolBarView(tools: toolBar(bar: bar), back: { clipBar = nil }, tap: use)
+                .id(bar)
         } else if let bar = model.selectionBar {
             let linked = model.selectionLinked
             // AI remove shows on a photo only: filling every frame of a
@@ -581,7 +588,8 @@ struct EditorScreen: View {
     /// Open a bar, act, or say the tool is not ready yet.
     private func use(_ tool: ToolItem) {
         if let bar = tool.opens {
-            openBar = bar
+            // A clip's bar opens a bar of its own, and goes back to it.
+            if model.selectionBar != nil { clipBar = bar } else { openBar = bar }
             return
         }
         guard tool.ready else {

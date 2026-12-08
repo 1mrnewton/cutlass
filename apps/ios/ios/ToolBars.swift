@@ -119,6 +119,7 @@ extension ToolKind {
         case .frameless: "frameless"
         case .captionList: "subtitles"
         case .captionPresets: "captionPresets"
+        case .sound: "sound"
         case .normalize: "normalize"
         case .fillChannel: "fillChannel"
         case .voiceChanger: "voiceChanger"

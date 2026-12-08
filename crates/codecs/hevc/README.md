@@ -1,6 +1,6 @@
 # cutlass-hevc
 
-An HEVC (H.265) video decoder in safe Rust. There is no encoder. The crate has `#![forbid(unsafe_code)]`; its vector kernels (interpolation, inverse transforms, deblocking, SAO) are in [`cutlass-simd`](../../simd), which checks at run time that the CPU has AVX2 and otherwise leaves the work to this crate's scalar code. The desktop app registers it after the platform decoders: on macOS and Windows the platform decoder is asked first when hardware decode is on in Settings, and this decoder is used when that opener declines, when hardware decode is off, and always on Linux.
+An HEVC (H.265) video decoder in safe Rust, and an encoder for Main profile 8-bit 4:2:0 (see [Encoder](#encoder)). The crate has `#![forbid(unsafe_code)]`; its vector kernels (interpolation, inverse transforms, deblocking, SAO) are in [`cutlass-simd`](../../simd), which checks at run time that the CPU has AVX2 and otherwise leaves the work to this crate's scalar code. The desktop app registers it after the platform decoders: on macOS and Windows the platform decoder is asked first when hardware decode is on in Settings, and this decoder is used when that opener declines, when hardware decode is off, and always on Linux.
 
 It is built the way [`cutlass-av1`](../av1)'s decoder is: safe Rust over the kernels of `cutlass-simd`; references shared between pictures decoding at once through `cutlass_simd::shared_rows`, whose rows readers see as they become final; `register_decoders` for the engine's `DecodeFactory`; a `decode` bench (`harness = false`) that times it against FFmpeg; `dec`, `bench`, and `fuzz` examples; and this README's sections.
 
@@ -211,6 +211,39 @@ Gaps:
 - The vector kernels need x86-64 with AVX2; other CPUs use the scalar code, which is several times slower. For samples above 8 bits, interpolation, default weighting, SAO, and the inverse transforms have kernels; deblocking and explicit weighting of those samples are scalar code compiled for AVX2.
 - A picture of a cropped 8-bit stream is written to its frame and then copied to the output; a picture above 8 bits that a later picture references, or that is cropped, is copied from its frame when it is taken for output, on the caller's thread: the frame holds 16-bit words and the output is bytes, and without `unsafe` one cannot be lent as the other. Other 8-bit pictures are their frame's own samples, shared with the caller; other deeper ones are copied to the output a band at a time as they are filtered.
 - With four threads the decoder holds up to six pictures at once, against FFmpeg's four; its peak memory is lower than FFmpeg's all the same on every test stream (see the speed section).
+
+## Encoder
+
+`HevcEncoder` (registered by `register_encoders`) writes Main profile, Main tier, 8-bit 4:2:0. The desktop app registers it after the platform encoders, so export uses it on Linux and when hardware encode is off in Settings; where VideoToolbox or Media Foundation opens HEVC, that encoder is still used.
+
+| Area | What it does |
+| --- | --- |
+| Pictures | Any even size up to 8192 per edge and 35,651,584 samples; the coded size is rounded up to 8 and cropped back by the conformance window. Range, primaries, transfer and matrix go in the VUI. |
+| Structure | One slice per picture, 64×64 CTBs, coding units 64 to 8, transform units the size of the coding unit (a 64×64 unit as four 32×32). IDR every 2 s (`set_keyframe_interval`) or when forced; between them P pictures with one B picture between each pair (one picture of delay). No intra 4×4, AMP, TMVP, PCM, scaling lists, transform skip, sign hiding, cu_qp_delta, tiles or WPP in the stream. |
+| Decisions | Rate-distortion search over the quadtree (λ of HM). Intra: 35 modes by SATD from a coarse set refined around the best, then RD on the best few; chroma follows luma. Inter: skip and merge (five candidates), list 0, list 1 and bi motion by SAD diamond search, then half- and quarter-sample refinement by SATD, AMVP. |
+| Coding | Forward DCT and quantization with dead zones; CABAC from rate estimates of the same syntax code that writes the stream. Deblocking on; SAO per CTB (edge and band offsets, merge left and up), chosen on the picture before deblocking. |
+| Rate | Bitrate mode: one base QP per picture from a bits-per-QP model of each picture type, corrected by what has been spent; `constant_rate` restarts the budget every second. With no bitrate, a fixed QP (28, or `set_qp`). B pictures sit two QP above. |
+| Output | Length-prefixed samples with an `hvcC` record (`hvc1`; parameter sets only in the record), as export writes them (the MPEG-TS muxer turns them into Annex B with the parameter sets before each keyframe), or Annex B with VPS, SPS and PPS before each IDR picture (`nal_length_size` 0). |
+| Threads | CTB rows are analysed as wavefronts on up to 16 threads (`set_threads`); the stream is the same for any count. |
+
+The loop filters run in a mirror: each coded picture goes through this crate's decoder, and the picture it shows is what later pictures predict from, so references match every decoder exactly.
+
+Acceptance gates and results (Apple M5 Pro, 16 threads, ffmpeg 8.1.1 as the independent decoder):
+
+- Every stream decodes with our decoder to the encoder's own reconstruction (unit tests, including a timed fuzz test of random sizes, settings, pictures and call orders) and with ffmpeg to the same samples as our decoder (`tests/encode_mp4.rs` through an MP4; the clips below as Annex B). Met on every clip and test.
+- At the same bitrate the stream beats this repository's H.264 encoder on PSNR and SSIM. Met (60 frames each, luma PSNR / SSIM):
+
+| Clip | Target | HEVC | H.264 |
+| --- | --- | --- | --- |
+| 1280×720 (6905095, scaled) | 1 Mbit/s | 978 kbit/s, 49.4 dB, 0.994 | 1429 kbit/s, 34.8 dB, 0.969 |
+| 1280×720 | 2.5 Mbit/s | 2461 kbit/s, 52.0 dB, 0.995 | 2413 kbit/s, 45.4 dB, 0.989 |
+| 1920×1080 (16929689) | 2 Mbit/s | 1955 kbit/s, 37.6 dB, 0.956 | 3592 kbit/s, 31.0 dB, 0.888 |
+| 1920×1080 | 6 Mbit/s | 5900 kbit/s, 43.1 dB, 0.984 | 5847 kbit/s, 37.6 dB, 0.955 |
+
+- The bitrate lands within 10% of the target over three seconds (`rate_control_meets_the_bitrate`); on the clips above it was 1.6% to 2.2% under.
+- Speed: 11 to 13 frames a second at 1080p (6.1 to 7.5 billion instructions a frame), against 22 to 25 for the H.264 encoder.
+
+Gaps: no rate-distortion-optimized quantization, no intra 4×4 or chroma mode search, no lookahead or scene-cut detection, a fixed GOP with one B picture, SAO chosen before deblocking rather than after, no 10-bit or 4:2:2/4:4:4, and on Apple silicon motion compensation and SATD run as scalar code (the vector kernels are AVX2 only).
 
 ## Specifications
 

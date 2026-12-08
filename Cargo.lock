@@ -1139,6 +1139,7 @@ dependencies = [
  "cutlass-container",
  "cutlass-decode",
  "cutlass-encode",
+ "cutlass-h264",
  "cutlass-isobmff",
  "cutlass-pool",
  "cutlass-simd",

@@ -1042,6 +1042,7 @@ dependencies = [
  "cutlass-store",
  "cutlass-transcription",
  "cutlass-vision",
+ "cutlass-voice",
  "cutlass-vorbis",
  "cutlass-vp8",
  "cutlass-vp9",

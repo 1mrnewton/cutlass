@@ -59,6 +59,7 @@ pub mod timing;
 mod track;
 mod transition;
 mod undo;
+mod voice;
 mod writer;
 
 pub use about::{PHONE_LICENSE, PhoneNotice, notice_text, phone_notices};
@@ -90,6 +91,7 @@ pub use cutlass_ai::bench::time_model as time_ai_model;
 pub use cutlass_ai::{AiModel, AiTool, Device as AiDevice, Job as AiJobProgress};
 pub use cutlass_content::{Library as ContentLibrary, OfferedSet};
 pub use cutlass_download::Http;
+pub use cutlass_editor::SpeechLine;
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
     add_curve_point, clock, curve_height, curve_line, curve_point_near, curve_speed_of_height,
@@ -187,6 +189,11 @@ pub use transition::{
     PhoneCut, PhoneTransition, phone_cuts, phone_transition_categories, phone_transitions,
 };
 pub use undo::CLEAR_UNDO_QUESTION;
+pub use voice::{
+    PhoneVoice, SPEECH_FASTEST, SPEECH_SLOWEST, VoiceSlot, VoiceStage, VoiceWork,
+    download_voice_model, make_speech, voice_model_question, voice_model_ready, voice_sample,
+    voices,
+};
 pub use writer::settle_all as settle_saves;
 
 use std::path::{Path, PathBuf};

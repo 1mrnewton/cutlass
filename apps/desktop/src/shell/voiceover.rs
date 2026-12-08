@@ -2,50 +2,34 @@
 //! (`cutlass-voice`, Kokoro-82M), placed as sound under it.
 //!
 //! The speech is made as a job into the cache (`Cache/Speech`, named by
-//! text, voice and speed, so the same line is made once), copied into the
-//! project like an import, and placed in one undo step: each line on the
-//! first audio row free over its time, or a new one. A text clip gives one
-//! line. A caption gives one line per caption on its list, each starting
-//! with its caption, so the voice follows the captions as they were timed;
-//! a line longer than its caption runs on, and the next goes to another row
-//! rather than cutting it short.
+//! text, voice and speed, so the same line is made once:
+//! `cutlass_voice::make`), copied into the project like an import, and
+//! placed in one undo step by the rules the phones share
+//! (`cutlass_editor::speech_requests`).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use cutlass_model::{
-    Draft, MaterialRef, Micros, Segment, SegmentId, TimeRange, Track, TrackAttribute, TrackId,
-    TrackType,
-};
-use cutlass_session::{ImportedMedium, Request};
-use cutlass_voice::{RATE, Speaker, catalog};
+use cutlass_editor::{FreshIds, SpokenFile, speech_lines, speech_requests};
+use cutlass_model::{Draft, Micros, Segment, TimeRange, Track, TrackType};
+use cutlass_voice::{Slot, Stage, Work, catalog};
 
-use super::{CopyGuard, Probed, Shell, ShellError, locate, place_in_project, probe};
+pub use cutlass_editor::SpeechLine;
+pub use cutlass_voice::{FASTEST, SLOWEST};
 
-/// Speeds the picker offers, as the model takes them (1 is its own pace).
-pub const SLOWEST: f32 = 0.5;
-pub const FASTEST: f32 = 2.0;
+use super::{CopyGuard, Probed, Shell, ShellError, place_in_project, probe};
 
-/// The voice model while the window runs: loaded once, kept for the next
-/// job, and what the user last picked.
+/// The voice model while the window runs: loaded once and kept for the
+/// next job. The voice and speed picked last are in the settings.
 #[derive(Default)]
 pub(crate) struct VoiceState {
-    speaker: Arc<Mutex<Option<Speaker>>>,
+    speaker: Arc<Slot>,
     /// A Generate or preview found the model missing; the window offers it.
     wants: bool,
-    voice: String,
-    speed: Option<f32>,
     /// What each of the assistant's speech jobs made, by id: the file in
     /// the project and its length, or why it failed.
     said: std::collections::HashMap<String, Result<String, String>>,
     sayings: u64,
-}
-
-/// One line to say, and where its sound starts.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SpeechLine {
-    pub start: Micros,
-    pub text: String,
 }
 
 /// The model's folder: the one in `Models`, or in a debug build the
@@ -76,99 +60,40 @@ fn speech_cache() -> PathBuf {
 /// loading the model into `speaker` first when it is not. A line made
 /// before is used again. The files, in the order of `lines`.
 fn make_speech(
-    speaker: &Mutex<Option<Speaker>>,
+    speaker: &Slot,
     lines: &[SpeechLine],
     voice: &str,
     speed: f32,
     cache: &Path,
     progress: &crate::jobs::Progress,
 ) -> Result<Vec<PathBuf>, ShellError> {
-    let failed = |error: cutlass_voice::VoiceError| match error {
+    let texts: Vec<String> = lines.iter().map(|line| line.text.clone()).collect();
+    let work = Work {
+        cancelled: &|| progress.cancelled(),
+        stage: &|stage| {
+            progress.stage(&match stage {
+                Stage::Loading => "Loading the voice model".to_owned(),
+                Stage::Speaking { count: 1, .. } => "Making the speech".to_owned(),
+                Stage::Speaking { index, count } => {
+                    format!("Making line {} of {count}", index + 1)
+                }
+            });
+        },
+        fraction: &|part| progress.fraction(part),
+    };
+    cutlass_voice::make(
+        speaker,
+        &voice_model_dir(),
+        cache,
+        &texts,
+        voice,
+        speed,
+        &work,
+    )
+    .map_err(|error| match error {
         cutlass_voice::VoiceError::Cancelled => ShellError::Unavailable("stopped".to_owned()),
         other => ShellError::Unavailable(format!("the speech was not made: {other}")),
-    };
-    let mut guard = speaker
-        .lock()
-        .map_err(|_| ShellError::Unavailable("the voice model failed before".to_owned()))?;
-    if guard.is_none() {
-        progress.stage("Loading the voice model");
-        *guard = Some(Speaker::load(&voice_model_dir()).map_err(failed)?);
-    }
-    let speaker = guard
-        .as_mut()
-        .ok_or_else(|| ShellError::Unavailable("the voice model did not load".to_owned()))?;
-    let mut files = Vec::with_capacity(lines.len());
-    let count = lines.len().max(1) as f32;
-    for (index, line) in lines.iter().enumerate() {
-        progress.stage(&if lines.len() == 1 {
-            "Making the speech".to_owned()
-        } else {
-            format!("Making line {} of {}", index + 1, lines.len())
-        });
-        let file = cache.join(format!(
-            "{}.wav",
-            cutlass_voice::key(&line.text, voice, speed)
-        ));
-        if !file.is_file() {
-            let samples = speaker
-                .say(
-                    &line.text,
-                    voice,
-                    speed,
-                    &|| progress.cancelled(),
-                    &|part| {
-                        progress.fraction((index as f32 + part) / count);
-                    },
-                )
-                .map_err(failed)?;
-            cutlass_voice::wav::write(&file, &samples, RATE).map_err(failed)?;
-        }
-        progress.fraction((index + 1) as f32 / count);
-        files.push(file);
-    }
-    Ok(files)
-}
-
-/// The audio row each of `spans` goes on, in order, and whether that row
-/// is new: the first unlocked audio row free over the span, counting the
-/// spans placed before it, else a new row from `fresh`.
-fn speech_rows(
-    draft: &Draft,
-    spans: &[TimeRange],
-    fresh: &mut dyn FnMut() -> TrackId,
-) -> Vec<(TrackId, bool)> {
-    let free = |taken: &[TimeRange], span: &TimeRange| {
-        taken
-            .iter()
-            .all(|other| other.overlaps(span).ok() == Some(false))
-    };
-    let mut rows: Vec<(TrackId, bool, Vec<TimeRange>)> = draft
-        .tracks
-        .iter()
-        .filter(|track: &&Track| {
-            track.kind == TrackType::Audio && !track.attribute.contains(TrackAttribute::LOCK)
-        })
-        .map(|track| {
-            let taken = track.segments.iter().map(|s| s.target.clone()).collect();
-            (track.id.clone(), false, taken)
-        })
-        .collect();
-    let mut out = Vec::with_capacity(spans.len());
-    for span in spans {
-        let found = rows.iter_mut().find(|(_, _, taken)| free(taken, span));
-        let row = match found {
-            Some(row) => row,
-            None => {
-                rows.push((fresh(), true, Vec::new()));
-                let last = rows.len() - 1;
-                &mut rows[last]
-            }
-        };
-        row.2.push(span.clone());
-        // A row this batch opens is inserted once, before its first clip.
-        out.push((row.0.clone(), row.1 && row.2.len() == 1));
-    }
-    out
+    })
 }
 
 impl Shell {
@@ -221,24 +146,29 @@ impl Shell {
         })
     }
 
-    /// The voice picked last, by id: Kokoro's first voice at first.
+    /// The voice picked last, by id, as the settings keep it: Kokoro's
+    /// first voice at first.
     #[must_use]
     pub fn speech_voice(&self) -> &'static catalog::VoiceEntry {
-        catalog::voice(&self.voice.voice)
+        catalog::voice(&self.settings.voice.voice)
     }
 
+    /// Pick voice `id` and keep it for the next launch.
     pub fn set_speech_voice(&mut self, id: &str) {
-        catalog::voice(id).id.clone_into(&mut self.voice.voice);
+        let id = catalog::voice(id).id;
+        self.update_settings(|settings| id.clone_into(&mut settings.voice.voice));
     }
 
-    /// The speed picked last: 1 at first.
+    /// The speed picked last, as the settings keep it: 1 at first.
     #[must_use]
     pub fn speech_speed(&self) -> f32 {
-        self.voice.speed.unwrap_or(1.0)
+        self.settings.voice.speed.clamp(SLOWEST, FASTEST)
     }
 
+    /// Pick a speed and keep it for the next launch.
     pub fn set_speech_speed(&mut self, speed: f32) {
-        self.voice.speed = Some(speed.clamp(SLOWEST, FASTEST));
+        let speed = speed.clamp(SLOWEST, FASTEST);
+        self.update_settings(|settings| settings.voice.speed = speed);
     }
 
     /// What the selected clip would say: one line for a text clip, one per
@@ -258,7 +188,7 @@ impl Shell {
         let entry = catalog::voice(id);
         let line = SpeechLine {
             start: Micros(0),
-            text: format!("Hi, I'm {}. This is how your words will sound.", entry.name),
+            text: cutlass_voice::sample_text(entry.id),
         };
         let speed = self.speech_speed();
         self.speak_with(&[line], entry.id, speed, |shell, files| {
@@ -285,11 +215,14 @@ impl Shell {
             let mut placed = Vec::with_capacity(files.len());
             let mut copies = Vec::with_capacity(files.len());
             for file in files {
-                let probed =
+                let (Probed::Audio { duration } | Probed::Video { duration, .. }) =
                     probe::probe(file).map_err(|error| ShellError::Probe(error.to_string()))?;
                 let (stored, copied) = place_in_project(&project, file, None, false)?;
                 copies.push(CopyGuard(copied));
-                placed.push((probed, stored));
+                placed.push(SpokenFile {
+                    stored,
+                    duration: Micros(duration),
+                });
             }
             shell.place_speech(&starts, placed)?;
             for copy in &mut copies {
@@ -330,76 +263,18 @@ impl Shell {
         })
     }
 
-    /// Import each `(probed, stored)` and place it from its start in
-    /// `starts`, on free audio rows, as one undo step.
+    /// Import each of `spoken` and place it from its start in `starts`, on
+    /// free audio rows, as one undo step.
     fn place_speech(
         &mut self,
         starts: &[Micros],
-        placed: Vec<(Probed, String)>,
+        spoken: Vec<SpokenFile>,
     ) -> Result<(), ShellError> {
-        let mut requests = Vec::new();
-        let mut spans = Vec::new();
-        let mut materials = Vec::new();
-        for ((probed, stored), start) in placed.into_iter().zip(starts) {
-            let duration = match &probed {
-                Probed::Audio { duration } | Probed::Video { duration, .. } => *duration,
-            };
-            let import = self.medium_request(probed, stored);
-            let material_id = match &import {
-                Request::Import {
-                    medium: ImportedMedium::Audio(audio),
-                } => audio.id.as_str().to_owned(),
-                _ => {
-                    return Err(ShellError::Unavailable(
-                        "the speech file did not read as sound".to_owned(),
-                    ));
-                }
-            };
-            requests.push(import);
-            spans.push(TimeRange::new(start.0, duration));
-            materials.push(material_id);
-        }
-        let mut new_rows = Vec::new();
-        let rows = {
-            let draft = self.session_draft()?;
-            let mut fresh = || {
-                let id = TrackId::new(format!("speech-row-{}", new_rows.len()));
-                new_rows.push(id.clone());
-                id
-            };
-            speech_rows(draft, &spans, &mut fresh)
-        };
-        // The placeholder ids become fresh ones the draft has not used.
-        let named: Vec<TrackId> = new_rows
-            .iter()
-            .map(|_| TrackId::new(self.fresh("sound")))
-            .collect();
-        let rename = |id: &TrackId| {
-            new_rows
-                .iter()
-                .position(|row| row == id)
-                .and_then(|index| named.get(index).cloned())
-                .unwrap_or_else(|| id.clone())
-        };
-        for ((row, new), (span, material_id)) in rows.iter().zip(spans.iter().zip(&materials)) {
-            let track_id = rename(row);
-            if *new {
-                requests.push(Request::InsertTrack {
-                    track_id: track_id.clone(),
-                    kind: TrackType::Audio,
-                });
-            }
-            let mut segment = Segment::new(
-                SegmentId::new(self.fresh("seg")),
-                material_id.as_str(),
-                span.clone(),
-            );
-            segment.source_range = Some(TimeRange::new(0, span.duration.0));
-            requests.push(Request::Place {
-                track_id,
-                segment: Box::new(segment),
-            });
-        }
+        let mut ids = FreshIds::new(self.session_draft()?, self.next_id);
+        let mut fresh = |prefix: &str| ids.make(prefix);
+        let requests = speech_requests(self.session_draft()?, starts, spoken, &mut fresh);
+        let next_id = ids.next;
+        self.next_id = next_id;
         self.apply_requests(&requests)
     }
 
@@ -412,12 +287,8 @@ impl Shell {
         voice: &str,
         speed: Option<f32>,
     ) -> Result<String, ShellError> {
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !text.chars().any(char::is_alphanumeric) {
-            return Err(ShellError::Unavailable(
-                "there are no words to say".to_owned(),
-            ));
-        }
+        let text = cutlass_voice::words(text)
+            .ok_or_else(|| ShellError::Unavailable("there are no words to say".to_owned()))?;
         if !voice.is_empty() && !catalog::VOICES.iter().any(|entry| entry.id == voice) {
             let ids: Vec<&str> = catalog::VOICES.iter().map(|entry| entry.id).collect();
             return Err(ShellError::Unavailable(format!(
@@ -528,93 +399,26 @@ fn sample_draft(path: &Path, duration: i64) -> Draft {
     draft
 }
 
-/// The lines clip `segment_id` says: every caption on its list, or its
-/// own words.
-fn speech_lines(draft: &Draft, segment_id: &SegmentId) -> Vec<SpeechLine> {
-    let rows = cutlass_editor::caption_rows(draft, segment_id);
-    let lines: Vec<SpeechLine> = if rows.is_empty() {
-        locate(draft, segment_id)
-            .and_then(
-                |(segment, _)| match draft.materials.get(segment.material_id.as_str()) {
-                    Some(MaterialRef::Text(text)) => Some(SpeechLine {
-                        start: segment.target.start,
-                        text: text.content.clone(),
-                    }),
-                    _ => None,
-                },
-            )
-            .into_iter()
-            .collect()
-    } else {
-        rows.into_iter()
-            .map(|row| SpeechLine {
-                start: row.target.start,
-                text: row.text,
-            })
-            .collect()
-    };
-    lines
-        .into_iter()
-        .map(|line| SpeechLine {
-            text: line.text.split_whitespace().collect::<Vec<_>>().join(" "),
-            ..line
-        })
-        .filter(|line| line.text.chars().any(char::is_alphanumeric))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use cutlass_model::{Draft, Segment, TimeRange, Track, TrackAttribute, TrackId, TrackType};
-
-    use super::speech_rows;
-
-    fn audio_row(id: &str, spans: &[(i64, i64)]) -> Track {
-        let mut track = Track::main(id);
-        track.kind = TrackType::Audio;
-        for (index, (start, duration)) in spans.iter().enumerate() {
-            track.segments.push(Segment::new(
-                format!("{id}-{index}").as_str(),
-                "m",
-                TimeRange::new(*start, *duration),
-            ));
-        }
-        track
-    }
+    use super::{FASTEST, SLOWEST};
+    use crate::shell::tests::shell;
 
     #[test]
-    fn lines_take_free_rows_and_open_new_ones_once() {
-        let mut draft = Draft::empty("t");
-        draft.tracks.push(audio_row("music", &[(0, 2_000_000)]));
-        let mut locked = audio_row("locked", &[]);
-        locked.attribute = TrackAttribute(TrackAttribute::LOCK);
-        draft.tracks.push(locked);
-        let spans = [
-            // Over the music: a new row.
-            TimeRange::new(1_000_000, 1_500_000),
-            // Runs into the next line's start.
-            TimeRange::new(3_000_000, 2_000_000),
-            // Starts before the line above ends: the new row is free there.
-            TimeRange::new(4_000_000, 500_000),
-            // Over the second line only: the new row again.
-            TimeRange::new(5_500_000, 100_000),
-        ];
-        let mut made = 0;
-        let mut fresh = || {
-            made += 1;
-            TrackId::new(format!("new-{made}"))
-        };
-        let rows = speech_rows(&draft, &spans, &mut fresh);
-        let named: Vec<(&str, bool)> = rows.iter().map(|(id, new)| (id.as_str(), *new)).collect();
-        assert_eq!(
-            named,
-            [
-                ("new-1", true),
-                ("music", false),
-                ("new-1", false),
-                ("music", false)
-            ]
-        );
-        assert_eq!(made, 1);
+    fn the_voice_and_speed_picked_are_kept_in_the_settings() {
+        let mut desktop = shell();
+        assert_eq!(desktop.speech_voice().id, "af_heart");
+        assert_eq!(desktop.speech_speed(), 1.0);
+        desktop.set_speech_voice("bm_george");
+        desktop.set_speech_speed(9.0);
+        assert_eq!(desktop.settings.voice.voice, "bm_george");
+        assert_eq!(desktop.settings.voice.speed, FASTEST);
+        assert_eq!(desktop.speech_voice().id, "bm_george");
+        // A voice this build does not have is the default, and a speed a
+        // file names out of range is held.
+        desktop.set_speech_voice("zz_nobody");
+        assert_eq!(desktop.settings.voice.voice, "af_heart");
+        desktop.update_settings(|settings| settings.voice.speed = 0.0);
+        assert_eq!(desktop.speech_speed(), SLOWEST);
     }
 }

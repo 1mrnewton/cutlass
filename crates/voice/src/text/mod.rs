@@ -170,8 +170,18 @@ impl Phonemizer {
     /// when one sentence does not.
     #[must_use]
     pub fn sentences(&self, text: &str) -> Vec<String> {
+        self.pieces(text, Pieces::Fitting)
+    }
+
+    /// `text` in the pieces the model says one pass each: as
+    /// [`Self::sentences`], or one sentence each.
+    #[must_use]
+    pub fn pieces(&self, text: &str, pieces: Pieces) -> Vec<String> {
         let phonemes = self.phonemes(text);
-        split(&phonemes, MOST)
+        match pieces {
+            Pieces::Fitting => split(&phonemes, MOST),
+            Pieces::Sentence => split_sentences(&phonemes, MOST),
+        }
     }
 
     /// Letters said one by one.
@@ -347,6 +357,62 @@ impl Phonemizer {
     }
 }
 
+/// How much of a text the model says in one pass. Its working memory
+/// grows with the piece: about 30 MB for each second of sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pieces {
+    /// As many whole sentences as fit in [`MOST`] letters, about half a
+    /// minute of sound: the fewest joins.
+    Fitting,
+    /// One sentence at a time, so a long text never needs more memory
+    /// than its longest sentence.
+    Sentence,
+}
+
+impl Pieces {
+    /// What this build says in one pass: a sentence on a phone (iOS and
+    /// Android), where memory is short, and as much as fits elsewhere.
+    #[must_use]
+    pub const fn for_this_device() -> Self {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            Self::Sentence
+        } else {
+            Self::Fitting
+        }
+    }
+}
+
+/// Phoneme letters cut after every sentence (`.`, `!`, `?` or `…`, with
+/// any marks and closing quotes that follow, before a space), and a
+/// sentence longer than `most` characters cut again as [`split`] does.
+#[must_use]
+pub fn split_sentences(phonemes: &str, most: usize) -> Vec<String> {
+    let letters: Vec<char> = phonemes.trim().chars().collect();
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut at = 0;
+    while at < letters.len() {
+        if !".!?…".contains(letters[at]) {
+            at += 1;
+            continue;
+        }
+        // The marks and closing quotes that go with this one.
+        let mut end = at + 1;
+        while letters.get(end).is_some_and(|c| ".!?…”\"’)".contains(*c)) {
+            end += 1;
+        }
+        if letters.get(end).is_none_or(|c| c.is_whitespace()) {
+            let sentence: String = letters[start..end].iter().collect();
+            pieces.extend(split(&sentence, most));
+            start = end;
+        }
+        at = end;
+    }
+    let rest: String = letters[start..].iter().collect();
+    pieces.extend(split(&rest, most));
+    pieces
+}
+
 /// Phoneme letters cut into pieces of at most `most` characters: at the
 /// end of a sentence where one fits, else at a clause mark, else at a
 /// space, else anywhere.
@@ -441,5 +507,45 @@ mod tests {
         assert!(split("", 10).is_empty());
         let long = "wˈɜɹld ".repeat(200);
         assert!(split(&long, MOST).iter().all(|p| p.chars().count() <= MOST));
+    }
+
+    #[test]
+    fn sentence_pieces_hold_one_sentence_each() {
+        let text = "ab cd. ef gh, ij? kl!? mn… “op.” qr";
+        // Everything fits one pass, and is still said a sentence at a time.
+        assert_eq!(split(text, 100), [text]);
+        assert_eq!(
+            split_sentences(text, 100),
+            ["ab cd.", "ef gh, ij?", "kl!?", "mn…", "“op.”", "qr"]
+        );
+        // A sentence too long for a pass is cut as before.
+        assert_eq!(
+            split_sentences("ab cd, ef gh. ij", 7),
+            ["ab cd,", "ef gh.", "ij"]
+        );
+        assert!(split_sentences("", 10).is_empty());
+        assert_eq!(split_sentences(" ab ", 10), ["ab"]);
+        // No letter is lost or said twice.
+        let joined: String = split_sentences(text, 100).join(" ");
+        assert_eq!(joined, text);
+        // The same words either way, through the front end.
+        let said = "Hello world. The cat is not the dog! We will play.";
+        let whole = us().pieces(said, Pieces::Fitting);
+        let each = us().pieces(said, Pieces::Sentence);
+        assert_eq!(whole.len(), 1);
+        assert_eq!(each.len(), 3);
+        assert_eq!(each.join(" "), whole[0]);
+        assert_eq!(us().sentences(said), whole);
+    }
+
+    #[test]
+    fn a_phone_says_a_sentence_a_pass_and_a_computer_what_fits() {
+        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        assert_eq!(
+            Pieces::for_this_device() == Pieces::Sentence,
+            phone,
+            "{:?}",
+            Pieces::for_this_device()
+        );
     }
 }

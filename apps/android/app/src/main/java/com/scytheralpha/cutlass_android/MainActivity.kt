@@ -1,5 +1,6 @@
 package com.scytheralpha.cutlass_android
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Bundle
 import android.util.Log
@@ -46,7 +47,17 @@ object Places {
     /** Where the system keeps the faces text can be set in. */
     val fontFolders = listOf("/system/fonts")
 
+    /**
+     * The memory the system says this phone has, in bytes; 0 until it is
+     * read. Rust decides with it what the phone can run.
+     */
+    var memory: ULong = 0uL
+        private set
+
     fun set(context: Context) {
+        val info = ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info)
+        memory = info.totalMem.coerceAtLeast(0L).toULong()
         val root = File(context.filesDir, "Cutlass").apply { mkdirs() }
         val bundle = File(context.noBackupFilesDir, "bundle").apply { mkdirs() }
         this.root = root.path

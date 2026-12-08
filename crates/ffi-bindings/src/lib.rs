@@ -39,6 +39,7 @@ mod sticker_sets;
 mod template;
 mod text_catalog;
 mod undo;
+mod voice;
 
 /// Why a call left the project as it was.
 #[derive(Debug, uniffi::Error)]
@@ -1456,6 +1457,7 @@ pub enum ToolKind {
     Ungroup,
     CaptionList,
     CaptionPresets,
+    TextToSpeech,
     DeselectAll,
     Slip,
     Frameless,
@@ -1595,6 +1597,7 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::Ungroup => ToolKind::Ungroup,
         T::CaptionList => ToolKind::CaptionList,
         T::CaptionPresets => ToolKind::CaptionPresets,
+        T::TextToSpeech => ToolKind::TextToSpeech,
         T::DeselectAll => ToolKind::DeselectAll,
         T::Slip => ToolKind::Slip,
         T::Frameless => ToolKind::Frameless,

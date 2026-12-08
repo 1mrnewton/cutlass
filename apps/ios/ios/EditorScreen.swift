@@ -59,7 +59,7 @@ struct EditorScreen: View {
         case basic, layers, effectSettings, chromaKey, stabilize, template, templateMark
         case deflicker, reframe
         case removeBg, aiRemove, tracking, retouch
-        case captionList, captionPresets
+        case captionList, captionPresets, textToSpeech
         case slip, frameless
         /// Add text, or change the text clip with this id.
         case text(String?)
@@ -128,12 +128,14 @@ struct EditorScreen: View {
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
                 SpeechBanner(model: model)
+                if panel != .textToSpeech { VoiceBanner(model: model) }
                 AIBanner(model: model)
                 notice
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.speech?.stage)
         .animation(.easeOut(duration: 0.2), value: model.ai?.stage)
+        .animation(.easeOut(duration: 0.2), value: model.voiceWork?.stage)
         .modifier(AIModelAlert(model: model))
         .modifier(PicksModelAlert(model: model))
         .confirmationDialog("Captions", isPresented: $choosingCaptions, titleVisibility: .visible) {
@@ -481,6 +483,9 @@ struct EditorScreen: View {
         } else if panel == .captionList, let clip = model.selectedClip {
             CaptionListPanel(model: model, clip: clip) { self.panel = nil }
                 .transition(.move(edge: .bottom))
+        } else if panel == .textToSpeech, let clip = model.selectedClip {
+            TextToSpeechPanel(model: model, clip: clip) { self.panel = nil }
+                .transition(.move(edge: .bottom))
         } else if panel == .captionPresets, let clip = model.selectedClip {
             CaptionPresetsPanel(model: model, clip: clip) { self.panel = nil }
                 .transition(.move(edge: .bottom))
@@ -514,8 +519,8 @@ struct EditorScreen: View {
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
                      .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
-                     .templateMark, .captionList, .captionPresets, .deflicker, .reframe,
-                     .removeBg, .aiRemove, .tracking, .retouch, .slip, .frameless:
+                     .templateMark, .captionList, .captionPresets, .textToSpeech, .deflicker,
+                     .reframe, .removeBg, .aiRemove, .tracking, .retouch, .slip, .frameless:
                     EmptyView()
                 }
             }
@@ -653,6 +658,9 @@ struct EditorScreen: View {
         case .templateMark: panel = .templateMark
         case .captionList: panel = .captionList
         case .captionPresets: panel = .captionPresets
+        case .textToSpeech:
+            model.pause()
+            panel = .textToSpeech
         case .replace:
             if model.selectionBar == .audioClip { pickingReplaceSound = true } else { pickingReplace = true }
         default: model.say("\(tool.label) is coming soon")

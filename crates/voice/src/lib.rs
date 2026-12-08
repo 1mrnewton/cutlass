@@ -9,6 +9,8 @@
 
 pub mod catalog;
 pub mod kokoro;
+pub mod make;
+pub mod memory;
 mod speaker;
 pub mod text;
 pub mod wav;
@@ -16,8 +18,9 @@ pub mod wav;
 use cutlass_ml::MlError;
 
 pub use kokoro::{Kokoro, Noise, RATE, Voice};
+pub use make::{FASTEST, SLOWEST, Slot, Stage, Work, make, sample_text, words};
 pub use speaker::{Speaker, key};
-pub use text::{Accent, Phonemizer};
+pub use text::{Accent, Phonemizer, Pieces};
 
 /// Why speech was not made.
 #[derive(Clone, Debug, PartialEq, Eq)]

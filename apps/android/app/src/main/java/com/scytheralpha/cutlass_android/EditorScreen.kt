@@ -124,6 +124,7 @@ sealed interface Panel {
     data object TemplateMark : Panel
     data object CaptionList : Panel
     data object CaptionPresets : Panel
+    data object TextToSpeech : Panel
 
     /** The Captions tool's question: hear the speech, or bring in a file. */
     data object CaptionsChoice : Panel
@@ -356,6 +357,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
         }
         Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
             SpeechBanner(model)
+            VoiceBanner(model, hidden = panel == Panel.TextToSpeech)
             AIBanner(model)
             NoticeBanner(model, Modifier)
         }
@@ -621,6 +623,7 @@ private fun Bottom(
             panel == Panel.TemplateMark && selection != null -> TemplateMarkPanel(model, selection.id, done)
             panel == Panel.CaptionList && selection != null -> CaptionListPanel(model, selection.id, done)
             panel == Panel.CaptionPresets && selection != null -> CaptionPresetsPanel(model, selection.id, done)
+            panel == Panel.TextToSpeech && selection != null -> TextToSpeechPanel(model, selection.id, done)
             panel == Panel.Crop && selection != null -> CropPanel(model, done)
             panel == Panel.ChromaKey && selection != null -> key(selection.id) { ChromaPanel(model, selection.id, done) }
             panel == Panel.Stabilize && selection != null -> key(selection.id) { StabilizePanel(model, selection.id, done) }
@@ -754,6 +757,10 @@ private fun useTool(
         ToolKind.CAPTIONS -> setPanel(Panel.CaptionsChoice)
         ToolKind.CAPTION_LIST -> setPanel(Panel.CaptionList)
         ToolKind.CAPTION_PRESETS -> setPanel(Panel.CaptionPresets)
+        ToolKind.TEXT_TO_SPEECH -> {
+            model.pause()
+            setPanel(Panel.TextToSpeech)
+        }
         ToolKind.FILTERS -> setPanel(Panel.Filters)
         ToolKind.ADJUST -> {
             // The new layer is selected once the queued add lands; the panel waits for it.
@@ -928,6 +935,7 @@ val ToolKind.icon: String
         ToolKind.FRAMELESS -> "frameless"
         ToolKind.CAPTION_LIST -> "subtitles"
         ToolKind.CAPTION_PRESETS -> "captionPresets"
+        ToolKind.TEXT_TO_SPEECH -> "textToSpeech"
     }
 
 @Composable

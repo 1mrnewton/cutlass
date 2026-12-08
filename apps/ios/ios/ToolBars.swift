@@ -120,6 +120,7 @@ extension ToolKind {
         case .frameless: "frameless"
         case .captionList: "subtitles"
         case .captionPresets: "captionPresets"
+        case .textToSpeech: "textToSpeech"
         }
     }
 }

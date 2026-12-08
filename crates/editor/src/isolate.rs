@@ -9,14 +9,19 @@
 //! move together. The clip itself is turned down to silence, so the voice
 //! is not heard twice; undo brings it back. Volume keys play over a clip's
 //! stored volume, so a clip with them gives them to the new clips, each
-//! value at its time, and keeps none.
+//! value at its time with its easing, and keeps none.
+//!
+//! What shaped the clip's sound shapes the new clips': its Normalize gain,
+//! Fill channel and fades go to both, and its Voice changer to the voice
+//! alone, since a changed voice is not what the rest of the sound is.
 
 use std::ffi::OsStr;
 use std::path::Path;
 
 use cutlass_model::{
-    CommonKeyframeGroup, Draft, MaterialAudio, MaterialId, MaterialRef, Micros, Segment, SegmentId,
-    TimeRange, TrackAttribute, TrackId, TrackType, VOLUME_KEY, put_key, segment_speed_curve,
+    CommonKeyframe, CommonKeyframeGroup, Draft, MaterialAudio, MaterialId, MaterialRef, Micros,
+    Segment, SegmentId, TimeRange, TrackAttribute, TrackId, TrackType, VOLUME_KEY, put_key,
+    segment_speed_curve,
 };
 use cutlass_session::{ImportedMedium, Request};
 
@@ -164,6 +169,7 @@ pub fn isolate_requests(
     let source = clip(draft, source_id)?;
     let files = std::iter::once((&sounds.voice, "voice"))
         .chain(sounds.rest.iter().map(|rest| (rest, "rest")));
+    let fades = fades(draft, source);
     let mut requests = Vec::new();
     let mut taken: Vec<TrackId> = Vec::new();
     for (path, part) in files {
@@ -198,13 +204,27 @@ pub fn isolate_requests(
         segment.last_nonzero_volume = source.last_nonzero_volume;
         segment.is_tone_modify = source.is_tone_modify;
         segment.reverse = source.reverse;
-        for (offset, value) in volume_keys(source) {
-            put_key(&mut segment, VOLUME_KEY, offset, value);
+        segment.normalize = source.normalize.clone();
+        segment.fill_channel = source.fill_channel;
+        if part == "voice" {
+            segment.voice = source.voice.clone();
+        }
+        for (key, value) in volume_keys(source) {
+            put_key(&mut segment, VOLUME_KEY, key.time_offset, value);
+            ease_as(&mut segment, key);
         }
         requests.push(Request::Place {
             track_id,
             segment: Box::new(segment),
         });
+        if let Some((fade_in, fade_out)) = fades {
+            requests.push(Request::SetFade {
+                segment_id: segment_id.clone(),
+                fade_id: MaterialId::new(fresh("fade")),
+                fade_in,
+                fade_out,
+            });
+        }
         requests.push(Request::Link {
             owner: source_id.clone(),
             dependent: segment_id,
@@ -235,16 +255,44 @@ fn is_volume(group: &CommonKeyframeGroup) -> bool {
     group.property_type == VOLUME_KEY || group.property_type == "volume"
 }
 
-/// `source`'s volume keys: each one's time from the clip's start and its
-/// value.
-fn volume_keys(source: &Segment) -> Vec<(Micros, f64)> {
+/// `source`'s volume keys, each with its value.
+fn volume_keys(source: &Segment) -> Vec<(&CommonKeyframe, f64)> {
     source
         .common_keyframes
         .iter()
         .filter(|group| is_volume(group))
         .flat_map(|group| &group.keyframe_list)
-        .filter_map(|key| Some((key.time_offset, key.values.first().copied()?)))
+        .filter_map(|key| Some((key, key.values.first().copied()?)))
         .collect()
+}
+
+/// Give `segment`'s volume key at `key`'s time `key`'s easing: its curve
+/// and both handles.
+fn ease_as(segment: &mut Segment, key: &CommonKeyframe) {
+    let put = segment
+        .common_keyframes
+        .iter_mut()
+        .filter(|group| group.property_type == VOLUME_KEY)
+        .flat_map(|group| &mut group.keyframe_list)
+        .find(|put| put.time_offset == key.time_offset);
+    if let Some(put) = put {
+        put.curve_type.clone_from(&key.curve_type);
+        put.graph_id.clone_from(&key.graph_id);
+        put.left_control = key.left_control.clone();
+        put.right_control = key.right_control.clone();
+    }
+}
+
+/// `source`'s fade in and out, when it has either.
+fn fades(draft: &Draft, source: &Segment) -> Option<(Micros, Micros)> {
+    source
+        .extra_material_refs
+        .iter()
+        .find_map(|id| match draft.materials.get(id.as_str()) {
+            Some(MaterialRef::Fade(fade)) => Some((fade.fade_in_duration, fade.fade_out_duration)),
+            _ => None,
+        })
+        .filter(|(fade_in, fade_out)| fade_in.0 > 0 || fade_out.0 > 0)
 }
 
 /// The first unlocked sound row free over `target` that is not `taken`.

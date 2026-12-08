@@ -320,3 +320,124 @@ fn sounds_in_the_project_are_stored_from_its_folder_and_named_by_the_clip() {
     std::fs::remove_dir_all(&root).unwrap();
     std::fs::remove_file(&outside).unwrap();
 }
+
+#[test]
+fn the_new_clips_take_the_clips_gain_side_fades_and_easing_and_the_voice_its_changer() {
+    use cutlass_model::{FillChannel, Normalize, Point, VoiceChange};
+
+    let mut session = open();
+    let a = || SegmentId::new("a");
+    let normalize = Normalize {
+        target: -16.0,
+        gain_db: 4.5,
+        rest: Default::default(),
+    };
+    let voice = VoiceChange {
+        id: "robot".to_owned(),
+        amount: 0.5,
+        rest: Default::default(),
+    };
+    session
+        .apply(
+            1,
+            &[
+                Request::SetNormalize {
+                    segment_id: a(),
+                    normalize: Some(normalize.clone()),
+                },
+                Request::SetFillChannel {
+                    segment_id: a(),
+                    side: Some(FillChannel::Left),
+                },
+                Request::SetVoice {
+                    segment_id: a(),
+                    voice: Some(voice.clone()),
+                },
+                Request::SetFade {
+                    segment_id: a(),
+                    fade_id: MaterialId::default(),
+                    fade_in: Micros(300_000),
+                    fade_out: Micros(700_000),
+                },
+                Request::KeyValues {
+                    segment_id: a(),
+                    offset: Micros(0),
+                    values: vec![(VOLUME_KEY.to_owned(), 0.25)],
+                },
+                Request::KeyValues {
+                    segment_id: a(),
+                    offset: Micros(1_000_000),
+                    values: vec![(VOLUME_KEY.to_owned(), 1.5)],
+                },
+            ],
+        )
+        .unwrap();
+    // Ease the first key out, as the Graphs panel stores it.
+    let mut eased = find(session.draft(), "a").1.common_keyframes.clone();
+    let first = &mut eased[0].keyframe_list[0];
+    first.curve_type = "CurveOut".to_owned();
+    let handle = Point {
+        x: 0.4,
+        y: 0.1,
+        ..Point::default()
+    };
+    first.right_control = handle.clone();
+    session
+        .apply(
+            2,
+            &[Request::SetKeyframes {
+                segment_id: a(),
+                keyframes: eased,
+            }],
+        )
+        .unwrap();
+    let before = session.draft().clone();
+    let requests = isolate_requests(session.draft(), &a(), &sounds(true), &mut fresh()).unwrap();
+    session.apply(3, &requests).unwrap();
+    let draft = session.draft();
+    let faded = |segment: &Segment| {
+        segment
+            .extra_material_refs
+            .iter()
+            .find_map(|id| match draft.materials.get(id.as_str()) {
+                Some(MaterialRef::Fade(fade)) => {
+                    Some((fade.fade_in_duration.0, fade.fade_out_duration.0))
+                }
+                _ => None,
+            })
+    };
+    let named = |part: &str| {
+        draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| {
+                matches!(
+                    draft.materials.get(segment.material_id.as_str()),
+                    Some(MaterialRef::Audio(audio)) if audio.name() == Some(part)
+                )
+            })
+            .unwrap()
+    };
+    let (voice_clip, rest_clip) = (named("Talk voice"), named("Talk rest"));
+    for segment in [voice_clip, rest_clip] {
+        assert_eq!(segment.normalize, Some(normalize.clone()));
+        assert_eq!(segment.fill_channel, Some(FillChannel::Left));
+        assert_eq!(faded(segment), Some((300_000, 700_000)));
+        let keys = &segment.common_keyframes[0].keyframe_list;
+        assert_eq!(keys[0].curve_type, "CurveOut");
+        assert_eq!(keys[0].right_control, handle);
+        assert_eq!(keys[1].curve_type, "Line");
+    }
+    // The fades are the new clips' own, not the clip's shared.
+    assert_ne!(
+        voice_clip.extra_material_refs,
+        rest_clip.extra_material_refs
+    );
+    assert_eq!(faded(find(draft, "a").1), Some((300_000, 700_000)));
+    // A changed voice is the voice's: the rest plays as it is.
+    assert_eq!(voice_clip.voice, Some(voice));
+    assert_eq!(rest_clip.voice, None);
+    session.undo().unwrap();
+    assert_eq!(session.draft(), &before);
+}

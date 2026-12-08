@@ -14,6 +14,7 @@
 //! they play the file. It is a WAV of 32-bit floats, written beside its
 //! name and renamed into it whole.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,22 @@ pub const READING: &str = "Reading the clip's sound";
 /// The longest stretch a voice tool takes: an hour. The sound is held
 /// whole while it is cleaned.
 pub const LONGEST: i64 = 3_600_000_000;
+
+/// Said for a stretch longer than [`LONGEST`].
+pub const TOO_LONG: &str = "the voice tools take a clip of up to an hour";
+
+/// Whether `ask`'s stretch is short enough to clean, so a shell can say
+/// so before a job starts.
+///
+/// # Errors
+///
+/// [`TOO_LONG`] for more than [`LONGEST`].
+pub fn fits(ask: &VoiceAsk) -> Result<(), &'static str> {
+    if ask.range.duration.0 > LONGEST {
+        return Err(TOO_LONG);
+    }
+    Ok(())
+}
 
 /// The most sample frames asked of the file in one read.
 const WINDOW: u32 = 240_000;
@@ -62,6 +79,26 @@ pub fn missing_sounds(draft: &Draft, root: &Path) -> Vec<VoiceAsk> {
         }
     }
     asks
+}
+
+/// The name a sound whose job failed is remembered by, so a sweep does not
+/// start it again: the sound's key and the stretch of the file.
+#[must_use]
+pub fn failure_key(ask: &VoiceAsk) -> String {
+    format!("voice {:?} {:?}", ask.key(), ask.range)
+}
+
+/// What a sweep makes: the [`missing_sounds`] of `draft` whose job has not
+/// `failed` ([`failure_key`]). A sound goes missing without its setting
+/// changing when the clip is trimmed longer, or the setting was made on
+/// another device, by the assistant or over `cutlass mcp`; every shell
+/// sweeps so the clip does not go on playing its file uncleaned.
+#[must_use]
+pub fn due_sounds(draft: &Draft, root: &Path, failed: &HashSet<String>) -> Vec<VoiceAsk> {
+    missing_sounds(draft, root)
+        .into_iter()
+        .filter(|ask| !failed.contains(&failure_key(ask)))
+        .collect()
 }
 
 /// The sound clip `segment_id` asks for, when the project at `root`
@@ -233,9 +270,7 @@ fn read_stretch(
     part: &Part<'_>,
 ) -> Result<(Vec<f32>, Layout), JobError> {
     let failed = |reason: &str| JobError::Failed(reason.to_owned());
-    if ask.range.duration.0 > LONGEST {
-        return Err(failed("the voice tools take a clip of up to an hour"));
-    }
+    fits(ask).map_err(failed)?;
     part.job.stage(READING);
     let mut media = readers
         .open(&ask.source)

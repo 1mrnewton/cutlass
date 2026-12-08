@@ -121,6 +121,13 @@ extension ToolKind {
         case .captionList: "subtitles"
         case .captionPresets: "captionPresets"
         case .textToSpeech: "textToSpeech"
+        case .sound: "sound"
+        case .normalize: "normalize"
+        case .fillChannel: "fillChannel"
+        case .voiceChanger: "voiceChanger"
+        case .reduceNoise: "reduceNoise"
+        case .enhanceVoice: "enhanceVoice"
+        case .isolateVoice: "isolateVoice"
         }
     }
 }

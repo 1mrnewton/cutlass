@@ -67,12 +67,18 @@ data class AITook(val tool: String, val millis: Long, val landed: Boolean)
 /** The tool name a download shows. */
 const val AI_DOWNLOAD = "Download"
 
+/** What the banner calls the sweep that cleans sounds again. */
+const val AI_SWEEP = "Cleaning sound"
+
 /** Each open editor's AI job or download, while one runs, and its question. */
 private val aiJobs = mutableStateMapOf<EditorModel, AIWork>()
 private val aiAsks = mutableStateMapOf<EditorModel, AIAsk>()
 private val aiWaiting = HashMap<EditorModel, () -> Unit>()
 private val aiStops = HashMap<EditorModel, AtomicBoolean>()
 private val aiTook = HashMap<EditorModel, AITook>()
+
+/** The editors being asked what a voice sweep is due to make. */
+private val aiSweepAsking = HashSet<EditorModel>()
 
 /** AI jobs outlive their panels, as the iPhone's do; they land on the main thread. */
 private val aiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -157,6 +163,43 @@ fun EditorModel.runAI(
             // Read the project again: the edit was made off this thread.
             edit(save = false) {}
             done(answer)
+        }.onFailure { error ->
+            if (stop.get()) return@onFailure
+            val cause = error.rustError
+            if (cause is EditorException.Failed && cause.message == "stopped") return@onFailure
+            show(error)
+        }
+    }
+}
+
+/**
+ * After an edit, make the cleaned sounds that went missing, in the
+ * background with the banner's progress and Stop: a cleaned clip was
+ * trimmed longer, or its setting came from another device. Rust says what
+ * is due and leaves what failed or was stopped. Nothing is downloaded for
+ * it: without the voice model it waits for the export or the clip's own
+ * panel, which ask.
+ */
+fun EditorModel.sweepVoices() {
+    val editor = offMain ?: return
+    val model = this
+    if (ai != null || aiAsk != null || model in aiSweepAsking) return
+    if (!aiModelReady(Places.root, AiModelKind.VOICE)) return
+    aiSweepAsking.add(model)
+    aiScope.launch {
+        val due = withContext(Dispatchers.Default) { runCatching { editor.voiceSweepDue(false) }.getOrDefault(0u) }
+        aiSweepAsking.remove(model)
+        if (due == 0u || ai != null || aiAsk != null || exporting) return@launch
+        val stop = AtomicBoolean(false)
+        aiJobs[model] = AIWork(AI_SWEEP, "", "Starting")
+        aiStops[model] = stop
+        val listener = AIListener(model, stop)
+        val swept = withContext(Dispatchers.Default) { runCatching { editor.sweepVoices(false, listener) } }
+        aiJobs.remove(model)
+        aiStops.remove(model)
+        swept.onSuccess {
+            // Read the project again, so each panel sees its sound made.
+            reload()
         }.onFailure { error ->
             if (stop.get()) return@onFailure
             val cause = error.rustError

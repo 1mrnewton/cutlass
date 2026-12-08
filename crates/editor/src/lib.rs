@@ -18,6 +18,7 @@ mod catalog;
 mod chroma_edit;
 mod clip_link;
 mod clip_rules;
+mod clip_sound;
 mod clipboard;
 mod compound_text;
 mod controls;
@@ -101,6 +102,10 @@ pub use catalog::{catalog_entries, catalog_search, is_bundled};
 pub use chroma_edit::{chroma_requests, clip_chroma};
 pub use clip_link::{clip_linked, link_requests};
 pub use clip_rules::{can_turn, magnet_request};
+pub use clip_sound::{
+    ClipSound, NO_SOUND_CLIP, NO_VOICE_CLIP, clip_sound, normalize_requests, sound_clip,
+    voice_clips, voice_requests,
+};
 pub use clipboard::{ClipboardMiss, CopiedClip, copy_clips, paste_requests, rehome};
 pub use compound_text::{CompoundText, compound_text_request, compound_texts};
 pub use controls::{MAX_VOLUME, SPEED_MARKS, speed_at, speed_position, volume_at, volume_position};

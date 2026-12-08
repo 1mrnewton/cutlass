@@ -17,7 +17,9 @@ mod canvas;
 mod captions;
 mod card;
 mod chroma;
+mod clean_voice;
 mod clip;
+mod clip_sound;
 mod codecs;
 mod compound;
 mod content;
@@ -80,7 +82,9 @@ pub use canvas::{
 };
 pub use card::project_card;
 pub use chroma::PhoneChroma;
+pub use clean_voice::{PhoneCleanVoice, PhoneSweepJob, PhoneVoiceJob, UNCLEANED};
 pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_for};
+pub use clip_sound::PhoneNormalizeJob;
 pub use codecs::{decoders, readers};
 pub use compound::PhoneCompoundText;
 pub use content::{
@@ -90,8 +94,10 @@ pub use content::{
 pub use cover::PhoneCover;
 pub use cutlass_ai::bench::time_model as time_ai_model;
 pub use cutlass_ai::{AiModel, AiTool, Device as AiDevice, Job as AiJobProgress};
+pub use cutlass_audio::{VOICE_CHARACTERS, VOICE_FILTERS, VoicePreset};
 pub use cutlass_content::{Library as ContentLibrary, OfferedSet};
 pub use cutlass_download::Http;
+pub use cutlass_editor::ClipSound;
 pub use cutlass_editor::SpeechLine;
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
@@ -105,6 +111,7 @@ pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
 pub use cutlass_logger::InitError as LogError;
 pub use cutlass_model::Reframe;
 pub use cutlass_model::TrackType;
+pub use cutlass_model::{CleanVoice, FillChannel, Normalize, VoiceChange};
 pub use cutlass_model::{PatternChange, SlotTakes};
 pub use cutlass_picks::bench::{Bench as PickBench, time_pick_model};
 pub use cutlass_picks::select::SelectModel;
@@ -279,6 +286,9 @@ pub struct PhoneHost {
     visits: u64,
     /// The gain playback plays the project's loudness target at.
     play_gain: cutlass_export::PlayGain,
+    /// The cleaned sounds whose sweep failed or was stopped, which the
+    /// next sweep leaves until an export asks again.
+    voices_held: std::collections::HashSet<String>,
 }
 
 impl PhoneHost {
@@ -332,6 +342,7 @@ impl PhoneHost {
             all_captions: true,
             visits: 0,
             play_gain: cutlass_export::PlayGain::default(),
+            voices_held: std::collections::HashSet::new(),
         })
     }
 
@@ -968,6 +979,7 @@ impl PhoneHost {
         self.pause();
         // The whole project is the movie, not an inside open for editing.
         self.close_all_compounds()?;
+        self.refuse_uncleaned()?;
         let draft = self.commands.draft();
         let readers = self.preview.readers().clone();
         let root = self.project.root().to_path_buf();

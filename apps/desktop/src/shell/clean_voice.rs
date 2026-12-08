@@ -16,7 +16,9 @@
 
 use std::path::{Path, PathBuf};
 
-use cutlass_ai::clean_voice::{Isolated, isolate, make_sounds, missing_sound, missing_sounds};
+use cutlass_ai::clean_voice::{
+    Isolated, due_sounds, failure_key, isolate, make_sounds, missing_sound,
+};
 use cutlass_ai::{AiModel, Device};
 use cutlass_editor::{IsolatedSounds, isolable, isolate_requests};
 use cutlass_eval::{VoiceAsk, VoiceClean, isolate_ask};
@@ -44,31 +46,6 @@ fn voice_models_root() -> PathBuf {
     ai_model_dir(AiModel::Voice)
         .parent()
         .map_or_else(|| Shell::home().models(), Path::to_path_buf)
-}
-
-/// The key a sound whose job failed is remembered by, so a sweep does not
-/// start it again.
-fn failure_key(ask: &VoiceAsk) -> String {
-    format!("voice {:?} {:?}", ask.key(), ask.range)
-}
-
-/// `path` as a material stores it: inside the project `root`, from the
-/// project's folder, so the project moves with its sounds.
-fn stored_path(root: &Path, path: &Path) -> String {
-    let inside = root
-        .canonicalize()
-        .ok()
-        .zip(path.canonicalize().ok())
-        .and_then(|(root, path)| {
-            path.strip_prefix(&root).ok().map(|inside| {
-                inside
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join("/")
-            })
-        });
-    inside.unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
 impl Shell {
@@ -228,10 +205,7 @@ impl Shell {
         let Some(draft) = self.draft() else {
             return;
         };
-        let asks: Vec<VoiceAsk> = missing_sounds(draft, root)
-            .into_iter()
-            .filter(|ask| !self.matte_failed.contains(&failure_key(ask)))
-            .collect();
+        let asks = due_sounds(draft, root, &self.matte_failed);
         if asks.is_empty() {
             return;
         }
@@ -324,25 +298,15 @@ impl Shell {
                 "the clip changed while its voice was isolated".to_owned(),
             ));
         }
-        // A clip named by its file is named by it without its extension.
-        let name = placed(draft, segment_id)
-            .map(|(segment, _)| {
-                let name = super::clip_name(draft, segment);
-                let file = Path::new(&ask.source).file_name();
-                match Path::new(&name).file_stem() {
-                    Some(stem) if file == Some(std::ffi::OsStr::new(&name)) => {
-                        stem.to_string_lossy().into_owned()
-                    }
-                    _ => name,
-                }
-            })
-            .unwrap_or_default();
-        let sounds = IsolatedSounds {
-            name,
-            voice: stored_path(root, &isolated.voice),
-            rest: isolated.rest.as_deref().map(|rest| stored_path(root, rest)),
-            duration: ask.range.duration,
-        };
+        let sounds = IsolatedSounds::for_clip(
+            draft,
+            root,
+            segment_id,
+            &ask.source,
+            &isolated.voice,
+            isolated.rest.as_deref(),
+            ask.range.duration,
+        );
         let draft = self.session_draft()?.clone();
         let requests = isolate_requests(&draft, segment_id, &sounds, &mut |prefix| {
             self.fresh(prefix)

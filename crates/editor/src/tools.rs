@@ -42,6 +42,9 @@ pub enum Bar {
     Text,
     Effects,
     Overlay,
+    /// The tools that shape the sound of the clip picked: one tool on its
+    /// bar opens them, so six do not crowd it.
+    Sound,
 }
 
 /// One tool.
@@ -129,6 +132,20 @@ pub enum ToolId {
     Slip,
     /// Draw a compound clip's clips straight onto the canvas.
     Frameless,
+    /// Open the tools that shape a clip's sound.
+    Sound,
+    /// Bring a clip's sound to one loudness.
+    Normalize,
+    /// Play one side of a clip's sound in both ears.
+    FillChannel,
+    /// Make a clip's sound another voice.
+    VoiceChanger,
+    /// Take hum, hiss and the room out of a clip's sound.
+    ReduceNoise,
+    /// Make the voice in a clip's sound fuller and clearer.
+    EnhanceVoice,
+    /// Put the voice in a clip's sound on a clip of its own.
+    IsolateVoice,
 }
 
 /// A tool as a bar shows it.
@@ -196,6 +213,7 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),
     ready(T::Fade, "Fade"),
+    opens(T::Sound, "Sound", Bar::Sound),
     ready(T::Reverse, "Reverse"),
     ready(T::Stabilize, "Stabilize"),
     ready(T::Deflicker, "Remove flicker"),
@@ -233,6 +251,7 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),
     ready(T::Fade, "Fade"),
+    opens(T::Sound, "Sound", Bar::Sound),
     ready(T::Reverse, "Reverse"),
     ready(T::Stabilize, "Stabilize"),
     ready(T::Deflicker, "Remove flicker"),
@@ -251,6 +270,7 @@ const AUDIO_CLIP: &[Tool] = &[
     ready(T::Speed, "Speed"),
     ready(T::Slip, "Slip"),
     ready(T::Fade, "Fade"),
+    opens(T::Sound, "Sound", Bar::Sound),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
     ready(T::Beats, "Beats"),
@@ -396,6 +416,15 @@ const EFFECTS: &[Tool] = &[ready(T::VideoEffects, "Video effects")];
 
 const OVERLAY: &[Tool] = &[ready(T::AddOverlay, "Add overlay")];
 
+const SOUND: &[Tool] = &[
+    ready(T::Normalize, "Normalize"),
+    ready(T::VoiceChanger, "Voice changer"),
+    ready(T::EnhanceVoice, "Enhance voice"),
+    ready(T::ReduceNoise, "Reduce noise"),
+    ready(T::IsolateVoice, "Isolate voice"),
+    ready(T::FillChannel, "Fill channel"),
+];
+
 /// The tools on `bar`, in order.
 #[must_use]
 pub fn tools(bar: Bar) -> &'static [Tool] {
@@ -418,6 +447,7 @@ pub fn tools(bar: Bar) -> &'static [Tool] {
         Bar::Text => TEXT,
         Bar::Effects => EFFECTS,
         Bar::Overlay => OVERLAY,
+        Bar::Sound => SOUND,
     }
 }
 
@@ -443,7 +473,7 @@ mod tests {
 
     use super::*;
 
-    const BARS: [Bar; 18] = [
+    const BARS: [Bar; 19] = [
         Bar::Root,
         Bar::MainClip,
         Bar::OverlayClip,
@@ -462,6 +492,7 @@ mod tests {
         Bar::Text,
         Bar::Effects,
         Bar::Overlay,
+        Bar::Sound,
     ];
 
     #[test]
@@ -559,6 +590,36 @@ mod tests {
             Bar::TextClip,
         ] {
             assert!(has(bar, ToolId::Basic), "{bar:?} lacks Basic");
+        }
+    }
+
+    #[test]
+    fn a_clip_with_a_sound_of_its_own_opens_the_sound_tools_from_one_tool() {
+        let sound = [
+            ToolId::Normalize,
+            ToolId::VoiceChanger,
+            ToolId::EnhanceVoice,
+            ToolId::ReduceNoise,
+            ToolId::IsolateVoice,
+            ToolId::FillChannel,
+        ];
+        let ids = |bar: Bar| tools(bar).iter().map(|tool| tool.id).collect::<Vec<_>>();
+        assert_eq!(ids(Bar::Sound), sound);
+        assert!(tools(Bar::Sound).iter().all(|tool| tool.ready));
+        for bar in [Bar::MainClip, Bar::OverlayClip, Bar::AudioClip] {
+            let list = tools(bar);
+            // One tool, next to Fade, and none of the six beside it.
+            let at = list.iter().position(|tool| tool.id == ToolId::Sound);
+            let fade = list.iter().position(|tool| tool.id == ToolId::Fade);
+            assert!(at.is_some(), "{bar:?} lacks Sound");
+            assert_eq!(at, fade.map(|fade| fade + 1), "{bar:?}");
+            assert_eq!(at.and_then(|at| list[at].opens), Some(Bar::Sound));
+            assert!(list.iter().all(|tool| !sound.contains(&tool.id)), "{bar:?}");
+        }
+        // A compound's sound is changed on the clips inside it, and text
+        // has none.
+        for bar in [Bar::CompoundClip, Bar::TextClip, Bar::StickerClip] {
+            assert!(!ids(bar).contains(&ToolId::Sound), "{bar:?} has Sound");
         }
     }
 

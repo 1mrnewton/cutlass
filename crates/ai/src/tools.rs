@@ -72,8 +72,8 @@ pub enum Device {
     /// Every tool.
     Desktop,
     /// Only the tools light enough per frame for a phone: Enhance quality,
-    /// Reduce image noise, Optical flow and Relight stay on the desktop,
-    /// and the voice tools are the desktop's for now.
+    /// Reduce image noise, Optical flow and Relight stay on the desktop.
+    /// The voice tools run on a phone as they do on the desktop.
     Phone,
 }
 
@@ -87,6 +87,9 @@ impl Device {
                 AiTool::RemoveFlicker,
                 AiTool::AutoReframe,
                 AiTool::AutoBeats,
+                AiTool::ReduceNoise,
+                AiTool::EnhanceVoice,
+                AiTool::IsolateVoice,
             ],
         }
     }
@@ -125,11 +128,13 @@ mod tests {
         assert!(!Device::Phone.offers(AiTool::EnhanceQuality));
         assert!(Device::Phone.loads(AiModel::Depth));
         assert!(!Device::Phone.loads(AiModel::Denoise));
-        assert!(!Device::Phone.loads(AiModel::Voice));
-        assert_eq!(
-            AiModel::Voice.tools(),
-            "Reduce noise, Enhance voice and Isolate voice"
-        );
+        assert!(Device::Phone.loads(AiModel::Voice));
+        for device in [Device::Desktop, Device::Phone] {
+            assert_eq!(
+                AiModel::Voice.tools_on(device),
+                "Reduce noise, Enhance voice and Isolate voice"
+            );
+        }
         assert!(
             AiModel::ALL
                 .iter()

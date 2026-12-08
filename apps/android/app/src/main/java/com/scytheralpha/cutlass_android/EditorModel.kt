@@ -1453,6 +1453,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
         playheadUs = playheadUs.coerceAtMost(durationUs)
         refreshStage(thenDraw = true)
+        sweepVoices()
     }
 
     // Strip

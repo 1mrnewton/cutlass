@@ -32,6 +32,7 @@ mod picks;
 mod place;
 mod retouch;
 mod slip;
+mod sound;
 mod speech_models;
 mod speed;
 mod stable;
@@ -1393,6 +1394,8 @@ pub enum ToolBar {
     StickerClip,
     /// Clips picked with Multi-select.
     Picked,
+    /// The picked clip's sound tools, opened by its Sound tool.
+    Sound,
 }
 
 /// One tool. Each shell maps it to its own icon.
@@ -1461,6 +1464,13 @@ pub enum ToolKind {
     DeselectAll,
     Slip,
     Frameless,
+    Sound,
+    Normalize,
+    FillChannel,
+    VoiceChanger,
+    ReduceNoise,
+    EnhanceVoice,
+    IsolateVoice,
 }
 
 /// A tool as a bar shows it. `ready` says it works on the phone today;
@@ -1509,6 +1519,7 @@ fn bar_in(bar: ToolBar) -> cutlass_ffi::Bar {
         ToolBar::Text => Bar::Text,
         ToolBar::Effects => Bar::Effects,
         ToolBar::Overlay => Bar::Overlay,
+        ToolBar::Sound => Bar::Sound,
     }
 }
 
@@ -1533,6 +1544,7 @@ fn bar_out(bar: cutlass_ffi::Bar) -> ToolBar {
         Bar::Text => ToolBar::Text,
         Bar::Effects => ToolBar::Effects,
         Bar::Overlay => ToolBar::Overlay,
+        Bar::Sound => ToolBar::Sound,
     }
 }
 
@@ -1601,6 +1613,13 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::DeselectAll => ToolKind::DeselectAll,
         T::Slip => ToolKind::Slip,
         T::Frameless => ToolKind::Frameless,
+        T::Sound => ToolKind::Sound,
+        T::Normalize => ToolKind::Normalize,
+        T::FillChannel => ToolKind::FillChannel,
+        T::VoiceChanger => ToolKind::VoiceChanger,
+        T::ReduceNoise => ToolKind::ReduceNoise,
+        T::EnhanceVoice => ToolKind::EnhanceVoice,
+        T::IsolateVoice => ToolKind::IsolateVoice,
     }
 }
 
@@ -4025,6 +4044,7 @@ mod tests {
             ToolBar::Text,
             ToolBar::Effects,
             ToolBar::Overlay,
+            ToolBar::Sound,
         ] {
             assert_eq!(bar_out(bar_in(bar)), bar);
             assert!(tool_bar(bar).iter().all(|tool| !tool.label.is_empty()));
@@ -4041,11 +4061,17 @@ mod tests {
     fn the_phone_bars_offer_exactly_the_phones_ai_tools() {
         use super::{ToolBar, tool_bar};
         use cutlass_ffi::{AiDevice, AiTool};
-        let labels: Vec<String> = [ToolBar::MainClip, ToolBar::OverlayClip, ToolBar::AudioClip]
-            .into_iter()
-            .flat_map(tool_bar)
-            .map(|tool| tool.label)
-            .collect();
+        // The clip bars, and the Sound bar they open.
+        let labels: Vec<String> = [
+            ToolBar::MainClip,
+            ToolBar::OverlayClip,
+            ToolBar::AudioClip,
+            ToolBar::Sound,
+        ]
+        .into_iter()
+        .flat_map(tool_bar)
+        .map(|tool| tool.label)
+        .collect();
         for tool in AiTool::ALL {
             assert_eq!(
                 labels.iter().any(|label| label == tool.name()),

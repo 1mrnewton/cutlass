@@ -28,7 +28,9 @@ mod still;
 pub use card::{
     CARD_ROWS, card_file, card_is_stale, on_black, shrink, template_preview, write_card,
 };
-pub use clip_loudness::{ClipLoudnessError, clip_loudness, normalize_gain};
+pub use clip_loudness::{
+    ClipLoudnessError, ClipsLoudness, clip_loudness, clips_loudness, normalize_gain,
+};
 pub use config::{
     AudioExport, DEFAULT_CEILING, ExportError, ExportRequest, GIF_SHORT_SIDES, LOSSY_HEADROOM_DB,
     MAX_EDGE, MAX_FRAMES, MAX_LOUDNESS, MAX_LOUDNESS_GAIN, MIN_LOUDNESS, ProresProfile,

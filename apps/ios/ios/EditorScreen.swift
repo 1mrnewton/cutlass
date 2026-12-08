@@ -11,6 +11,8 @@ struct EditorScreen: View {
     @State private var panel: Panel?
     /// The bar shown while nothing is selected.
     @State private var openBar: ToolBar = .root
+    /// The bar a tool on the selected clip's bar opened, such as Sound.
+    @State private var clipBar: ToolBar?
     @State private var exporting = false
     /// The overlay picker is open, and what it picked.
     @State private var pickingOverlay = false
@@ -61,6 +63,7 @@ struct EditorScreen: View {
         case removeBg, aiRemove, tracking, retouch
         case captionList, captionPresets, textToSpeech
         case slip, frameless
+        case normalize, fillChannel, voiceChanger, reduceNoise, enhanceVoice, isolateVoice
         /// Add text, or change the text clip with this id.
         case text(String?)
     }
@@ -124,6 +127,7 @@ struct EditorScreen: View {
         .animation(.easeOut(duration: 0.2), value: panel)
         .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
         .animation(.easeOut(duration: 0.15), value: openBar)
+        .animation(.easeOut(duration: 0.15), value: clipBar)
         .background(Color(white: 0.06))
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
@@ -201,6 +205,7 @@ struct EditorScreen: View {
                 }
         }
         .onChange(of: model.selectedClip) { _, id in
+            clipBar = nil
             let stays: [Panel] = [
                 .text(nil), .effects, .ratio, .background, .filters, .stickers, .draw, .transitions,
             ]
@@ -456,6 +461,30 @@ struct EditorScreen: View {
             DeflickerPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .normalize, let clip = model.selectedClip {
+            NormalizePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .fillChannel, let clip = model.selectedClip {
+            FillChannelPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .voiceChanger, let clip = model.selectedClip {
+            VoiceChangerPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .reduceNoise, let clip = model.selectedClip {
+            ReduceNoisePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .enhanceVoice, let clip = model.selectedClip {
+            EnhanceVoicePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .isolateVoice, let clip = model.selectedClip {
+            IsolateVoicePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .reframe, let clip = model.selectedClip {
             ReframePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
@@ -520,7 +549,9 @@ struct EditorScreen: View {
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
                      .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
                      .templateMark, .captionList, .captionPresets, .textToSpeech, .deflicker,
-                     .reframe, .removeBg, .aiRemove, .tracking, .retouch, .slip, .frameless:
+                     .reframe, .removeBg, .aiRemove, .tracking, .retouch, .slip, .frameless,
+                     .normalize, .fillChannel, .voiceChanger, .reduceNoise, .enhanceVoice,
+                     .isolateVoice:
                     EmptyView()
                 }
             }
@@ -536,6 +567,9 @@ struct EditorScreen: View {
                 tap: use
             )
             .id("picked")
+        } else if model.selectionBar != nil, let bar = clipBar {
+            ToolBarView(tools: toolBar(bar: bar), back: { clipBar = nil }, tap: use)
+                .id(bar)
         } else if let bar = model.selectionBar {
             let linked = model.selectionLinked
             // AI remove shows on a photo only: filling every frame of a
@@ -563,7 +597,8 @@ struct EditorScreen: View {
     /// Open a bar, act, or say the tool is not ready yet.
     private func use(_ tool: ToolItem) {
         if let bar = tool.opens {
-            openBar = bar
+            // A clip's bar opens a bar of its own, and goes back to it.
+            if model.selectionBar != nil { clipBar = bar } else { openBar = bar }
             return
         }
         guard tool.ready else {
@@ -654,6 +689,12 @@ struct EditorScreen: View {
             model.pause()
             panel = .tracking
         case .autoBeats: model.autoBeats()
+        case .normalize: panel = .normalize
+        case .fillChannel: panel = .fillChannel
+        case .voiceChanger: panel = .voiceChanger
+        case .reduceNoise: panel = .reduceNoise
+        case .enhanceVoice: panel = .enhanceVoice
+        case .isolateVoice: panel = .isolateVoice
         case .template: panel = .template
         case .templateMark: panel = .templateMark
         case .captionList: panel = .captionList

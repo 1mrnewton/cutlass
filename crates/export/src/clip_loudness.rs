@@ -97,9 +97,61 @@ pub fn normalize_gain(loudness: f64, target: f64) -> f64 {
     (target - loudness).clamp(-Normalize::MAX_GAIN_DB, Normalize::MAX_GAIN_DB)
 }
 
+/// What measuring several clips for a Normalize found.
+#[derive(Debug, PartialEq)]
+pub struct ClipsLoudness {
+    /// Each clip that could be measured, and its loudness in LUFS.
+    pub measured: Vec<(SegmentId, f64)>,
+    /// Why the last clip that could not be measured could not.
+    pub failed: Option<ClipLoudnessError>,
+}
+
+impl ClipsLoudness {
+    /// What each measured clip stores to play at `target` LUFS.
+    #[must_use]
+    pub fn normalized(&self, target: f64) -> Vec<(SegmentId, Normalize)> {
+        self.measured
+            .iter()
+            .map(|(segment_id, loudness)| {
+                let gain = normalize_gain(*loudness, target);
+                (segment_id.clone(), Normalize::new(target, gain))
+            })
+            .collect()
+    }
+}
+
+/// Measure each of `clips` alone, as [`clip_loudness`] does, in order.
+/// `progress` hears the share done before each clip, 0 to 1, and stops the
+/// measuring by answering false: `None` then. Slow: it reads every clip's
+/// sound, so run it off the interface's thread.
+pub fn clips_loudness(
+    draft: &Draft,
+    clips: &[SegmentId],
+    readers: &ReaderFactory,
+    root: Option<&Path>,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Option<ClipsLoudness> {
+    let total = clips.len().max(1) as f32;
+    let mut found = ClipsLoudness {
+        measured: Vec::with_capacity(clips.len()),
+        failed: None,
+    };
+    for (done, segment_id) in clips.iter().enumerate() {
+        if !progress(done as f32 / total) {
+            return None;
+        }
+        match clip_loudness(draft, segment_id, readers, root) {
+            Ok(loudness) => found.measured.push((segment_id.clone(), loudness)),
+            Err(error) => found.failed = Some(error),
+        }
+    }
+    Some(found)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ClipLoudnessError, normalize_gain};
+    use super::{ClipLoudnessError, ClipsLoudness, clips_loudness, normalize_gain};
+    use cutlass_model::{Normalize, SegmentId};
 
     #[test]
     fn the_gain_meets_the_target_and_stops_at_what_a_clip_stores() {
@@ -116,6 +168,45 @@ mod tests {
         assert_eq!(
             super::clip_loudness(&draft, &"nope".into(), &readers, None),
             Err(ClipLoudnessError::NoClip)
+        );
+    }
+
+    #[test]
+    fn several_clips_are_measured_in_order_until_told_to_stop() {
+        let draft = cutlass_model::Draft::empty("D");
+        let readers = cutlass_eval::ReaderFactory::new();
+        let clips = [SegmentId::new("a"), SegmentId::new("b")];
+        let mut heard = Vec::new();
+        let found = clips_loudness(&draft, &clips, &readers, None, &mut |done| {
+            heard.push(done);
+            true
+        })
+        .unwrap();
+        assert_eq!(heard, [0.0, 0.5]);
+        assert!(found.measured.is_empty());
+        assert_eq!(found.failed, Some(ClipLoudnessError::NoClip));
+        // Stopped before the second clip, nothing is handed back.
+        let mut asked = 0;
+        let stopped = clips_loudness(&draft, &clips, &readers, None, &mut |_| {
+            asked += 1;
+            asked < 2
+        });
+        assert_eq!(stopped, None);
+        assert_eq!(asked, 2);
+    }
+
+    #[test]
+    fn each_measured_clip_stores_the_gain_to_the_target() {
+        let found = ClipsLoudness {
+            measured: vec![(SegmentId::new("a"), -20.0), (SegmentId::new("b"), -70.0)],
+            failed: None,
+        };
+        assert_eq!(
+            found.normalized(-14.0),
+            [
+                (SegmentId::new("a"), Normalize::new(-14.0, 6.0)),
+                (SegmentId::new("b"), Normalize::new(-14.0, 30.0)),
+            ]
         );
     }
 }

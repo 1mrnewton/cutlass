@@ -177,6 +177,10 @@ pub enum Layer<'a> {
     /// is drawn, so it belongs on a [`Layer::Nested`] canvas, which is
     /// drawn whole.
     Relight(crate::Relit<'a>),
+    /// Everything drawn before it in the same list, its faces' skin
+    /// touched up. Like [`Layer::Relight`] it reads the canvas at the size
+    /// it is drawn, so it belongs on a [`Layer::Nested`] canvas.
+    Retouch(&'a cutlass_effects::Retouch),
     /// Everything drawn before it in the same list, painted by an effect
     /// package's stand-in. A blend package's own pass is only its fade;
     /// [`Layer::Blend`] mixes.

@@ -73,7 +73,6 @@ mod view_zoom;
 mod voiceover;
 mod zoom;
 
-pub use voiceover::{SpeechLine, SpokenFile, speech_lines, speech_requests, speech_rows};
 pub use act::{can_cut_at, clip_under, delete_side, frame_margin};
 pub use animation::{ClipAnimation, ClipAnimations, animation_choices, clip_animations};
 pub use append::{Append, AppendLane, append_placement, free_row, material_span};
@@ -228,6 +227,7 @@ pub use view_zoom::{
     ACTION_SAFE, PREVIEW_ZOOM_RANGE, PREVIEW_ZOOMS, TITLE_SAFE, clamp_preview_pan, preview_zoom_at,
     preview_zoom_step, safe_box,
 };
+pub use voiceover::{SpeechLine, SpokenFile, speech_lines, speech_requests, speech_rows};
 pub use zoom::{
     Zoom, ZoomBounds, fit_pixel_size, last_accuracy_step, minimum_pixel_size, quarter_lane,
 };

@@ -10,8 +10,8 @@
 //! through here, so a project reads the same wherever it was made.
 
 use cutlass_model::{
-    Draft, MaterialAudio, MaterialId, MaterialRef, MetaType, Micros, Segment, SegmentId,
-    TimeRange, TrackAttribute, TrackId, TrackType,
+    Draft, MaterialAudio, MaterialId, MaterialRef, MetaType, Micros, Segment, SegmentId, TimeRange,
+    TrackAttribute, TrackId, TrackType,
 };
 use cutlass_session::{ImportedMedium, Request};
 

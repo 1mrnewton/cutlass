@@ -961,6 +961,14 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_speed_curve_presets(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_download_sticker_set(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_refresh_sticker_set_list(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_remove_sticker_set(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_sticker_set_cards(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_catalog(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_catalog_categories(
@@ -2175,6 +2183,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_speed_curve_presets(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_download_sticker_set(`root`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_func_refresh_sticker_set_list(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_func_remove_sticker_set(`root`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_func_sticker_set_cards(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_text_catalog(`catalog`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`category`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_text_catalog_categories(`catalog`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2410,19 +2426,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_speed_position() and 0xFFFF) != 63073) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_start() and 0xFFFF) != 48585) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_start() and 0xFFFF) != 36900) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices() and 0xFFFF) != 17553) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices() and 0xFFFF) != 6065) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices_in() and 0xFFFF) != 58752) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices_in() and 0xFFFF) != 34538) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_sticker_poster() and 0xFFFF) != 59649) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_sticker_sets() and 0xFFFF) != 28372) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_sticker_sets() and 0xFFFF) != 39890) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_text_colors() and 0xFFFF) != 11524) {
@@ -2579,6 +2595,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_speed_curve_presets() and 0xFFFF) != 47976) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_sticker_set() and 0xFFFF) != 12120) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_refresh_sticker_set_list() and 0xFFFF) != 60098) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_remove_sticker_set() and 0xFFFF) != 37420) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_sticker_set_cards() and 0xFFFF) != 28118) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_text_catalog() and 0xFFFF) != 12606) {
@@ -15239,6 +15267,92 @@ public object FfiConverterTypeStickerChoice: FfiConverterRustBuffer<StickerChoic
 
 
 /**
+ * A sticker set the shelf offers or holds.
+ */
+data class StickerSetCard (
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    /**
+     * Empty for a set in the folder the index no longer names.
+     */
+    var `author`: kotlin.String
+    , 
+    var `license`: kotlin.String
+    , 
+    /**
+     * How many stickers it holds; 0 when the index does not name it.
+     */
+    var `stickers`: kotlin.UInt
+    , 
+    /**
+     * Its download, in bytes; 0 when the index does not name it.
+     */
+    var `bytes`: kotlin.ULong
+    , 
+    /**
+     * It is on this phone.
+     */
+    var `installed`: kotlin.Boolean
+    , 
+    /**
+     * A newer version than the one on this phone is offered.
+     */
+    var `update`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeStickerSetCard: FfiConverterRustBuffer<StickerSetCard> {
+    override fun read(buf: ByteBuffer): StickerSetCard {
+        return StickerSetCard(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: StickerSetCard) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`author`) +
+            FfiConverterString.allocationSize(value.`license`) +
+            FfiConverterUInt.allocationSize(value.`stickers`) +
+            FfiConverterULong.allocationSize(value.`bytes`) +
+            FfiConverterBoolean.allocationSize(value.`installed`) +
+            FfiConverterBoolean.allocationSize(value.`update`)
+    )
+
+    override fun write(value: StickerSetCard, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`author`, buf)
+            FfiConverterString.write(value.`license`, buf)
+            FfiConverterUInt.write(value.`stickers`, buf)
+            FfiConverterULong.write(value.`bytes`, buf)
+            FfiConverterBoolean.write(value.`installed`, buf)
+            FfiConverterBoolean.write(value.`update`, buf)
+    }
+}
+
+
+
+/**
  * One place of a template clip a person fills.
  */
 data class TemplatePlace (
@@ -20364,6 +20478,34 @@ public object FfiConverterSequenceTypeStickerChoice: FfiConverterRustBuffer<List
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeStickerSetCard: FfiConverterRustBuffer<List<StickerSetCard>> {
+    override fun read(buf: ByteBuffer): List<StickerSetCard> {
+        val len = buf.getInt()
+        return List<StickerSetCard>(len) {
+            FfiConverterTypeStickerSetCard.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<StickerSetCard>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeStickerSetCard.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<StickerSetCard>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeStickerSetCard.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeTemplatePlace: FfiConverterRustBuffer<List<TemplatePlace>> {
     override fun read(buf: ByteBuffer): List<TemplatePlace> {
         val len = buf.getInt()
@@ -21153,7 +21295,9 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
          * Calling it again with the same root changes nothing.
          *
          * It also starts opening the GPU on a thread of its own, which takes
-         * seconds on a phone, so a project's first picture waits less for it.
+         * seconds on a phone, so a project's first picture waits less for it,
+         * and reads the downloaded sticker sets onto the sticker shelf and the
+         * About page on another.
          */
     @Throws(EditorException::class) fun `start`(`root`: kotlin.String)
         = 
@@ -21167,7 +21311,8 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
-         * Every sticker the app ships, in shelf order.
+         * Every sticker on the shelf, in shelf order: the drawn ones, then
+         * those of each downloaded set.
          */ fun `stickerChoices`(): List<StickerChoice> {
             return FfiConverterSequenceTypeStickerChoice.lift(
     uniffiRustCall() { _status ->
@@ -21180,7 +21325,7 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
-         * The shipped stickers of set `set` (every set, when empty) whose name or
+         * The stickers of set `set` (every set, when empty) whose name or
          * tags hold `query`, in shelf order.
          */ fun `stickerChoicesIn`(`query`: kotlin.String, `set`: kotlin.String): List<StickerChoice> {
             return FfiConverterSequenceTypeStickerChoice.lift(
@@ -21212,7 +21357,7 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
-         * The shipped sticker sets, in shelf order: the shelf's categories.
+         * The sets on the shelf (drawn, then downloaded), in shelf order: the shelf's categories.
          */ fun `stickerSets`(): List<kotlin.String> {
             return FfiConverterSequenceString.lift(
     uniffiRustCall() { _status ->
@@ -22002,6 +22147,75 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_speed_curve_presets(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * Download sticker set `id` (or its update) into the Cutlass folder at
+         * `root`, every file checked, and put its stickers on the shelf. Slow:
+         * call it off the main thread. `progress` hears 0 to 1 and stops it by
+         * answering false. True when it landed, false when it was stopped
+         * (nothing of it is left then).
+         */
+    @Throws(EditorException::class) fun `downloadStickerSet`(`root`: kotlin.String, `id`: kotlin.String, `progress`: JobProgress): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_download_sticker_set(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`id`),
+        FfiConverterTypeJobProgress.lower(`progress`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Fetch a fresh list of sticker sets from `assets.cutlass.sh`, check its
+         * signature and keep it in the Cutlass folder at `root`. Network: call it
+         * off the main thread. When it fails (offline) the kept list stays, and
+         * [`sticker_set_cards`] still answers from it.
+         */
+    @Throws(EditorException::class) fun `refreshStickerSetList`(`root`: kotlin.String)
+        = 
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_refresh_sticker_set_list(
+    
+        
+        FfiConverterString.lower(`root`),_status)
+}
+    
+    
+
+        /**
+         * Take sticker set `id` off this phone and off the shelf. Projects keep
+         * the stickers they placed.
+         */
+    @Throws(EditorException::class) fun `removeStickerSet`(`root`: kotlin.String, `id`: kotlin.String)
+        = 
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_remove_sticker_set(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`id`),_status)
+}
+    
+    
+
+        /**
+         * Every sticker set the last list that came offers, then any on this
+         * phone it no longer names. Reads only the Cutlass folder at `root`.
+         */ fun `stickerSetCards`(`root`: kotlin.String): List<StickerSetCard> {
+            return FfiConverterSequenceTypeStickerSetCard.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_sticker_set_cards(
+    
+        
+        FfiConverterString.lower(`root`),_status)
 }
     )
     }

@@ -4,7 +4,7 @@
 //! control is laid out where it will live and drawn dimmed with a "Later"
 //! mark, so the panel can be filled in one feature at a time.
 
-use egui::{Align, Align2, CornerRadius, FontId, Layout, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{Align, Align2, CornerRadius, FontId, RichText, Sense, Stroke, Ui, Vec2};
 
 use crate::shell::{Inspection, Shell};
 use crate::{tokens, ui};
@@ -13,17 +13,6 @@ use super::inspector::{
     BOX, CATALOG_TILE, InspectorState, LATER, ROW_GAP, ROW_HEIGHT, body, check_box, chevron,
     divider, later_badge, pages, row_label, sound_section, tile_frame, value_box,
 };
-
-/// The parts Separate audio can pull out of a clip.
-const STEMS: [&str; 7] = [
-    "Vocals",
-    "Instruments",
-    "Drums",
-    "Guitar",
-    "Bass",
-    "Strings",
-    "Others",
-];
 
 /// Voice filters: a sound put over the voice.
 const FILTERS: &[&str] = &[
@@ -92,40 +81,9 @@ fn basic_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspect
         Some("Bring the clip, or every selected clip, to one loudness."),
         None,
     );
-    later_section(
-        ui,
-        state,
-        "enhance-voice",
-        "Enhance voice",
-        Some("Make speech clearer and fuller."),
-        Some(&mut |ui: &mut Ui| later_slider(ui, "Intensity", 75.0)),
-    );
-    later_section(
-        ui,
-        state,
-        "reduce-noise",
-        "Reduce noise",
-        Some("Take out hum, hiss and background noise."),
-        None,
-    );
-    later_section(
-        ui,
-        state,
-        "separate",
-        "Separate audio",
-        Some("Pull the voice, or any instrument, out onto its own clip."),
-        Some(&mut |ui: &mut Ui| {
-            stem_grid(ui);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(ui::Button::new("Separate").text_size(12.0));
-                    check_box(ui, true, "Keep remaining audio");
-                    ui.label(RichText::new("Keep remaining audio").size(12.0));
-                });
-            });
-            ui.add_space(ROW_GAP);
-        }),
-    );
+    super::voice::enhance_voice(shell, ui, state);
+    super::voice::reduce_noise(shell, ui, state);
+    super::voice::isolate_voice(shell, ui, state, true);
     later_section(
         ui,
         state,
@@ -275,25 +233,6 @@ pub(super) fn choice_row(ui: &mut Ui, label: Option<&str>, text: &str) {
         );
     });
     ui.add_space(ROW_GAP);
-}
-
-/// The parts to separate, two to a row.
-fn stem_grid(ui: &mut Ui) {
-    let gap = 8.0;
-    let width = ((ui.available_width() - gap) / 2.0).max(40.0);
-    for pair in STEMS.chunks(2) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for stem in pair {
-                ui.add(
-                    ui::Button::new(*stem)
-                        .text_size(12.0)
-                        .min_size(Vec2::new(width, 30.0)),
-                );
-            }
-        });
-        ui.add_space(gap);
-    }
 }
 
 fn search_box(ui: &mut Ui, hint: &str) {

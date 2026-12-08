@@ -40,6 +40,7 @@ mod space;
 mod speed;
 mod template;
 mod track_matte;
+mod voice;
 
 pub(crate) use markdown::install_fonts;
 
@@ -1793,9 +1794,9 @@ fn word_list_credits(ui: &mut Ui) {
         });
 }
 
-/// The models the packages carry, each on one row that opens: whose it
-/// is, its license and its home, and the notice and license text the
-/// package puts beside it.
+/// The models the packages carry, and the voice model the app downloads,
+/// each on one row that opens: whose it is, its license and its home, and
+/// the notice and license text put beside it.
 fn model_credits(ui: &mut Ui) {
     for (title, salt, model) in [
         (
@@ -1807,6 +1808,11 @@ fn model_credits(ui: &mut Ui) {
             "Box finder for tracking",
             "track model license",
             cutlass_vision::NANOTRACK_CREDIT,
+        ),
+        (
+            "Voice model for Reduce noise, Enhance voice and Isolate voice",
+            "voice model license",
+            cutlass_ai::models::VOICE_CREDIT,
         ),
     ] {
         egui::CollapsingHeader::new(title)
@@ -13019,7 +13025,7 @@ mod tests {
                     "Enhance voice",
                     "Reduce noise",
                     "Separate audio",
-                    "Vocals",
+                    "Voice",
                     "Keep remaining audio",
                     "Fill channel",
                     "Later",
@@ -15837,6 +15843,10 @@ mod tests {
         assert!(model.text.starts_with("pphumanseg-lite.safetensors holds"));
         assert!(model.text.contains("Apache License"));
         assert!(painted.contains("Box finder for tracking"), "{painted}");
+        assert!(
+            painted.contains("Voice model for Reduce noise, Enhance voice and Isolate voice"),
+            "{painted}"
+        );
         // The title families are counted, and listed when asked for,
         // each with who made it and its license.
         assert!(

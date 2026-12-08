@@ -363,7 +363,9 @@ fn video_panel(
                 "Isolate voice",
                 "Fill channel",
             ] {
-                later_row(ui, label);
+                if !super::voice::voice_row(shell, ui, state, label) {
+                    later_row(ui, label);
+                }
             }
         }
         2 if still => note(ui, "A photo has no speed."),

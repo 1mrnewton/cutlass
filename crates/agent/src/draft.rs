@@ -806,6 +806,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetBlendOn { .. } => "set_blend_on",
         Request::SetTemplateMark { .. } => "set_template_mark",
         Request::SetAdjust { .. } => "set_adjust",
+        Request::SetSkin { .. } => "set_skin",
         Request::AddAdjustment { .. } => "add_adjustment",
         Request::AddCamera { .. } => "add_camera",
         Request::SetCameraLens { .. } => "set_camera_lens",

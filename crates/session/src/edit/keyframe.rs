@@ -419,6 +419,7 @@ fn key_range(property: &str) -> &'static str {
         || cutlass_model::is_unit_colour_key(property)
         || cutlass_model::GLOW_STRENGTH_KEYS.contains(&property)
         || cutlass_model::RELIGHT_STRENGTH_KEYS.contains(&property)
+        || cutlass_model::SKIN_KEYS.contains(&property)
         || cutlass_model::RELIGHT_COLOR_KEYS.contains(&property)
         || cutlass_model::CANVAS_COLOR_KEYS.contains(&property)
         || cutlass_model::MOTION_BLUR_LENGTH_KEYS.contains(&property)
@@ -494,6 +495,7 @@ fn in_range(property: &str, value: f64) -> bool {
     if cutlass_model::is_unit_colour_key(property)
         || cutlass_model::GLOW_STRENGTH_KEYS.contains(&property)
         || cutlass_model::RELIGHT_STRENGTH_KEYS.contains(&property)
+        || cutlass_model::SKIN_KEYS.contains(&property)
         || cutlass_model::RELIGHT_COLOR_KEYS.contains(&property)
         || cutlass_model::CANVAS_COLOR_KEYS.contains(&property)
         || cutlass_model::MOTION_BLUR_LENGTH_KEYS.contains(&property)
@@ -1328,6 +1330,16 @@ mod tests {
             ),
         ] {
             assert_eq!(session.apply(1, &[request]), Err(error));
+        }
+    }
+
+    #[test]
+    fn a_skin_slider_takes_keys_from_0_to_1() {
+        for key in cutlass_model::SKIN_KEYS {
+            assert_eq!(super::refused(key, 0.0), None, "{key}");
+            assert_eq!(super::refused(key, 1.0), None, "{key}");
+            assert_eq!(super::refused(key, 1.5), Some("0 to 1"), "{key}");
+            assert_eq!(super::refused(key, -0.2), Some("0 to 1"), "{key}");
         }
     }
 }

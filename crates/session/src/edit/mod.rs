@@ -1540,6 +1540,12 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             key,
             value,
         } => adjust::set_adjust(draft, segment_id, material_id, key, *value),
+        Request::SetSkin {
+            segment_id,
+            material_id,
+            key,
+            value,
+        } => adjust::set_skin(draft, segment_id, material_id, key, *value),
         Request::SetEffectStrength {
             segment_id,
             material_id,

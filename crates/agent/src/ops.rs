@@ -462,6 +462,7 @@ mod tests {
             &model::RELIGHT_STRENGTH_KEYS,
             &model::RELIGHT_COLOR_KEYS,
             &model::RELIGHT_ANGLE_KEYS,
+            &model::SKIN_KEYS,
             &model::MOTION_BLUR_LENGTH_KEYS,
             &model::MOTION_BLUR_BLEND_KEYS,
             &[

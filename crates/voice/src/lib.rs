@@ -7,12 +7,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod catalog;
 pub mod kokoro;
+mod speaker;
 pub mod text;
+pub mod wav;
 
 use cutlass_ml::MlError;
 
 pub use kokoro::{Kokoro, Noise, RATE, Voice};
+pub use speaker::{Speaker, key};
 pub use text::{Accent, Phonemizer};
 
 /// Why speech was not made.

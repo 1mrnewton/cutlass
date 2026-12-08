@@ -1642,6 +1642,7 @@ dependencies = [
 name = "cutlass-voice"
 version = "0.8.0"
 dependencies = [
+ "cutlass-download",
  "cutlass-logger",
  "cutlass-ml",
  "rayon",

@@ -7,6 +7,7 @@ license.workspace = true
 description = "Text to speech on the device: an English front end and the Kokoro voice model on Cutlass's own engine."
 
 [dependencies]
+cutlass-download = { path = "../download", version = "0.8.0", features = ["http"] }
 cutlass-logger = { path = "../logger", version = "0.8.0" }
 cutlass-ml = { path = "../ml", version = "0.8.0" }
 rayon = "1.12.0"

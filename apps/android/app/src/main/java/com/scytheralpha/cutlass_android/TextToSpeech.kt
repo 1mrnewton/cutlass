@@ -64,12 +64,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.EditorException
 import uniffi.cutlass_ffi_bindings.VoiceCard
+import uniffi.cutlass_ffi_bindings.VoiceChoice
 import uniffi.cutlass_ffi_bindings.VoiceProgress
 import uniffi.cutlass_ffi_bindings.VoiceStage
 import uniffi.cutlass_ffi_bindings.downloadVoiceModel
 import uniffi.cutlass_ffi_bindings.releaseVoice
 import uniffi.cutlass_ffi_bindings.speechSpeeds
-import uniffi.cutlass_ffi_bindings.voiceDownload
+import uniffi.cutlass_ffi_bindings.setVoiceChoice
+import uniffi.cutlass_ffi_bindings.voiceChoice
+import uniffi.cutlass_ffi_bindings.voiceModel
 import uniffi.cutlass_ffi_bindings.voiceSample
 import uniffi.cutlass_ffi_bindings.voices
 
@@ -89,7 +92,6 @@ data class VoiceWork(
     val title: String
         get() = when (stage) {
             VoiceStage.DOWNLOADING -> "Downloading the voice model"
-            VoiceStage.FETCHING_VOICE -> "Downloading the voice"
             VoiceStage.LOADING -> "Loading the voice model"
             VoiceStage.SPEAKING -> when {
                 sample -> "Making the sample"
@@ -114,10 +116,19 @@ sealed interface VoiceJob {
 /** The question before the voice model's download, and the job behind it. */
 data class VoiceAsk(val question: String, val job: VoiceJob)
 
-/** What the picker holds for one open editor: the voice and speed picked last. */
+/**
+ * What the picker holds for one open editor: the voice and speed picked
+ * last, as the settings keep them from one launch to the next.
+ */
 private class VoicePick {
-    var voice by mutableStateOf("")
-    var speed by mutableStateOf(1f)
+    private val kept = voiceChoice(Places.root)
+    var voice by mutableStateOf(kept.voice)
+    var speed by mutableStateOf(kept.speed)
+
+    /** Keep the voice and speed picked for the next launch. */
+    fun keep() {
+        if (voice.isNotEmpty()) runCatching { setVoiceChoice(Places.root, VoiceChoice(voice, speed)) }
+    }
 }
 
 /** Each open editor's Text to speech job, question and picks. */
@@ -163,7 +174,11 @@ private fun EditorModel.startVoice(job: VoiceJob) {
     }
     pause()
     stopSample()
-    val asked = voiceDownload(Places.root, voicePick.voice)
+    val asked = voiceModel(Places.root, Places.memory)
+    if (asked.refusal.isNotEmpty()) {
+        say(asked.refusal)
+        return
+    }
     if (!asked.ready) {
         voiceAsks[this] = VoiceAsk(asked.question, job)
         return
@@ -176,18 +191,17 @@ fun EditorModel.declineVoiceModel() {
     voiceAsks.remove(this)
 }
 
-/** Download the voice model and the picked voice, then do the job that waited for them. */
+/** Download the voice model with its voices, then do the job that waited for it. */
 fun EditorModel.acceptVoiceModel() {
     val ask = voiceAsks.remove(this) ?: return
     val model = this
-    val voice = voicePick.voice
     val stop = AtomicBoolean(false)
     voiceJobs[model] = VoiceWork(VoiceStage.DOWNLOADING, sample = ask.job == VoiceJob.Sample)
     voiceStops[model] = stop
     val listener = listener(model, stop)
     voiceScope.launch {
         val result = withContext(Dispatchers.IO) {
-            runCatching { downloadVoiceModel(Places.root, voice, listener) }
+            runCatching { downloadVoiceModel(Places.root, Places.memory, listener) }
         }
         voiceJobs.remove(model)
         voiceStops.remove(model)
@@ -234,11 +248,11 @@ private fun EditorModel.runVoice(job: VoiceJob) {
             runCatching {
                 when (job) {
                     is VoiceJob.Make -> {
-                        val lines = editor.speak(job.clip, voice, speed, listener).toInt()
+                        val lines = editor.speak(job.clip, Places.memory, voice, speed, listener).toInt()
                         editor.save()
                         lines to null
                     }
-                    VoiceJob.Sample -> 0 to voiceSample(Places.root, voice, speed, listener)
+                    VoiceJob.Sample -> 0 to voiceSample(Places.root, Places.memory, voice, speed, listener)
                 }
             }
         }
@@ -307,15 +321,17 @@ private val speeds = speechSpeeds()
  * Text to speech: a voice with a sample to hear, a speed, and Make, which
  * says the clip's words (every caption on a caption's list) on this phone
  * and places the sound under them as one undo step. The first time, the
- * voice model downloads after its question.
+ * voice model downloads after its question. A phone with too little
+ * memory is told so and offered nothing. The voice and speed picked are
+ * kept for the next launch.
  */
 @Composable
 fun TextToSpeechPanel(model: EditorModel, clip: String, done: () -> Unit) {
     val work = model.voiceWork
     val lines = model.speechLineCount(clip)
     val pick = model.voicePick
-    // Read again once a job ends: a voice may have come in.
-    val voiceList: List<VoiceCard> = remember(work == null) { voices(Places.root) }
+    val voiceList: List<VoiceCard> = remember { voices() }
+    val refusal = remember { voiceModel(Places.root, Places.memory).refusal }
     val picked = pick.voice.ifEmpty { voiceList.firstOrNull()?.id.orEmpty() }
     // The screen stays on while the model downloads or speaks.
     val view = LocalView.current
@@ -330,6 +346,7 @@ fun TextToSpeechPanel(model: EditorModel, clip: String, done: () -> Unit) {
     }) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
+                refusal.isNotEmpty() -> Text(refusal, fontSize = 13.sp, color = Palette.muted)
                 lines == 0 -> Text("This clip has no words to say.", fontSize = 13.sp, color = Palette.muted)
                 work != null -> Working(model, work)
                 else -> {
@@ -342,8 +359,11 @@ fun TextToSpeechPanel(model: EditorModel, clip: String, done: () -> Unit) {
                         fontSize = 13.sp,
                         color = Palette.muted,
                     )
-                    VoiceRow(voiceList, picked) { pick.voice = it }
-                    SpeedRow(pick.speed) { pick.speed = it }
+                    VoiceRow(voiceList, picked) {
+                        pick.voice = it
+                        pick.keep()
+                    }
+                    SpeedRow(pick.speed, set = { pick.speed = it }, settled = pick::keep)
                     Actions(model, clip, lines)
                 }
             }
@@ -404,7 +424,7 @@ private fun VoiceRow(voiceList: List<VoiceCard>, picked: String, pick: (String) 
 }
 
 @Composable
-private fun SpeedRow(speed: Float, set: (Float) -> Unit) {
+private fun SpeedRow(speed: Float, set: (Float) -> Unit, settled: () -> Unit) {
     val shown = String.format(Locale.ROOT, "%.1fx", speed)
     Row(
         Modifier.fillMaxWidth(),
@@ -415,6 +435,7 @@ private fun SpeedRow(speed: Float, set: (Float) -> Unit) {
         Slider(
             value = speed,
             onValueChange = { set((it * 10).roundToInt() / 10f) },
+            onValueChangeFinished = settled,
             valueRange = speeds.slowest..speeds.fastest,
             colors = SliderDefaults.colors(
                 thumbColor = Palette.accent,

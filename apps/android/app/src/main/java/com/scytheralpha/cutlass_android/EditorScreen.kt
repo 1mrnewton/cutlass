@@ -179,6 +179,8 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     var panel by remember { mutableStateOf<Panel?>(null) }
     // The bar shown while nothing is selected.
     var openBar by remember { mutableStateOf(ToolBar.ROOT) }
+    // The bar a tool on the selected clip's bar opened, such as Sound.
+    var clipBar by remember { mutableStateOf<ToolBar?>(null) }
     var exporting by remember { mutableStateOf(false) }
     var fullScreen by remember { mutableStateOf(false) }
     var covering by remember { mutableStateOf(false) }
@@ -226,6 +228,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     ) {
         when {
             panel != null -> panel = null
+            model.selectedClip != null && clipBar != null -> clipBar = null
             model.selectedClip != null -> model.selectedClip = null
             model.picked != null -> model.picked = null
             model.compoundDepth > 0 && openBar == ToolBar.ROOT -> model.leaveCompound()
@@ -233,6 +236,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
         }
     }
     LaunchedEffect(model.selectedClip) {
+        clipBar = null
         if (model.selectedClip == null && panel !is Panel.Text && panel != Panel.Effects &&
             panel != Panel.Filters &&
             panel != Panel.Ratio && panel != Panel.Background &&
@@ -339,6 +343,8 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     setPanel = { panel = it },
                     openBar = openBar,
                     setOpenBar = { openBar = it },
+                    clipBar = clipBar,
+                    setClipBar = { clipBar = it },
                     pick = pick,
                 )
             }
@@ -575,6 +581,8 @@ private fun Bottom(
     setPanel: (Panel?) -> Unit,
     openBar: ToolBar,
     setOpenBar: (ToolBar) -> Unit,
+    clipBar: ToolBar?,
+    setClipBar: (ToolBar?) -> Unit,
     pick: (Pick) -> Unit,
 ) {
     val done = { setPanel(null) }
@@ -586,6 +594,7 @@ private fun Bottom(
         panel != null && panel !is Panel.Volume && panel !is Panel.Speed -> panel
         panel != null && selection != null -> panel
         model.picked != null -> "picked"
+        selectionBar != null && clipBar != null -> "clip:$clipBar"
         selectionBar != null -> selectionBar
         else -> "open:$openBar"
     }
@@ -599,7 +608,9 @@ private fun Bottom(
         label = "bottom",
     ) { _ ->
         val use: (ToolItem) -> Unit = { tool ->
-            useTool(tool, model, setPanel, setOpenBar, pick)
+            // A clip's bar opens a bar of its own, and goes back to it.
+            val open: (ToolBar) -> Unit = if (selectionBar != null) setClipBar else setOpenBar
+            useTool(tool, model, setPanel, open, pick)
         }
         when {
             panel == Panel.Effects -> EffectsPanel(model, done)
@@ -652,6 +663,11 @@ private fun Bottom(
                     if (tool.kind == ToolKind.DESELECT_ALL) tool.copy(label = "${tool.label} (${model.picked?.size ?: 0})") else tool
                 },
                 back = { model.picked = null },
+                tap = use,
+            )
+            selectionBar != null && clipBar != null -> ToolBarView(
+                tools = toolBar(clipBar),
+                back = { setClipBar(null) },
                 tap = use,
             )
             selectionBar != null -> ToolBarView(
@@ -939,6 +955,7 @@ val ToolKind.icon: String
         ToolKind.FRAMELESS -> "frameless"
         ToolKind.CAPTION_LIST -> "subtitles"
         ToolKind.CAPTION_PRESETS -> "captionPresets"
+        ToolKind.SOUND -> "sound"
         ToolKind.NORMALIZE -> "normalize"
         ToolKind.FILL_CHANNEL -> "fillChannel"
         ToolKind.VOICE_CHANGER -> "voiceChanger"

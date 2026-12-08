@@ -2,10 +2,10 @@
 //!
 //! Each picture is one slice of 64×64 CTBs. A stream opens with an IDR
 //! picture; another follows when the keyframe interval has passed or the
-//! caller forces one, and the parameter sets ride with each. One picture
-//! is held back so the picture between two anchors can be a B picture
-//! predicting from both; anchors are P pictures predicting from the
-//! anchor before. Every coding unit is searched by rate and distortion
+//! caller forces one; in an Annex B stream the parameter sets ride with
+//! each. One picture is held back so the picture between two anchors can
+//! be a B picture predicting from both; anchors are P pictures predicting
+//! from the anchor before. Every coding unit is searched by rate and distortion
 //! over the quadtree from 64×64 down to 8×8: skip and merge, a searched
 //! vector of each list and both, and intra prediction.
 //!
@@ -331,7 +331,11 @@ impl HevcEncoder {
         let mut rbsp = params::slice_header(&self.seq, &header, &[]);
         rbsp.extend_from_slice(&data);
         let mut unit = Vec::new();
-        if header.nal_type == IDR_W_RADL {
+        // An Annex B stream carries the parameter sets before each IDR
+        // picture. A length-prefixed one has them in the `hvcC` record
+        // alone: under `hvc1` its parameter set arrays are marked complete,
+        // which says the samples hold none.
+        if header.nal_type == IDR_W_RADL && self.length_size == 0 {
             for nal in [&self.vps, &self.sps, &self.pps] {
                 bitw::frame(&mut unit, nal, self.length_size);
             }

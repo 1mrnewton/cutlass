@@ -116,6 +116,18 @@ pub enum Cloud {
     Chat(ChatModel<CloudHttp>),
 }
 
+impl Cloud {
+    /// Puts `prompt` in place of the editing prompt, for one job without
+    /// tools, such as translating captions.
+    #[must_use]
+    pub fn with_system(self, prompt: &str) -> Self {
+        match self {
+            Self::Claude(model) => Self::Claude(model.with_system(prompt)),
+            Self::Chat(model) => Self::Chat(model.with_system(prompt)),
+        }
+    }
+}
+
 impl Model for Cloud {
     fn complete(&mut self, request: &CompletionRequest) -> Result<Completion, ModelError> {
         match self {
@@ -243,6 +255,32 @@ mod tests {
                 .unwrap()
                 .contains("https://")
         );
+    }
+
+    #[test]
+    fn a_job_prompt_takes_the_place_of_the_editing_prompt() {
+        let ask = CompletionRequest {
+            messages: vec![Message::User {
+                text: "hi".to_owned(),
+            }],
+            tools: Vec::new(),
+        };
+        let mut settings = cutlass_settings::Settings::default();
+        let claude = super::model(&settings, "k", "notes")
+            .unwrap()
+            .with_system("Translate.");
+        let super::Cloud::Claude(claude) = claude else {
+            panic!("not Claude");
+        };
+        assert_eq!(claude.body(&ask)["system"][0]["text"], "Translate.");
+        settings.model.cloud_provider = cutlass_settings::ModelChoice::OPENAI.to_owned();
+        let chat = super::model(&settings, "k", "notes")
+            .unwrap()
+            .with_system("Translate.");
+        let super::Cloud::Chat(chat) = chat else {
+            panic!("not chat completions");
+        };
+        assert_eq!(chat.body(&ask)["messages"][0]["content"], "Translate.");
     }
 
     /// A Messages API stand-in on this machine: it checks the key and the

@@ -742,6 +742,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetMatte { .. } => "set_matte",
         Request::SetFrameless { .. } => "set_frameless",
         Request::SetVolume { .. } => "set_volume",
+        Request::SetVoice { .. } => "set_voice",
         Request::SetFade { .. } => "set_fade",
         Request::SetCrop { .. } => "set_crop",
         Request::SetFit { .. } => "set_fit",

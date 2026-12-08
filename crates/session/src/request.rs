@@ -340,6 +340,16 @@ pub enum Request {
     SetFrameless { segment_id: SegmentId, on: bool },
     /// Set the segment gain. This is not mute, solo, or a fade.
     SetVolume { segment_id: SegmentId, volume: f64 },
+    /// Clean a clip's sound: Reduce noise on or off, and Enhance voice at
+    /// `enhance` (0 to 100) or off with `None`. Both off plays its file
+    /// again. The cleaned copy is made apart from the draft.
+    SetVoice {
+        segment_id: SegmentId,
+        #[serde(default)]
+        reduce_noise: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enhance: Option<f64>,
+    },
     /// Store fade-in and fade-out durations. The segment volume stays.
     SetFade {
         segment_id: SegmentId,

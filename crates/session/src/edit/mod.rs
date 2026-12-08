@@ -52,6 +52,7 @@ mod text;
 mod track;
 mod transition;
 mod trim;
+mod voice;
 mod volume;
 mod words;
 
@@ -150,6 +151,8 @@ pub enum EditError {
     MotionBlur,
     /// The picture has no sound to place.
     NoSound,
+    /// Enhance voice's intensity is not from 0 to 100.
+    VoiceIntensity,
     /// The picture's sound is already its own clip.
     AlreadyExtracted,
     /// Recover audio on a picture that still has its own sound.
@@ -479,6 +482,7 @@ impl std::fmt::Display for EditError {
             Self::Reframe => "a reframe ratio, stability or speed is not one it offers",
             Self::MotionBlur => "a motion blur amount is out of its range",
             Self::NoSound => "the clip has no sound, or its file path is empty",
+            Self::VoiceIntensity => "Enhance voice's intensity is not from 0 to 100",
             Self::AlreadyExtracted => "the clip's sound is already its own clip",
             Self::SoundNotSeparate => "the clip still has its own sound",
             Self::TemplateMark => "that template mark does not fit this kind of clip",
@@ -866,6 +870,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             frameless::set_frameless(draft, segment_id, *on)
         }
         Request::SetVolume { segment_id, volume } => volume::set_volume(draft, segment_id, *volume),
+        Request::SetVoice {
+            segment_id,
+            reduce_noise,
+            enhance,
+        } => voice::set_voice(draft, segment_id, *reduce_noise, *enhance),
         Request::SetFade {
             segment_id,
             fade_id,

@@ -91,6 +91,20 @@ impl Speech for Hearing<'_> {
             .hearing(job_id)
             .map_err(|error| error.to_string())
     }
+
+    fn say(&mut self, ask: &cutlass_agent::SayAsk) -> Result<String, String> {
+        self.window
+            .borrow_mut()
+            .start_saying(&ask.text, &ask.voice, ask.speed)
+            .map_err(|error| error.to_string())
+    }
+
+    fn said(&mut self, job_id: &str) -> Result<Option<String>, String> {
+        self.window
+            .borrow_mut()
+            .saying(job_id)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Tracking: a job the window starts once the call is done, and the

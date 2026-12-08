@@ -35,6 +35,10 @@ pub(crate) struct VoiceState {
     wants: bool,
     voice: String,
     speed: Option<f32>,
+    /// What each of the assistant's speech jobs made, by id: the file in
+    /// the project and its length, or why it failed.
+    said: std::collections::HashMap<String, Result<String, String>>,
+    sayings: u64,
 }
 
 /// One line to say, and where its sound starts.
@@ -397,6 +401,82 @@ impl Shell {
             });
         }
         self.apply_requests(&requests)
+    }
+
+    /// Say `text` for the assistant as a job, in voice `voice` (an id,
+    /// empty for the default) at `speed`, into a WAV file copied into the
+    /// project. Nothing is placed; [`Self::saying`] names the file.
+    pub fn start_saying(
+        &mut self,
+        text: &str,
+        voice: &str,
+        speed: Option<f32>,
+    ) -> Result<String, ShellError> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !text.chars().any(char::is_alphanumeric) {
+            return Err(ShellError::Unavailable(
+                "there are no words to say".to_owned(),
+            ));
+        }
+        if !voice.is_empty() && !catalog::VOICES.iter().any(|entry| entry.id == voice) {
+            let ids: Vec<&str> = catalog::VOICES.iter().map(|entry| entry.id).collect();
+            return Err(ShellError::Unavailable(format!(
+                "there is no voice {voice}; the voices are {}",
+                ids.join(", ")
+            )));
+        }
+        if !self.voice_model_present() {
+            self.voice.wants = true;
+            return Err(ShellError::Unavailable(
+                "the voice model is not on this machine; the window offers its download".to_owned(),
+            ));
+        }
+        let project = self.path.clone().ok_or(ShellError::NoProject)?;
+        self.refuse_busy()?;
+        let voice = catalog::voice(voice).id;
+        let speed = speed.unwrap_or(1.0).clamp(SLOWEST, FASTEST);
+        self.voice.sayings = self.voice.sayings.saturating_add(1);
+        let id = format!("voice-{}", self.voice.sayings);
+        let landed = id.clone();
+        let speaker = Arc::clone(&self.voice.speaker);
+        let cache = speech_cache();
+        let line = SpeechLine {
+            start: Micros(0),
+            text,
+        };
+        self.start_job("Text to speech", move |progress| {
+            let made = make_speech(&speaker, &[line], voice, speed, &cache, progress)
+                .and_then(|files| {
+                    let file = files.first().ok_or(ShellError::NoProject)?;
+                    let duration = match probe::probe(file)
+                        .map_err(|error| ShellError::Probe(error.to_string()))?
+                    {
+                        Probed::Audio { duration } | Probed::Video { duration, .. } => duration,
+                    };
+                    let (stored, _) = place_in_project(&project, file, None, false)?;
+                    // The import tool takes a full path.
+                    let full = project.join(stored);
+                    Ok(format!("path={} duration_us={duration}", full.display()))
+                })
+                .map_err(|error| error.to_string());
+            Box::new(move |shell: &mut Shell| {
+                shell.voice.said.insert(landed, made);
+                Ok(())
+            })
+        })?;
+        Ok(id)
+    }
+
+    /// What the assistant's speech job `id` made: `path=` (the copy's full
+    /// path) and `duration_us=`, or `None` while it is still saying.
+    pub fn saying(&mut self, id: &str) -> Result<Option<String>, ShellError> {
+        self.poll_job();
+        match self.voice.said.get(id) {
+            Some(Ok(made)) => Ok(Some(made.clone())),
+            Some(Err(error)) => Err(ShellError::Unavailable(error.clone())),
+            None if self.job().is_some_and(|job| job.label == "Text to speech") => Ok(None),
+            None => Err(ShellError::Unavailable(format!("no speech job {id}"))),
+        }
     }
 
     /// Play the sound file at `path` from its start, alone, with the

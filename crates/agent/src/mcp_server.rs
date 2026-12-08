@@ -473,6 +473,8 @@ pub(crate) fn input_hint(tool: &str) -> &'static str {
         "media.probe" => "A file path.",
         "speech.start" => "<start_us> <duration_us> [model=<id>] [language=<code>]",
         "speech.poll" => "The job id speech_start returned.",
+        "voice.start" => "[voice=<id>] [speed=<0.5 to 2>] <text>",
+        "voice.poll" => "The job id voice_start returned.",
         "beats.mark" => "The audio clip's id.",
         "track.poll" => "The job id track_start returned.",
         "catalog.search" => "Words to search for.",

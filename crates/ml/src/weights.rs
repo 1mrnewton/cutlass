@@ -23,6 +23,7 @@
 //! Every read checks its bounds; a file cut short or not the format is
 //! [`MlError::File`], never a panic.
 
+mod npy;
 mod pickle;
 mod safetensors;
 mod zip;
@@ -78,6 +79,19 @@ impl Weights {
         safetensors::read(bytes)
     }
 
+    /// Reads NumPy's `.npz` (`numpy.savez`, entries stored): each float
+    /// array by its name without `.npy`. Integer arrays are left out.
+    ///
+    /// # Errors
+    ///
+    /// [`MlError::File`] when it is not a stored zip of `.npy` arrays, an
+    /// array is big-endian or in Fortran order, or none holds floats.
+    pub fn npz(bytes: &[u8]) -> Result<Self, MlError> {
+        Ok(Self {
+            tensors: npy::archive(bytes)?,
+        })
+    }
+
     /// Every tensor as a safetensors file of 32-bit floats, which
     /// [`Weights::safetensors`] reads back as they are.
     #[must_use]
@@ -85,13 +99,17 @@ impl Weights {
         safetensors::write(self)
     }
 
-    /// Reads either format, told apart by the bytes and not the name.
+    /// Reads any of the formats, told apart by the bytes and not the
+    /// name: a zip without a pickle is read as `.npz`.
     ///
     /// # Errors
     ///
-    /// As [`Weights::pytorch`] and [`Weights::safetensors`].
+    /// As [`Weights::pytorch`], [`Weights::npz`] and
+    /// [`Weights::safetensors`].
     pub fn parse(bytes: &[u8]) -> Result<Self, MlError> {
-        if bytes.starts_with(&LEGACY) || bytes.starts_with(b"PK") {
+        if bytes.starts_with(b"PK") {
+            Self::pytorch(bytes).or_else(|_| Self::npz(bytes))
+        } else if bytes.starts_with(&LEGACY) {
             Self::pytorch(bytes)
         } else {
             Self::safetensors(bytes)

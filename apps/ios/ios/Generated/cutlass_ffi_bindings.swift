@@ -2174,6 +2174,28 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func setVoice(clipId: String, voice: String?, amount: Double) throws 
     
     /**
+     * Make the sounds [`Self::voice_sweep_due`] counts, on one job; none
+     * due does nothing. Slow, and it needs the voice model: call it off
+     * the main thread. Nothing in the draft changes: each clip plays its
+     * sound once made. A sweep that fails or is stopped keeps the sounds
+     * it made, and the rest wait for an export or the clip's own Clean
+     * again.
+     */
+    func sweepVoices(forExport: Bool, progress: AiProgress) throws 
+    
+    /**
+     * How many cleaned sounds the clips ask for that the project lacks:
+     * a clip was trimmed longer, or its Reduce noise or Enhance voice
+     * came from another device. Those clips play their file uncleaned
+     * until [`Self::sweep_voices`] makes the sounds, and an export is
+     * refused meanwhile. After an edit ask with `for_export` false, which
+     * leaves the sounds an earlier sweep failed at or was stopped on;
+     * before an export ask with it true, which counts those again and
+     * closes a compound open for editing, as the export does.
+     */
+    func voiceSweepDue(forExport: Bool) throws  -> UInt32
+    
+    /**
      * The clip's Reduce noise, Enhance voice and Isolate voice; nil for a
      * clip with no sound of its own.
      */
@@ -5460,6 +5482,44 @@ nonisolated open func setVoice(clipId: String, voice: String?, amount: Double)th
         FfiConverterDouble.lower(amount),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Make the sounds [`Self::voice_sweep_due`] counts, on one job; none
+     * due does nothing. Slow, and it needs the voice model: call it off
+     * the main thread. Nothing in the draft changes: each clip plays its
+     * sound once made. A sweep that fails or is stopped keeps the sounds
+     * it made, and the rest wait for an export or the clip's own Clean
+     * again.
+     */
+nonisolated open func sweepVoices(forExport: Bool, progress: AiProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_sweep_voices(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(forExport),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * How many cleaned sounds the clips ask for that the project lacks:
+     * a clip was trimmed longer, or its Reduce noise or Enhance voice
+     * came from another device. Those clips play their file uncleaned
+     * until [`Self::sweep_voices`] makes the sounds, and an export is
+     * refused meanwhile. After an edit ask with `for_export` false, which
+     * leaves the sounds an earlier sweep failed at or was stopped on;
+     * before an export ask with it true, which counts those again and
+     * closes a compound open for editing, as the export does.
+     */
+nonisolated open func voiceSweepDue(forExport: Bool)throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_voice_sweep_due(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(forExport),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -15414,6 +15474,10 @@ nonisolated public enum ToolBar: Equatable, Hashable {
      * Clips picked with Multi-select.
      */
     case picked
+    /**
+     * The picked clip's sound tools, opened by its Sound tool.
+     */
+    case sound
 
 
 
@@ -15470,6 +15534,8 @@ nonisolated public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
         case 17: return .stickerClip
         
         case 18: return .picked
+        
+        case 19: return .sound
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -15549,6 +15615,10 @@ nonisolated public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
         
         case .picked:
             writeInt(&buf, Int32(18))
+        
+        
+        case .sound:
+            writeInt(&buf, Int32(19))
         
         }
     }
@@ -15640,6 +15710,7 @@ nonisolated public enum ToolKind: Equatable, Hashable {
     case deselectAll
     case slip
     case frameless
+    case sound
     case normalize
     case fillChannel
     case voiceChanger
@@ -15787,17 +15858,19 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case 60: return .frameless
         
-        case 61: return .normalize
+        case 61: return .sound
         
-        case 62: return .fillChannel
+        case 62: return .normalize
         
-        case 63: return .voiceChanger
+        case 63: return .fillChannel
         
-        case 64: return .reduceNoise
+        case 64: return .voiceChanger
         
-        case 65: return .enhanceVoice
+        case 65: return .reduceNoise
         
-        case 66: return .isolateVoice
+        case 66: return .enhanceVoice
+        
+        case 67: return .isolateVoice
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -16047,28 +16120,32 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(60))
         
         
-        case .normalize:
+        case .sound:
             writeInt(&buf, Int32(61))
         
         
-        case .fillChannel:
+        case .normalize:
             writeInt(&buf, Int32(62))
         
         
-        case .voiceChanger:
+        case .fillChannel:
             writeInt(&buf, Int32(63))
         
         
-        case .reduceNoise:
+        case .voiceChanger:
             writeInt(&buf, Int32(64))
         
         
-        case .enhanceVoice:
+        case .reduceNoise:
             writeInt(&buf, Int32(65))
         
         
-        case .isolateVoice:
+        case .enhanceVoice:
             writeInt(&buf, Int32(66))
+        
+        
+        case .isolateVoice:
+            writeInt(&buf, Int32(67))
         
         }
     }
@@ -20564,6 +20641,12 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_voice() != 40530) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_voices() != 59406) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_voice_sweep_due() != 12645) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_voice_tools_of() != 27582) {

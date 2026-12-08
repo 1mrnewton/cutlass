@@ -1411,6 +1411,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_voice(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_voices(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_voice_sweep_due(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_voice_tools_of(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe_with(
@@ -1941,6 +1945,10 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_voice(`ptr`: Long,`clipId`: RustBuffer.ByValue,`voice`: RustBuffer.ByValue,`amount`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_sweep_voices(`ptr`: Long,`forExport`: Byte,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_voice_sweep_due(`ptr`: Long,`forExport`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_voice_tools_of(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_transcribe_with(`ptr`: Long,`clipId`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`language`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -3318,6 +3326,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_voice() and 0xFFFF) != 40530) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_voices() and 0xFFFF) != 59406) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_voice_sweep_due() and 0xFFFF) != 12645) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_voice_tools_of() and 0xFFFF) != 27582) {
@@ -5586,6 +5600,28 @@ public interface EditorInterface {
      * nil: one undo step.
      */
     fun `setVoice`(`clipId`: kotlin.String, `voice`: kotlin.String?, `amount`: kotlin.Double)
+    
+    /**
+     * Make the sounds [`Self::voice_sweep_due`] counts, on one job; none
+     * due does nothing. Slow, and it needs the voice model: call it off
+     * the main thread. Nothing in the draft changes: each clip plays its
+     * sound once made. A sweep that fails or is stopped keeps the sounds
+     * it made, and the rest wait for an export or the clip's own Clean
+     * again.
+     */
+    fun `sweepVoices`(`forExport`: kotlin.Boolean, `progress`: AiProgress)
+    
+    /**
+     * How many cleaned sounds the clips ask for that the project lacks:
+     * a clip was trimmed longer, or its Reduce noise or Enhance voice
+     * came from another device. Those clips play their file uncleaned
+     * until [`Self::sweep_voices`] makes the sounds, and an export is
+     * refused meanwhile. After an edit ask with `for_export` false, which
+     * leaves the sounds an earlier sweep failed at or was stopped on;
+     * before an export ask with it true, which counts those again and
+     * closes a compound open for editing, as the export does.
+     */
+    fun `voiceSweepDue`(`forExport`: kotlin.Boolean): kotlin.UInt
     
     /**
      * The clip's Reduce noise, Enhance voice and Isolate voice; nil for a
@@ -9971,6 +10007,54 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 }
     }
     
+    
+
+    
+    /**
+     * Make the sounds [`Self::voice_sweep_due`] counts, on one job; none
+     * due does nothing. Slow, and it needs the voice model: call it off
+     * the main thread. Nothing in the draft changes: each clip plays its
+     * sound once made. A sweep that fails or is stopped keeps the sounds
+     * it made, and the rest wait for an export or the clip's own Clean
+     * again.
+     */
+    @Throws(EditorException::class)override fun `sweepVoices`(`forExport`: kotlin.Boolean, `progress`: AiProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_sweep_voices(
+        it,
+        
+        FfiConverterBoolean.lower(`forExport`),
+        FfiConverterTypeAiProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * How many cleaned sounds the clips ask for that the project lacks:
+     * a clip was trimmed longer, or its Reduce noise or Enhance voice
+     * came from another device. Those clips play their file uncleaned
+     * until [`Self::sweep_voices`] makes the sounds, and an export is
+     * refused meanwhile. After an edit ask with `for_export` false, which
+     * leaves the sounds an earlier sweep failed at or was stopped on;
+     * before an export ask with it true, which counts those again and
+     * closes a compound open for editing, as the export does.
+     */
+    @Throws(EditorException::class)override fun `voiceSweepDue`(`forExport`: kotlin.Boolean): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_voice_sweep_due(
+        it,
+        
+        FfiConverterBoolean.lower(`forExport`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -18543,7 +18627,11 @@ enum class ToolBar {
     /**
      * Clips picked with Multi-select.
      */
-    PICKED;
+    PICKED,
+    /**
+     * The picked clip's sound tools, opened by its Sound tool.
+     */
+    SOUND;
 
     
 
@@ -18642,6 +18730,7 @@ enum class ToolKind {
     DESELECT_ALL,
     SLIP,
     FRAMELESS,
+    SOUND,
     NORMALIZE,
     FILL_CHANNEL,
     VOICE_CHANGER,

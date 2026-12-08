@@ -283,7 +283,7 @@ private fun CleanVoiceFrame(
     controls: @Composable (ClipVoiceTools) -> Unit,
 ) {
     val tools = model.voiceToolsOf(clip)
-    val work = model.aiFor(clip)
+    val work = model.aiCleaning(clip)
     PanelFrame(title = title, close = done) {
         when {
             work != null -> AIProgressRow(model, work)
@@ -291,12 +291,13 @@ private fun CleanVoiceFrame(
             else -> {
                 controls(tools)
                 if ((tools.reduceNoise || tools.enhance != null) && !tools.made) {
-                    // The clip changed, or was cleaned on another device:
-                    // it plays its file until the sound is made again.
+                    // The sweep cleans a changed clip again by itself; this
+                    // is for a sweep that failed, was stopped, or waits for
+                    // the model. The clip plays its file meanwhile.
                     SoundButton("Clean again", Modifier.widthIn(min = 140.dp)) {
                         model.cleanVoice(title, clip, tools.reduceNoise, tools.enhance)
                     }
-                    SoundNote("The clip changed since it was cleaned.")
+                    SoundNote("This clip's cleaned sound is not made yet.")
                 } else {
                     SoundNote(note)
                 }

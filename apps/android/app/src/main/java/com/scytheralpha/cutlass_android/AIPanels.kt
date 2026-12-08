@@ -150,6 +150,9 @@ internal fun RowName(name: String) {
 /** The job this panel shows: one on its clip, or a download. */
 internal fun EditorModel.aiFor(clip: String): AIWork? = ai?.takeIf { it.clip == clip || it.tool == AI_DOWNLOAD }
 
+/** The job a cleaning panel shows: [aiFor]'s, or the sweep cleaning sounds again. */
+internal fun EditorModel.aiCleaning(clip: String): AIWork? = aiFor(clip) ?: ai?.takeIf { it.tool == AI_SWEEP }
+
 /**
  * Remove flicker: Off or On on the selected video. The first time it is
  * on, the clip's copy without flicker is made, which shows here with a

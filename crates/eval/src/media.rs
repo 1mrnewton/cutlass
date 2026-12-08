@@ -183,6 +183,8 @@ pub struct OpenClips {
     steadies: HashMap<SegmentId, Arc<crate::steady::Steady>>,
     /// Reframed clips' planned windows, by segment.
     reframes: HashMap<SegmentId, Arc<crate::reframe::Reframed>>,
+    /// Retouched clips' kept faces, by segment.
+    faces: HashMap<SegmentId, Arc<crate::retouch::Faced>>,
     /// The finder these clips use in place of the process's, if any.
     finder: Option<Arc<dyn crate::subject::SubjectFinder>>,
 }
@@ -210,6 +212,7 @@ impl OpenClips {
             lotties: HashMap::new(),
             steadies: HashMap::new(),
             reframes: HashMap::new(),
+            faces: HashMap::new(),
             finder: None,
         }
     }
@@ -283,6 +286,7 @@ impl OpenClips {
         self.lotties.clear();
         self.steadies.clear();
         self.reframes.clear();
+        self.faces.clear();
         self.draft = None;
         self.revision = 0;
         self.bound = false;
@@ -443,6 +447,12 @@ impl OpenClips {
     /// Reframed clips' planned windows, kept until the clips are dropped.
     pub(crate) fn reframes(&mut self) -> &mut HashMap<SegmentId, Arc<crate::reframe::Reframed>> {
         &mut self.reframes
+    }
+
+    /// Retouched clips' kept faces, read once until the clips are
+    /// dropped.
+    pub(crate) fn faces(&mut self) -> &mut HashMap<SegmentId, Arc<crate::retouch::Faced>> {
+        &mut self.faces
     }
 
     /// Shape rasters, kept across revisions.
@@ -768,6 +778,9 @@ pub(crate) struct Placed<'a> {
     steady: Option<cutlass_motion::Correction>,
     /// The clip's depth video and the light over it at this frame.
     relight: Option<(&'a VideoSource, cutlass_effects::Lighting)>,
+    /// The clip's faces and skin sliders at this frame, when they touch it
+    /// up.
+    retouch: Option<cutlass_effects::Retouch>,
     /// The clip's matte video and its Remove BG settings.
     matte: Option<(MatteFrom<'a>, cutlass_effects::Matting)>,
     /// What finds the clip's subject for the body effects bound to it, and
@@ -1204,6 +1217,7 @@ pub(crate) fn video_layers<'a>(
             }
             let backdrop = backdrop_for(draft, segment, media, clips, width, height, time);
             let steady = crate::steady::steady_at(clips, draft, segment, time);
+            let retouch = crate::retouch::retouch_at(clips, draft, segment, time);
             let light = clips.light(media, draft, segment, time);
             let matting = clips.matting(media, draft, segment);
             let subject = clips.subject(media, draft, segment);
@@ -1213,7 +1227,7 @@ pub(crate) fn video_layers<'a>(
                 segment_index,
                 segment.id.clone(),
                 transform,
-                (crop, crop_scale, steady, light, matting, subject),
+                (crop, crop_scale, steady, retouch, light, matting, subject),
                 backdrop,
             ));
         }
@@ -1225,7 +1239,7 @@ pub(crate) fn video_layers<'a>(
         segment_index,
         id,
         transform,
-        (crop, crop_scale, steady, light, matting, subject),
+        (crop, crop_scale, steady, retouch, light, matting, subject),
         backdrop,
     ) in chosen
     {
@@ -1249,6 +1263,7 @@ pub(crate) fn video_layers<'a>(
                 backdrop,
                 steady,
                 relight,
+                retouch,
                 matte,
                 subject,
             },
@@ -1289,6 +1304,7 @@ pub(crate) fn video_picture(
     }
     let backdrop = backdrop_for(draft, segment, media, clips, width, height, time);
     let steady = crate::steady::steady_at(clips, draft, segment, time);
+    let retouch = crate::retouch::retouch_at(clips, draft, segment, time);
     let light = clips.light(media, draft, segment, time);
     let matting = clips.matting(media, draft, segment);
     let source = clips.sources.get(&segment.id)?;
@@ -1306,6 +1322,7 @@ pub(crate) fn video_picture(
         backdrop,
         steady,
         relight,
+        retouch,
         matte,
         subject,
     };
@@ -1416,7 +1433,8 @@ impl PictureSource for Placed<'_> {
         };
         match picture {
             Picture::Cpu(bytes) => {
-                let (bytes, display) = self.relit(bytes, time);
+                let (bytes, display) = self.retouched(bytes);
+                let (bytes, display) = self.relit(bytes, display, time);
                 let (bytes, display) = self.cut_out(bytes, display, time);
                 finish_picture(
                     (self.width, self.height),
@@ -1435,10 +1453,34 @@ impl PictureSource for Placed<'_> {
 
 impl Placed<'_> {
     /// The decoded `picture` and its display turn, or, when the clip is
-    /// relit and its depth at `time` is decoded, the picture turned upright
-    /// and lit from that depth, with no turn left.
-    fn relit(&self, picture: CpuBytes, time: Micros) -> (CpuBytes, DisplayQuarter) {
+    /// retouched, the picture turned upright with its faces touched up,
+    /// with no turn left.
+    fn retouched(&self, picture: CpuBytes) -> (CpuBytes, DisplayQuarter) {
         let display = self.source.display();
+        let Some(retouch) = &self.retouch else {
+            return (picture, display);
+        };
+        let Some(upright) = orient(picture.clone(), display) else {
+            return (picture, display);
+        };
+        let (width, height) = (upright.width(), upright.height());
+        let mut rgba = upright.rgba().to_vec();
+        retouch.apply(&mut rgba, width, height);
+        match CpuBytes::new(width, height, rgba) {
+            Ok(touched) => (touched, DisplayQuarter::Zero),
+            Err(_) => (upright, DisplayQuarter::Zero),
+        }
+    }
+
+    /// `picture`, turned by `display`, or, when the clip is relit and its
+    /// depth at `time` is decoded, the picture turned upright and lit from
+    /// that depth, with no turn left.
+    fn relit(
+        &self,
+        picture: CpuBytes,
+        display: DisplayQuarter,
+        time: Micros,
+    ) -> (CpuBytes, DisplayQuarter) {
         let Some((depth, lit)) = &self.relight else {
             return (picture, display);
         };
@@ -1513,6 +1555,7 @@ impl Placed<'_> {
             backdrop: Backdrop::None,
             steady: self.steady,
             relight: None,
+            retouch: None,
             matte: Some((*video, matting.as_ref().clone())),
             subject: None,
         };
@@ -1542,6 +1585,7 @@ impl Placed<'_> {
             backdrop: Backdrop::None,
             steady: self.steady,
             relight: None,
+            retouch: None,
             matte: None,
             subject: None,
         };
@@ -1599,7 +1643,11 @@ impl Placed<'_> {
             // RGBA layer has no backdrop, and the GPU passes are checked
             // against the CPU for video only.
             DecodedFrame::Still(_) => {
-                if blur.is_some() || self.relight.is_some() || self.matte.is_some() {
+                if blur.is_some()
+                    || self.relight.is_some()
+                    || self.retouch.is_some()
+                    || self.matte.is_some()
+                {
                     return None;
                 }
                 let Picture::Cpu(picture) = self.source.picture_at(time).ok()? else {
@@ -1649,13 +1697,20 @@ impl Placed<'_> {
         let mut layers: Vec<GpuLayer> = backdrop.into_iter().collect();
         let lit = self.lit_depth(time);
         let matte = self.decoded_matte(time);
-        if lit.is_some() || matte.is_some() {
-            // A blurred backdrop is a copy of the lit or cut picture: the
-            // CPU's.
+        if lit.is_some() || matte.is_some() || self.retouch.is_some() {
+            // A blurred backdrop is a copy of the touched-up, lit or cut
+            // picture: the CPU's.
             if blur.is_some() {
                 return None;
             }
             let mut passes = Vec::new();
+            if let Some(retouch) = &self.retouch {
+                passes.push(GpuLayer {
+                    source: GpuSource::Retouch(Box::new(retouch.clone())),
+                    placement: Placement::canvas(oriented.0, oriented.1),
+                    backdrop: None,
+                });
+            }
             if let Some((depth, lighting)) = lit {
                 passes.push(GpuLayer {
                     source: GpuSource::Relight { depth, lighting },

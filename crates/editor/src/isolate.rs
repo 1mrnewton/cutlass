@@ -1,0 +1,154 @@
+//! Isolate voice on the timeline: the requests that put a clip's voice,
+//! and with Keep remaining audio everything else, on clips of their own
+//! under it, as one undo step.
+//!
+//! The sounds are made first, apart from the draft, as files that start
+//! where the clip's stretch of its file starts and last as long. Each new
+//! clip plays its whole file at the clip's place, speed, direction and
+//! volume, on a free sound row or a new one, linked to the clip so they
+//! move together. The clip itself is turned down to silence, so the voice
+//! is not heard twice; undo brings it back.
+
+use cutlass_model::{
+    Draft, MaterialAudio, MaterialId, Micros, Segment, SegmentId, TimeRange, TrackAttribute,
+    TrackId, TrackType, segment_speed_curve,
+};
+use cutlass_session::{ImportedMedium, Request};
+
+/// The sounds Isolate voice made for a clip: where each is stored, as the
+/// material's path says it, and how long they last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsolatedSounds {
+    pub voice: String,
+    pub rest: Option<String>,
+    pub duration: Micros,
+}
+
+/// Why a clip's voice cannot be put on a clip of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IsolateRefusal(pub &'static str);
+
+impl std::fmt::Display for IsolateRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for IsolateRefusal {}
+
+/// Whether clip `source_id` can be isolated: on the timeline, playing a
+/// stretch of its file at one speed. A speed curve is refused, since the
+/// new clips would not follow it.
+///
+/// # Errors
+///
+/// Why not, for the user.
+pub fn isolable(draft: &Draft, source_id: &SegmentId) -> Result<(), IsolateRefusal> {
+    let source = clip(draft, source_id)?;
+    if source
+        .source_range
+        .as_ref()
+        .is_none_or(|range| range.duration.0 <= 0)
+    {
+        return Err(IsolateRefusal("the clip plays none of its file"));
+    }
+    if segment_speed_curve(&draft.materials.speeds, source).is_some() {
+        return Err(IsolateRefusal(
+            "Isolate voice takes a clip at one speed; take its speed curve off first",
+        ));
+    }
+    Ok(())
+}
+
+fn clip<'a>(draft: &'a Draft, source_id: &SegmentId) -> Result<&'a Segment, IsolateRefusal> {
+    draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .find(|segment| &segment.id == source_id)
+        .ok_or(IsolateRefusal("the clip is not on the timeline"))
+}
+
+/// The requests that put `sounds` on clips under clip `source_id`, as one
+/// undo step. `fresh` makes an unused id from a prefix.
+///
+/// # Errors
+///
+/// Why the clip cannot be isolated ([`isolable`]).
+pub fn isolate_requests(
+    draft: &Draft,
+    source_id: &SegmentId,
+    sounds: &IsolatedSounds,
+    fresh: &mut dyn FnMut(&str) -> String,
+) -> Result<Vec<Request>, IsolateRefusal> {
+    isolable(draft, source_id)?;
+    let source = clip(draft, source_id)?;
+    let files = std::iter::once(&sounds.voice).chain(&sounds.rest);
+    let mut requests = Vec::new();
+    let mut taken: Vec<TrackId> = Vec::new();
+    for path in files {
+        let material_id = MaterialId::new(fresh("voice"));
+        let material = MaterialAudio {
+            id: material_id.clone(),
+            path: path.clone(),
+            duration: sounds.duration,
+            ..MaterialAudio::default()
+        };
+        requests.push(Request::Import {
+            medium: ImportedMedium::Audio(Box::new(material)),
+        });
+        let track_id = match free_row(draft, &source.target, &taken) {
+            Some(track_id) => track_id,
+            None => {
+                let track_id = TrackId::new(fresh("sound"));
+                requests.push(Request::InsertTrack {
+                    track_id: track_id.clone(),
+                    kind: TrackType::Audio,
+                });
+                track_id
+            }
+        };
+        taken.push(track_id.clone());
+        let segment_id = SegmentId::new(fresh("voice"));
+        let mut segment = Segment::new(segment_id.clone(), material_id, source.target.clone());
+        segment.source_range = Some(TimeRange::new(0, sounds.duration.0));
+        segment.speed = source.speed;
+        segment.volume = source.volume;
+        segment.last_nonzero_volume = source.last_nonzero_volume;
+        segment.is_tone_modify = source.is_tone_modify;
+        segment.reverse = source.reverse;
+        requests.push(Request::Place {
+            track_id,
+            segment: Box::new(segment),
+        });
+        requests.push(Request::Link {
+            owner: source_id.clone(),
+            dependent: segment_id,
+        });
+    }
+    requests.push(Request::SetVolume {
+        segment_id: source_id.clone(),
+        volume: 0.0,
+    });
+    Ok(requests)
+}
+
+/// The first unlocked sound row free over `target` that is not `taken`.
+fn free_row(draft: &Draft, target: &TimeRange, taken: &[TrackId]) -> Option<TrackId> {
+    draft
+        .tracks
+        .iter()
+        .find(|track| {
+            track.kind == TrackType::Audio
+                && !taken.contains(&track.id)
+                && !track.attribute.contains(TrackAttribute::LOCK)
+                && track
+                    .segments
+                    .iter()
+                    .all(|other| other.target.overlaps(target).ok() == Some(false))
+        })
+        .map(|track| track.id.clone())
+}
+
+#[cfg(test)]
+mod tests;

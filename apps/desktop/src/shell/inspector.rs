@@ -61,6 +61,8 @@ pub enum KeyedSetting {
     RelightColor,
     /// The Custom light's direction.
     RelightAngle,
+    /// One of Retouch's skin sliders.
+    Skin(cutlass_effects::SkinKey),
     /// A clip's canvas color, under its letterbox.
     CanvasColor,
     /// Motion blur's Blur.
@@ -138,6 +140,7 @@ impl KeyedSetting {
             Self::RelightStrength => &cutlass_model::RELIGHT_STRENGTH_KEYS,
             Self::RelightColor => &cutlass_model::RELIGHT_COLOR_KEYS,
             Self::RelightAngle => &cutlass_model::RELIGHT_ANGLE_KEYS,
+            Self::Skin(key) => key.keyframes(),
             Self::CanvasColor => &cutlass_model::CANVAS_COLOR_KEYS,
             Self::MotionBlurLength => &cutlass_model::MOTION_BLUR_LENGTH_KEYS,
             Self::MotionBlurBlend => &cutlass_model::MOTION_BLUR_BLEND_KEYS,
@@ -749,6 +752,7 @@ impl Shell {
                 KeyedSetting::RelightStrength
                 | KeyedSetting::RelightColor
                 | KeyedSetting::RelightAngle => "pick a light first".to_owned(),
+                KeyedSetting::Skin(_) => "skin keys belong on a video clip".to_owned(),
                 KeyedSetting::CanvasColor => "switch Canvas on first".to_owned(),
                 KeyedSetting::MotionBlurLength | KeyedSetting::MotionBlurBlend => {
                     "switch Motion blur on first".to_owned()
@@ -840,6 +844,7 @@ impl Shell {
                 super::relight::relight_rgb(&self.relight()?.color).to_vec()
             }
             KeyedSetting::RelightAngle => vec![self.relight()?.angle],
+            KeyedSetting::Skin(key) => vec![f64::from(self.skin()?.get(key))],
             KeyedSetting::MotionBlurLength => vec![self.motion_blur()?.blur],
             KeyedSetting::MotionBlurBlend => vec![self.motion_blur()?.blend],
             KeyedSetting::CanvasColor => {

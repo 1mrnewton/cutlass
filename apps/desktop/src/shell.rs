@@ -81,6 +81,7 @@ mod precompile;
 mod reframe;
 mod relight;
 mod removal;
+mod retouch;
 mod render;
 mod scene;
 mod select;
@@ -106,6 +107,7 @@ pub use masks::{MaskDraw, MaskFocus, MaskRow};
 pub use matting::{
     Painting, PickRow, Trail, auto_model_here, follow_model_here, matte_model_question,
 };
+pub use retouch::{face_detector_here, face_model_question};
 pub use removal::{PickFor, inpaint_model_here, remove_model_question, remove_models_here};
 
 use crate::face::FaceTable;

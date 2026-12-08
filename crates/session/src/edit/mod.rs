@@ -7,6 +7,7 @@ pub use camera::SPREAD_BLUR;
 mod canvas;
 mod chroma;
 mod clean_voice;
+mod clip_sound;
 mod color;
 mod correction;
 mod crop;
@@ -75,7 +76,7 @@ pub use text::{
 };
 pub use track::{lane_fits, new_lane_index};
 pub use trim::trim;
-pub use words::{CAPTION_KIND, set_words};
+pub use words::{CAPTION_KIND, MAX_TRANSLATED_LINE, set_words, words_over};
 
 /// Why one request did not change the draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,6 +216,16 @@ pub enum EditError {
     Fade,
     /// Volume is negative or not a finite number.
     Volume,
+    /// A normalize target is outside -40 to -5 LUFS, or its gain is not
+    /// finite or past 30 dB.
+    Normalize,
+    /// A voice id is not lower-case letters, digits and `_`, up to 64, or
+    /// its amount is outside 0 to 1.
+    Voice,
+    /// The clip is a title, sticker, effect or filter, which has no sound.
+    SoundTarget,
+    /// A compound clip's voice is changed on the clips inside it.
+    VoiceTarget,
     /// Opacity is not finite or is outside zero to one.
     Opacity,
     /// A move blur is not finite or is outside zero to
@@ -529,6 +540,18 @@ impl std::fmt::Display for EditError {
             Self::Scale => "the scale is not a finite number above zero",
             Self::Fade => "a fade length is negative",
             Self::Volume => "the volume is negative or not a number",
+            Self::Normalize => {
+                "the loudness target is outside -40 to -5 LUFS, or the gain is past 30 dB"
+            }
+            Self::Voice => {
+                "the voice id is not lower-case letters, digits and _, or the amount is outside 0 to 1"
+            }
+            Self::SoundTarget => {
+                "the clip is a title, sticker, effect or filter, which has no sound"
+            }
+            Self::VoiceTarget => {
+                "a compound clip's voice is changed on the clips inside it, not on the compound"
+            }
             Self::Opacity => "the opacity is outside 0 to 1",
             Self::MoveBlur => {
                 return write!(
@@ -762,6 +785,12 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             face,
         } => words::add_subtitles(draft, track_id, cues, face),
         Request::InsertCaption { like, cue } => words::insert_caption(draft, like, cue),
+        Request::TranslateCaptions {
+            track_id,
+            name,
+            language,
+            lines,
+        } => words::translate_captions(draft, track_id, name, language, lines),
         Request::RecaptionClip {
             source_id,
             like,
@@ -870,6 +899,16 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             frameless::set_frameless(draft, segment_id, *on)
         }
         Request::SetVolume { segment_id, volume } => volume::set_volume(draft, segment_id, *volume),
+        Request::SetNormalize {
+            segment_id,
+            normalize,
+        } => clip_sound::set_normalize(draft, segment_id, normalize.as_ref()),
+        Request::SetFillChannel { segment_id, side } => {
+            clip_sound::set_fill_channel(draft, segment_id, *side)
+        }
+        Request::SetVoice { segment_id, voice } => {
+            clip_sound::set_voice(draft, segment_id, voice.as_ref())
+        }
         Request::SetCleanVoice {
             segment_id,
             reduce_noise,
@@ -1549,6 +1588,12 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             key,
             value,
         } => adjust::set_adjust(draft, segment_id, material_id, key, *value),
+        Request::SetSkin {
+            segment_id,
+            material_id,
+            key,
+            value,
+        } => adjust::set_skin(draft, segment_id, material_id, key, *value),
         Request::SetEffectStrength {
             segment_id,
             material_id,

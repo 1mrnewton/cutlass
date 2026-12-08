@@ -20,6 +20,11 @@ pub struct Track {
     pub name: String,
     #[serde(default = "default_true")]
     pub is_default_name: bool,
+    /// The language a lane of translated captions is in, by name, such as
+    /// "French"; empty on every other lane. Re-run on one of its captions
+    /// translates what it hears into this language again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub translated_to: String,
     #[serde(default)]
     pub segments: Vec<Segment>,
     #[serde(flatten, default)]
@@ -41,6 +46,7 @@ impl Track {
             attribute: TrackAttribute::default(),
             name: String::new(),
             is_default_name: true,
+            translated_to: String::new(),
             segments: Vec::new(),
             rest: Map::new(),
         }
@@ -158,5 +164,18 @@ mod tests {
 
     fn segment(id: &str, start: i64, duration: i64) -> Segment {
         Segment::new(id, "m", TimeRange::new(start, duration))
+    }
+
+    #[test]
+    fn a_translated_lane_keeps_its_language_and_unknown_keys() {
+        let text = r#"{"id":"fr","type":"text","flag":1,"name":"French","is_default_name":false,"translated_to":"French","later":{"a":1},"segments":[]}"#;
+        let track: Track = serde_json::from_str(text).unwrap();
+        assert_eq!(track.translated_to, "French");
+        let back = serde_json::to_value(&track).unwrap();
+        assert_eq!(back["translated_to"], "French");
+        assert_eq!(back["later"]["a"], 1);
+        // Any other lane writes no language.
+        let plain = serde_json::to_value(Track::main("m")).unwrap();
+        assert!(plain.get("translated_to").is_none());
     }
 }

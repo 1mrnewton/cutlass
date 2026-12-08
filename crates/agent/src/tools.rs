@@ -8,8 +8,8 @@ use std::fmt;
 use std::path::Path;
 
 use cutlass_model::{
-    Draft, MaterialId, Micros, SegmentId, TrackId, TrackMode, TrackPath, beat_timeline_time,
-    beats_to_mark, segment_beats, track_holds_beats, user_beats,
+    Draft, MaterialId, Micros, SegmentId, TrackId, TrackMode, TrackPath, TrackType,
+    beat_timeline_time, beats_to_mark, segment_beats, track_holds_beats, user_beats,
 };
 use cutlass_session::Request;
 use cutlass_settings::{McpServer, Settings};
@@ -43,7 +43,10 @@ pub const TOOL_NAMES: &[&str] = &[
     "media.probe",
     "speech.start",
     "speech.poll",
+    "voice.start",
+    "voice.poll",
     "beats.mark",
+    "audio.normalize",
     "track.start",
     "track.poll",
     "catalog.search",
@@ -160,6 +163,21 @@ pub struct HearAsk {
     pub language: String,
 }
 
+/// Words to say, as the host's text to speech job takes them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SayAsk {
+    /// What to say.
+    pub text: String,
+    /// The voice's id; empty for the host's default.
+    pub voice: String,
+    /// The pace, 1 the voice's own; `None` for 1.
+    pub speed: Option<f32>,
+}
+
+/// The answer of a host with no text to speech.
+const NO_VOICE: &str = "this Cutlass cannot make speech here; in the window, pick a text or \
+    caption clip and use its Text to speech tab";
+
 pub trait Speech {
     /// Starts a job hearing `[start_us, start_us + duration_us)` with the
     /// model and language `ask` names, and returns its id.
@@ -171,11 +189,37 @@ pub trait Speech {
     /// model and returns where each is in the clip's file: the source
     /// times a beat mark stores. It marks nothing; `beats.mark` does. A
     /// host that cannot hear beats keeps this answer.
+    /// Starts a job saying `ask` into a sound file in the project, and
+    /// returns its id. A host with no text to speech keeps this answer.
+    fn say(&mut self, ask: &SayAsk) -> Result<String, String> {
+        let _ = ask;
+        Err(NO_VOICE.to_owned())
+    }
+    /// What the job `job_id` made, as `path=<full path> duration_us=<n>`
+    /// to import, `None` while it is still saying, or an error string.
+    fn said(&mut self, job_id: &str) -> Result<Option<String>, String> {
+        let _ = job_id;
+        Err(NO_VOICE.to_owned())
+    }
     fn beats(&mut self, segment_id: &SegmentId) -> Result<Vec<i64>, String> {
         let _ = segment_id;
         Err(
             "this Cutlass cannot find beats here; in the window, right-click the audio clip \
              and choose Auto beats"
+                .to_owned(),
+        )
+    }
+
+    /// Measures the integrated loudness, in LUFS, of clip `segment_id`
+    /// alone, as Normalize loudness brings it to a target: with its voice
+    /// and speed, at volume 1, with no fades and no normalize gain. It
+    /// stores nothing; `audio.normalize` does. A host that cannot measure
+    /// keeps this answer.
+    fn loudness(&mut self, segment_id: &SegmentId) -> Result<f64, String> {
+        let _ = segment_id;
+        Err(
+            "this Cutlass cannot measure a clip's loudness here; in the window, select the \
+             clips and turn on Normalize loudness in the Audio panel"
                 .to_owned(),
         )
     }
@@ -356,10 +400,24 @@ pub enum Invocation {
         /// The id returned by start.
         job_id: String,
     },
+    /// Start a text to speech job.
+    VoiceStart(SayAsk),
+    /// Poll a text to speech job.
+    VoicePoll {
+        /// The id returned by start.
+        job_id: String,
+    },
     /// Find an audio clip's beats and mark them.
     BeatsMark {
         /// The audio clip.
         segment_id: SegmentId,
+    },
+    /// Measure clips and bring each to one loudness.
+    AudioNormalize {
+        /// The clips, in the order asked.
+        segment_ids: Vec<SegmentId>,
+        /// The integrated loudness to bring them to, in LUFS.
+        target: f64,
     },
     /// Start a tracking job.
     TrackStart {
@@ -736,7 +794,21 @@ where
             Invocation::SpeechPoll { job_id } => {
                 poll_speech(&self.draft, &mut self.speech, &self.speech_jobs, &job_id)
             }
+            Invocation::VoiceStart(ask) => self
+                .speech
+                .say(&ask)
+                .map(|id| format!("job={id}"))
+                .map_err(ToolError::Host),
+            Invocation::VoicePoll { job_id } => match self.speech.said(&job_id) {
+                Ok(Some(made)) => Ok(made),
+                Ok(None) => Ok("pending".to_owned()),
+                Err(error) => Err(ToolError::Host(error)),
+            },
             Invocation::BeatsMark { segment_id } => self.mark_beats(&segment_id),
+            Invocation::AudioNormalize {
+                segment_ids,
+                target,
+            } => self.normalize(&segment_ids, target),
             Invocation::TrackStart {
                 ask,
                 followers,
@@ -872,9 +944,14 @@ where
             "speech.poll" => {
                 text_arg(arguments, "speech.poll").map(|job_id| Invocation::SpeechPoll { job_id })
             }
+            "voice.start" => parse_say(arguments),
+            "voice.poll" => {
+                text_arg(arguments, "voice.poll").map(|job_id| Invocation::VoicePoll { job_id })
+            }
             "beats.mark" => text_arg(arguments, "beats.mark").map(|id| Invocation::BeatsMark {
                 segment_id: SegmentId::new(id),
             }),
+            "audio.normalize" => parse_normalize(arguments),
             "track.start" => parse_track(arguments),
             "track.poll" => {
                 text_arg(arguments, "track.poll").map(|job_id| Invocation::TrackPoll { job_id })
@@ -985,6 +1062,66 @@ where
             found.len(),
             sources.len(),
             joined.join(",")
+        ))
+    }
+
+    /// Measure each clip through the host and store the gain that brings
+    /// it to `target`, every clip as one undo step. A clip that is not on
+    /// the timeline, cannot hold a sound, or measures nothing stops the
+    /// call before anything is stored.
+    fn normalize(&mut self, segment_ids: &[SegmentId], target: f64) -> Result<String, ToolError> {
+        let revision = self.draft.session().revision();
+        let mut lines = Vec::new();
+        let mut requests = Vec::new();
+        for segment_id in segment_ids {
+            let draft = self.draft.session().draft();
+            let Some(kind) = draft.tracks.iter().find_map(|track| {
+                track
+                    .segments
+                    .iter()
+                    .any(|segment| &segment.id == segment_id)
+                    .then_some(&track.kind)
+            }) else {
+                return Err(ToolError::BadArguments(format!(
+                    "audio.normalize: no clip on the timeline has the id {segment_id}"
+                )));
+            };
+            if !matches!(kind, TrackType::Audio | TrackType::Video | TrackType::Mixed) {
+                return Err(ToolError::BadArguments(format!(
+                    "audio.normalize: {segment_id} has no sound to measure"
+                )));
+            }
+            let loudness = self
+                .speech
+                .loudness(segment_id)
+                .map_err(|error| ToolError::Host(format!("{segment_id}: {error}")))?;
+            let gain_db = (target - loudness).clamp(
+                -cutlass_model::Normalize::MAX_GAIN_DB,
+                cutlass_model::Normalize::MAX_GAIN_DB,
+            );
+            // Two decimals: the gain a tenth of a dB off is not heard.
+            let gain_db = (gain_db * 100.0).round() / 100.0;
+            lines.push(format!(
+                "{segment_id} lufs={loudness:.1} gain_db={gain_db:.2}"
+            ));
+            requests.push(Request::SetNormalize {
+                segment_id: segment_id.clone(),
+                normalize: Some(cutlass_model::Normalize::new(target, gain_db)),
+            });
+        }
+        let revision = self
+            .draft
+            .apply(ApplyInput {
+                request_id: None,
+                expected_revision: revision,
+                requests,
+                mode: ApplyMode::Commit,
+            })
+            .map_err(ToolError::Draft)?
+            .revision;
+        Ok(format!(
+            "revision={revision} target={target}\n{}",
+            lines.join("\n")
         ))
     }
 
@@ -1185,6 +1322,21 @@ fn description(name: &str) -> &'static str {
              one line a word as \"<start_us> <end_us> <word>\" on the timeline clock. Poll \
              before you edit."
         }
+        "voice.start" => {
+            "Say words in a voice made on this computer (Kokoro, English), \"[voice=<id>] \
+             [speed=<0.5 to 2>] <text>\"; it answers job=<id> for voice.poll. The voices are \
+             af_heart (the default), af_bella, af_nicole, af_aoede, af_kore, af_sarah, \
+             af_alloy, af_nova, am_fenrir, am_michael and am_puck (American), and bf_emma, \
+             bf_isabella, bm_george and bm_fable (British); af and bf are female, am and bm \
+             male. Numbers, money, times and dates are read out. Nothing is placed: import the \
+             file voice.poll names and place it with draft.apply, one clip per line where a \
+             voice-over follows captions."
+        }
+        "voice.poll" => {
+            "Read a text to speech job: pending while it speaks (poll again), or \
+             path=<full path of a file in the project> duration_us=<n>, a WAV to import as \
+             audio."
+        }
         "beats.mark" => {
             "Find the beats of an audio clip, \"<clip id>\", with the on-device Auto beats model \
              and mark them on the clip as one undo step, as the clip menu's Auto beats does; \
@@ -1192,6 +1344,15 @@ fn description(name: &str) -> &'static str {
              marked, and beats_us=: every beat the clip has, as timeline times in \
              microseconds, to put cuts and effects on. The clip plays at one speed and lasts \
              from a few seconds to a few minutes."
+        }
+        "audio.normalize" => {
+            "Bring clips to one loudness, as Normalize loudness in the Audio panel does: \
+             \"<clip id> [<clip id> ...] [lufs=<target>]\". Each clip is measured alone \
+             (with its voice and speed, at volume 1, without fades) and stores the gain that \
+             brings it to the target, -14 LUFS unless lufs= names one from -40 to -5 (-16 \
+             podcasts, -23 broadcast); all as one undo step. The gain plays under the clip's \
+             volume; set_normalize with null takes it off. It answers the revision after and \
+             each clip's measured lufs= and gain_db=."
         }
         "track.start" => {
             "Follow a box on a video clip through it, then make clips follow it. JSON: \
@@ -2473,8 +2634,66 @@ fn parse_look(arguments: &str) -> Result<Invocation, ToolError> {
     })
 }
 
+/// `voice.start`'s optional `voice=<id>` and `speed=<x>`, each at most
+/// once and in either order, then the words.
+fn parse_say(arguments: &str) -> Result<Invocation, ToolError> {
+    const NAME: &str = "voice.start";
+    let mut ask = SayAsk::default();
+    let mut rest = arguments.trim_start();
+    loop {
+        let word = rest.split_whitespace().next().unwrap_or_default();
+        match word.split_once('=') {
+            Some(("voice", value)) if !value.is_empty() && ask.voice.is_empty() => {
+                value.clone_into(&mut ask.voice);
+            }
+            Some(("speed", value)) if ask.speed.is_none() => {
+                let speed = value
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|speed| (0.5..=2.0).contains(speed))
+                    .ok_or_else(|| bad(NAME))?;
+                ask.speed = Some(speed);
+            }
+            _ => break,
+        }
+        rest = rest[word.len()..].trim_start();
+    }
+    let text = unquoted(rest);
+    if text.is_empty() {
+        return Err(bad(NAME));
+    }
+    text.clone_into(&mut ask.text);
+    Ok(Invocation::VoiceStart(ask))
+}
+
 /// `speech.start`'s `<start_us> <duration_us>`, then `model=<id>` and
 /// `language=<code>`, each at most once, in either order.
+/// `<clip id> [<clip id> ...] [lufs=<target>]`.
+fn parse_normalize(arguments: &str) -> Result<Invocation, ToolError> {
+    const NAME: &str = "audio.normalize";
+    let mut segment_ids = Vec::new();
+    let mut target = None;
+    for part in arguments.split_whitespace() {
+        if let Some(value) = part.strip_prefix("lufs=") {
+            let (low, high) = cutlass_model::Normalize::TARGET_RANGE;
+            let asked: f64 = value.parse().map_err(|_| bad(NAME))?;
+            if target.is_some() || !(low..=high).contains(&asked) {
+                return Err(bad(NAME));
+            }
+            target = Some(asked);
+        } else {
+            segment_ids.push(SegmentId::new(unquoted(part)));
+        }
+    }
+    if segment_ids.is_empty() {
+        return Err(bad(NAME));
+    }
+    Ok(Invocation::AudioNormalize {
+        segment_ids,
+        target: target.unwrap_or(cutlass_model::Normalize::DEFAULT_TARGET),
+    })
+}
+
 fn parse_hear(arguments: &str) -> Result<Invocation, ToolError> {
     const NAME: &str = "speech.start";
     let mut parts = arguments.split_whitespace();
@@ -2689,6 +2908,9 @@ mod tests {
         /// What `beats` answers, and the clips it was asked about.
         beats: Result<Vec<i64>, String>,
         beats_asked: Vec<SegmentId>,
+        /// What `loudness` answers, and the clips it was asked about.
+        loudness: Result<f64, String>,
+        loudness_asked: Vec<SegmentId>,
     }
 
     impl Talk {
@@ -2705,6 +2927,8 @@ mod tests {
                 words: "hello from speech".to_owned(),
                 beats: Ok(Vec::new()),
                 beats_asked: Vec::new(),
+                loudness: Ok(-20.0),
+                loudness_asked: Vec::new(),
             }
         }
     }
@@ -2729,6 +2953,11 @@ mod tests {
         fn beats(&mut self, segment_id: &SegmentId) -> Result<Vec<i64>, String> {
             self.beats_asked.push(segment_id.clone());
             self.beats.clone()
+        }
+
+        fn loudness(&mut self, segment_id: &SegmentId) -> Result<f64, String> {
+            self.loudness_asked.push(segment_id.clone());
+            self.loudness.clone()
         }
     }
 
@@ -2990,7 +3219,10 @@ mod tests {
                 "media.probe",
                 "speech.start",
                 "speech.poll",
+                "voice.start",
+                "voice.poll",
                 "beats.mark",
+                "audio.normalize",
                 "track.start",
                 "track.poll",
                 "catalog.search",
@@ -3002,7 +3234,7 @@ mod tests {
                 "mcp.call",
             ]
         );
-        assert_eq!(TOOL_NAMES.len(), 24);
+        assert_eq!(TOOL_NAMES.len(), 27);
     }
 
     #[test]
@@ -4275,6 +4507,133 @@ mod tests {
             Err(ToolError::Host(error)) if error == "the Auto beats model is not on this machine"
         ));
         assert_eq!(registry.draft.session().revision(), 0);
+    }
+
+    /// `voice.start` takes a voice and a speed before the words, and a
+    /// host with no text to speech says where to find it.
+    #[test]
+    fn voice_start_reads_its_voice_speed_and_words() {
+        use super::SayAsk;
+        let temp = Temp::new();
+        let mut registry = open(&temp, Gate::refuse());
+        let said = |registry: &TestRegistry, arguments: &str| match registry
+            .parse("voice.start", arguments)
+        {
+            Ok(Invocation::VoiceStart(ask)) => Some(ask),
+            _ => None,
+        };
+        assert_eq!(
+            said(
+                &registry,
+                "speed=1.2 voice=bf_emma \"Hello there, speed=fast.\""
+            ),
+            Some(SayAsk {
+                text: "Hello there, speed=fast.".to_owned(),
+                voice: "bf_emma".to_owned(),
+                speed: Some(1.2),
+            })
+        );
+        assert_eq!(
+            said(&registry, "Just words"),
+            Some(SayAsk {
+                text: "Just words".to_owned(),
+                ..SayAsk::default()
+            })
+        );
+        for refused in ["", "voice=af_heart", "speed=9 Hi", "speed=x Hi"] {
+            assert!(said(&registry, refused).is_none(), "{refused}");
+        }
+        let error = registry
+            .invoke(registry.parse("voice.start", "Hi").unwrap())
+            .unwrap_err();
+        assert!(error.to_string().contains("Text to speech tab"), "{error}");
+    }
+
+    #[test]
+    fn audio_normalize_measures_each_clip_and_stores_its_gain_as_one_undo_step() {
+        let temp = Temp::new();
+        let mut registry = with_song(&temp);
+        let call = registry
+            .parse("audio.normalize", "song a lufs=-16")
+            .unwrap();
+        assert_eq!(
+            call,
+            Invocation::AudioNormalize {
+                segment_ids: vec![SegmentId::new("song"), SegmentId::new("a")],
+                target: -16.0,
+            }
+        );
+        let said = registry.invoke(call).unwrap();
+        assert_eq!(
+            said,
+            "revision=1 target=-16\nsong lufs=-20.0 gain_db=4.00\na lufs=-20.0 gain_db=4.00"
+        );
+        assert_eq!(
+            registry.speech.loudness_asked,
+            [SegmentId::new("song"), SegmentId::new("a")]
+        );
+        let draft = registry.draft.session().draft();
+        assert_eq!(
+            draft.tracks[1].segments[0].normalize,
+            Some(cutlass_model::Normalize::new(-16.0, 4.0))
+        );
+        registry
+            .invoke(registry.parse("draft.undo", "1").unwrap())
+            .unwrap();
+        let draft = registry.draft.session().draft();
+        assert!(
+            draft
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .all(|segment| segment.normalize.is_none())
+        );
+        // The default target, and a gain past what a clip stores held to it.
+        registry.speech.loudness = Ok(-70.0);
+        let call = registry.parse("audio.normalize", "\"song\"").unwrap();
+        assert_eq!(
+            call,
+            Invocation::AudioNormalize {
+                segment_ids: vec![SegmentId::new("song")],
+                target: -14.0,
+            }
+        );
+        let said = registry.invoke(call).unwrap();
+        assert!(said.ends_with("song lufs=-70.0 gain_db=30.00"), "{said}");
+    }
+
+    #[test]
+    fn audio_normalize_refuses_before_it_stores_anything() {
+        let temp = Temp::new();
+        let mut registry = with_song(&temp);
+        for bad in [
+            "",
+            "lufs=-14",
+            "song lufs=0",
+            "song lufs=-14 lufs=-16",
+            "song lufs=loud",
+        ] {
+            assert!(registry.parse("audio.normalize", bad).is_err(), "{bad}");
+        }
+        let missing = registry
+            .invoke(registry.parse("audio.normalize", "song nothing").unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            missing.contains("no clip on the timeline has the id nothing"),
+            "{missing}"
+        );
+        registry.speech.loudness = Err("too quiet".to_owned());
+        assert!(matches!(
+            registry.invoke(registry.parse("audio.normalize", "song").unwrap()),
+            Err(ToolError::Host(error)) if error == "song: too quiet"
+        ));
+        assert_eq!(registry.draft.session().revision(), 0);
+        assert!(
+            registry.draft.session().draft().tracks[1].segments[0]
+                .normalize
+                .is_none()
+        );
     }
 
     #[test]

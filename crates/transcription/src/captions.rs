@@ -151,8 +151,9 @@ fn recorded(heard: &HeardBy) -> Option<Box<HeardBy>> {
     (!heard.is_empty()).then(|| Box::new(heard.clone()))
 }
 
-/// `words` split into lines, each with its place on the timeline.
-fn lines_on_clip(
+/// `words` split into lines as Transcribe splits them, each with its place
+/// on the timeline.
+pub fn lines_on_clip(
     clip: &HeardClip,
     words: &WordColumns,
 ) -> Result<Vec<(TimeRange, WordColumns)>, HeardMiss> {
@@ -210,6 +211,30 @@ pub fn rerun_requests(
     heard: &HeardBy,
     fresh: &mut dyn FnMut(&str) -> String,
 ) -> Result<Vec<Request>, HeardMiss> {
+    let lines = lines_on_clip(clip, words)?;
+    recaption_requests(
+        draft,
+        caption_id,
+        &clip.source_id,
+        lines,
+        face,
+        Some(heard),
+        fresh,
+    )
+}
+
+/// [`rerun_requests`] with the lines already made, such as heard lines
+/// translated into the lane's language; `heard` is what heard their words,
+/// or `None` when the words are not what was heard.
+pub fn recaption_requests(
+    draft: &Draft,
+    caption_id: &SegmentId,
+    source_id: &SegmentId,
+    lines: Vec<(TimeRange, WordColumns)>,
+    face: &str,
+    heard: Option<&HeardBy>,
+    fresh: &mut dyn FnMut(&str) -> String,
+) -> Result<Vec<Request>, HeardMiss> {
     let segment = draft
         .tracks
         .iter()
@@ -222,7 +247,7 @@ pub fn rerun_requests(
     ) {
         return Err(HeardMiss::NotCaption);
     }
-    let lines: Vec<SubtitleCue> = lines_on_clip(clip, words)?
+    let lines: Vec<SubtitleCue> = lines
         .into_iter()
         .map(|(target, words)| SubtitleCue {
             segment_id: SegmentId::new(fresh("caption")),
@@ -256,11 +281,11 @@ pub fn rerun_requests(
     let mut requests = Vec::with_capacity(1 + lines.len() * animations.len());
     let ids: Vec<SegmentId> = lines.iter().map(|line| line.segment_id.clone()).collect();
     requests.push(Request::RecaptionClip {
-        source_id: clip.source_id.clone(),
+        source_id: source_id.clone(),
         like: caption_id.clone(),
         lines,
         face: face.to_owned(),
-        heard: recorded(heard),
+        heard: heard.and_then(recorded),
     });
     for id in ids {
         for (kind, animation, duration) in &animations {
@@ -587,6 +612,66 @@ mod tests {
         }
         session.undo().unwrap();
         assert_eq!(lane(session.draft())[0].0, "This is good.");
+    }
+
+    #[test]
+    fn made_lines_replace_the_clips_captions_and_record_no_hearing() {
+        let (mut session, clip, requests) = talk_session();
+        session.apply(0, &requests).unwrap();
+        let first = lane(session.draft())[0].0.clone();
+        let first = session
+            .draft()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| {
+                matches!(session.draft().materials.get(segment.material_id.as_str()),
+                    Some(MaterialRef::Text(text)) if text.content == first)
+            })
+            .unwrap()
+            .id
+            .clone();
+        let lines = lines_on_clip(&clip, &talk()).unwrap();
+        let count = lines.len();
+        let made: Vec<_> = lines
+            .into_iter()
+            .map(|(target, _)| {
+                let length = target.duration.0 / 1_000;
+                (target, cutlass_session::words_over("traduit", length))
+            })
+            .collect();
+        let mut next = 200;
+        let mut fresh = |prefix: &str| {
+            next += 1;
+            format!("{prefix}-{next}")
+        };
+        let requests = recaption_requests(
+            session.draft(),
+            &first,
+            &clip.source_id,
+            made,
+            "sample.ttf",
+            None,
+            &mut fresh,
+        )
+        .unwrap();
+        assert!(matches!(
+            &requests[0],
+            Request::RecaptionClip { heard: None, .. }
+        ));
+        let revision = session.revision();
+        session.apply(revision, &requests).unwrap();
+        let rows = lane(session.draft());
+        assert_eq!(rows.len(), count);
+        assert!(rows.iter().all(|row| row.0 == "traduit"), "{rows:?}");
+        assert!(
+            session
+                .draft()
+                .materials
+                .texts
+                .iter()
+                .all(|text| text.speech_model.is_empty())
+        );
     }
 
     #[test]

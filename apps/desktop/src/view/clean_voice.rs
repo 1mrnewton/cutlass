@@ -32,23 +32,6 @@ const DROP_REST: &str = "voice drop rest";
 /// The key the intensity waits under while its slider is held.
 const HELD_INTENSITY: &str = "voice intensity held";
 
-/// One of the rows a video clip's Audio tab lists, drawn here when it is a
-/// voice tool's: true when it was.
-pub(super) fn clean_voice_row(
-    shell: &mut Shell,
-    ui: &mut Ui,
-    state: &mut InspectorState,
-    label: &str,
-) -> bool {
-    match label {
-        "Enhance voice" => enhance_voice(shell, ui, state),
-        "Reduce noise" => reduce_noise(shell, ui, state),
-        "Isolate voice" => isolate_voice(shell, ui, state, false),
-        _ => return false,
-    }
-    true
-}
-
 /// Reduce noise: on, the clip plays its sound with hum, hiss and the
 /// room's noise taken out, once that is made.
 pub(super) fn reduce_noise(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
@@ -252,7 +235,7 @@ fn download_row(shell: &mut Shell, ui: &mut Ui) {
         note(ui, &format!("Downloading the model {:.0}%", done * 100.0));
         return;
     }
-    note(ui, &shell.voice_model_question());
+    note(ui, &shell.clean_voice_model_question());
     ui.horizontal(|ui| {
         row_label(ui, "");
         let free = shell.job().is_none();
@@ -261,7 +244,7 @@ fn download_row(shell: &mut Shell, ui: &mut Ui) {
             .on_disabled_hover_text("Wait for the job that is running.")
             .clicked()
         {
-            send(shell, Shell::download_voice_model);
+            send(shell, Shell::download_clean_voice_model);
         }
     });
     ui.add_space(ROW_GAP);

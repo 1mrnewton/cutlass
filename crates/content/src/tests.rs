@@ -344,3 +344,47 @@ fn a_stopped_install_leaves_nothing() {
     assert_eq!(fs::read_dir(root.join(STICKER_SETS)).unwrap().count(), 0);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_offered_sets_follow_the_index_then_the_folder() {
+    let signer = Signer::new();
+    let server = Files::default();
+    let a = publish_set(&server, "a", "2", &[("a.png", b"a")]);
+    let b = publish_set(&server, "b", "1", &[("b.png", b"b")]);
+    server.put(INDEX_PATH, &signer.signed(&index_json(&[a, b])));
+    let root = scratch("offered");
+    let library = Library::from(BASE, signer.key(), root.clone());
+    let index = library.refresh(&server).unwrap();
+    let installed = [
+        Installed {
+            id: "a".to_owned(),
+            version: "1".to_owned(),
+        },
+        Installed {
+            id: "gone".to_owned(),
+            version: "3".to_owned(),
+        },
+    ];
+
+    let sets = offered_sets(Some(&index), &installed);
+    let ids: Vec<&str> = sets.iter().map(|set| set.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b", "gone"]);
+    assert_eq!(sets[0].installed.as_deref(), Some("1"));
+    assert!(sets[0].update);
+    assert_eq!(
+        (sets[1].installed.as_deref(), sets[1].update),
+        (None, false)
+    );
+    assert_eq!(sets[1].stickers, 1);
+    assert_eq!((sets[2].name.as_str(), sets[2].update), ("gone", false));
+
+    // No index yet: only the folder's, none with an update.
+    let sets = offered_sets(None, &installed);
+    assert_eq!(sets.len(), 2);
+    assert!(
+        sets.iter()
+            .all(|set| !set.update && set.installed.is_some())
+    );
+    assert!(offered_sets(None, &[]).is_empty());
+    let _ = fs::remove_dir_all(&root);
+}

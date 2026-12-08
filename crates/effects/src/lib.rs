@@ -36,6 +36,7 @@ pub mod preview;
 pub mod recipe;
 pub mod relight;
 pub mod removal;
+pub mod retouch;
 pub mod selection;
 pub mod source;
 pub mod transitions;
@@ -117,6 +118,10 @@ pub use relight::{
     relight_tile, relight_uniform, stretch_axis,
 };
 pub use removal::{DEFAULT_GROW, GROW_REACH, REMOVAL, Removal, grow_hole, segment_removal};
+pub use retouch::{
+    MAX_RETOUCH_FACES, RETOUCH_UNIFORM_BYTES, RETOUCH_VALUES, RETOUCH_WGSL, Retouch, RetouchFace,
+    Skin, SkinKey, keyed_skin, segment_skin, segment_skin_at,
+};
 pub use selection::{
     MAX_SELECTION_SIDE, SELECTION, Selection, segment_has_selection, segment_selection,
 };

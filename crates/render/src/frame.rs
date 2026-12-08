@@ -113,6 +113,7 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 },
                 lighting,
             }),
+            GpuSource::Retouch(retouch) => Layer::Retouch(retouch),
             GpuSource::Vector(scene) => Layer::Vector {
                 scene,
                 placement: layer.placement,

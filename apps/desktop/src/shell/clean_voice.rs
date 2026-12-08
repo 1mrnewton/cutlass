@@ -120,17 +120,21 @@ impl Shell {
     /// and make its cleaned sound as a job when the project lacks it.
     pub fn set_reduce_noise(&mut self, on: bool) -> Result<(), ShellError> {
         let enhance = self.enhance_voice();
-        self.set_voice(on, enhance)
+        self.set_voice_cleaning(on, enhance)
     }
 
     /// Enhance voice at `intensity` (0 to 100), or off with `None`, for the
     /// selected clip, as [`Self::set_reduce_noise`] does.
     pub fn set_enhance_voice(&mut self, intensity: Option<f64>) -> Result<(), ShellError> {
         let noise = self.reduce_noise_on();
-        self.set_voice(noise, intensity)
+        self.set_voice_cleaning(noise, intensity)
     }
 
-    fn set_voice(&mut self, reduce_noise: bool, enhance: Option<f64>) -> Result<(), ShellError> {
+    fn set_voice_cleaning(
+        &mut self,
+        reduce_noise: bool,
+        enhance: Option<f64>,
+    ) -> Result<(), ShellError> {
         self.set_voice_in(reduce_noise, enhance, voice_models_root())
     }
 
@@ -355,7 +359,7 @@ impl Shell {
 
     /// What to ask before the voice model downloads.
     #[must_use]
-    pub fn voice_model_question(&self) -> String {
+    pub fn clean_voice_model_question(&self) -> String {
         AiModel::Voice.question(Device::Desktop)
     }
 
@@ -372,8 +376,8 @@ impl Shell {
     }
 
     /// Download the voice model into `Models` as a job. Ask the user first
-    /// ([`Self::voice_model_question`]).
-    pub fn download_voice_model(&mut self) -> Result<(), ShellError> {
+    /// ([`Self::clean_voice_model_question`]).
+    pub fn download_clean_voice_model(&mut self) -> Result<(), ShellError> {
         if voice_model_here() {
             return Ok(());
         }

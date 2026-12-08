@@ -1,32 +1,46 @@
 //! A video clip's Retouch page: face and body touch-ups, laid out as the
 //! reference lays them out.
 //!
-//! None of it edits the clip yet. The chips switch what is shown, so the
-//! whole page can be seen; every control is dimmed and marked "Later".
+//! The Skin sliders edit the clip: each stores its strength at once, and
+//! the first one set finds the clip's faces as a job, whose progress shows
+//! here; the skin inside them is touched up once it lands. Plump and the
+//! rest of the page need a face's whole shape, which Cutlass does not find
+//! yet: they are dimmed and marked "Later". The chips switch what is
+//! shown, so the whole page can be seen.
 
 use egui::{Color32, RichText, Sense, Stroke, Ui, Vec2};
 
+use cutlass_effects::SkinKey;
+
+use crate::shell::{KeyedSetting, Shell, face_model_question};
 use crate::{tokens, ui};
 
 use super::audio::{later_section, name_tile};
 use super::inspector::{
-    InspectorState, LATER, ROW_GAP, VALUE_WIDTH, check_box, none_tile, row_label, value_box,
+    InspectorState, LATER, ROW_GAP, VALUE_WIDTH, body, check_box, none_tile, note, row_label,
+    section, send, setting_row, slider, value_box,
 };
+
+/// Why Plump waits: it shades a cheek's or lip's volume, which needs the
+/// face's surface, not five points.
+const PLUMP_LATER: &str = "Later: plumping needs the face's shape in 3D, from a face mesh \
+                           model; Cutlass finds only the eyes, nose and mouth corners";
 
 /// What the page touches up.
 const PARTS: [&str; 5] = ["Face", "Body", "Hair", "Face presets", "Body presets"];
 
-/// Skin: each a strength from nothing.
-const SKIN: [&str; 9] = [
-    "Clear",
-    "Smooth",
-    "Whitening",
-    "Clear blemishes",
-    "Dewrinkle",
-    "Even",
-    "Plump",
-    "Smile lines",
-    "Dark circles",
+/// Skin, in the page's order: each a slider that edits the clip, or
+/// `None` for Plump, which waits.
+const SKIN: [Option<SkinKey>; 9] = [
+    Some(SkinKey::Clear),
+    Some(SkinKey::Smooth),
+    Some(SkinKey::Whiten),
+    Some(SkinKey::Blemishes),
+    Some(SkinKey::Dewrinkle),
+    Some(SkinKey::Even),
+    None,
+    Some(SkinKey::SmileLines),
+    Some(SkinKey::DarkCircles),
 ];
 
 /// Face shape, and whether the slider starts in the middle.
@@ -141,12 +155,12 @@ const HAIR_COLORS: [&str; 10] = [
     "Black", "Brown", "Chestnut", "Auburn", "Blonde", "Ash", "Silver", "Rose", "Blue", "Green",
 ];
 
-pub(super) fn retouch_page(ui: &mut Ui, state: &mut InspectorState) {
+pub(super) fn retouch_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     ui.add_space(8.0);
     let part = chips(ui, state, "retouch-part", &PARTS, true);
     ui.add_space(ROW_GAP);
     match part {
-        0 => face(ui, state),
+        0 => face(shell, ui, state),
         1 => {
             later_section(
                 ui,
@@ -189,7 +203,7 @@ pub(super) fn retouch_page(ui: &mut Ui, state: &mut InspectorState) {
     });
 }
 
-fn face(ui: &mut Ui, state: &mut InspectorState) {
+fn face(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     ui.add_enabled_ui(false, |ui| {
         ui.horizontal(|ui| {
             row_label(ui, "Faces");
@@ -207,21 +221,7 @@ fn face(ui: &mut Ui, state: &mut InspectorState) {
         Some("One-click touch-ups picked for the face."),
         None,
     );
-    later_section(
-        ui,
-        state,
-        "retouch-skin",
-        "Skin",
-        None,
-        Some(&mut |ui: &mut Ui| {
-            for name in SKIN {
-                dim_slider(ui, name, false);
-            }
-            ui.label(RichText::new("Skin tone").size(12.0).color(tokens::MUTED));
-            ui.add_space(4.0);
-            skin_tones(ui);
-        }),
-    );
+    skin(shell, ui, state);
     later_section(
         ui,
         state,
@@ -276,6 +276,75 @@ fn face(ui: &mut Ui, state: &mut InspectorState) {
             });
         }),
     );
+}
+
+/// The Skin section: a slider for each touch-up that edits the clip, Plump
+/// dimmed, then the skin tones, which wait too.
+fn skin(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
+    let header = section(ui, state, "retouch-skin", "Skin", None, false);
+    if !header.open {
+        return;
+    }
+    let Some(worn) = shell.skin() else {
+        return;
+    };
+    let finding = shell.retouch_progress();
+    let downloading = shell.face_model_progress();
+    body(ui, |ui| {
+        if let Some(done) = downloading {
+            note(
+                ui,
+                &format!("Downloading the face detector {:.0}%", done * 100.0),
+            );
+        } else if let Some(question) = face_model_question() {
+            note(ui, &question);
+            ui.horizontal(|ui| {
+                row_label(ui, "");
+                let free = shell.job().is_none();
+                if ui
+                    .add_enabled(free, ui::Button::new("Download").text_size(12.0))
+                    .on_disabled_hover_text("Wait for the job that is running.")
+                    .clicked()
+                {
+                    send(shell, Shell::download_face_model);
+                }
+            });
+            ui.add_space(ROW_GAP);
+        }
+        if let Some(done) = finding {
+            note(ui, &format!("Finding faces {:.0}%", done * 100.0));
+        }
+        for entry in SKIN {
+            let Some(key) = entry else {
+                ui.add_enabled_ui(false, |ui| dim_slider(ui, "Plump", false))
+                    .response
+                    .on_disabled_hover_text(PLUMP_LATER);
+                continue;
+            };
+            let stored = f64::from(worn.get(key));
+            let changed = setting_row(shell, ui, KeyedSetting::Skin(key), true, |ui| {
+                slider(
+                    ui,
+                    state,
+                    key.kind(),
+                    key.label(),
+                    (stored * 100.0).round(),
+                    0.0..=100.0,
+                    |v| format!("{v:.0}"),
+                )
+            });
+            if let Some(value) = changed {
+                send(shell, move |shell| shell.set_skin(key, value / 100.0));
+            }
+        }
+        ui.add_enabled_ui(false, |ui| {
+            ui.label(RichText::new("Skin tone").size(12.0).color(tokens::MUTED));
+            ui.add_space(4.0);
+            skin_tones(ui);
+        })
+        .response
+        .on_disabled_hover_text(LATER);
+    });
 }
 
 /// A row of chips that can be picked; the pick is kept under `key`. With

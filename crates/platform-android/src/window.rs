@@ -43,9 +43,8 @@ impl NativeWindow {
     /// outlives the surface: the surface is dropped before this value.
     pub fn surface(&self, instance: &wgpu::Instance) -> Result<wgpu::Surface<'static>, String> {
         let display = wgpu::rwh::RawDisplayHandle::Android(wgpu::rwh::AndroidDisplayHandle::new());
-        let window = wgpu::rwh::RawWindowHandle::AndroidNdk(
-            wgpu::rwh::AndroidNdkWindowHandle::new(self.0),
-        );
+        let window =
+            wgpu::rwh::RawWindowHandle::AndroidNdk(wgpu::rwh::AndroidNdkWindowHandle::new(self.0));
         // SAFETY: `self.0` is a live `ANativeWindow` whose reference `self`
         // holds; the caller drops the surface before `self` (the screen's
         // thread keeps both and drops the surface first).

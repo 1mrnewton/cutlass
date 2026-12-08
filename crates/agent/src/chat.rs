@@ -94,6 +94,14 @@ impl<T: ChatTransport> ChatModel<T> {
         self
     }
 
+    /// Puts `prompt` in place of the editing prompt, for a model asked to
+    /// do one job without tools, such as translating captions.
+    #[must_use]
+    pub fn with_system(mut self, prompt: &str) -> Self {
+        prompt.clone_into(&mut self.system);
+        self
+    }
+
     /// Talks to `model` through `transport`.
     #[must_use]
     pub fn new(transport: T, model: &str) -> Self {

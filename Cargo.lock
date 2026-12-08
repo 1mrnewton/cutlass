@@ -627,6 +627,7 @@ dependencies = [
  "cutlass-transcription",
  "cutlass-update",
  "cutlass-vision",
+ "cutlass-voice",
  "cutlass-vorbis",
  "cutlass-vp8",
  "cutlass-vp9",
@@ -884,6 +885,9 @@ dependencies = [
  "cutlass-container",
  "cutlass-decode",
  "cutlass-gpu",
+ "cutlass-h264",
+ "cutlass-hevc",
+ "cutlass-isobmff",
  "cutlass-jpeg",
  "cutlass-model",
  "cutlass-pcm",
@@ -898,6 +902,7 @@ dependencies = [
 name = "cutlass-eval"
 version = "0.8.0"
 dependencies = [
+ "cutlass-audio",
  "cutlass-captions",
  "cutlass-codec",
  "cutlass-color",
@@ -989,6 +994,7 @@ dependencies = [
  "cutlass-caf",
  "cutlass-codec",
  "cutlass-container",
+ "cutlass-content",
  "cutlass-decode",
  "cutlass-download",
  "cutlass-editor",
@@ -1040,6 +1046,7 @@ dependencies = [
  "cutlass-vp8",
  "cutlass-vp9",
  "cutlass-webp",
+ "ring",
 ]
 
 [[package]]
@@ -1640,6 +1647,17 @@ dependencies = [
  "image",
  "rustfft",
  "safetensors",
+ "serde_json",
+]
+
+[[package]]
+name = "cutlass-voice"
+version = "0.8.0"
+dependencies = [
+ "cutlass-download",
+ "cutlass-logger",
+ "cutlass-ml",
+ "rayon",
  "serde_json",
 ]
 

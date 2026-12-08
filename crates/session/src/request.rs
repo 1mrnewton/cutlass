@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use cutlass_model::{
-    AnimType, CommonKeyframeGroup, Cover, Crop, FreezeInfo, MaterialAudio, MaterialDraft,
-    MaterialId, MaterialTransition, MaterialVideo, MatteMode, Micros, Segment, SegmentId,
-    ShapeKind, ShapePoint, SpeedPoint, TemplateMark, TimeRange, TrackId, TrackType, WordColumns,
+    AnimType, CommonKeyframeGroup, Cover, Crop, FillChannel, FreezeInfo, MaterialAudio,
+    MaterialDraft, MaterialId, MaterialTransition, MaterialVideo, MatteMode, Micros, Normalize,
+    Segment, SegmentId, ShapeKind, ShapePoint, SpeedPoint, TemplateMark, TimeRange, TrackId,
+    TrackType, VoiceChange, WordColumns,
 };
 
 /// A media record stored in the library. A segment places it later.
@@ -34,6 +35,20 @@ pub struct SubtitleCue {
     pub target: TimeRange,
     /// Word times are milliseconds from the start of `target`.
     pub words: WordColumns,
+}
+
+/// One line of a caption translation: the caption it translates and what
+/// it says in the new language.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslatedLine {
+    /// The caption this line translates. The line takes its time, its look,
+    /// its place on the canvas and the clip it follows.
+    pub like: SegmentId,
+    pub segment_id: SegmentId,
+    pub material_id: MaterialId,
+    /// What the line says. A line break breaks the caption's line; the
+    /// words are spread over the caption by their letters.
+    pub text: String,
 }
 
 /// The speech model and the language a caption's words were heard with,
@@ -171,6 +186,23 @@ pub enum Request {
     /// canvas, then takes `cue`'s words. `like` must be a caption on an
     /// unlocked text lane, and the cue must fit beside the lane's clips.
     InsertCaption { like: SegmentId, cue: SubtitleCue },
+    /// Place a translation of captions on a new subtitle lane `track_id`
+    /// named `name`, right after the lane of the first caption it
+    /// translates. Each line copies the look, canvas place, time and link
+    /// of the caption it translates and says its own text, so the captions
+    /// it came from stay as they are. No lines, a blank or overlong line, a
+    /// `like` that is not a caption, and an existing `track_id` are refused.
+    TranslateCaptions {
+        track_id: TrackId,
+        /// The lane's name, such as the language; empty keeps the default.
+        #[serde(default)]
+        name: String,
+        /// The language the lines are in, by name, which the lane keeps so
+        /// a re-run translates into it again; empty takes `name`.
+        #[serde(default)]
+        language: String,
+        lines: Vec<TranslatedLine>,
+    },
     /// Give the clip `source_id` was heard from new caption lines: every
     /// caption linked to it on `like`'s lane comes off, and each line is
     /// placed there looking like `like`, linked to `source_id`. `like` must
@@ -340,6 +372,28 @@ pub enum Request {
     SetFrameless { segment_id: SegmentId, on: bool },
     /// Set the segment gain. This is not mute, solo, or a fade.
     SetVolume { segment_id: SegmentId, volume: f64 },
+    /// Store the loudness a sound clip was brought to and the gain, in dB,
+    /// a measure of its sound found for it; `None` takes it off. The gain
+    /// plays under the clip's volume.
+    SetNormalize {
+        segment_id: SegmentId,
+        #[serde(default)]
+        normalize: Option<Normalize>,
+    },
+    /// Play one side of a stereo clip in both ears; `None` plays each side
+    /// where it is.
+    SetFillChannel {
+        segment_id: SegmentId,
+        #[serde(default)]
+        side: Option<FillChannel>,
+    },
+    /// Change a clip's voice with a voice filter or character, by id, and
+    /// an amount from 0 to 1; `None` is the original voice.
+    SetVoice {
+        segment_id: SegmentId,
+        #[serde(default)]
+        voice: Option<VoiceChange>,
+    },
     /// Clean a clip's sound: Reduce noise on or off, and Enhance voice at
     /// `enhance` (0 to 100) or off with `None`. Both off plays its file
     /// again. The cleaned copy is made apart from the draft.
@@ -1179,6 +1233,17 @@ pub enum Request {
     /// `temperature`, to `value`: -1 to 1, or 0 to 1 for fade, sharpen and
     /// grain. Zero takes it off. `material_id` names a new slider material.
     SetAdjust {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        key: String,
+        value: f64,
+    },
+    /// Set Retouch's skin slider `key` on a video clip, such as
+    /// `skin_smooth`, to `value` from 0 to 1, stored as the adjust sliders
+    /// are. Zero takes it off. `material_id` names a new slider material.
+    /// The faces it touches up are found by a job and kept with the
+    /// project; a clip whose faces are not found yet is drawn as it is.
+    SetSkin {
         segment_id: SegmentId,
         material_id: MaterialId,
         key: String,

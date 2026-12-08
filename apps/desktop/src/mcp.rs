@@ -858,11 +858,37 @@ impl Speech for Headless {
             .map_err(|error| error.to_string())
     }
 
+    /// Says the words before it answers, as a track or an export runs, so
+    /// the next `voice.poll` has the file.
+    fn say(&mut self, ask: &cutlass_agent::SayAsk) -> Result<String, String> {
+        let mut shell = self.0.borrow_mut();
+        let id = shell
+            .start_saying(&ask.text, &ask.voice, ask.speed)
+            .map_err(|error| error.to_string())?;
+        settle(&mut shell);
+        Ok(id)
+    }
+
+    fn said(&mut self, job_id: &str) -> Result<Option<String>, String> {
+        self.0
+            .borrow_mut()
+            .saying(job_id)
+            .map_err(|error| error.to_string())
+    }
+
     /// Hears the clip before it answers, as a track or an export runs.
     fn beats(&mut self, segment_id: &cutlass_model::SegmentId) -> Result<Vec<i64>, String> {
         self.0
             .borrow()
             .find_clip_beats(segment_id)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Measures the clip before it answers, as Normalize loudness does.
+    fn loudness(&mut self, segment_id: &cutlass_model::SegmentId) -> Result<f64, String> {
+        self.0
+            .borrow()
+            .clip_loudness_now(segment_id)
             .map_err(|error| error.to_string())
     }
 }
@@ -1365,6 +1391,68 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    /// `voice_start` says the words into a WAV in the project before it
+    /// answers, and `voice_poll` names its full path and length, ready
+    /// for an import. Skipped without the voice model beside the checkout.
+    #[test]
+    fn with_no_window_voice_start_writes_speech_into_the_project() {
+        use cutlass_agent::Media;
+        let model = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files")
+            .join(cutlass_voice::catalog::FOLDER);
+        if !cutlass_voice::catalog::present(&model) {
+            return;
+        }
+        let project = Project::new("voice");
+        let call = |id: i64, name: &str, arguments: Value| {
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":name,"arguments":arguments}})
+        };
+        let input = lines(&[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            call(
+                2,
+                "voice_start",
+                json!({"input": "voice=bm_george Hello from Cutlass."}),
+            ),
+            call(3, "voice_poll", json!({"input": "voice-1"})),
+            call(4, "voice_start", json!({"input": "voice=nobody Hi."})),
+        ]);
+        let mut output = Vec::new();
+        serve(
+            Some(&project.0),
+            std::io::Cursor::new(input.into_bytes()),
+            &mut output,
+        )
+        .unwrap();
+        let answers = answers(output);
+        let text = |at: usize| {
+            answers[at]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(text(1), "job=voice-1");
+        let made = text(2);
+        let path = made
+            .strip_prefix("path=")
+            .and_then(|rest| rest.split(" duration_us=").next())
+            .unwrap();
+        assert!(
+            path.ends_with(".wav") && path.contains("Resources"),
+            "{made}"
+        );
+        let info = super::Probe.probe(path).unwrap();
+        assert_eq!(info.kind, "music");
+        assert!(
+            made.ends_with(&format!("duration_us={}", info.duration_us)),
+            "{made}"
+        );
+        assert!((500_000..4_000_000).contains(&info.duration_us), "{made}");
+        assert_eq!(answers[3]["result"]["isError"], true);
+        assert!(text(3).contains("bm_george"), "{}", text(3));
     }
 
     #[test]

@@ -38,6 +38,7 @@ mod package;
 mod picture;
 mod pool;
 mod relight;
+mod retouch;
 mod show;
 mod stack;
 mod target;
@@ -124,6 +125,7 @@ pub struct Renderer {
     colours: on_use::OnUse<colour::Colours>,
     cuts: on_use::OnUse<cut::Cuts>,
     relights: on_use::OnUse<relight::Relights>,
+    retouches: on_use::OnUse<retouch::Retouches>,
     packages: on_use::OnUse<package::Packages>,
     keep: on_use::OnUse<keep::Keep>,
     cross: on_use::OnUse<cross::Cross>,
@@ -198,6 +200,12 @@ impl Renderer {
                 relight::Relights::new(&device, std::sync::Arc::clone(&pool))
             })
         };
+        let retouches = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::guarded("retouches", move || {
+                retouch::Retouches::new(&device, std::sync::Arc::clone(&pool))
+            })
+        };
         let packages = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
             on_use::OnUse::guarded("packages", move || {
@@ -247,6 +255,7 @@ impl Renderer {
             colours,
             cuts,
             relights,
+            retouches,
             packages,
             keep,
             cross,
@@ -278,6 +287,7 @@ impl Renderer {
         let _ = self.vector.ready();
         let _ = self.transition.ready();
         let _ = self.relights.ready();
+        let _ = self.retouches.ready();
         let _ = self.packages.ready();
         let _ = self.effects.ready();
         let _ = self.show.ready();
@@ -293,6 +303,7 @@ impl Renderer {
             (self.colours.name(), self.colours.took()),
             (self.cuts.name(), self.cuts.took()),
             (self.relights.name(), self.relights.took()),
+            (self.retouches.name(), self.retouches.took()),
             (self.packages.name(), self.packages.took()),
             (self.keep.name(), self.keep.took()),
             (self.cross.name(), self.cross.took()),
@@ -846,6 +857,23 @@ impl Renderer {
                         device,
                         queue,
                         &canvas_picture(lit, size),
+                        Placement::canvas(size.0, size.1),
+                    ));
+                }
+                Layer::Retouch(retouch) => {
+                    let Some(retouches) = self.retouches.ready() else {
+                        continue;
+                    };
+                    let first = blur::scratch(&self.pool, device, size);
+                    Self::paint(&self.layers, encoder, &first, &bound);
+                    let touched = blur::scratch(&self.pool, device, size);
+                    retouches.run(device, queue, encoder, &first, &touched, size, retouch);
+                    bound.clear();
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &canvas_picture(touched, size),
                         Placement::canvas(size.0, size.1),
                     ));
                 }

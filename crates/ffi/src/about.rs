@@ -56,7 +56,7 @@ mod tests {
 
     #[test]
     fn the_notices_start_with_the_sticker_sets_and_each_opens_to_its_text() {
-        crate::tests::read_test_sticker_sets();
+        let _catalog = crate::tests::read_test_sticker_sets();
         let notices = phone_notices();
         assert!(notices.len() > 50);
         assert!(notices[0].title.contains("Noto"));

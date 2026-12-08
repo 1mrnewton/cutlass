@@ -23,6 +23,7 @@ mod assistant;
 mod audio;
 mod camera;
 mod clean_voice;
+mod clip_sound;
 mod cover;
 mod follow;
 mod frameless;
@@ -615,6 +616,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     if shell.wants_speech_model() {
         speech_model_dialog(shell, ui);
+    }
+    if shell.wants_voice_model() {
+        voice_model_dialog(shell, ui);
     }
     if shell.update_offer().is_some() {
         update_dialog(shell, ui);
@@ -2351,6 +2355,40 @@ fn speech_model_dialog(shell: &mut Shell, ui: &mut Ui) {
         }
         Some(false) => shell.decline_speech_model(),
         None if declined => shell.decline_speech_model(),
+        None => {}
+    }
+}
+
+/// Text to speech found no voice model: offer to download it.
+fn voice_model_dialog(shell: &mut Shell, ui: &mut Ui) {
+    let mut answer = None;
+    let ((), closed) = widgets::dialog(ui, "Download the voice model?", |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(372.0);
+                ui.label(shell.voice_model_question());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.add(ui::Button::primary("Download")).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.add(ui::Button::new("Not now")).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        });
+    });
+    let declined = closed || ui.input(|input| input.key_pressed(egui::Key::Escape));
+    match answer {
+        Some(true) => {
+            if let Err(error) = shell.download_voice_model() {
+                shell.notice_error(&error);
+            }
+        }
+        Some(false) => shell.decline_voice_model(),
+        None if declined => shell.decline_voice_model(),
         None => {}
     }
 }
@@ -13065,15 +13103,26 @@ mod tests {
                     "Glow",
                     "Shadow",
                     "Hello",
+                    "Text to speech",
                 ],
-                &["Volume", "Rotate", "Mode", "Text to speech", "AI avatars"],
+                &["Volume", "Rotate", "Mode", "AI avatars"],
             ),
             (
                 "said",
                 &[
-                    "Captions", "Text", "Tracking", "Search", "Replace", "Re-run", "?", "1", "+",
+                    "Captions",
+                    "Text",
+                    "Tracking",
+                    "Search",
+                    "Replace",
+                    "Re-run",
+                    "Translate",
+                    "?",
+                    "1",
+                    "+",
+                    "Text to speech",
                 ],
-                &["Volume", "Font size", "Text to speech", "AI avatars"],
+                &["Volume", "Font size", "AI avatars"],
             ),
             (
                 "look",
@@ -15776,6 +15825,12 @@ mod tests {
 
     #[test]
     fn the_licenses_window_lists_the_crates_and_the_log_exports() {
+        // Sticker sets are credited once downloaded: read the few the
+        // stickers crate keeps for tests, as a download would.
+        let sets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/stickers/testdata/sets");
+        let problems = cutlass_stickers::load_sets(&sets);
+        assert!(problems.is_empty(), "{problems:?}");
         let (decoders, encoders) = crate::register_codecs();
         let mut shell = Shell::new(decoders, encoders, Settings::default());
         let mut view = ViewState::new();
@@ -24547,6 +24602,60 @@ mod tests {
         )]);
         shell.keep_presets_file(temp.join("Presets").join("text.json"));
         shell
+    }
+
+    /// Translate on the caption list opens its choice: the model it uses,
+    /// a language search, the captions to send, and the button; with no
+    /// model set up it says how to set one up instead.
+    #[test]
+    fn translate_opens_a_choice_of_language_and_captions_or_says_how_to_set_up() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-translate-row-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("said")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1000.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Filters;
+                    view
+                }),
+            );
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Search languages").is_none());
+        harness.get_by_label("Translate").click();
+        harness.run_steps(2);
+        assert!(
+            harness
+                .query_by_label_contains("on this machine. The captions stay on this computer")
+                .is_some()
+        );
+        assert!(harness.query_by_label("All 1 caption").is_some());
+        assert!(harness.query_by_label("Selected 1").is_some());
+        assert!(harness.query_by_label("Choose a language").is_some());
+        harness.get_by_label("Search languages").click();
+        harness.run_steps(1);
+        harness.get_by_label("Search languages").type_text("fren");
+        harness.run_steps(2);
+        assert!(harness.query_by_label("German").is_none());
+        harness.get_by_label("French").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Translate into French").is_some());
+        // Both models off: the row says how to set one up and offers nothing to press.
+        harness
+            .state_mut()
+            .0
+            .update_settings(|settings| settings.model.local = false);
+        harness.run_steps(2);
+        assert!(harness.query_by_label_contains("both are off").is_some());
+        assert!(harness.query_by_label("Search languages").is_none());
+        assert!(harness.query_by_label("Translate into French").is_none());
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     /// A title in a face that varies has a slider for each of its axes,

@@ -6,6 +6,10 @@
 //! clip is faded by where it sits in that clip. The limiter runs on the
 //! mixed buffer; [`Limiter`] is the true-peak one an export masters with.
 //!
+//! [`fill_channel`] plays one side of a stereo clip in both ears.
+//!
+//! [`Voice`] changes a voice with plain signal steps, a window at a time.
+//!
 //! [`Meter`] measures a mix's loudness and peaks.
 //!
 //! [`align`] lines two recordings of the same moment up by their sound.
@@ -23,18 +27,24 @@ mod buffer;
 pub mod clean;
 mod downmix;
 mod fade;
+mod fill;
 mod limit;
 mod meter;
 mod resample;
 mod stretch;
+mod voice;
 
 pub use align::{Alignment, ENVELOPE_RATE, Envelope, align};
 pub use downmix::{downmix, downmix_into};
 pub use fade::{FadeCurve, FadeSpan, fade, fade_window};
+pub use fill::{Ear, fill_channel};
 pub use limit::{LOSSY_HEADROOM_DB, Limiter, MAX_CEILING_DB, MIN_CEILING_DB, limit, lossy_ceiling};
 pub use meter::{Levels, Meter, channel_weight};
 pub use resample::resample;
 pub use stretch::stretch;
+pub use voice::{
+    VOICE_CHARACTERS, VOICE_FILTERS, VOICE_LEAD_SECONDS, Voice, VoicePreset, voice_preset,
+};
 
 use std::fmt;
 

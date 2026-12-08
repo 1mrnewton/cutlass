@@ -2,7 +2,7 @@
 //! Annex B stream.
 //!
 //! Usage: hevcenc <in.yuv> <width> <height> <out.hevc> [--qp N]
-//! [--bitrate BITS] [--fps N] [--frames N] [--h264]
+//! [--bitrate BITS] [--fps N] [--frames N] [--threads N] [--h264]
 //!
 //! Prints the frame count, the stream size, the bitrate at `--fps` and
 //! the time the encoder took. `--h264` codes with this repository's
@@ -45,6 +45,9 @@ fn main() -> Result<(), String> {
         let mut hevc = HevcEncoder::open(&params).map_err(|e| e.to_string())?;
         if let Some(qp) = option("--qp") {
             hevc.set_qp(qp as i32);
+        }
+        if let Some(threads) = option("--threads") {
+            hevc.set_threads(threads as usize);
         }
         Box::new(hevc)
     };

@@ -40,59 +40,100 @@ fn matrix() -> &'static [[i32; 32]; 32] {
     })
 }
 
-/// One forward DCT of `n` points: `out[k] = Σ M[k·32/n][i]·x[i]`.
-fn forward_1d(m: &[[i32; 32]; 32], x: &[i32], n: usize, out: &mut [i32]) {
-    if n == 4 {
-        for (k, o) in out.iter_mut().enumerate().take(4) {
-            let row = &m[k * 8];
-            *o = row[0] * x[0] + row[1] * x[1] + row[2] * x[2] + row[3] * x[3];
-        }
-        return;
-    }
-    let h = n / 2;
-    let mut e = [0i32; 16];
-    let mut o = [0i32; 16];
-    for k in 0..h {
-        e[k] = x[k] + x[n - 1 - k];
-        o[k] = x[k] - x[n - 1 - k];
-    }
-    let mut even = [0i32; 16];
-    forward_1d(m, &e[..h], h, &mut even[..h]);
-    let step = 32 / n;
-    for i in 0..h {
-        out[2 * i] = even[i];
+/// The odd outputs of an `N`-point DCT from the differences `o` of its
+/// mirrored inputs: `out[2i + 1] = Σ M[(2i + 1)·32/N][k]·o[k]`.
+#[inline(always)]
+fn odd<const H: usize>(m: &[[i32; 32]; 32], o: &[i32; H], out: &mut [i32]) {
+    let step = 16 / H;
+    for i in 0..H {
         let row = &m[(2 * i + 1) * step];
         let mut sum = 0;
-        for k in 0..h {
+        for k in 0..H {
             sum += row[k] * o[k];
         }
         out[2 * i + 1] = sum;
     }
 }
 
+#[inline(always)]
+fn split<const N: usize, const H: usize>(x: &[i32]) -> ([i32; H], [i32; H]) {
+    let e = std::array::from_fn(|k| x[k] + x[N - 1 - k]);
+    let o = std::array::from_fn(|k| x[k] - x[N - 1 - k]);
+    (e, o)
+}
+
+fn fwd4(m: &[[i32; 32]; 32], x: &[i32], out: &mut [i32]) {
+    let (e, o) = split::<4, 2>(x);
+    out[0] = 64 * (e[0] + e[1]);
+    out[2] = 64 * (e[0] - e[1]);
+    odd::<2>(m, &o, out);
+}
+
+fn fwd8(m: &[[i32; 32]; 32], x: &[i32], out: &mut [i32]) {
+    let (e, o) = split::<8, 4>(x);
+    let mut even = [0i32; 4];
+    fwd4(m, &e, &mut even);
+    for i in 0..4 {
+        out[2 * i] = even[i];
+    }
+    odd::<4>(m, &o, out);
+}
+
+fn fwd16(m: &[[i32; 32]; 32], x: &[i32], out: &mut [i32]) {
+    let (e, o) = split::<16, 8>(x);
+    let mut even = [0i32; 8];
+    fwd8(m, &e, &mut even);
+    for i in 0..8 {
+        out[2 * i] = even[i];
+    }
+    odd::<8>(m, &o, out);
+}
+
+fn fwd32(m: &[[i32; 32]; 32], x: &[i32], out: &mut [i32]) {
+    let (e, o) = split::<32, 16>(x);
+    let mut even = [0i32; 16];
+    fwd16(m, &e, &mut even);
+    for i in 0..16 {
+        out[2 * i] = even[i];
+    }
+    odd::<16>(m, &o, out);
+}
+
 /// Forward 2-D DCT of an `n`×`n` residual (rows `n` apart) into
 /// coefficients of at most 16 bits.
 pub fn forward(res: &[i32], log2: u32, out: &mut [i32]) {
+    match log2 {
+        2 => forward_n::<4>(res, fwd4, out),
+        3 => forward_n::<8>(res, fwd8, out),
+        4 => forward_n::<16>(res, fwd16, out),
+        _ => forward_n::<32>(res, fwd32, out),
+    }
+}
+
+type Dct1 = fn(&[[i32; 32]; 32], &[i32], &mut [i32]);
+
+#[inline(always)]
+fn forward_n<const N: usize>(res: &[i32], dct: Dct1, out: &mut [i32]) {
     let m = matrix();
-    let n = 1usize << log2;
+    let log2 = N.trailing_zeros();
     let shift1 = log2 - 1;
     let shift2 = log2 + 6;
-    let mut tmp = [0i32; 32 * 32];
-    let mut line = [0i32; 32];
+    let mut tmp = [[0i32; N]; N];
+    let mut line = [0i32; N];
     // Rows, then columns.
-    for y in 0..n {
-        forward_1d(m, &res[y * n..y * n + n], n, &mut line[..n]);
-        let add = 1 << (shift1 - 1);
-        for k in 0..n {
+    let add = 1 << (shift1 - 1);
+    for (y, row) in res[..N * N].as_chunks::<N>().0.iter().enumerate() {
+        dct(m, row, &mut line);
+        for k in 0..N {
             // Transposed: column y of row k.
-            tmp[k * n + y] = (line[k] + add) >> shift1;
+            tmp[k][y] = (line[k] + add) >> shift1;
         }
     }
     let add = 1 << (shift2 - 1);
-    for k in 0..n {
-        forward_1d(m, &tmp[k * n..k * n + n], n, &mut line[..n]);
-        for j in 0..n {
-            out[j * n + k] = ((line[j] + add) >> shift2).clamp(-32768, 32767);
+    for (k, column) in tmp.iter().enumerate() {
+        dct(m, column, &mut line);
+        for j in 0..N {
+            out[j * N + k] = ((line[j] + add) >> shift2).clamp(-32768, 32767);
         }
     }
 }
@@ -116,6 +157,19 @@ fn quant_bits(qp: i32, log2: u32) -> (i64, u32) {
     let transform_shift = 15 - 8 - log2 as i32;
     let qbits = 14 + (qp / 6) as i32 + transform_shift;
     (QUANT_SCALE[qp % 6], qbits as u32)
+}
+
+/// Whether every level of a block whose residual magnitudes sum to `sad`
+/// must quantize to zero: no coefficient can exceed what 90, the largest
+/// matrix entry, makes of the whole sum in each pass, with each pass's
+/// rounding.
+pub fn surely_zero(sad: u64, log2: u32, qp: i32, round: i64) -> bool {
+    let (scale, qbits) = quant_bits(qp, log2);
+    let n = 1u64 << log2;
+    let first = ((90 * sad) >> (log2 - 1)) + n;
+    let bound = ((90 * first) >> (log2 + 6)) + 1;
+    let add = round << (qbits - 9);
+    (bound as i64) * scale + add < 1i64 << qbits
 }
 
 /// Quantize `coeffs` with a dead zone: `round` is the fraction of a step,
@@ -174,7 +228,7 @@ pub fn reconstruct(levels: &[i32], log2: u32, qp: i32, residual: &mut [i32]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Quant, forward, quantize, reconstruct};
+    use super::{Quant, forward, quantize, reconstruct, surely_zero};
 
     fn lcg(seed: &mut u64) -> i32 {
         *seed = seed
@@ -217,5 +271,41 @@ mod tests {
         forward(&res, 3, &mut coeffs);
         assert!(coeffs[0] > 0);
         assert!(coeffs[1..].iter().all(|&c| c == 0));
+    }
+
+    /// A block the bound calls zero quantizes to zero, whatever its shape.
+    #[test]
+    fn the_zero_bound_never_drops_a_level() {
+        let mut seed = 5u64;
+        let mut quant = Quant {
+            levels: [0; 1024],
+            nonzero: 0,
+        };
+        let mut hits = 0;
+        for round in 0..4000 {
+            let log2 = 2 + (round % 4) as u32;
+            let n = 1usize << log2;
+            let qp = lcg(&mut seed).rem_euclid(52);
+            let spread = 1 + lcg(&mut seed).rem_euclid(1 << (round % 9));
+            let res: Vec<i32> = (0..n * n)
+                .map(|_| {
+                    if lcg(&mut seed) % 4 == 0 {
+                        lcg(&mut seed) % spread
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            let sad: u64 = res.iter().map(|v| u64::from(v.unsigned_abs())).sum();
+            let r = if round % 2 == 0 { 171 } else { 85 };
+            if surely_zero(sad, log2, qp, r) {
+                hits += 1;
+                let mut coeffs = [0i32; 1024];
+                forward(&res, log2, &mut coeffs);
+                quantize(&coeffs, log2, qp, r, &mut quant);
+                assert_eq!(quant.nonzero, 0, "log2 {log2} qp {qp} sad {sad}");
+            }
+        }
+        assert!(hits > 100, "{hits}");
     }
 }

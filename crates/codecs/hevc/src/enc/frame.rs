@@ -514,16 +514,24 @@ impl<'a> Picture<'a> {
                 res[y * n + x] = i32::from(s[x]) - i32::from(pred[y * n + x]);
             }
         }
-        let mut coeffs = [0i32; 32 * 32];
-        dct::forward(&res[..n * n], log2, &mut coeffs);
         let qp = if c == 0 {
             self.qp
         } else {
             crate::ctu::chroma_qp(self.qp)
         };
         let round = if intra { 171 } else { 85 };
-        dct::quantize(&coeffs, log2, qp, round, &mut self.quant);
-        let cbf = self.quant.nonzero > 0;
+        let sad: u64 = res[..n * n]
+            .iter()
+            .map(|v| u64::from(v.unsigned_abs()))
+            .sum();
+        let cbf = if dct::surely_zero(sad, log2, qp, round) {
+            false
+        } else {
+            let mut coeffs = [0i32; 32 * 32];
+            dct::forward(&res[..n * n], log2, &mut coeffs);
+            dct::quantize(&coeffs, log2, qp, round, &mut self.quant);
+            self.quant.nonzero > 0
+        };
         if cbf {
             dct::reconstruct(&self.quant.levels, log2, qp, &mut res);
             for i in 0..n * n {

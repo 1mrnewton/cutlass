@@ -516,8 +516,7 @@ struct EditorScreen: View {
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
                      .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
                      .templateMark, .captionList, .captionPresets, .textToSpeech, .deflicker,
-                     .reframe,
-                     .removeBg, .aiRemove, .tracking, .slip, .frameless:
+                     .reframe, .removeBg, .aiRemove, .tracking, .slip, .frameless:
                     EmptyView()
                 }
             }

@@ -18,6 +18,7 @@
 
 mod audio;
 mod canvas;
+mod clean_voice;
 mod effect;
 mod enhance;
 mod frame;
@@ -41,9 +42,9 @@ mod subject;
 mod text;
 mod track;
 mod transition;
-mod voice;
 
 pub use audio::{AudioError, MixWindow, audio_slice};
+pub use clean_voice::{VOICE_MODEL, VoiceAsk, VoiceAskError, VoiceClean, isolate_ask, voice_ask};
 pub use cutlass_compositor::{Device, Frame};
 pub use cutlass_engine::{
     ClipPcm, ClockKind, MixResult, ReaderFactory, SceneError, scene_cuts, timeline_for_source,
@@ -88,7 +89,6 @@ pub use track::{
     BoxFinder, COLOUR_SIDE, Finders, RgbFrame, TrackAsk, TrackError, TrackSpan, path_in_clip,
     track_clip,
 };
-pub use voice::{VOICE_MODEL, VoiceAsk, VoiceAskError, VoiceClean, isolate_ask, voice_ask};
 
 /// The source timestamp Freeze stores for the frame the clip shows at
 /// `time`: where that frame sits in the clip's forward file, which the

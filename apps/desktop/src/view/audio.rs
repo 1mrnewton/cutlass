@@ -81,9 +81,9 @@ fn basic_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspect
         Some("Bring the clip, or every selected clip, to one loudness."),
         None,
     );
-    super::voice::enhance_voice(shell, ui, state);
-    super::voice::reduce_noise(shell, ui, state);
-    super::voice::isolate_voice(shell, ui, state, true);
+    super::clean_voice::enhance_voice(shell, ui, state);
+    super::clean_voice::reduce_noise(shell, ui, state);
+    super::clean_voice::isolate_voice(shell, ui, state, true);
     later_section(
         ui,
         state,

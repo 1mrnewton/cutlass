@@ -1,4 +1,4 @@
-use cutlass_model::{Draft, MaterialRef, SegmentId, Voice};
+use cutlass_model::{CleanVoice, Draft, MaterialRef, SegmentId};
 
 use super::{EditError, ensure_unlocked, locate};
 
@@ -7,14 +7,14 @@ use super::{EditError, ensure_unlocked, locate};
 /// plays the clip's file again. The cleaned copy is made apart from the
 /// draft. A clip with no sound of its own, a picture or a picture whose
 /// sound is its own clip, is refused, as is an intensity out of range.
-pub fn set_voice(
+pub fn set_clean_voice(
     draft: &mut Draft,
     segment_id: &SegmentId,
     reduce_noise: bool,
     enhance: Option<f64>,
 ) -> Result<(), EditError> {
-    if enhance.is_some_and(|value| !(0.0..=Voice::MAX_INTENSITY).contains(&value)) {
-        return Err(EditError::VoiceIntensity);
+    if enhance.is_some_and(|value| !(0.0..=CleanVoice::MAX_INTENSITY).contains(&value)) {
+        return Err(EditError::CleanVoiceIntensity);
     }
     let (track_index, segment_index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track_index].attribute)?;
@@ -27,10 +27,10 @@ pub fn set_voice(
     }
     let segment = &mut draft.tracks[track_index].segments[segment_index];
     if !reduce_noise && enhance.is_none() {
-        segment.voice = None;
+        segment.clean_voice = None;
         return Ok(());
     }
-    let voice = segment.voice.get_or_insert_with(Voice::default);
+    let voice = segment.clean_voice.get_or_insert_with(CleanVoice::default);
     voice.reduce_noise = reduce_noise;
     voice.enhance = enhance;
     Ok(())
@@ -39,7 +39,7 @@ pub fn set_voice(
 #[cfg(test)]
 mod tests {
     use cutlass_model::{
-        MaterialVideo, Segment, TimeRange, TrackAttribute, TrackId, TrackType, Voice,
+        CleanVoice, MaterialVideo, Segment, TimeRange, TrackAttribute, TrackId, TrackType,
     };
 
     use crate::edit::EditError;
@@ -90,15 +90,15 @@ mod tests {
     }
 
     fn set(reduce_noise: bool, enhance: Option<f64>) -> Request {
-        Request::SetVoice {
+        Request::SetCleanVoice {
             segment_id: "a".into(),
             reduce_noise,
             enhance,
         }
     }
 
-    fn voice(session: &Session) -> Option<&Voice> {
-        segment(session).voice.as_ref()
+    fn voice(session: &Session) -> Option<&CleanVoice> {
+        segment(session).clean_voice.as_ref()
     }
 
     #[test]
@@ -130,7 +130,7 @@ mod tests {
         for bad in [-1.0, 100.5, f64::NAN] {
             assert_eq!(
                 session.apply(1, &[set(false, Some(bad))]),
-                Err(EditError::VoiceIntensity)
+                Err(EditError::CleanVoiceIntensity)
             );
         }
         assert_eq!(session.draft(), &before);
@@ -150,7 +150,7 @@ mod tests {
             session.apply(2, &[set(true, None)]),
             Err(EditError::NoSound)
         );
-        let missing = Request::SetVoice {
+        let missing = Request::SetCleanVoice {
             segment_id: "nowhere".into(),
             reduce_noise: true,
             enhance: None,

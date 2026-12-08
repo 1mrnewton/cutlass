@@ -113,8 +113,8 @@ set_matte: Show a clip only where another picture clip of the same timeline (sou
 set_volume: Set a clip's gain, 0 or more; 1 is as recorded, 0 is silent, above 1 louder.
 {"op":"set_volume","segment_id":"a","volume":0.5}
 
-set_voice: Clean a clip's sound (an audio clip, or a video clip that still has its sound): reduce_noise takes out hum, hiss and background noise; enhance (0 to 100, leave it out for off) makes speech clearer and fuller at that intensity. Both off plays the file again. The cleaned copy is made in the app after the edit; until then the clip plays its file.
-{"op":"set_voice","segment_id":"a","reduce_noise":true,"enhance":75}
+set_clean_voice: Clean a clip's sound (an audio clip, or a video clip that still has its sound): reduce_noise takes out hum, hiss and background noise; enhance (0 to 100, leave it out for off) makes speech clearer and fuller at that intensity. Both off plays the file again. The cleaned copy is made in the app after the edit; until then the clip plays its file.
+{"op":"set_clean_voice","segment_id":"a","reduce_noise":true,"enhance":75}
 
 set_fade: Fade a clip's sound in and out over fade_in and fade_out microseconds (0 for none, negative refused); fade_id (optional) names the new fade material when the clip has none, else it is <clip id>-fade.
 {"op":"set_fade","segment_id":"a","fade_id":"a-fade","fade_in":500000,"fade_out":1000000}

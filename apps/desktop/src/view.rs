@@ -22,6 +22,7 @@ mod ai_remove;
 mod assistant;
 mod audio;
 mod camera;
+mod clean_voice;
 mod cover;
 mod follow;
 mod frameless;
@@ -40,7 +41,6 @@ mod space;
 mod speed;
 mod template;
 mod track_matte;
-mod voice;
 
 pub(crate) use markdown::install_fonts;
 

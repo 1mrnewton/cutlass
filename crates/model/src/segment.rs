@@ -221,10 +221,10 @@ pub struct Segment {
     /// its sound. `None` plays its file. The app's own.
     #[serde(
         default,
-        rename = "cutlass_voice",
+        rename = "cutlass_clean_voice",
         skip_serializing_if = "Option::is_none"
     )]
-    pub voice: Option<crate::Voice>,
+    pub clean_voice: Option<crate::CleanVoice>,
     /// Keys this model does not name yet. Video-only fields land here.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -308,7 +308,7 @@ impl Segment {
             template_mark: None,
             matte: None,
             frameless: false,
-            voice: None,
+            clean_voice: None,
             rest: Map::new(),
         }
     }

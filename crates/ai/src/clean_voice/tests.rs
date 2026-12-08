@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use cutlass_container::{Demux, OpenError};
 use cutlass_engine::ReaderFactory;
 use cutlass_model::{
-    Draft, MaterialAudio, MaterialId, Micros, Segment, TimeRange, Track, TrackType, Voice,
+    CleanVoice, Draft, MaterialAudio, MaterialId, Micros, Segment, TimeRange, Track, TrackType,
 };
 
 use super::*;
@@ -98,7 +98,7 @@ fn talk() -> Vec<f32> {
 
 /// A project holding `talk.wav` and a draft playing 1.5 s of it from
 /// 0.25 s in, with `voice`.
-fn project(name: &str, voice: Option<Voice>) -> (Temp, Draft) {
+fn project(name: &str, voice: Option<CleanVoice>) -> (Temp, Draft) {
     let root = temp(name);
     let mut file = File::create(root.0.join("talk.wav")).unwrap();
     write_float_wav(&mut file, 44_100, 2, &talk()).unwrap();
@@ -114,16 +114,16 @@ fn project(name: &str, voice: Option<Voice>) -> (Temp, Draft) {
     track.kind = TrackType::Audio;
     let mut segment = Segment::new("clip", "talk", TimeRange::new(0, 1_500_000));
     segment.source_range = Some(TimeRange::new(250_000, 1_500_000));
-    segment.voice = voice;
+    segment.clean_voice = voice;
     track.segments.push(segment);
     draft.tracks = vec![track];
     (root, draft)
 }
 
-fn noise() -> Option<Voice> {
-    Some(Voice {
+fn noise() -> Option<CleanVoice> {
+    Some(CleanVoice {
         reduce_noise: true,
-        ..Voice::default()
+        ..CleanVoice::default()
     })
 }
 
@@ -143,7 +143,7 @@ fn model_dir(into: &Path) -> Option<PathBuf> {
     let dir = into.join("voice");
     std::fs::create_dir_all(&dir).unwrap();
     let prepared = Denoiser::prepare(&std::fs::read(&checkpoint).unwrap()).unwrap();
-    std::fs::write(dir.join(cutlass_audio::voice::VOICE_WEIGHTS), prepared).unwrap();
+    std::fs::write(dir.join(cutlass_audio::clean::VOICE_WEIGHTS), prepared).unwrap();
     Some(dir)
 }
 
@@ -187,7 +187,7 @@ fn only_clips_with_a_tool_on_and_no_sound_yet_are_missing() {
         missing_sound(&draft, &root.0, &SegmentId::new("clip")).unwrap(),
         Some(asks[0].clone())
     );
-    draft.tracks[0].segments[0].voice = None;
+    draft.tracks[0].segments[0].clean_voice = None;
     assert!(missing_sounds(&draft, &root.0).is_empty());
     assert!(missing_sound(&draft, &root.0, &SegmentId::new("clip")).is_err());
 }

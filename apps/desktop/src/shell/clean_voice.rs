@@ -16,11 +16,11 @@
 
 use std::path::{Path, PathBuf};
 
-use cutlass_ai::voice::{Isolated, isolate, make_sounds, missing_sound, missing_sounds};
+use cutlass_ai::clean_voice::{Isolated, isolate, make_sounds, missing_sound, missing_sounds};
 use cutlass_ai::{AiModel, Device};
 use cutlass_editor::{IsolatedSounds, isolable, isolate_requests};
 use cutlass_eval::{VoiceAsk, VoiceClean, isolate_ask};
-use cutlass_model::{MaterialRef, SegmentId, Voice};
+use cutlass_model::{CleanVoice, MaterialRef, SegmentId};
 use cutlass_session::Request;
 
 use super::enhance::ai_model_dir;
@@ -96,10 +96,10 @@ impl Shell {
     }
 
     /// The selected clip's voice settings, when it has any.
-    fn selected_voice(&self) -> Option<&Voice> {
+    fn selected_voice(&self) -> Option<&CleanVoice> {
         let draft = self.draft()?;
         let segment_id = self.selected()?;
-        placed(draft, segment_id).and_then(|(segment, _)| segment.voice.as_ref())
+        placed(draft, segment_id).and_then(|(segment, _)| segment.clean_voice.as_ref())
     }
 
     /// Whether Reduce noise is on for the selected clip.
@@ -113,7 +113,7 @@ impl Shell {
     /// when it is off.
     #[must_use]
     pub fn enhance_voice(&self) -> Option<f64> {
-        self.selected_voice().and_then(Voice::intensity)
+        self.selected_voice().and_then(CleanVoice::intensity)
     }
 
     /// Turn Reduce noise on or off for the selected clip, in one undo step,
@@ -151,7 +151,7 @@ impl Shell {
                 AiModel::Voice.tools()
             )));
         }
-        self.apply(Request::SetVoice {
+        self.apply(Request::SetCleanVoice {
             segment_id: segment_id.clone(),
             reduce_noise,
             enhance,
@@ -174,7 +174,7 @@ impl Shell {
             .iter()
             .flat_map(|track| &track.segments)
             .find(|segment| &segment.id == segment_id)
-            .is_none_or(|segment| !segment.voice.as_ref().is_some_and(Voice::any))
+            .is_none_or(|segment| !segment.clean_voice.as_ref().is_some_and(CleanVoice::any))
         {
             return Ok(());
         }

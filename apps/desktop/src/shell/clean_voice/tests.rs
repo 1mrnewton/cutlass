@@ -73,7 +73,7 @@ fn models(temp: &Path) -> Option<PathBuf> {
     let models = temp.join("Models");
     let dir = AiModel::Voice.dir(&models);
     std::fs::create_dir_all(&dir).unwrap();
-    let prepared = cutlass_audio::voice::Denoiser::prepare(&bytes).unwrap();
+    let prepared = cutlass_audio::clean::Denoiser::prepare(&bytes).unwrap();
     std::fs::write(dir.join(AiModel::Voice.weights()), prepared).unwrap();
     Some(models)
 }
@@ -123,7 +123,7 @@ fn reduce_noise_cleans_the_clip_as_a_job_and_undo_plays_the_file_again() {
     assert!(shell.voice_made());
     // Enhance voice at its default makes another sound; the first stays.
     shell
-        .set_voice_in(true, Some(Voice::DEFAULT_INTENSITY), models)
+        .set_voice_in(true, Some(CleanVoice::DEFAULT_INTENSITY), models)
         .unwrap();
     assert_eq!(shell.enhance_voice(), Some(75.0));
     assert!(!shell.voice_made());

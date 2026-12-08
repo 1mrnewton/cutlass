@@ -15,6 +15,7 @@ pub mod animation;
 mod bin;
 mod camera;
 mod camera_preset;
+mod clean_voice;
 mod clip;
 mod compound_file;
 mod draft;
@@ -38,7 +39,6 @@ mod time;
 mod track;
 mod tracking;
 mod typing;
-mod voice;
 
 pub use animation::{
     ANIMATION_PRESETS, AnimationPreset, Letter, LetterMotion, LetterPose, LetterStep, LoopMotion,
@@ -52,6 +52,7 @@ pub use camera::{
 pub use camera_preset::{
     CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,
 };
+pub use clean_voice::CleanVoice;
 pub use clip::{Clip, Flip, Point, Space, UniformScale};
 pub use compound_file::{compounds_from_file, compounds_to_file};
 pub use draft::{COVER_FILE, CanvasConfig, Cover, Draft, DraftConfig, Mastering, THUMBNAIL_FILE};
@@ -126,4 +127,3 @@ pub use tracking::{
     FollowWith, LOCK_OBJECT, LockWith, TrackMode, TrackPath, TrackSample, VIDEO_TRACKING,
 };
 pub use typing::{TEXT_TYPED_KEYS, Typed, typed_at};
-pub use voice::Voice;

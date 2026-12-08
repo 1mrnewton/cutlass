@@ -1,4 +1,4 @@
-//! A clip's voice tools, `cutlass_voice` on a segment: Reduce noise and
+//! A clip's voice tools, `cutlass_clean_voice` on a segment: Reduce noise and
 //! Enhance voice. The app's own; the reference editor does not read it.
 //!
 //! A clip with either on plays its sound from a cleaned copy of the
@@ -14,9 +14,9 @@ const fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// `cutlass_voice` on a segment.
+/// `cutlass_clean_voice` on a segment.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Voice {
+pub struct CleanVoice {
     /// Reduce noise: hum, hiss and the room's noise taken out.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reduce_noise: bool,
@@ -28,7 +28,7 @@ pub struct Voice {
     pub rest: Map<String, Value>,
 }
 
-impl Voice {
+impl CleanVoice {
     /// Enhance voice's intensity when it is first turned on.
     pub const DEFAULT_INTENSITY: f64 = 75.0;
     /// The intensity's range.
@@ -57,20 +57,20 @@ mod tests {
     #[test]
     fn a_voice_round_trips_and_keeps_keys_it_does_not_name() {
         let json = serde_json::json!({ "reduce_noise": true, "enhance": 60.0, "later": 2 });
-        let voice: Voice = serde_json::from_value(json.clone()).unwrap();
+        let voice: CleanVoice = serde_json::from_value(json.clone()).unwrap();
         assert!(voice.reduce_noise && voice.any());
         assert_eq!(voice.intensity(), Some(60.0));
         assert_eq!(serde_json::to_value(&voice).unwrap(), json);
-        let off: Voice = serde_json::from_value(serde_json::json!({})).unwrap();
+        let off: CleanVoice = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(!off.any());
         assert_eq!(serde_json::to_value(&off).unwrap(), serde_json::json!({}));
     }
 
     #[test]
     fn an_intensity_out_of_range_is_held_and_not_a_number_is_off() {
-        let voice = |enhance| Voice {
+        let voice = |enhance| CleanVoice {
             enhance: Some(enhance),
-            ..Voice::default()
+            ..CleanVoice::default()
         };
         assert_eq!(voice(140.0).intensity(), Some(100.0));
         assert_eq!(voice(-3.0).intensity(), Some(0.0));

@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_engine::media_path;
-use cutlass_model::{Draft, MaterialRef, Segment, SegmentId, TimeRange, Voice};
+use cutlass_model::{CleanVoice, Draft, MaterialRef, Segment, SegmentId, TimeRange};
 use cutlass_store::{SoundKey, SoundKind, find_sound};
 
 /// The model and method cleaned sounds are made with: DeepFilterNet3 at
@@ -39,7 +39,7 @@ pub enum VoiceClean {
 impl VoiceClean {
     /// What clip `voice` asks for, or `None` when both tools are off.
     #[must_use]
-    pub fn of(voice: &Voice) -> Option<Self> {
+    pub fn of(voice: &CleanVoice) -> Option<Self> {
         // `intensity` holds it to 0..=100, so a whole number in it is found.
         let enhance = voice
             .intensity()
@@ -132,7 +132,7 @@ pub fn voice_ask(
 ) -> Result<VoiceAsk, VoiceAskError> {
     let segment = top_segment(draft, segment_id)?;
     let clean = segment
-        .voice
+        .clean_voice
         .as_ref()
         .and_then(VoiceClean::of)
         .ok_or_else(|| VoiceAskError("Reduce noise and Enhance voice are off".into()))?;
@@ -201,7 +201,7 @@ pub(crate) fn cleaned_sound(
     segment: &Segment,
 ) -> Option<(PathBuf, TimeRange)> {
     let root = root?;
-    let clean = segment.voice.as_ref().and_then(VoiceClean::of)?;
+    let clean = segment.clean_voice.as_ref().and_then(VoiceClean::of)?;
     let range = segment
         .source_range
         .clone()
@@ -272,7 +272,7 @@ mod tests {
 
     /// A project with `talk.wav`, sample `i` of it `i`, and a draft
     /// playing 50 ms of it from 1 ms in, with `voice`.
-    fn project(name: &str, voice: Option<Voice>) -> (Project, Draft) {
+    fn project(name: &str, voice: Option<CleanVoice>) -> (Project, Draft) {
         let root =
             std::env::temp_dir().join(format!("cutlass-eval-voice-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -291,16 +291,16 @@ mod tests {
         track.kind = TrackType::Audio;
         let mut segment = Segment::new("clip", "talk", TimeRange::new(0, 50_000));
         segment.source_range = Some(TimeRange::new(1_000, 50_000));
-        segment.voice = voice;
+        segment.clean_voice = voice;
         track.segments.push(segment);
         draft.tracks = vec![track];
         (Project(root), draft)
     }
 
-    fn noise() -> Option<Voice> {
-        Some(Voice {
+    fn noise() -> Option<CleanVoice> {
+        Some(CleanVoice {
             reduce_noise: true,
-            ..Voice::default()
+            ..CleanVoice::default()
         })
     }
 
@@ -362,13 +362,13 @@ mod tests {
         assert_eq!(heard(&draft, &root.0, 0, 2), vec![-575.0, -574.0]);
         draft.tracks[0].segments[0].reverse = false;
         // Another intensity has none, so the file plays.
-        draft.tracks[0].segments[0].voice = Some(Voice {
+        draft.tracks[0].segments[0].clean_voice = Some(CleanVoice {
             enhance: Some(40.0),
-            ..Voice::default()
+            ..CleanVoice::default()
         });
         assert_eq!(heard(&draft, &root.0, 0, 2), vec![96.0, 97.0]);
         // Off: the file.
-        draft.tracks[0].segments[0].voice = None;
+        draft.tracks[0].segments[0].clean_voice = None;
         assert_eq!(heard(&draft, &root.0, 0, 2), vec![96.0, 97.0]);
     }
 
@@ -434,12 +434,12 @@ mod tests {
 
     #[test]
     fn a_cleaning_is_named_by_its_tools_and_whole_intensity() {
-        let voice = |reduce_noise, enhance| Voice {
+        let voice = |reduce_noise, enhance| CleanVoice {
             reduce_noise,
             enhance,
-            ..Voice::default()
+            ..CleanVoice::default()
         };
-        let name = |voice: &Voice| VoiceClean::of(voice).map(|clean| clean.name());
+        let name = |voice: &CleanVoice| VoiceClean::of(voice).map(|clean| clean.name());
         assert_eq!(name(&voice(false, None)), None);
         assert_eq!(name(&voice(true, None)).as_deref(), Some("noise"));
         assert_eq!(

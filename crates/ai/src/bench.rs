@@ -137,9 +137,9 @@ pub fn time_model(
         }
         AiModel::Voice => {
             // DeepFilterNet3 runs on the processor only.
-            let denoiser = cutlass_audio::voice::Denoiser::load(&dir).map_err(|e| e.to_string())?;
+            let denoiser = cutlass_audio::clean::Denoiser::load(&dir).map_err(|e| e.to_string())?;
             load = started.elapsed();
-            let rate = cutlass_audio::voice::RATE as usize;
+            let rate = cutlass_audio::clean::RATE as usize;
             let sound: Vec<f32> = (0..rate * 30)
                 .map(|at| 0.3 * ((at % 97) as f32 / 97.0 - 0.5))
                 .collect();

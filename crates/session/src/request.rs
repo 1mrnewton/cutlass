@@ -343,7 +343,7 @@ pub enum Request {
     /// Clean a clip's sound: Reduce noise on or off, and Enhance voice at
     /// `enhance` (0 to 100) or off with `None`. Both off plays its file
     /// again. The cleaned copy is made apart from the draft.
-    SetVoice {
+    SetCleanVoice {
         segment_id: SegmentId,
         #[serde(default)]
         reduce_noise: bool,

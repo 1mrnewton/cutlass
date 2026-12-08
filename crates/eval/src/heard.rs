@@ -98,7 +98,7 @@ impl Heard {
         };
         // Reduce noise and Enhance voice play the clip's cleaned sound once
         // it is made: the same stretch of the file, lined up with it.
-        let path = match crate::voice::cleaned_sound(ask.root, &path, segment) {
+        let path = match crate::clean_voice::cleaned_sound(ask.root, &path, segment) {
             Some((cleaned, held)) if held.start.0 <= at.source.0 && at.source.0 <= held.end().0 => {
                 at.shift(held.start);
                 cleaned

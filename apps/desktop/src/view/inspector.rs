@@ -363,7 +363,7 @@ fn video_panel(
                 "Isolate voice",
                 "Fill channel",
             ] {
-                if !super::voice::voice_row(shell, ui, state, label) {
+                if !super::clean_voice::clean_voice_row(shell, ui, state, label) {
                     later_row(ui, label);
                 }
             }

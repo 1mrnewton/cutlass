@@ -17,7 +17,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use cutlass_audio::voice::{Clean, Denoiser, VoiceError, clean};
+use cutlass_audio::clean::{Clean, Denoiser, VoiceError, clean};
 use cutlass_engine::{Media, ReaderFactory};
 use cutlass_eval::{VoiceAsk, VoiceClean, voice_ask};
 use cutlass_model::{Draft, Micros, SegmentId};
@@ -46,9 +46,9 @@ pub fn missing_sounds(draft: &Draft, root: &Path) -> Vec<VoiceAsk> {
     let mut asks: Vec<VoiceAsk> = Vec::new();
     for segment in draft.tracks.iter().flat_map(|track| &track.segments) {
         if !segment
-            .voice
+            .clean_voice
             .as_ref()
-            .is_some_and(cutlass_model::Voice::any)
+            .is_some_and(cutlass_model::CleanVoice::any)
         {
             continue;
         }

@@ -34,7 +34,7 @@ const HELD_INTENSITY: &str = "voice intensity held";
 
 /// One of the rows a video clip's Audio tab lists, drawn here when it is a
 /// voice tool's: true when it was.
-pub(super) fn voice_row(
+pub(super) fn clean_voice_row(
     shell: &mut Shell,
     ui: &mut Ui,
     state: &mut InspectorState,
@@ -98,7 +98,7 @@ pub(super) fn enhance_voice(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
         let next = if on {
             None
         } else {
-            Some(cutlass_model::Voice::DEFAULT_INTENSITY)
+            Some(cutlass_model::CleanVoice::DEFAULT_INTENSITY)
         };
         send(shell, move |shell| shell.set_enhance_voice(next));
     }
@@ -118,7 +118,7 @@ pub(super) fn enhance_voice(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
                 "voice-intensity",
                 "Intensity",
                 stored,
-                0.0..=cutlass_model::Voice::MAX_INTENSITY,
+                0.0..=cutlass_model::CleanVoice::MAX_INTENSITY,
                 |value| format!("{value:.0}"),
             );
             // Each value makes its own sound, so one is made once the

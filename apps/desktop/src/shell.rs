@@ -91,11 +91,11 @@ mod speech_model;
 mod stable;
 mod subject;
 pub use subject::install as find_subjects_live;
+mod clean_voice;
 mod sync;
 mod template;
 mod thumbnail;
 mod update;
-mod voice;
 
 pub use assistant::AgentRun;
 pub(crate) use assistant::log_tool_call;

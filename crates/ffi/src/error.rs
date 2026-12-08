@@ -139,7 +139,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::NotVideo => "an extract belongs on video".to_owned(),
         EditError::NoSize => "the media has no size to frame it by".to_owned(),
         EditError::NoSound => "the clip has no sound".to_owned(),
-        EditError::VoiceIntensity => "Enhance voice's intensity is from 0 to 100".to_owned(),
+        EditError::CleanVoiceIntensity => "Enhance voice's intensity is from 0 to 100".to_owned(),
         EditError::AlreadyExtracted => "the sound is already on its own clip".to_owned(),
         EditError::SoundNotSeparate => "the clip still has its sound".to_owned(),
         EditError::TemplateMark => "that template mark does not fit this clip".to_owned(),

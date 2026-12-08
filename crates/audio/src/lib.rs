@@ -20,13 +20,13 @@
 
 mod align;
 mod buffer;
+pub mod clean;
 mod downmix;
 mod fade;
 mod limit;
 mod meter;
 mod resample;
 mod stretch;
-pub mod voice;
 
 pub use align::{Alignment, ENVELOPE_RATE, Envelope, align};
 pub use downmix::{downmix, downmix_into};

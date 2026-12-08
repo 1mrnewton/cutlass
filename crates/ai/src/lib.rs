@@ -8,7 +8,7 @@
 //! ([`copies`]), its depth for Relight and its subject for Auto reframe
 //! ([`depth`]), the beats of a sound for Auto beats ([`beats`]), and a
 //! clip's cleaned sound for Reduce noise, Enhance voice and Isolate voice
-//! ([`voice`]).
+//! ([`clean_voice`]).
 //!
 //! A job runs off the editor's thread and writes no draft: it reads what
 //! its ask names, keeps what it makes in the project, and reports through a
@@ -18,12 +18,12 @@
 
 pub mod beats;
 pub mod bench;
+pub mod clean_voice;
 pub mod copies;
 pub mod depth;
 pub mod models;
 pub mod tools;
 pub mod trust;
-pub mod voice;
 
 pub use models::AiModel;
 pub use tools::{AiTool, Device};

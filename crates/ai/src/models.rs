@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use cutlass_download::{ModelFile, fetch_model};
 
 use crate::tools::{Device, listed};
-use cutlass_audio::voice::{
+use cutlass_audio::clean::{
     Denoiser, VOICE_ARCHIVE, VOICE_ARCHIVED, VOICE_ARCHIVED_LIMIT, VOICE_WEIGHTS,
 };
 use cutlass_vision::{

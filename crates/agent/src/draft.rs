@@ -711,6 +711,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::RecaptionClip { .. } => "recaption_clip",
         Request::AddSubtitles { .. } => "add_subtitles",
         Request::InsertCaption { .. } => "insert_caption",
+        Request::TranslateCaptions { .. } => "translate_captions",
         Request::SetCaptionTemplate { .. } => "set_caption_template",
         Request::ExtractAudio { .. } => "extract_audio",
         Request::RecoverAudio { .. } => "recover_audio",

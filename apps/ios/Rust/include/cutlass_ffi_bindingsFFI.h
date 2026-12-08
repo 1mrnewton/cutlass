@@ -1343,6 +1343,31 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_place(uint64_t ptr, Rust
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_place(uint64_t ptr, RustBuffer clip_id, int64_t at_us, RustBuffer change, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_FIND_FACES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_FIND_FACES
+int8_t uniffi_cutlass_ffi_bindings_fn_method_editor_find_faces(uint64_t ptr, RustBuffer clip_id, uint64_t progress, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RESET_SKIN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RESET_SKIN
+void uniffi_cutlass_ffi_bindings_fn_method_editor_reset_skin(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RETOUCH
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RETOUCH
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_retouch(uint64_t ptr, RustBuffer clip_id, int64_t at_us, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_SKIN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_SKIN
+void uniffi_cutlass_ffi_bindings_fn_method_editor_set_skin(uint64_t ptr, RustBuffer clip_id, RustBuffer key, double value, int64_t at_us, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TOGGLE_SKIN_KEY
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TOGGLE_SKIN_KEY
+void uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_skin_key(uint64_t ptr, RustBuffer clip_id, RustBuffer key, int64_t at_us, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CAN_SLIP
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CAN_SLIP
 int8_t uniffi_cutlass_ffi_bindings_fn_method_editor_can_slip(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
@@ -2022,6 +2047,12 @@ void uniffi_cutlass_ffi_bindings_fn_func_set_picks_on_cpu(int8_t cpu, RustCallSt
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PLACE_SCALE_RANGE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PLACE_SCALE_RANGE
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_NO_FACE_MESSAGE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_NO_FACE_MESSAGE
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_no_face_message(RustCallStatus *_Nonnull out_status
     
 );
 #endif
@@ -2870,6 +2901,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PLACE_SCALE_RANGE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PLACE_SCALE_RANGE
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_NO_FACE_MESSAGE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_NO_FACE_MESSAGE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_no_face_message(void
     
 );
 #endif
@@ -4214,6 +4251,36 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_place(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_PLACE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_PLACE
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_place(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_FIND_FACES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_FIND_FACES
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_find_faces(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RESET_SKIN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RESET_SKIN
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_reset_skin(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RETOUCH
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RETOUCH
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_retouch(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_SKIN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_SKIN
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_skin(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_TOGGLE_SKIN_KEY
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_TOGGLE_SKIN_KEY
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_skin_key(void
     
 );
 #endif

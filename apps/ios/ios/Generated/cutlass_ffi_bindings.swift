@@ -2097,6 +2097,40 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func setPlace(clipId: String, atUs: Int64, change: PlaceChange) throws 
     
     /**
+     * Find the faces of the clip, or with nil of the first retouched clip
+     * the project lacks them for, and have the preview touch them up.
+     * Slow: call it off the main thread; the editor answers other calls
+     * meanwhile, and a stopped search changes nothing. Returns whether a
+     * search ran: false when the faces are kept already, no clip lacks
+     * them, or the face detector is not on this phone.
+     */
+    func findFaces(clipId: String?, progress: JobProgress) throws  -> Bool
+    
+    /**
+     * Take every skin slider off the clip, with their keyframes: one undo
+     * step.
+     */
+    func resetSkin(clipId: String) throws 
+    
+    /**
+     * The clip's Retouch at `at_us`; nil for a clip that is not a video
+     * or a photo.
+     */
+    func retouch(clipId: String, atUs: Int64) throws  -> ClipRetouch?
+    
+    /**
+     * Set skin slider `key` of the clip to `value`, 0 to 1; a keyed
+     * slider is keyed at `at_us`. One undo step.
+     */
+    func setSkin(clipId: String, key: String, value: Double, atUs: Int64) throws 
+    
+    /**
+     * The slider's keyframe button: take off skin slider `key`'s keyframe
+     * under `at_us`, else key the slider there. One undo step.
+     */
+    func toggleSkinKey(clipId: String, key: String, atUs: Int64) throws 
+    
+    /**
      * Whether the clip has a stretch of video or sound to slip.
      */
     func canSlip(clipId: String) throws  -> Bool
@@ -5228,6 +5262,84 @@ nonisolated open func setPlace(clipId: String, atUs: Int64, change: PlaceChange)
 }
     
     /**
+     * Find the faces of the clip, or with nil of the first retouched clip
+     * the project lacks them for, and have the preview touch them up.
+     * Slow: call it off the main thread; the editor answers other calls
+     * meanwhile, and a stopped search changes nothing. Returns whether a
+     * search ran: false when the faces are kept already, no clip lacks
+     * them, or the face detector is not on this phone.
+     */
+nonisolated open func findFaces(clipId: String?, progress: JobProgress)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_find_faces(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(clipId),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take every skin slider off the clip, with their keyframes: one undo
+     * step.
+     */
+nonisolated open func resetSkin(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_reset_skin(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip's Retouch at `at_us`; nil for a clip that is not a video
+     * or a photo.
+     */
+nonisolated open func retouch(clipId: String, atUs: Int64)throws  -> ClipRetouch?  {
+    return try  FfiConverterOptionTypeClipRetouch.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_retouch(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Set skin slider `key` of the clip to `value`, 0 to 1; a keyed
+     * slider is keyed at `at_us`. One undo step.
+     */
+nonisolated open func setSkin(clipId: String, key: String, value: Double, atUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_skin(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(key),
+        FfiConverterDouble.lower(value),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The slider's keyframe button: take off skin slider `key`'s keyframe
+     * under `at_us`, else key the slider there. One undo step.
+     */
+nonisolated open func toggleSkinKey(clipId: String, key: String, atUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_skin_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(key),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Whether the clip has a stretch of video or sound to slip.
      */
 nonisolated open func canSlip(clipId: String)throws  -> Bool  {
@@ -7807,6 +7919,69 @@ nonisolated public func FfiConverterTypeClipReframe_lift(_ buf: RustBuffer) thro
 #endif
 nonisolated public func FfiConverterTypeClipReframe_lower(_ value: ClipReframe) -> RustBuffer {
     return FfiConverterTypeClipReframe.lower(value)
+}
+
+
+/**
+ * A clip's Retouch at a moment.
+ */
+nonisolated public struct ClipRetouch: Equatable, Hashable {
+    /**
+     * The eight skin sliders, in the panel's order.
+     */
+    public var sliders: [SkinSliderInfo]
+    public var faces: FaceSearch
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The eight skin sliders, in the panel's order.
+         */sliders: [SkinSliderInfo], faces: FaceSearch) {
+        self.sliders = sliders
+        self.faces = faces
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ClipRetouch: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeClipRetouch: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipRetouch {
+        return
+            try ClipRetouch(
+                sliders: FfiConverterSequenceTypeSkinSliderInfo.read(from: &buf), 
+                faces: FfiConverterTypeFaceSearch.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipRetouch, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeSkinSliderInfo.write(value.sliders, into: &buf)
+        FfiConverterTypeFaceSearch.write(value.faces, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipRetouch_lift(_ buf: RustBuffer) throws -> ClipRetouch {
+    return try FfiConverterTypeClipRetouch.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipRetouch_lower(_ value: ClipRetouch) -> RustBuffer {
+    return FfiConverterTypeClipRetouch.lower(value)
 }
 
 
@@ -10914,6 +11089,99 @@ nonisolated public func FfiConverterTypeShown_lower(_ value: Shown) -> RustBuffe
 
 
 /**
+ * One skin slider at a moment.
+ */
+nonisolated public struct SkinSliderInfo: Equatable, Hashable {
+    /**
+     * What `set_skin` takes, such as `skin_smooth`.
+     */
+    public var key: String
+    public var label: String
+    /**
+     * 0 to 1, as it plays at the moment asked.
+     */
+    public var value: Double
+    /**
+     * The slider has keyframes on this clip.
+     */
+    public var keyed: Bool
+    /**
+     * One of them is under the playhead.
+     */
+    public var keyHere: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * What `set_skin` takes, such as `skin_smooth`.
+         */key: String, label: String, 
+        /**
+         * 0 to 1, as it plays at the moment asked.
+         */value: Double, 
+        /**
+         * The slider has keyframes on this clip.
+         */keyed: Bool, 
+        /**
+         * One of them is under the playhead.
+         */keyHere: Bool) {
+        self.key = key
+        self.label = label
+        self.value = value
+        self.keyed = keyed
+        self.keyHere = keyHere
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension SkinSliderInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeSkinSliderInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkinSliderInfo {
+        return
+            try SkinSliderInfo(
+                key: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                value: FfiConverterDouble.read(from: &buf), 
+                keyed: FfiConverterBool.read(from: &buf), 
+                keyHere: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkinSliderInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterDouble.write(value.value, into: &buf)
+        FfiConverterBool.write(value.keyed, into: &buf)
+        FfiConverterBool.write(value.keyHere, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSkinSliderInfo_lift(_ buf: RustBuffer) throws -> SkinSliderInfo {
+    return try FfiConverterTypeSkinSliderInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSkinSliderInfo_lower(_ value: SkinSliderInfo) -> RustBuffer {
+    return FfiConverterTypeSkinSliderInfo.lower(value)
+}
+
+
+/**
  * Where a slip would leave a clip's media, and its filmstrip then.
  */
 nonisolated public struct SlipLook: Equatable, Hashable {
@@ -13518,6 +13786,101 @@ nonisolated public func FfiConverterTypeExportQuality_lower(_ value: ExportQuali
 
 
 /**
+ * Where a clip's face search stands.
+ */
+
+nonisolated public enum FaceSearch: Equatable, Hashable {
+    
+    /**
+     * The face detector is not on this phone: offer its download.
+     */
+    case noDetector
+    /**
+     * Not searched yet: `find_faces` searches it.
+     */
+    case notLooked
+    /**
+     * Searched, and the clip has no face: say `no_face_message`.
+     */
+    case noFace
+    /**
+     * A face is in at least part of the clip.
+     */
+    case faces
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension FaceSearch: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeFaceSearch: FfiConverterRustBuffer {
+    typealias SwiftType = FaceSearch
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FaceSearch {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .noDetector
+        
+        case 2: return .notLooked
+        
+        case 3: return .noFace
+        
+        case 4: return .faces
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FaceSearch, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .noDetector:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .notLooked:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .noFace:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .faces:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFaceSearch_lift(_ buf: RustBuffer) throws -> FaceSearch {
+    return try FfiConverterTypeFaceSearch.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFaceSearch_lower(_ value: FaceSearch) -> RustBuffer {
+    return FfiConverterTypeFaceSearch.lower(value)
+}
+
+
+
+/**
  * What a row holds.
  */
 
@@ -13861,6 +14224,10 @@ nonisolated public enum PickFeature: Equatable, Hashable {
      * Tracking: face, body and hand detectors, the box tracker, a tap.
      */
     case tracking
+    /**
+     * Retouch: the face detector.
+     */
+    case retouch
 
 
 
@@ -13892,6 +14259,8 @@ nonisolated public struct FfiConverterTypePickFeature: FfiConverterRustBuffer {
         
         case 5: return .tracking
         
+        case 6: return .retouch
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -13918,6 +14287,10 @@ nonisolated public struct FfiConverterTypePickFeature: FfiConverterRustBuffer {
         
         case .tracking:
             writeInt(&buf, Int32(5))
+        
+        
+        case .retouch:
+            writeInt(&buf, Int32(6))
         
         }
     }
@@ -15927,6 +16300,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeClipReframe: FfiConverterRu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeClipRetouch: FfiConverterRustBuffer {
+    typealias SwiftType = ClipRetouch?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipRetouch.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipRetouch.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeClipSpeed: FfiConverterRustBuffer {
     typealias SwiftType = ClipSpeed?
 
@@ -17358,6 +17755,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeShapeChoice: FfiConverter
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeSkinSliderInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [SkinSliderInfo]
+
+    public static func write(_ value: [SkinSliderInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSkinSliderInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SkinSliderInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SkinSliderInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSkinSliderInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeSpeechLanguage: FfiConverterRustBuffer {
     typealias SwiftType = [SpeechLanguage]
 
@@ -18630,6 +19052,16 @@ nonisolated public func placeScaleRange() -> [Double]  {
 })
 }
 /**
+ * Said in place of the sliders when a clip has no face.
+ */
+nonisolated public func noFaceMessage() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_no_face_message(uniffiCallStatus
+    )
+})
+}
+/**
  * The most move blur a clip takes, in frames of its own travel.
  */
 nonisolated public func maxMoveBlur() -> Double  {
@@ -19156,6 +19588,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range() != 28328) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_no_face_message() != 25085) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur() != 51672) {
@@ -19828,6 +20263,21 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_place() != 60262) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_find_faces() != 32912) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_reset_skin() != 53819) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_retouch() != 43640) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_skin() != 23715) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_skin_key() != 23048) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_can_slip() != 53051) {

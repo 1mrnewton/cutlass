@@ -484,7 +484,9 @@ fn parse_sequence(rbsp: &[u8], subset: bool) -> Result<Sps, CodecError> {
         if !scalable && !multiview && !depth && !three_d {
             return Err(CodecError::Unsupported { what: "subset sps" });
         }
-    } else if !matches!(profile, 66 | 77 | 88 | 100 | 110 | 122 | 244) {
+    } else if !matches!(profile, 44 | 66 | 77 | 88 | 100 | 110 | 122 | 244) {
+        // 44 is CAVLC 4:4:4 Intra (A.2.10), a subset of the tools of
+        // High 4:4:4 Intra, whose streams High 4:4:4 decoders must play.
         return Err(CodecError::Unsupported { what: "profile" });
     }
     let log2_max_frame_num = bits.ue()?.saturating_add(4);
@@ -2101,5 +2103,35 @@ mod fallback {
         let pps = parse_pps_in(&pps_without_lists(), &[Some(sps)], &[]).expect("the pps parses");
         assert_ne!(pps.weight4[0], [16; 16]);
         assert_ne!(pps.weight4[0], [20; 16]);
+    }
+
+    /// Profile 44, CAVLC 4:4:4 Intra (A.2.10), carries the High profiles'
+    /// chroma and depth fields and is read like 244. The PPCV444 streams of
+    /// H.264.1 use it.
+    #[test]
+    fn a_cavlc_444_intra_sps_is_read() {
+        let mut w = Writer::default();
+        w.bits(44, 8);
+        w.bits(0b0001_0000, 8);
+        w.bits(30, 8);
+        w.ue(0);
+        w.ue(3);
+        w.bit(false);
+        w.ue(2);
+        w.ue(2);
+        w.bit(false);
+        w.bit(false);
+        w.ue(0);
+        w.ue(2);
+        w.ue(0);
+        w.bit(false);
+        w.ue(0);
+        w.ue(0);
+        w.bit(true);
+        w.bit(true);
+        w.bit(false);
+        w.bit(false);
+        let sps = parse_sps(&w.rbsp()).expect("a profile 44 sps parses");
+        assert_eq!(sps.chroma, 3);
     }
 }

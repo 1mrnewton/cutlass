@@ -6,7 +6,7 @@ An H.264 (AVC) decoder and encoder in safe Rust. The crate has `#![forbid(unsafe
 
 | | Decoder | Encoder |
 | --- | --- | --- |
-| Profiles | `profile_idc` 66, 77, 88, 100, 110, 122, 244 (Baseline, Main, Extended, High, High 10, High 4:2:2, High 4:4:4 Predictive). The constraint flags are not checked. | High (`profile_idc` 100). `level_idc` is the lowest level of Table A-1 that holds the picture size, the macroblock rate at the first picture's frame rate, a two-frame picture buffer, and `bitrate` when it is not 0. |
+| Profiles | `profile_idc` 66, 77, 88, 100, 110, 122, 244, 44 (Baseline, Main, Extended, High, High 10, High 4:2:2, High 4:4:4 Predictive, CAVLC 4:4:4 Intra). The constraint flags are not checked. | High (`profile_idc` 100). `level_idc` is the lowest level of Table A-1 that holds the picture size, the macroblock rate at the first picture's frame rate, a two-frame picture buffer, and `bitrate` when it is not 0. |
 | Chroma and depth | 4:2:0, 4:2:2, 4:4:4 at 8 to 14 bits, luma and chroma depth equal. Separate color planes. | 8-bit 4:2:0, even width and height |
 | Entropy coding | CAVLC and CABAC | CABAC |
 | Slices | I, P, B, SP, SI. Several slices per picture, slice groups with map types 0 to 6, data partitions. SP and SI only at 8-bit 4:2:0. | One slice per picture. I, P, and one B between two references. |

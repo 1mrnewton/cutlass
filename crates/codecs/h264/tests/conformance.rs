@@ -14,7 +14,8 @@
 //! ```
 //!
 //! `CUTLASS_H264_CONFORMANCE_ONLY` keeps the streams whose folder name
-//! contains it. The test prints one line a stream and fails when a stream
+//! contains it. `CUTLASS_H264_CONFORMANCE_DUMP` names a folder to write each
+//! stream's decoded pictures into, laid out as its reference is. The test prints one line a stream and fails when a stream
 //! outside [`KNOWN`] fails, or when one inside it passes.
 
 #![allow(clippy::print_stdout)]
@@ -35,7 +36,9 @@ const KNOWN: &[(&str, &str)] = &[];
 const STREAM_LIMIT: Duration = Duration::from_secs(300);
 
 const STREAM_EXTENSIONS: &[&str] = &["264", "26l", "jsv", "jvt", "avc", "h264", "bit", "bits"];
-const SKIP_EXTENSIONS: &[&str] = &["txt", "csv", "trc", "doc", "docx", "pdf", "xls", "md5"];
+const SKIP_EXTENSIONS: &[&str] = &[
+    "txt", "csv", "trc", "doc", "docx", "pdf", "xls", "md5", "log", "dat",
+];
 
 #[test]
 #[ignore = "needs the ITU-T conformance streams in CUTLASS_H264_CONFORMANCE"]
@@ -68,9 +71,9 @@ fn itu_conformance_streams_match_their_reference_pictures() {
         let entry = by_profile.entry(profile.clone()).or_default();
         let known = KNOWN.iter().find(|(known, _)| *known == stream);
         match (&outcome.result, known) {
-            (Ok(frames), None) => {
+            (Ok((frames, oracle)), None) => {
                 entry.0 += 1;
-                println!("PASS {stream} [{profile}] {frames} pictures");
+                println!("PASS {stream} [{profile}] {frames} pictures, {oracle}");
             }
             (Ok(_), Some(_)) => {
                 entry.0 += 1;
@@ -96,7 +99,8 @@ fn itu_conformance_streams_match_their_reference_pictures() {
 
 struct Outcome {
     profile: String,
-    result: Result<usize, String>,
+    /// The picture count and what they were checked against.
+    result: Result<(usize, &'static str), String>,
 }
 
 fn run_with_limit(folder: PathBuf) -> Outcome {
@@ -152,11 +156,28 @@ fn run(folder: &Path) -> Outcome {
         |(idc, chroma, depth)| format!("{idc} {} {depth}-bit", chroma_name(chroma)),
     );
     let result = decode(&units.units).and_then(|pictures| {
+        if let Some(dump) = std::env::var_os("CUTLASS_H264_CONFORMANCE_DUMP") {
+            let bytes: Vec<u8> = pictures
+                .iter()
+                .flat_map(|picture| planes(picture).2)
+                .collect();
+            let path = PathBuf::from(dump).join(format!("{}.yuv", name(folder)));
+            std::fs::write(&path, bytes)
+                .map_err(|err| format!("dump {}: {err}", path.display()))?;
+        }
         if references.is_empty() {
-            return Err(format!(
-                "no reference pictures ({} decoded)",
-                pictures.len()
-            ));
+            return match ffmpeg_crcs(&stream) {
+                Some(Ok(crcs)) => compare_crcs(&pictures, &crcs)
+                    .map(|count| (count, "FFmpeg (no reference shipped)")),
+                Some(Err(reason)) => Err(format!(
+                    "no reference shipped; FFmpeg failed: {reason} ({} decoded)",
+                    pictures.len()
+                )),
+                None => Err(format!(
+                    "no reference shipped and no ffmpeg ({} decoded)",
+                    pictures.len()
+                )),
+            };
         }
         // Some folders hold two references (cropped and not, or with and
         // without the repeats picture timing asks for): one must match.
@@ -165,7 +186,7 @@ fn run(folder: &Path) -> Outcome {
             let reference =
                 std::fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
             match compare(&pictures, &reference) {
-                Ok(count) => return Ok(count),
+                Ok(count) => return Ok((count, "reference pictures")),
                 Err((sized, reason)) => {
                     let reason = format!("{reason} [{}]", name(path));
                     if best.as_ref().is_none_or(|(was, _)| sized && !was) {
@@ -177,6 +198,83 @@ fn run(folder: &Path) -> Outcome {
         Err(best.map(|(_, reason)| reason).unwrap_or_default())
     });
     Outcome { profile, result }
+}
+
+/// FFmpeg's Adler-32 of each picture it decodes from `stream`, in its own
+/// sample layout, which for these streams is the reference's: planar,
+/// 16-bit little-endian above 8 bits, and for 4:4:4 RGB streams G, B, R,
+/// the coded planes in order. `None` when `ffmpeg` cannot be run. A second
+/// opinion for the streams ITU ships without reference pictures; FFmpeg's
+/// own test suite checks its output on them.
+fn ffmpeg_crcs(stream: &Path) -> Option<Result<Vec<(usize, u32)>, String>> {
+    let output = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
+        .arg(stream)
+        .args(["-fps_mode", "passthrough", "-f", "framecrc", "-"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        let text = String::from_utf8_lossy(&output.stderr);
+        return Some(Err(text.lines().last().unwrap_or("").to_string()));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let crcs = text
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+            let size = fields.get(4)?.parse().ok()?;
+            let crc = u32::from_str_radix(fields.get(5)?.trim_start_matches("0x"), 16).ok()?;
+            Some((size, crc))
+        })
+        .collect();
+    Some(Ok(crcs))
+}
+
+/// Adler-32 as FFmpeg's `framecrc` computes it, started from 0.
+fn adler32(bytes: &[u8]) -> u32 {
+    let (mut a, mut b) = (0u32, 0u32);
+    for chunk in bytes.chunks(5_552) {
+        for &byte in chunk {
+            a += u32::from(byte);
+            b += a;
+        }
+        a %= 65_521;
+        b %= 65_521;
+    }
+    (b << 16) | a
+}
+
+fn compare_crcs(pictures: &[VideoOutput], crcs: &[(usize, u32)]) -> Result<usize, String> {
+    let mut first_bad = None;
+    let mut bad = 0usize;
+    for (index, (picture, &(size, crc))) in pictures.iter().zip(crcs).enumerate() {
+        let (width, height, bytes, layout) = planes(picture);
+        if bytes.len() != size {
+            return Err(format!(
+                "picture {index} is {} bytes ({width}x{height} {layout}), FFmpeg's is {size}",
+                bytes.len()
+            ));
+        }
+        if adler32(&bytes) != crc {
+            bad += 1;
+            first_bad.get_or_insert(index);
+        }
+    }
+    if let Some(first) = first_bad {
+        return Err(format!(
+            "{bad} of {} pictures differ from FFmpeg's, first picture {first}",
+            pictures.len()
+        ));
+    }
+    if pictures.len() != crcs.len() {
+        return Err(format!(
+            "{} pictures decoded, FFmpeg decodes {}",
+            pictures.len(),
+            crcs.len()
+        ));
+    }
+    Ok(crcs.len())
 }
 
 fn chroma_name(chroma: u32) -> &'static str {

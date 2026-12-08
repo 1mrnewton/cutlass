@@ -76,6 +76,7 @@ mod transition;
 pub use cutlass_editor::{SlotView, TemplateClip, TemplateText};
 pub use template::{TemplateAsk, template_card_id};
 pub use transition::TransitionDrop;
+pub use translate::translation_languages;
 mod matting;
 mod precompile;
 mod reframe;
@@ -94,6 +95,7 @@ pub use subject::install as find_subjects_live;
 mod sync;
 mod template;
 mod thumbnail;
+mod translate;
 mod update;
 
 pub use assistant::AgentRun;
@@ -6295,14 +6297,47 @@ impl Shell {
     /// caption the new words, keeping its look. One undo restores the old
     /// words. The local speech model runs as a job: the model and language
     /// the caption records, else the ones the settings choose.
+    ///
+    /// A caption on a lane of translated captions is heard again and the
+    /// new lines are translated into that lane's language with the
+    /// assistant's model, under the same checks as Translate; when no model
+    /// is set up or answers, nothing lands.
     pub fn rerun_caption(&mut self) -> Result<(), ShellError> {
         let (caption, clip) = self.rerun_target()?;
         let choice = self.rerun_choice(&caption);
-        self.hear_job(
+        let Some(language) = self.translated_lane(&caption) else {
+            return self.hear_job(
+                "Re-run captions",
+                clip,
+                choice,
+                move |shell, clip, words, heard| shell.write_rerun(&caption, clip, &words, &heard),
+            );
+        };
+        let settings = self.settings().clone();
+        crate::assistant::translator_note(&settings).map_err(ShellError::Unavailable)?;
+        self.hear_job_then(
             "Re-run captions",
             clip,
             choice,
-            move |shell, clip, words, heard| shell.write_rerun(&caption, clip, &words, &heard),
+            move |progress, clip, words, _heard| {
+                progress.stage(&format!("Translating into {language}"));
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "a count of caption lines is far below 2^24"
+                )]
+                let mut report = |done: usize, total: usize| {
+                    progress.fraction(done as f32 / total.max(1) as f32);
+                };
+                translate::translated_lines(
+                    &settings,
+                    clip,
+                    &words,
+                    &language,
+                    &|| progress.cancelled(),
+                    &mut report,
+                )
+            },
+            move |shell, clip, lines| shell.write_rerun_lines(&caption, clip, lines, None),
         )
     }
 
@@ -6346,6 +6381,27 @@ impl Shell {
         + Send
         + 'static,
     ) -> Result<(), ShellError> {
+        self.hear_job_then(
+            label,
+            clip,
+            choice,
+            |_, _, words, heard| Ok((words, heard)),
+            move |shell, clip, (words, heard)| land(shell, clip, words, heard),
+        )
+    }
+
+    /// [`Self::hear_job`] with `then` run on the job's thread after the
+    /// words are heard, such as translating them; what it makes is landed.
+    fn hear_job_then<T: Send + 'static>(
+        &mut self,
+        label: &str,
+        clip: HeardClip,
+        choice: (&'static cutlass_speech::model::SpeechModel, Option<String>),
+        then: impl FnOnce(&crate::jobs::Progress, &HeardClip, WordColumns, HeardBy) -> Result<T, String>
+        + Send
+        + 'static,
+        land: impl FnOnce(&mut Shell, &HeardClip, T) -> Result<(), ShellError> + Send + 'static,
+    ) -> Result<(), ShellError> {
         // The draft keeps a copied file's path inside the project folder.
         let file = self.sound_file(&clip.path)?;
         self.refuse_busy()?;
@@ -6367,13 +6423,16 @@ impl Shell {
                 }
                 Err(error) => (None, Err(error)),
             };
+            let made = words.and_then(|(words, heard)| {
+                then(progress, &clip, words, heard).map_err(ShellError::Unavailable)
+            });
             Box::new(move |shell: &mut Shell| {
                 if recognizer.is_some() {
                     shell.speech.replace(recognizer);
                 }
-                let (words, heard) = words?;
+                let made = made?;
                 shell.still_heard(&clip)?;
-                land(shell, &clip, words, heard)
+                land(shell, &clip, made)
             })
         })
     }
@@ -6394,14 +6453,28 @@ impl Shell {
         words: &WordColumns,
         heard: &HeardBy,
     ) -> Result<(), ShellError> {
+        let lines = cutlass_transcription::lines_on_clip(clip, words).map_err(heard_error)?;
+        self.write_rerun_lines(caption, clip, lines, Some(heard))
+    }
+
+    /// Give the clip `caption` was heard from `lines` on `caption`'s lane,
+    /// in one step, and select the line now under `caption`'s start.
+    /// `heard` is what heard their words, `None` for a translation.
+    fn write_rerun_lines(
+        &mut self,
+        caption: &SegmentId,
+        clip: &HeardClip,
+        lines: Vec<(TimeRange, WordColumns)>,
+        heard: Option<&HeardBy>,
+    ) -> Result<(), ShellError> {
         let face = self.face.name().to_owned();
         let mut ids = FreshIds::new(self.session_draft()?, self.next_id);
         let mut fresh = |prefix: &str| ids.make(prefix);
-        let requests = cutlass_transcription::rerun_requests(
+        let requests = cutlass_transcription::recaption_requests(
             self.session_draft()?,
             caption,
-            clip,
-            words,
+            &clip.source_id,
+            lines,
             &face,
             heard,
             &mut fresh,
@@ -6621,7 +6694,20 @@ impl Shell {
     ) -> Result<(), ShellError> {
         let (caption, clip) = self.rerun_target()?;
         let words = heard_words(recognizer, source, &clip)?;
-        self.write_rerun(&caption, &clip, &words, &HeardBy::default())
+        let Some(language) = self.translated_lane(&caption) else {
+            return self.write_rerun(&caption, &clip, &words, &HeardBy::default());
+        };
+        crate::assistant::translator_note(self.settings()).map_err(ShellError::Unavailable)?;
+        let lines = translate::translated_lines(
+            self.settings(),
+            &clip,
+            &words,
+            &language,
+            &|| false,
+            &mut |_, _| {},
+        )
+        .map_err(ShellError::Unavailable)?;
+        self.write_rerun_lines(&caption, &clip, lines, None)
     }
 
     fn selected_speech(&self) -> Result<HeardClip, ShellError> {

@@ -13065,7 +13065,16 @@ mod tests {
             (
                 "said",
                 &[
-                    "Captions", "Text", "Tracking", "Search", "Replace", "Re-run", "?", "1", "+",
+                    "Captions",
+                    "Text",
+                    "Tracking",
+                    "Search",
+                    "Replace",
+                    "Re-run",
+                    "Translate",
+                    "?",
+                    "1",
+                    "+",
                 ],
                 &["Volume", "Font size", "Text to speech", "AI avatars"],
             ),
@@ -24543,6 +24552,60 @@ mod tests {
         )]);
         shell.keep_presets_file(temp.join("Presets").join("text.json"));
         shell
+    }
+
+    /// Translate on the caption list opens its choice: the model it uses,
+    /// a language search, the captions to send, and the button; with no
+    /// model set up it says how to set one up instead.
+    #[test]
+    fn translate_opens_a_choice_of_language_and_captions_or_says_how_to_set_up() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-translate-row-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("said")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1000.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Filters;
+                    view
+                }),
+            );
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Search languages").is_none());
+        harness.get_by_label("Translate").click();
+        harness.run_steps(2);
+        assert!(
+            harness
+                .query_by_label_contains("on this machine. The captions stay on this computer")
+                .is_some()
+        );
+        assert!(harness.query_by_label("All 1 caption").is_some());
+        assert!(harness.query_by_label("Selected 1").is_some());
+        assert!(harness.query_by_label("Choose a language").is_some());
+        harness.get_by_label("Search languages").click();
+        harness.run_steps(1);
+        harness.get_by_label("Search languages").type_text("fren");
+        harness.run_steps(2);
+        assert!(harness.query_by_label("German").is_none());
+        harness.get_by_label("French").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Translate into French").is_some());
+        // Both models off: the row says how to set one up and offers nothing to press.
+        harness
+            .state_mut()
+            .0
+            .update_settings(|settings| settings.model.local = false);
+        harness.run_steps(2);
+        assert!(harness.query_by_label_contains("both are off").is_some());
+        assert!(harness.query_by_label("Search languages").is_none());
+        assert!(harness.query_by_label("Translate into French").is_none());
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     /// A title in a face that varies has a slider for each of its axes,

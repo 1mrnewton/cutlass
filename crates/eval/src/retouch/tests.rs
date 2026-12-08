@@ -236,23 +236,54 @@ fn draw(draft: &Draft, root: &Path, at: i64) -> Vec<u8> {
 }
 
 #[test]
-fn the_ask_is_the_whole_file_at_the_sample_rate_and_a_photo_is_refused() {
+fn the_ask_is_the_whole_file_at_the_sample_rate_and_a_photo_is_one_sample() {
     let (temp, draft) = project(0.5);
     let ask = faces_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
     assert_eq!(ask.source, temp.0.join("face.png").canonicalize().unwrap());
     assert_eq!(ask.range, TimeRange::new(0, 5_000_000));
     assert_eq!(ask.rate, FACES_RATE);
+    assert!(!ask.still);
     assert_eq!(ask.key().model, FACES_MODEL);
     assert_eq!(ask.frames().range, ask.range);
-    let mut photo = draft.clone();
-    photo.materials.videos[0].kind = "photo".into();
-    let Err(EnhanceError::Clip { reason }) = faces_ask(&photo, Some(&temp.0), &"v".into()) else {
-        panic!("a photo was retouched");
-    };
-    assert!(reason.contains("retouched"), "{reason}");
+    // A photo, or a still a phone calls an image, is searched once
+    // however long its material says it is.
+    for kind in ["photo", "image"] {
+        let mut photo = draft.clone();
+        photo.materials.videos[0].kind = kind.into();
+        let ask = faces_ask(&photo, Some(&temp.0), &"v".into()).unwrap();
+        assert!(ask.still, "{kind}");
+        assert_eq!(ask.range, TimeRange::new(0, 100_000), "{kind}");
+        assert_eq!(ask.rate, FACES_RATE);
+    }
     let mut text = draft;
     text.tracks[0].kind = TrackType::Text;
     assert!(faces_ask(&text, Some(&temp.0), &"v".into()).is_err());
+}
+
+#[test]
+fn a_photo_is_touched_up_through_its_whole_clip_by_its_one_sample() {
+    let (temp, mut draft) = project(1.0);
+    draft.materials.videos[0].kind = "photo".into();
+    let (_, mut plain) = project(0.0);
+    plain.materials.videos[0].kind = "photo".into();
+    let own = draw(&plain, &temp.0, 2_500_000);
+    keep_faces(&temp, &draft);
+    let ask = faces_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let kept = load_faces(&temp.0, &ask.key()).unwrap();
+    assert_eq!(kept.track.samples.len(), 1);
+    let segment = draft.tracks[0].segments[0].clone();
+    // The clip's start, middle and last frame all read the one sample.
+    for at in [2_000_000, 2_500_000, 2_900_000] {
+        let mut clips = OpenClips::new();
+        clips.set_project(Some(&temp.0));
+        let retouch = retouch_at(&mut clips, &draft, &segment, Micros(at)).unwrap();
+        assert_eq!(retouch.faces.len(), 1, "{at}");
+        assert_eq!(retouch.faces[0].weight, 1.0, "{at}");
+        let mut expected = own.clone();
+        retouch.apply(&mut expected, SIDE, SIDE);
+        assert_ne!(expected, own);
+        assert_eq!(draw(&draft, &temp.0, at), expected, "{at}");
+    }
 }
 
 #[test]

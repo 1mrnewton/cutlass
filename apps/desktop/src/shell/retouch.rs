@@ -60,34 +60,33 @@ pub fn face_model_question() -> Option<String> {
 }
 
 impl Shell {
-    /// The selected clip, when it is a movie that can be retouched.
+    /// The selected clip, when it is a movie or a photo, which can be
+    /// retouched.
     fn retouch_segment(&self) -> Result<SegmentId, ShellError> {
-        let refusal = "only a video clip can be retouched";
+        let refusal = "only a video or photo clip can be retouched";
         let segment_id = self.picture_segment(refusal)?;
         let draft = self.session_draft()?;
-        let movie = super::placed(draft, &segment_id).is_some_and(|(segment, _)| {
+        let picture = super::placed(draft, &segment_id).is_some_and(|(segment, _)| {
             matches!(
                 draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(video)) if video.kind != "photo"
+                Some(MaterialRef::Video(_))
             )
         });
-        if !movie {
+        if !picture {
             return Err(ShellError::Unavailable(refusal.to_owned()));
         }
         Ok(segment_id)
     }
 
     /// The selected clip's skin sliders at the playhead, keyed ones as
-    /// keyed; `None` when it is not a movie.
+    /// keyed; `None` when it is not a movie or a photo.
     #[must_use]
     pub fn skin(&self) -> Option<Skin> {
         let draft = self.draft()?;
         let segment_id = self.selected()?;
         let (segment, _) = super::placed(draft, segment_id)?;
         match draft.materials.get(segment.material_id.as_str()) {
-            Some(MaterialRef::Video(video)) if video.kind != "photo" => {
-                Some(segment_skin_at(draft, segment, self.playhead))
-            }
+            Some(MaterialRef::Video(_)) => Some(segment_skin_at(draft, segment, self.playhead)),
             _ => None,
         }
     }

@@ -1238,7 +1238,7 @@ pub enum Request {
         key: String,
         value: f64,
     },
-    /// Set Retouch's skin slider `key` on a video clip, such as
+    /// Set Retouch's skin slider `key` on a video or photo clip, such as
     /// `skin_smooth`, to `value` from 0 to 1, stored as the adjust sliders
     /// are. Zero takes it off. `material_id` names a new slider material.
     /// The faces it touches up are found by a job and kept with the

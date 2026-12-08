@@ -2,7 +2,8 @@
 //! faces and sliders that touch up the clip at each frame.
 //!
 //! [`faces_ask`] names the search: the clip's whole file at [`FACES_RATE`]
-//! samples a second, so a trim or split reuses it. The job finds the faces
+//! samples a second, so a trim or split reuses it. A photo shows one
+//! picture however long its clip, so its search is that one picture. The job finds the faces
 //! in each sample with their eyes, nose and mouth, follows them through
 //! the clip and keeps them where `cutlass_store::save_faces` says. At draw
 //! time the kept faces are read once per clip and moved between samples
@@ -36,6 +37,8 @@ pub struct FacesAsk {
     /// The whole file, in its own time.
     pub range: TimeRange,
     pub rate: f64,
+    /// The file is a photo: one picture, searched once.
+    pub still: bool,
 }
 
 impl FacesAsk {
@@ -68,13 +71,14 @@ impl FacesAsk {
 }
 
 /// What finding the faces in clip `segment_id` searches. A relative file
-/// stays inside `root`. A photo is refused: Retouch is for movies.
+/// stays inside `root`. A photo is searched once: its one picture, as one
+/// sample.
 pub fn faces_ask(
     draft: &Draft,
     root: Option<&Path>,
     segment_id: &SegmentId,
 ) -> Result<FacesAsk, EnhanceError> {
-    let photo = draft
+    let still = draft
         .tracks
         .iter()
         .flat_map(|track| &track.segments)
@@ -82,14 +86,9 @@ pub fn faces_ask(
         .is_some_and(|segment| {
             matches!(
                 draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(video)) if video.kind == "photo"
+                Some(MaterialRef::Video(video)) if video.is_still()
             )
         });
-    if photo {
-        return Err(EnhanceError::Clip {
-            reason: "only a video clip can be retouched".into(),
-        });
-    }
     let file = stable_ask(draft, root, segment_id).map_err(|error| match error {
         StableError::Clip { reason } => EnhanceError::Clip {
             reason: reason
@@ -100,10 +99,18 @@ pub fn faces_ask(
             reason: other.to_string(),
         },
     })?;
+    // A photo's clip may be any length; its one picture is one sample.
+    #[allow(clippy::cast_possible_truncation)]
+    let range = if still {
+        TimeRange::new(0, (1e6 / FACES_RATE).ceil() as i64)
+    } else {
+        file.range
+    };
     Ok(FacesAsk {
         source: file.source,
-        range: file.range,
+        range,
         rate: FACES_RATE,
+        still,
     })
 }
 

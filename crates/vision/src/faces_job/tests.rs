@@ -231,3 +231,53 @@ fn a_face_in_every_sample_is_one_face_followed_through_the_clip() {
         Err(EnhanceJobError::Clip(_))
     ));
 }
+
+#[test]
+fn a_photo_is_searched_once_and_keeps_the_faces_of_its_one_picture() {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let Some((detector, width, height, rgb)) = face_frame() else {
+        return;
+    };
+    let image = Image {
+        width,
+        height,
+        rgb: &rgb,
+    };
+    let want = shares(
+        &detector.faces_with_points(&image).unwrap(),
+        (width, height),
+    );
+    let (temp, mut draft) = project(width, height, &rgb);
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&rgb, width, height, ExtendedColorType::Rgb8)
+        .unwrap();
+    fs::write(temp.0.join("face.png"), png).unwrap();
+    let video = &mut draft.materials.videos[0];
+    video.kind = "photo".into();
+    video.path = "face.png".into();
+    video.duration = Micros(10_800_000_000);
+    let ask = cutlass_eval::faces_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert!(ask.still);
+    let readers = crate::matte_job::tests::readers_with_stills();
+    let mut heard = Vec::new();
+    let faces = find_faces(&readers, &detector, &ask, &mut |done| {
+        heard.push(done);
+        true
+    })
+    .unwrap();
+    assert_eq!(heard, vec![1.0], "one picture");
+    assert_eq!((faces.width, faces.height), (width, height));
+    // One sample, and a face found once in it is kept, not dropped as a
+    // false find.
+    assert_eq!(faces.track.samples.len(), 1);
+    assert_eq!(faces.track.samples[0].len(), want.len().min(MAX_FACES));
+    let (found, first) = (&faces.track.samples[0][0].seen, &want[0]);
+    assert!((found.x0 - first.x0).abs() < 0.02 && (found.y1 - first.y1).abs() < 0.02);
+    // A movie's reader refuses the picture: the still must be asked for.
+    let mut movie = ask.clone();
+    movie.still = false;
+    assert!(find_faces(&readers, &detector, &movie, &mut |_| true).is_err());
+}

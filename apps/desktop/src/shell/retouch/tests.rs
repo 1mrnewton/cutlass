@@ -47,7 +47,12 @@ fn open(name: &str, movie: Option<&[u8]>) -> (Shell, PathBuf) {
 
 /// Keep clip `v`'s faces, one in every sample, as a finished job would.
 fn keep_faces(shell: &Shell, temp: &Path) {
-    let ask = faces_ask(shell.draft().unwrap(), Some(temp), &"v".into()).unwrap();
+    keep_faces_of(shell, temp, "v", 20);
+}
+
+/// Keep clip `id`'s faces, one in each of `samples`.
+fn keep_faces_of(shell: &Shell, temp: &Path, id: &str, samples: usize) {
+    let ask = faces_ask(shell.draft().unwrap(), Some(temp), &id.into()).unwrap();
     let seen = Seen {
         x0: 0.3,
         y0: 0.2,
@@ -59,7 +64,7 @@ fn keep_faces(shell: &Shell, temp: &Path) {
     let faces = ClipFaces {
         width: 320,
         height: 180,
-        track: link_faces(&vec![vec![seen]; 20]),
+        track: link_faces(&vec![vec![seen]; samples]),
     };
     save_faces(temp, &ask.key(), &faces).unwrap();
 }
@@ -114,15 +119,9 @@ fn a_keyed_slider_is_keyed_where_the_playhead_is() {
 }
 
 #[test]
-fn a_photo_nothing_selected_a_missing_file_or_a_wrong_value_is_refused() {
+fn nothing_selected_a_missing_file_or_a_wrong_value_is_refused() {
     let (mut shell, temp) = open("refused", None);
     assert!(shell.set_skin(SkinKey::Clear, 0.5).is_err());
-    shell.select(Some("p".into()));
-    assert!(shell.skin().is_none());
-    assert!(matches!(
-        shell.set_skin(SkinKey::Clear, 0.5),
-        Err(ShellError::Unavailable(_))
-    ));
     shell.select(Some("v".into()));
     assert!(
         shell.set_skin(SkinKey::Clear, 0.5).is_err(),
@@ -253,5 +252,22 @@ fn the_job_finds_a_real_face_and_the_frame_is_touched_up_there() {
         }
     }
     assert!(changed > 2_000, "{changed}");
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn a_photo_takes_the_skin_sliders_as_a_movie_does() {
+    let (mut shell, temp) = open("photo", Some(b"a picture"));
+    // Its one picture is one sample, whatever the clip's length.
+    let ask = faces_ask(shell.draft().unwrap(), Some(&temp), &"p".into()).unwrap();
+    assert!(ask.still);
+    keep_faces_of(&shell, &temp, "p", 1);
+    shell.select(Some("p".into()));
+    assert!(shell.skin().unwrap().is_identity());
+    shell.set_skin(SkinKey::Smooth, 0.5).unwrap();
+    assert!(shell.job().is_none(), "the faces are kept: no search");
+    assert_eq!(shell.skin().unwrap().get(SkinKey::Smooth), 0.5);
+    shell.undo().unwrap();
+    assert!(shell.skin().unwrap().is_identity());
     let _ = std::fs::remove_dir_all(&temp);
 }

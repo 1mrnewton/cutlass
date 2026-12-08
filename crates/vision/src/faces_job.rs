@@ -1,6 +1,6 @@
 //! Retouch's face search: read a clip's whole file a few times a second,
 //! find the faces in each sample with their eyes, nose and mouth, and
-//! follow them through the clip.
+//! follow them through the clip. A photo is one sample: its one picture.
 //!
 //! YuNet finds each face's box and five points; `cutlass_motion::link_faces`
 //! links them from sample to sample, fills short misses, drops one-sample
@@ -24,7 +24,12 @@ pub fn find_faces(
     ask: &FacesAsk,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<ClipFaces, EnhanceJobError> {
-    let mut frames = EnhanceFrames::open(readers, &ask.frames()).map_err(|error| {
+    let opened = if ask.still {
+        EnhanceFrames::open_picture(readers, &ask.frames())
+    } else {
+        EnhanceFrames::open(readers, &ask.frames())
+    };
+    let mut frames = opened.map_err(|error| {
         EnhanceJobError::Clip(match error {
             EnhanceError::Clip { reason } => EnhanceError::Clip {
                 reason: reason.replace("enhanced", "retouched"),

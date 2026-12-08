@@ -53,8 +53,8 @@ pub fn weights_missing(what: &str) {
 mod words;
 
 pub use captions::{
-    HeardClip, HeardMiss, caption_requests, caption_row, caption_source, heard_clip,
-    rerun_requests, words_on_timeline,
+    HeardClip, HeardMiss, caption_requests, caption_row, caption_source, heard_clip, lines_on_clip,
+    recaption_requests, rerun_requests, words_on_timeline,
 };
 pub use cutlass_ml::Precision;
 pub use file::FileSource;

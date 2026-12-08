@@ -1228,8 +1228,11 @@ impl VideoDecoder for H264Decoder {
 /// one plane before it starts the next. A unit without such a picture is
 /// returned as it is.
 fn colour_planes_in_turn(sets: &Sets, nals: Vec<Nal>) -> Result<Vec<Nal>, CodecError> {
-    let maybe =
-        nals.iter().any(|nal| nal.kind == 7) || sets.sps.iter().flatten().any(|sps| sps.separate);
+    let maybe = sets.sps.iter().flatten().any(|sps| sps.separate)
+        || nals
+            .iter()
+            .filter(|nal| nal.kind == 7)
+            .any(|nal| set::parse_sps(&nal.rbsp).is_ok_and(|sps| sps.separate));
     if !maybe {
         return Ok(nals);
     }

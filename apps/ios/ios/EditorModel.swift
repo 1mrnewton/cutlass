@@ -112,6 +112,19 @@ final class EditorModel {
     var speechClip: String?
     /// Hears the speech work under way, and keeps its Stop.
     var speechListener: SpeechListener?
+    /// What Text to speech is doing now, for its panel and banner.
+    var voiceWork: VoiceWork?
+    /// Hears the Text to speech job under way, and keeps its Stop.
+    var voiceListener: VoiceListener?
+    /// The voice model is not on the phone: what to ask, and the job that
+    /// waits for the answer.
+    var voiceAsk: VoiceAsk?
+    /// The voice picked last, by id; empty is the first voice.
+    var voicePicked = ""
+    /// The speed picked last; 1 is the voice's own pace.
+    var voiceSpeed: Double = 1
+    /// Plays a voice's sample.
+    var voicePlayer: AVAudioPlayer?
     /// A clip being measured for Stabilize: its id and how far it is.
     var steadying: (clip: String, fraction: Double)?
     /// Hears the Stabilize job under way, and keeps its Stop.

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use cutlass_model::{Draft, MaterialVideo, Micros, Segment, TimeRange, Track};
 use cutlass_motion::{Seen, link_faces};
 use cutlass_settings::Settings;
-use cutlass_store::ClipFaces;
+use cutlass_store::{ClipFaces, load_faces, save_faces};
 
 use super::*;
 
@@ -269,5 +269,28 @@ fn a_photo_takes_the_skin_sliders_as_a_movie_does() {
     assert_eq!(shell.skin().unwrap().get(SkinKey::Smooth), 0.5);
     shell.undo().unwrap();
     assert!(shell.skin().unwrap().is_identity());
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn a_clip_searched_with_no_face_in_it_says_so() {
+    let (mut shell, temp) = open("faceless", Some(b"a movie"));
+    assert_eq!(shell.faces_found(), None, "nothing is selected");
+    shell.select(Some("v".into()));
+    assert_eq!(shell.faces_found(), Some(FacesFound::NotLooked));
+    let ask = faces_ask(shell.draft().unwrap(), Some(&temp), &"v".into()).unwrap();
+    let none = ClipFaces {
+        width: 320,
+        height: 180,
+        track: link_faces(&vec![Vec::new(); 20]),
+    };
+    save_faces(&temp, &ask.key(), &none).unwrap();
+    assert_eq!(shell.faces_found(), Some(FacesFound::NoFace));
+    // The search is kept, so a slider starts no other.
+    shell.set_skin(SkinKey::Smooth, 0.5).unwrap();
+    assert!(shell.job().is_none());
+    assert!(!shell.poll_job());
+    keep_faces(&shell, &temp);
+    assert_eq!(shell.faces_found(), Some(FacesFound::Faces));
     let _ = std::fs::remove_dir_all(&temp);
 }

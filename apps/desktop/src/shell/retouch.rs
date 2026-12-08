@@ -14,11 +14,10 @@
 use std::path::Path;
 
 use cutlass_effects::{Skin, SkinKey, segment_skin_at};
-use cutlass_eval::{FacesAsk, faces_ask, wants_faces};
+use cutlass_eval::{FacesAsk, FacesFound, faces_ask, faces_found, kept_faces, missing_faces};
 use cutlass_model::{MaterialId, MaterialRef, SegmentId};
 use cutlass_picks::models::{FACE_DOWNLOAD, PickModel};
 use cutlass_session::Request;
-use cutlass_store::{load_faces, save_faces};
 use cutlass_vision::Part;
 
 use super::select::{detect_model_dir, load_detector};
@@ -126,7 +125,7 @@ impl Shell {
             .map_err(|error| ShellError::Unavailable(error.to_string()))?;
         if !face_detector_here()
             || self.job.is_some()
-            || load_faces(&root, &ask.key()).is_some()
+            || kept_faces(&root, &ask).is_some()
             || self.matte_failed.contains(&failure_key(&ask))
         {
             return Ok(());
@@ -162,22 +161,20 @@ impl Shell {
                     progress.stage("Finding faces");
                     let started = std::time::Instant::now();
                     let found =
-                        cutlass_vision::find_faces(&readers, &detector, &ask, &mut |done| {
+                        cutlass_vision::keep_faces(&readers, &detector, &ask, &root, &mut |done| {
                             progress.fraction(done);
                             !progress.cancelled()
                         })
-                        .map_err(|error| match error {
-                            cutlass_vision::EnhanceJobError::Stopped => None,
-                            other => Some(other.to_string()),
-                        })
-                        .and_then(|faces| {
+                        .map(|faces| {
                             cutlass_logger::info!(
                                 "{RETOUCH_JOB}: {} samples in {:.1?}",
                                 faces.track.samples.len(),
                                 started.elapsed()
                             );
-                            save_faces(&root, &ask.key(), &faces)
-                                .map_err(|error| Some(error.to_string()))
+                        })
+                        .map_err(|error| match error {
+                            cutlass_vision::EnhanceJobError::Stopped => None,
+                            other => Some(other.to_string()),
                         });
                     (Some(detector), found)
                 }
@@ -227,17 +224,19 @@ impl Shell {
         if !face_detector_here() {
             return None;
         }
-        let draft = self.draft()?;
-        draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .filter(|segment| wants_faces(draft, segment))
-            .filter_map(|segment| faces_ask(draft, Some(root), &segment.id).ok())
-            .find(|ask| {
-                load_faces(root, &ask.key()).is_none()
-                    && !self.matte_failed.contains(&failure_key(ask))
-            })
+        missing_faces(self.draft()?, root, &|ask| {
+            self.matte_failed.contains(&failure_key(ask))
+        })
+    }
+
+    /// What the selected clip's face search came to, for the Retouch page
+    /// to say when the clip has no face; `None` when it cannot be
+    /// retouched or the project is not saved.
+    #[must_use]
+    pub fn faces_found(&self) -> Option<FacesFound> {
+        let root = self.path.as_deref()?;
+        let ask = faces_ask(self.draft()?, Some(root), self.selected()?).ok()?;
+        Some(faces_found(root, &ask))
     }
 
     /// How far the face search is, 0 to 1, while one runs.

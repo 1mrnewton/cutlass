@@ -120,6 +120,9 @@ pub enum ToolId {
     CaptionList,
     /// Looks that style a caption, or every main caption, at once.
     CaptionPresets,
+    /// Say a text clip's words, or every caption on a caption's list, in
+    /// a voice made on the device, as sound under them.
+    TextToSpeech,
     /// Slide a clip's media under it: same place, same length.
     Slip,
     /// Draw a compound clip's clips straight onto the canvas.
@@ -258,6 +261,7 @@ const AUDIO_CLIP: &[Tool] = &[
 const TEXT_CLIP: &[Tool] = &[
     ready(T::EditText, "Edit"),
     ready(T::Split, "Split"),
+    ready(T::TextToSpeech, "Text to speech"),
     ready(T::Animations, "Animations"),
     ready(T::Basic, "Basic"),
     ready(T::Layers, "Layers"),
@@ -273,6 +277,7 @@ const CAPTION_CLIP: &[Tool] = &[
     ready(T::EditText, "Edit"),
     ready(T::CaptionList, "Captions"),
     ready(T::CaptionPresets, "Presets"),
+    ready(T::TextToSpeech, "Text to speech"),
     ready(T::Split, "Split"),
     ready(T::Animations, "Animations"),
     ready(T::Basic, "Basic"),
@@ -454,6 +459,17 @@ mod tests {
         Bar::Effects,
         Bar::Overlay,
     ];
+
+    #[test]
+    fn text_and_caption_clips_offer_text_to_speech_and_sound_clips_do_not() {
+        let has = |bar| tools(bar).iter().any(|tool| tool.id == T::TextToSpeech);
+        assert!(has(Bar::TextClip) && has(Bar::CaptionClip));
+        for bar in BARS {
+            if !matches!(bar, Bar::TextClip | Bar::CaptionClip) {
+                assert!(!has(bar), "{bar:?}");
+            }
+        }
+    }
 
     #[test]
     fn every_bar_has_tools_once_each_with_a_label() {

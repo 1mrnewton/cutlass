@@ -189,3 +189,68 @@ fn a_clip_on_a_speed_curve_or_not_on_the_timeline_is_refused() {
     );
     assert!(refused.unwrap_err().0.contains("speed curve"));
 }
+
+/// The volume keys on `segment`: each one's time and value.
+fn keyed(segment: &Segment) -> Vec<(i64, f64)> {
+    segment
+        .common_keyframes
+        .iter()
+        .filter(|group| group.property_type == VOLUME_KEY)
+        .flat_map(|group| &group.keyframe_list)
+        .map(|key| (key.time_offset.0, key.values[0]))
+        .collect()
+}
+
+#[test]
+fn a_clip_with_volume_keys_goes_silent_and_its_voice_takes_the_keys() {
+    let mut session = open();
+    let key = |offset: i64, volume: f64| Request::KeyValues {
+        segment_id: SegmentId::new("a"),
+        offset: Micros(offset),
+        values: vec![(VOLUME_KEY.to_owned(), volume)],
+    };
+    session
+        .apply(
+            1,
+            &[
+                key(0, 0.25),
+                key(1_000_000, 1.5),
+                Request::AddKeyframe {
+                    segment_id: SegmentId::new("a"),
+                    offset: Micros(0),
+                    properties: vec!["KFTypeAlpha".to_owned()],
+                },
+            ],
+        )
+        .unwrap();
+    let before = session.draft().clone();
+    let other_keys = find(&before, "a").1.common_keyframes.len() - 1;
+    assert!(other_keys > 0);
+    let requests = isolate_requests(
+        session.draft(),
+        &SegmentId::new("a"),
+        &sounds(true),
+        &mut fresh(),
+    )
+    .unwrap();
+    session.apply(2, &requests).unwrap();
+    let draft = session.draft();
+    // A volume key would play over the stored 0: none is left on the clip,
+    // and the keys that are not its volume stay.
+    let source = find(draft, "a").1;
+    assert_eq!(source.volume, 0.0);
+    assert!(keyed(source).is_empty());
+    assert_eq!(source.common_keyframes.len(), other_keys);
+    let new: Vec<&Segment> = draft
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackType::Audio && track.id.as_str() != "music")
+        .flat_map(|track| &track.segments)
+        .collect();
+    assert_eq!(new.len(), 2);
+    for segment in new {
+        assert_eq!(keyed(segment), [(0, 0.25), (1_000_000, 1.5)]);
+    }
+    session.undo().unwrap();
+    assert_eq!(session.draft(), &before);
+}

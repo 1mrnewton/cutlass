@@ -7,11 +7,13 @@
 //! clip plays its whole file at the clip's place, speed, direction and
 //! volume, on a free sound row or a new one, linked to the clip so they
 //! move together. The clip itself is turned down to silence, so the voice
-//! is not heard twice; undo brings it back.
+//! is not heard twice; undo brings it back. Volume keys play over a clip's
+//! stored volume, so a clip with them gives them to the new clips, each
+//! value at its time, and keeps none.
 
 use cutlass_model::{
-    Draft, MaterialAudio, MaterialId, Micros, Segment, SegmentId, TimeRange, TrackAttribute,
-    TrackId, TrackType, segment_speed_curve,
+    CommonKeyframeGroup, Draft, MaterialAudio, MaterialId, Micros, Segment, SegmentId, TimeRange,
+    TrackAttribute, TrackId, TrackType, VOLUME_KEY, put_key, segment_speed_curve,
 };
 use cutlass_session::{ImportedMedium, Request};
 
@@ -121,6 +123,9 @@ pub fn isolate_requests(
         segment.last_nonzero_volume = source.last_nonzero_volume;
         segment.is_tone_modify = source.is_tone_modify;
         segment.reverse = source.reverse;
+        for (offset, value) in volume_keys(source) {
+            put_key(&mut segment, VOLUME_KEY, offset, value);
+        }
         requests.push(Request::Place {
             track_id,
             segment: Box::new(segment),
@@ -130,11 +135,41 @@ pub fn isolate_requests(
             dependent: segment_id,
         });
     }
+    // A volume key plays in place of the stored volume, so the clip would
+    // still be heard under its voice: the keys go, then the volume.
+    if source.common_keyframes.iter().any(is_volume) {
+        requests.push(Request::SetKeyframes {
+            segment_id: source_id.clone(),
+            keyframes: source
+                .common_keyframes
+                .iter()
+                .filter(|group| !is_volume(group))
+                .cloned()
+                .collect(),
+        });
+    }
     requests.push(Request::SetVolume {
         segment_id: source_id.clone(),
         volume: 0.0,
     });
     Ok(requests)
+}
+
+/// Whether `group` keys a clip's volume, under either name the mix reads.
+fn is_volume(group: &CommonKeyframeGroup) -> bool {
+    group.property_type == VOLUME_KEY || group.property_type == "volume"
+}
+
+/// `source`'s volume keys: each one's time from the clip's start and its
+/// value.
+fn volume_keys(source: &Segment) -> Vec<(Micros, f64)> {
+    source
+        .common_keyframes
+        .iter()
+        .filter(|group| is_volume(group))
+        .flat_map(|group| &group.keyframe_list)
+        .filter_map(|key| Some((key.time_offset, key.values.first().copied()?)))
+        .collect()
 }
 
 /// The first unlocked sound row free over `target` that is not `taken`.

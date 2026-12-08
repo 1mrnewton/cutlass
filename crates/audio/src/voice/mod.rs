@@ -156,6 +156,12 @@ impl Voice {
         (seconds * rate).ceil() as u64
     }
 
+    /// The channels this voice takes.
+    #[must_use]
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
     /// The frame index the next [`Voice::run`] starts at.
     #[must_use]
     pub fn next(&self) -> u64 {

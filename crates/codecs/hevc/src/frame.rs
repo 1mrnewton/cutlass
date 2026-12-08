@@ -63,6 +63,8 @@ pub fn free<P>(pool: &Mutex<Vec<PlaneBuf<P>>>) -> Option<PlaneBuf<P>> {
 
 thread_local! {
     /// Whether this thread holds a slot to decode (see [`Frame::run`]).
+    // Already `const`: clippy 1.100 reports this on aarch64 all the same.
+    #[allow(clippy::missing_const_for_thread_local)]
     static HOLDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

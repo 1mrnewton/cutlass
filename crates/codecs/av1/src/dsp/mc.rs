@@ -87,6 +87,8 @@ pub fn prep_bias(bd: u32) -> i32 {
 #[inline(always)]
 fn with_mid<R>(need: usize, f: impl FnOnce(&mut [i16]) -> R) -> R {
     thread_local! {
+        // Already `const`: clippy 1.100 reports this on aarch64 all the same.
+        #[allow(clippy::missing_const_for_thread_local)]
         static MID: core::cell::RefCell<Vec<i16>> = const { core::cell::RefCell::new(Vec::new()) };
     }
     MID.with(|m| match m.try_borrow_mut() {

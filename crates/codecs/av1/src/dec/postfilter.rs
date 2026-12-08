@@ -784,6 +784,8 @@ thread_local! {
     /// The row and column buffers of [`lf_chunk`]s this thread ran, by
     /// their width in units and the visible width (the codes past it
     /// stay as they are): a chunk takes them rather than new ones.
+    // Already `const`: clippy 1.100 reports this on aarch64 all the same.
+    #[allow(clippy::missing_const_for_thread_local)]
     static LF_SCRATCH: core::cell::RefCell<Vec<LfKept>> =
         const { core::cell::RefCell::new(Vec::new()) };
 }

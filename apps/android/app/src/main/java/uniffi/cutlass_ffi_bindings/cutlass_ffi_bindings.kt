@@ -668,6 +668,15 @@ internal interface UniffiCallbackInterfaceAiProgressMethod1 : com.sun.jna.Callba
 internal interface UniffiCallbackInterfaceJobProgressMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`done`: Float,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceVoiceProgressMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`stage`: RustBuffer.ByValue,`line`: Int,`lines`: Int,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceVoiceProgressMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`done`: Float,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceVoiceProgressMethod2 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
+}
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "progress")
 internal open class UniffiVTableCallbackInterfaceExportProgress(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -747,6 +756,31 @@ internal open class UniffiVTableCallbackInterfaceJobProgress(
         `uniffiFree` = other.`uniffiFree`
         `uniffiClone` = other.`uniffiClone`
         `fraction` = other.`fraction`
+    }
+
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "stage", "fraction", "stopped")
+internal open class UniffiVTableCallbackInterfaceVoiceProgress(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `stage`: UniffiCallbackInterfaceVoiceProgressMethod0? = null,
+    @JvmField internal var `fraction`: UniffiCallbackInterfaceVoiceProgressMethod1? = null,
+    @JvmField internal var `stopped`: UniffiCallbackInterfaceVoiceProgressMethod2? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `stage`: UniffiCallbackInterfaceVoiceProgressMethod0? = null,
+        `fraction`: UniffiCallbackInterfaceVoiceProgressMethod1? = null,
+        `stopped`: UniffiCallbackInterfaceVoiceProgressMethod2? = null,
+    ): UniffiVTableCallbackInterfaceVoiceProgress(`uniffiFree`,`uniffiClone`,`stage`,`fraction`,`stopped`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceVoiceProgress) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `stage` = other.`stage`
+        `fraction` = other.`fraction`
+        `stopped` = other.`stopped`
     }
 
 }
@@ -976,6 +1010,18 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_preset_looks(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_download_voice_model(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_release_voice(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_speech_speeds(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_voice_download(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_voice_sample(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_voices(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_add_adjustment(
     ): Int
@@ -1447,6 +1493,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_undo_state(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_speak(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_speech_line_count(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_exportprogress_progress(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_speechprogress_stage(
@@ -1458,6 +1508,12 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stage(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_fraction(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stopped(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open(
     ): Int
@@ -1481,6 +1537,7 @@ internal object UniffiLib {
         uniffiCallbackInterfaceExportProgress.register(this)
         uniffiCallbackInterfaceJobProgress.register(this)
         uniffiCallbackInterfaceSpeechProgress.register(this)
+        uniffiCallbackInterfaceVoiceProgress.register(this)
         
     }
 
@@ -1961,6 +2018,10 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_undo_state(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_speak(`ptr`: Long,`clipId`: RustBuffer.ByValue,`voice`: RustBuffer.ByValue,`speed`: Float,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_speech_line_count(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_fn_clone_exportprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_free_exportprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1996,6 +2057,18 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_jobprogress(`vtable`: UniffiVTableCallbackInterfaceJobProgress,
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_jobprogress_fraction(`ptr`: Long,`done`: Float,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_clone_voiceprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_free_voiceprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_voiceprogress(`vtable`: UniffiVTableCallbackInterfaceVoiceProgress,
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_voiceprogress_stage(`ptr`: Long,`stage`: RustBuffer.ByValue,`line`: Int,`lines`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_voiceprogress_fraction(`ptr`: Long,`done`: Float,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_voiceprogress_stopped(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     external fun uniffi_cutlass_ffi_bindings_fn_func_animation_choices(`side`: RustBuffer.ByValue,`title`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2198,6 +2271,18 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_func_text_preset_looks(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_clear_undo_question(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_download_voice_model(`root`: RustBuffer.ByValue,`voice`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_func_release_voice(uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_func_speech_speeds(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_voice_download(`root`: RustBuffer.ByValue,`voice`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_voice_sample(`root`: RustBuffer.ByValue,`voice`: RustBuffer.ByValue,`speed`: Float,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_voices(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun ffi_cutlass_ffi_bindings_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2619,6 +2704,24 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question() and 0xFFFF) != 21848) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_voice_model() and 0xFFFF) != 18450) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_release_voice() and 0xFFFF) != 2308) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_speech_speeds() and 0xFFFF) != 32112) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voice_download() and 0xFFFF) != 25710) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voice_sample() and 0xFFFF) != 45155) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voices() and 0xFFFF) != 29725) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_add_adjustment() and 0xFFFF) != 38275) {
@@ -3326,6 +3429,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_undo_state() and 0xFFFF) != 21538) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_speak() and 0xFFFF) != 59695) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_speech_line_count() and 0xFFFF) != 15091) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_exportprogress_progress() and 0xFFFF) != 11274) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3342,6 +3451,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() and 0xFFFF) != 50612) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stage() and 0xFFFF) != 46596) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_fraction() and 0xFFFF) != 51802) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stopped() and 0xFFFF) != 26479) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open() and 0xFFFF) != 960) {
@@ -5617,6 +5735,22 @@ public interface EditorInterface {
      * Whether Undo and Redo have a step to take, the saved ones included.
      */
     fun `undoState`(): UndoState
+    
+    /**
+     * Say clip `clip_id`'s words in `voice` at `speed` and place the
+     * sound under them on free audio rows: one undo step. A caption says
+     * every caption on its list, each from its own start. Returns how
+     * many lines landed. Slow: call it off the main thread. The editor
+     * is free while the model speaks, and the model is let go afterwards.
+     */
+    fun `speak`(`clipId`: kotlin.String, `voice`: kotlin.String, `speed`: kotlin.Float, `progress`: VoiceProgress): kotlin.UInt
+    
+    /**
+     * How many lines Text to speech would say for clip `clip_id`: one
+     * for a text clip with words, one per caption with words on a
+     * caption's list, none for any other clip.
+     */
+    fun `speechLineCount`(`clipId`: kotlin.String): kotlin.UInt
     
     companion object
 }
@@ -10242,6 +10376,51 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     
 
     
+    /**
+     * Say clip `clip_id`'s words in `voice` at `speed` and place the
+     * sound under them on free audio rows: one undo step. A caption says
+     * every caption on its list, each from its own start. Returns how
+     * many lines landed. Slow: call it off the main thread. The editor
+     * is free while the model speaks, and the model is let go afterwards.
+     */
+    @Throws(EditorException::class)override fun `speak`(`clipId`: kotlin.String, `voice`: kotlin.String, `speed`: kotlin.Float, `progress`: VoiceProgress): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_speak(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterString.lower(`voice`),
+        FfiConverterFloat.lower(`speed`),
+        FfiConverterTypeVoiceProgress.lower(`progress`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * How many lines Text to speech would say for clip `clip_id`: one
+     * for a text clip with words, one per caption with words on a
+     * caption's list, none for any other clip.
+     */
+    @Throws(EditorException::class)override fun `speechLineCount`(`clipId`: kotlin.String): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_speech_line_count(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
 
     
 
@@ -11285,6 +11464,390 @@ public object FfiConverterTypeSpeechProgress: FfiConverter<SpeechProgress, Long>
     override fun allocationSize(value: SpeechProgress) = 8UL
 
     override fun write(value: SpeechProgress, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * Hears a voice download or a speech job. `stage` names the step, and
+ * while speaking, the line being said (from 1) of how many. `fraction`
+ * is how far the download or the speech is, 0 to 1. `stopped` is asked
+ * often; true stops the job, and a stopped download goes on from what
+ * came in next time.
+ */
+public interface VoiceProgress {
+    
+    fun `stage`(`stage`: VoiceStage, `line`: kotlin.UInt, `lines`: kotlin.UInt)
+    
+    fun `fraction`(`done`: kotlin.Float)
+    
+    fun `stopped`(): kotlin.Boolean
+    
+    companion object
+}
+
+/**
+ * Hears a voice download or a speech job. `stage` names the step, and
+ * while speaking, the line being said (from 1) of how many. `fraction`
+ * is how far the download or the speech is, 0 to 1. `stopped` is asked
+ * often; true stops the job, and a stopped download goes on from what
+ * came in next time.
+ */
+open class VoiceProgressImpl: Disposable, AutoCloseable, VoiceProgress
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_cutlass_ffi_bindings_fn_free_voiceprogress(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_cutlass_ffi_bindings_fn_clone_voiceprogress(handle, status)
+        }
+    }
+
+    override fun `stage`(`stage`: VoiceStage, `line`: kotlin.UInt, `lines`: kotlin.UInt)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_voiceprogress_stage(
+        it,
+        
+        FfiConverterTypeVoiceStage.lower(`stage`),
+        FfiConverterUInt.lower(`line`),
+        FfiConverterUInt.lower(`lines`),_status)
+}
+    }
+    
+    
+
+    override fun `fraction`(`done`: kotlin.Float)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_voiceprogress_fraction(
+        it,
+        
+        FfiConverterFloat.lower(`done`),_status)
+}
+    }
+    
+    
+
+    override fun `stopped`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_voiceprogress_stopped(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceVoiceProgress {
+    internal object `stage`: UniffiCallbackInterfaceVoiceProgressMethod0 {
+        override fun callback(`uniffiHandle`: Long,`stage`: RustBuffer.ByValue,`line`: Int,`lines`: Int,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeVoiceProgress.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`stage`(
+                    FfiConverterTypeVoiceStage.lift(`stage`),
+                    FfiConverterUInt.lift(`line`),
+                    FfiConverterUInt.lift(`lines`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `fraction`: UniffiCallbackInterfaceVoiceProgressMethod1 {
+        override fun callback(`uniffiHandle`: Long,`done`: Float,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeVoiceProgress.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`fraction`(
+                    FfiConverterFloat.lift(`done`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `stopped`: UniffiCallbackInterfaceVoiceProgressMethod2 {
+        override fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeVoiceProgress.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`stopped`(
+                )
+            }
+            val writeReturn = { value: kotlin.Boolean -> uniffiOutReturn.setValue(FfiConverterBoolean.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeVoiceProgress.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeVoiceProgress.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceVoiceProgress.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `stage`,
+        `fraction`,
+        `stopped`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_voiceprogress(vtable)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVoiceProgress: FfiConverter<VoiceProgress, Long> {
+    internal val handleMap = UniffiHandleMap<VoiceProgress>()
+
+    override fun lower(value: VoiceProgress): Long {
+        if (value is VoiceProgressImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
+    }
+
+    override fun lift(value: Long): VoiceProgress {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return VoiceProgressImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
+    }
+
+    override fun read(buf: ByteBuffer): VoiceProgress {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: VoiceProgress) = 8UL
+
+    override fun write(value: VoiceProgress, buf: ByteBuffer) {
         buf.putLong(lower(value))
     }
 }
@@ -15084,6 +15647,47 @@ public object FfiConverterTypeSpeechModelCard: FfiConverterRustBuffer<SpeechMode
 
 
 /**
+ * The speeds the picker offers; 1 is the voice's own pace.
+ */
+data class SpeechSpeeds (
+    var `slowest`: kotlin.Float
+    , 
+    var `fastest`: kotlin.Float
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSpeechSpeeds: FfiConverterRustBuffer<SpeechSpeeds> {
+    override fun read(buf: ByteBuffer): SpeechSpeeds {
+        return SpeechSpeeds(
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SpeechSpeeds) = (
+            FfiConverterFloat.allocationSize(value.`slowest`) +
+            FfiConverterFloat.allocationSize(value.`fastest`)
+    )
+
+    override fun write(value: SpeechSpeeds, buf: ByteBuffer) {
+            FfiConverterFloat.write(value.`slowest`, buf)
+            FfiConverterFloat.write(value.`fastest`, buf)
+    }
+}
+
+
+
+/**
  * A curve the Curve tab offers.
  */
 data class SpeedCurvePreset (
@@ -16314,6 +16918,127 @@ public object FfiConverterTypeUndoState: FfiConverterRustBuffer<UndoState> {
     override fun write(value: UndoState, buf: ByteBuffer) {
             FfiConverterBoolean.write(value.`canUndo`, buf)
             FfiConverterBoolean.write(value.`canRedo`, buf)
+    }
+}
+
+
+
+/**
+ * A voice as the picker shows it.
+ */
+data class VoiceCard (
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    /**
+     * "American" or "British".
+     */
+    var `accent`: kotlin.String
+    , 
+    /**
+     * "Female" or "Male".
+     */
+    var `kind`: kotlin.String
+    , 
+    /**
+     * Its own file is on this phone.
+     */
+    var `ready`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVoiceCard: FfiConverterRustBuffer<VoiceCard> {
+    override fun read(buf: ByteBuffer): VoiceCard {
+        return VoiceCard(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: VoiceCard) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`accent`) +
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterBoolean.allocationSize(value.`ready`)
+    )
+
+    override fun write(value: VoiceCard, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`accent`, buf)
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterBoolean.write(value.`ready`, buf)
+    }
+}
+
+
+
+/**
+ * What the first use of a voice has to download.
+ */
+data class VoiceDownload (
+    /**
+     * The voice model is on this phone: nothing to ask. The voice's own
+     * half megabyte, when missing, comes with its first use.
+     */
+    var `ready`: kotlin.Boolean
+    , 
+    /**
+     * Bytes the download brings: the model and this voice.
+     */
+    var `bytes`: kotlin.ULong
+    , 
+    /**
+     * What to ask before it starts.
+     */
+    var `question`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVoiceDownload: FfiConverterRustBuffer<VoiceDownload> {
+    override fun read(buf: ByteBuffer): VoiceDownload {
+        return VoiceDownload(
+            FfiConverterBoolean.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: VoiceDownload) = (
+            FfiConverterBoolean.allocationSize(value.`ready`) +
+            FfiConverterULong.allocationSize(value.`bytes`) +
+            FfiConverterString.allocationSize(value.`question`)
+    )
+
+    override fun write(value: VoiceDownload, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`ready`, buf)
+            FfiConverterULong.write(value.`bytes`, buf)
+            FfiConverterString.write(value.`question`, buf)
     }
 }
 
@@ -18118,6 +18843,7 @@ enum class ToolKind {
     UNGROUP,
     CAPTION_LIST,
     CAPTION_PRESETS,
+    TEXT_TO_SPEECH,
     DESELECT_ALL,
     SLIP,
     FRAMELESS;
@@ -18142,6 +18868,51 @@ public object FfiConverterTypeToolKind: FfiConverterRustBuffer<ToolKind> {
     override fun allocationSize(value: ToolKind) = 4UL
 
     override fun write(value: ToolKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * A step of getting the voice model or making speech.
+ */
+
+enum class VoiceStage {
+    
+    /**
+     * The model's first download.
+     */
+    DOWNLOADING,
+    /**
+     * The picked voice's own file, half a megabyte.
+     */
+    FETCHING_VOICE,
+    LOADING,
+    SPEAKING;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVoiceStage: FfiConverterRustBuffer<VoiceStage> {
+    override fun read(buf: ByteBuffer) = try {
+        VoiceStage.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: VoiceStage) = 4UL
+
+    override fun write(value: VoiceStage, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -20730,6 +21501,34 @@ public object FfiConverterSequenceTypeTransitionChoice: FfiConverterRustBuffer<L
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeVoiceCard: FfiConverterRustBuffer<List<VoiceCard>> {
+    override fun read(buf: ByteBuffer): List<VoiceCard> {
+        val len = buf.getInt()
+        return List<VoiceCard>(len) {
+            FfiConverterTypeVoiceCard.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<VoiceCard>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeVoiceCard.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<VoiceCard>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeVoiceCard.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     override fun read(buf: ByteBuffer): List<Wave> {
         val len = buf.getInt()
@@ -22274,6 +23073,104 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_clear_undo_question(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * Download the voice model and `voice` into the Cutlass folder at
+         * `root`, each file checked against its pinned checksum. Slow; call it
+         * off the main thread, after the user said yes to
+         * [`VoiceDownload::question`]. Stopped, it keeps what came in.
+         */
+    @Throws(EditorException::class) fun `downloadVoiceModel`(`root`: kotlin.String, `voice`: kotlin.String, `progress`: VoiceProgress)
+        = 
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_download_voice_model(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`voice`),
+        FfiConverterTypeVoiceProgress.lower(`progress`),_status)
+}
+    
+    
+
+        /**
+         * Let the voice model go, giving its memory back: when the picker
+         * closes, and when the system asks for memory. A job that is speaking
+         * keeps it until it is done.
+         */ fun `releaseVoice`()
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_release_voice(
+    
+        _status)
+}
+    
+    
+
+        /**
+         * The speeds speech can be made at.
+         */ fun `speechSpeeds`(): SpeechSpeeds {
+            return FfiConverterTypeSpeechSpeeds.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_speech_speeds(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * What speaking in `voice` would download into the Cutlass folder at
+         * `root`, and what to ask first.
+         */ fun `voiceDownload`(`root`: kotlin.String, `voice`: kotlin.String): VoiceDownload {
+            return FfiConverterTypeVoiceDownload.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_voice_download(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`voice`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Say a few words in `voice` at `speed` and answer the sound file, a WAV
+         * in the cache of the Cutlass folder at `root`, for the picker to play.
+         * Slow the first time; call it off the main thread. The model stays
+         * loaded for the next call until [`release_voice`].
+         */
+    @Throws(EditorException::class) fun `voiceSample`(`root`: kotlin.String, `voice`: kotlin.String, `speed`: kotlin.Float, `progress`: VoiceProgress): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_voice_sample(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`voice`),
+        FfiConverterFloat.lower(`speed`),
+        FfiConverterTypeVoiceProgress.lower(`progress`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Every voice, the default first, and whether each is in the Cutlass
+         * folder at `root`.
+         */ fun `voices`(`root`: kotlin.String): List<VoiceCard> {
+            return FfiConverterSequenceTypeVoiceCard.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_voices(
+    
+        
+        FfiConverterString.lower(`root`),_status)
 }
     )
     }

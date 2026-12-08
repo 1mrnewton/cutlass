@@ -984,6 +984,7 @@ dependencies = [
  "cutlass-caf",
  "cutlass-codec",
  "cutlass-container",
+ "cutlass-content",
  "cutlass-decode",
  "cutlass-download",
  "cutlass-editor",
@@ -1035,6 +1036,7 @@ dependencies = [
  "cutlass-vp8",
  "cutlass-vp9",
  "cutlass-webp",
+ "ring",
 ]
 
 [[package]]

@@ -34,6 +34,7 @@ mod slip;
 mod speech_models;
 mod speed;
 mod stable;
+mod sticker_sets;
 mod template;
 mod text_catalog;
 mod undo;
@@ -424,14 +425,15 @@ pub struct StickerChoice {
     pub animated: bool,
 }
 
-/// Every sticker the app ships, in shelf order.
+/// Every sticker on the shelf, in shelf order: the drawn ones, then
+/// those of each downloaded set.
 #[uniffi::export]
 #[must_use]
 pub fn sticker_choices() -> Vec<StickerChoice> {
     sticker_choices_in(String::new(), String::new())
 }
 
-/// The shipped stickers of set `set` (every set, when empty) whose name or
+/// The stickers of set `set` (every set, when empty) whose name or
 /// tags hold `query`, in shelf order.
 #[uniffi::export]
 #[must_use]
@@ -446,7 +448,7 @@ pub fn sticker_choices_in(query: String, set: String) -> Vec<StickerChoice> {
         .collect()
 }
 
-/// The shipped sticker sets, in shelf order: the shelf's categories.
+/// The sets on the shelf (drawn, then downloaded), in shelf order: the shelf's categories.
 #[uniffi::export]
 #[must_use]
 pub fn sticker_sets() -> Vec<String> {
@@ -1614,7 +1616,9 @@ pub struct ProjectSummary {
 /// Calling it again with the same root changes nothing.
 ///
 /// It also starts opening the GPU on a thread of its own, which takes
-/// seconds on a phone, so a project's first picture waits less for it.
+/// seconds on a phone, so a project's first picture waits less for it,
+/// and reads the downloaded sticker sets onto the sticker shelf and the
+/// About page on another.
 #[uniffi::export]
 pub fn start(root: String) -> Result<(), EditorError> {
     let home = open_home(&root)?;
@@ -1628,6 +1632,10 @@ pub fn start(root: String) -> Result<(), EditorError> {
     let _ = std::thread::Builder::new()
         .name("warm tiles".to_owned())
         .spawn(cutlass_ffi::warm_tiles);
+    let content = cutlass_ffi::content_library(&home);
+    let _ = std::thread::Builder::new()
+        .name("sticker sets".to_owned())
+        .spawn(move || cutlass_ffi::load_sticker_sets(&content));
     Ok(())
 }
 

@@ -22,13 +22,14 @@ pub struct PhoneSticker {
     pub animated: bool,
 }
 
-/// Every sticker the app ships, in shelf order.
+/// Every sticker on the shelf, in shelf order: the drawn ones, then
+/// those of each downloaded set.
 #[must_use]
 pub fn phone_stickers() -> Vec<PhoneSticker> {
     phone_stickers_in("", "")
 }
 
-/// The shipped stickers of set `set` (every set, when empty) whose name or
+/// The stickers of set `set` (every set, when empty) whose name or
 /// tags hold `query`, in shelf order.
 #[must_use]
 pub fn phone_stickers_in(query: &str, set: &str) -> Vec<PhoneSticker> {
@@ -42,7 +43,7 @@ pub fn phone_stickers_in(query: &str, set: &str) -> Vec<PhoneSticker> {
         .collect()
 }
 
-/// The shipped sets, in shelf order: the sticker shelf's categories.
+/// The sets on the shelf (drawn, then downloaded), in shelf order: the sticker shelf's categories.
 #[must_use]
 pub fn sticker_sets() -> Vec<String> {
     cutlass_stickers::sets()

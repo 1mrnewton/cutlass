@@ -26,20 +26,7 @@ pub(crate) struct Content {
     failed: Option<String>,
 }
 
-/// A sticker set the shelf offers or holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OfferedSet {
-    pub id: String,
-    pub name: String,
-    pub author: String,
-    pub license: String,
-    pub stickers: u32,
-    pub bytes: u64,
-    /// The version in the folder, when it is there.
-    pub installed: Option<String>,
-    /// A newer version than the one in the folder is offered.
-    pub update: bool,
-}
+pub use cutlass_content::OfferedSet;
 
 fn library_at(folder: PathBuf) -> Library {
     if cfg!(test) {
@@ -126,49 +113,7 @@ impl Shell {
         let Some(library) = &self.content.library else {
             return Vec::new();
         };
-        let installed = library.installed();
-        let version_of = |id: &str| {
-            installed
-                .iter()
-                .find(|set| set.id == id)
-                .map(|set| set.version.clone())
-        };
-        let mut sets: Vec<OfferedSet> = self
-            .content
-            .index
-            .iter()
-            .flat_map(|index| &index.sticker_sets)
-            .map(|set| {
-                let installed = version_of(&set.id);
-                OfferedSet {
-                    id: set.id.clone(),
-                    name: set.name.clone(),
-                    author: set.author.clone(),
-                    license: set.license.clone(),
-                    stickers: set.stickers,
-                    bytes: set.bytes,
-                    update: installed
-                        .as_ref()
-                        .is_some_and(|version| *version != set.version),
-                    installed,
-                }
-            })
-            .collect();
-        for set in installed {
-            if !sets.iter().any(|offered| offered.id == set.id) {
-                sets.push(OfferedSet {
-                    name: set.id.clone(),
-                    id: set.id,
-                    author: String::new(),
-                    license: String::new(),
-                    stickers: 0,
-                    bytes: 0,
-                    installed: Some(set.version),
-                    update: false,
-                });
-            }
-        }
-        sets
+        cutlass_content::offered_sets(self.content.index.as_ref(), &library.installed())
     }
 
     /// Download the sticker set `id` the index offers, as a job; its

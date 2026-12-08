@@ -152,6 +152,69 @@ pub struct Installed {
     pub version: String,
 }
 
+/// A sticker set as a shelf shows it: offered by the index, in the folder,
+/// or both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferedSet {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub license: String,
+    pub stickers: u32,
+    pub bytes: u64,
+    /// The version in the folder, when it is there.
+    pub installed: Option<String>,
+    /// A newer version than the one in the folder is offered.
+    pub update: bool,
+}
+
+/// Every sticker set `index` offers or `installed` holds: the index's
+/// order, then any in the folder it no longer names (or every one in the
+/// folder, with no index), known only by id.
+#[must_use]
+pub fn offered_sets(index: Option<&Index>, installed: &[Installed]) -> Vec<OfferedSet> {
+    let version_of = |id: &str| {
+        installed
+            .iter()
+            .find(|set| set.id == id)
+            .map(|set| set.version.clone())
+    };
+    let mut sets: Vec<OfferedSet> = index
+        .iter()
+        .flat_map(|index| &index.sticker_sets)
+        .map(|set| {
+            let installed = version_of(&set.id);
+            OfferedSet {
+                id: set.id.clone(),
+                name: set.name.clone(),
+                author: set.author.clone(),
+                license: set.license.clone(),
+                stickers: set.stickers,
+                bytes: set.bytes,
+                update: installed
+                    .as_ref()
+                    .is_some_and(|version| *version != set.version),
+                installed,
+            }
+        })
+        .collect();
+    for set in installed {
+        if !sets.iter().any(|offered| offered.id == set.id) {
+            sets.push(OfferedSet {
+                id: set.id.clone(),
+                name: set.id.clone(),
+                author: String::new(),
+                license: String::new(),
+                stickers: 0,
+                bytes: 0,
+                installed: Some(set.version.clone()),
+                update: false,
+            });
+        }
+    }
+    sets
+}
+
 /// A name that is safe as one path part: letters, digits, `.`, `_` and
 /// `-`, not starting with a dot.
 fn plain(name: &str) -> bool {

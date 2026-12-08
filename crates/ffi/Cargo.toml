@@ -25,6 +25,7 @@ cutlass-transcription = { path = "../transcription", version = "0.8.0" }
 cutlass-editor = { path = "../editor", version = "0.8.0" }
 cutlass-fonts = { path = "../fonts", version = "0.8.0" }
 cutlass-stickers = { path = "../stickers", version = "0.8.0" }
+cutlass-content = { path = "../content", version = "0.8.0" }
 cutlass-licenses = { path = "../licenses", version = "0.8.0" }
 cutlass-effects = { path = "../effects", version = "0.8.0" }
 cutlass-eval = { path = "../eval", version = "0.8.0" }
@@ -79,6 +80,10 @@ cutlass-platform-apple = { path = "../platform-apple", version = "0.8.0" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 cutlass-platform-android = { path = "../platform-android", version = "0.8.0" }
+
+[dev-dependencies]
+# Signs a test index; already in the tree under rustls and the content crate.
+ring = "0.17.14"
 
 [lints]
 workspace = true

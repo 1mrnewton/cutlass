@@ -11583,6 +11583,117 @@ nonisolated public func FfiConverterTypeStickerChoice_lower(_ value: StickerChoi
 
 
 /**
+ * A sticker set the shelf offers or holds.
+ */
+nonisolated public struct StickerSetCard: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    /**
+     * Empty for a set in the folder the index no longer names.
+     */
+    public var author: String
+    public var license: String
+    /**
+     * How many stickers it holds; 0 when the index does not name it.
+     */
+    public var stickers: UInt32
+    /**
+     * Its download, in bytes; 0 when the index does not name it.
+     */
+    public var bytes: UInt64
+    /**
+     * It is on this phone.
+     */
+    public var installed: Bool
+    /**
+     * A newer version than the one on this phone is offered.
+     */
+    public var update: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, 
+        /**
+         * Empty for a set in the folder the index no longer names.
+         */author: String, license: String, 
+        /**
+         * How many stickers it holds; 0 when the index does not name it.
+         */stickers: UInt32, 
+        /**
+         * Its download, in bytes; 0 when the index does not name it.
+         */bytes: UInt64, 
+        /**
+         * It is on this phone.
+         */installed: Bool, 
+        /**
+         * A newer version than the one on this phone is offered.
+         */update: Bool) {
+        self.id = id
+        self.name = name
+        self.author = author
+        self.license = license
+        self.stickers = stickers
+        self.bytes = bytes
+        self.installed = installed
+        self.update = update
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension StickerSetCard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStickerSetCard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StickerSetCard {
+        return
+            try StickerSetCard(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                author: FfiConverterString.read(from: &buf), 
+                license: FfiConverterString.read(from: &buf), 
+                stickers: FfiConverterUInt32.read(from: &buf), 
+                bytes: FfiConverterUInt64.read(from: &buf), 
+                installed: FfiConverterBool.read(from: &buf), 
+                update: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StickerSetCard, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.author, into: &buf)
+        FfiConverterString.write(value.license, into: &buf)
+        FfiConverterUInt32.write(value.stickers, into: &buf)
+        FfiConverterUInt64.write(value.bytes, into: &buf)
+        FfiConverterBool.write(value.installed, into: &buf)
+        FfiConverterBool.write(value.update, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStickerSetCard_lift(_ buf: RustBuffer) throws -> StickerSetCard {
+    return try FfiConverterTypeStickerSetCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStickerSetCard_lower(_ value: StickerSetCard) -> RustBuffer {
+    return FfiConverterTypeStickerSetCard.lower(value)
+}
+
+
+/**
  * One place of a template clip a person fills.
  */
 nonisolated public struct TemplatePlace: Equatable, Hashable {
@@ -17347,6 +17458,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeStickerChoice: FfiConvert
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeStickerSetCard: FfiConverterRustBuffer {
+    typealias SwiftType = [StickerSetCard]
+
+    public static func write(_ value: [StickerSetCard], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStickerSetCard.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StickerSetCard] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StickerSetCard]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStickerSetCard.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeTemplatePlace: FfiConverterRustBuffer {
     typealias SwiftType = [TemplatePlace]
 
@@ -17997,7 +18133,9 @@ nonisolated public func speedPosition(speed: Double) -> Double  {
  * Calling it again with the same root changes nothing.
  *
  * It also starts opening the GPU on a thread of its own, which takes
- * seconds on a phone, so a project's first picture waits less for it.
+ * seconds on a phone, so a project's first picture waits less for it,
+ * and reads the downloaded sticker sets onto the sticker shelf and the
+ * About page on another.
  */
 nonisolated public func start(root: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
@@ -18007,7 +18145,8 @@ nonisolated public func start(root: String)throws   {try rustCallWithError(FfiCo
 }
 }
 /**
- * Every sticker the app ships, in shelf order.
+ * Every sticker on the shelf, in shelf order: the drawn ones, then
+ * those of each downloaded set.
  */
 nonisolated public func stickerChoices() -> [StickerChoice]  {
     return try!  FfiConverterSequenceTypeStickerChoice.lift(try! rustCall() {
@@ -18017,7 +18156,7 @@ nonisolated public func stickerChoices() -> [StickerChoice]  {
 })
 }
 /**
- * The shipped stickers of set `set` (every set, when empty) whose name or
+ * The stickers of set `set` (every set, when empty) whose name or
  * tags hold `query`, in shelf order.
  */
 nonisolated public func stickerChoicesIn(query: String, set: String) -> [StickerChoice]  {
@@ -18043,7 +18182,7 @@ nonisolated public func stickerPoster(stickerId: String, side: UInt32) -> Frame?
 })
 }
 /**
- * The shipped sticker sets, in shelf order: the shelf's categories.
+ * The sets on the shelf (drawn, then downloaded), in shelf order: the shelf's categories.
  */
 nonisolated public func stickerSets() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
@@ -18670,6 +18809,60 @@ nonisolated public func speedCurvePresets() -> [SpeedCurvePreset]  {
 })
 }
 /**
+ * Download sticker set `id` (or its update) into the Cutlass folder at
+ * `root`, every file checked, and put its stickers on the shelf. Slow:
+ * call it off the main thread. `progress` hears 0 to 1 and stops it by
+ * answering false. True when it landed, false when it was stopped
+ * (nothing of it is left then).
+ */
+nonisolated public func downloadStickerSet(root: String, id: String, progress: JobProgress)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_download_sticker_set(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(id),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+})
+}
+/**
+ * Fetch a fresh list of sticker sets from `assets.cutlass.sh`, check its
+ * signature and keep it in the Cutlass folder at `root`. Network: call it
+ * off the main thread. When it fails (offline) the kept list stays, and
+ * [`sticker_set_cards`] still answers from it.
+ */
+nonisolated public func refreshStickerSetList(root: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_refresh_sticker_set_list(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+}
+}
+/**
+ * Take sticker set `id` off this phone and off the shelf. Projects keep
+ * the stickers they placed.
+ */
+nonisolated public func removeStickerSet(root: String, id: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_remove_sticker_set(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+}
+}
+/**
+ * Every sticker set the last list that came offers, then any on this
+ * phone it no longer names. Reads only the Cutlass folder at `root`.
+ */
+nonisolated public func stickerSetCards(root: String) -> [StickerSetCard]  {
+    return try!  FfiConverterSequenceTypeStickerSetCard.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_sticker_set_cards(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
  * `catalog`'s tiles in order after None, those in `category` (any, when
  * empty) whose name or category every word of `query` starts.
  */
@@ -18839,19 +19032,19 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_speed_position() != 63073) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_start() != 48585) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_start() != 36900) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices() != 17553) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices() != 6065) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices_in() != 58752) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices_in() != 34538) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_poster() != 59649) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_sets() != 28372) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_sets() != 39890) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_text_colors() != 11524) {
@@ -19008,6 +19201,18 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_speed_curve_presets() != 47976) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_download_sticker_set() != 12120) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_refresh_sticker_set_list() != 60098) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_remove_sticker_set() != 37420) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_set_cards() != 28118) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_text_catalog() != 12606) {

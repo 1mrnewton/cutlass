@@ -88,9 +88,6 @@ import uniffi.cutlass_ffi_bindings.stickerPoster as drawStickerPoster
 /** The shipped shapes; they never change. */
 val shapeList: List<ShapeChoice> by lazy { shapeChoices() }
 
-/** The shipped sticker sets, the shelf's categories. */
-private val stickerSetList: List<String> by lazy { stickerSets() }
-
 /**
  * Run `change` as one edit, then select the clip it made. Rust's answer is
  * only used in `then`, so this holds when edits are queued off the main
@@ -238,7 +235,8 @@ private enum class Shelf(val label: String) { YOURS("Yours"), STICKERS("Stickers
 /**
  * Stickers and shapes: a tab for each, a grid of tiles. A tap puts the
  * sticker or shape at the playhead on a sticker row and selects it; the
- * panel stays so another can follow.
+ * panel stays so another can follow. Under the sticker tiles are the
+ * sticker sets to download, whose stickers follow the drawn ones.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -252,7 +250,13 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         model.importOwnStickers(context, scope, uris) { mine = it }
     }
-    LaunchedEffect(model) { model.ownStickers { mine = it } }
+    LaunchedEffect(model) {
+        model.ownStickers { mine = it }
+        StickerSetShelf.appear()
+    }
+    // The shelf's sets and stickers are read again when a set comes or goes.
+    val generation = StickerSetShelf.generation
+    val setNames = remember(generation) { stickerSets() }
 
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Column(
@@ -284,10 +288,10 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     ShelfTab("All", on = set == "", size = 13) { set = "" }
-                    for (name in stickerSetList) ShelfTab(name, on = set == name, size = 13) { set = name }
+                    for (name in setNames) ShelfTab(name, on = set == name, size = 13) { set = name }
                 }
             }
-            val stickers = remember(query, set) { stickerChoicesIn(query, set) }
+            val stickers = remember(query, set, generation) { stickerChoicesIn(query, set) }
             val shownMine = remember(query, mine) {
                 val wanted = query.trim().lowercase()
                 if (wanted.isEmpty()) mine else mine.filter { it.name.lowercase().contains(wanted) }
@@ -310,12 +314,19 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
                                 .semantics { contentDescription = shape.name },
                         ) { ShapeTile(shape.name) }
                     }
-                    Shelf.STICKERS -> items(stickers, key = { it.id }) { sticker ->
-                        StickerTile(
-                            model.stickerPoster(scope, sticker.id),
-                            animated = sticker.animated,
-                            label = sticker.name,
-                        ) { model.addSticker(sticker.id) }
+                    Shelf.STICKERS -> {
+                        items(stickers, key = { it.id }) { sticker ->
+                            StickerTile(
+                                model.stickerPoster(scope, sticker.id),
+                                animated = sticker.animated,
+                                label = sticker.name,
+                            ) { model.addSticker(sticker.id) }
+                        }
+                        if (query.isBlank()) {
+                            item(key = "sticker-sets", span = { GridItemSpan(maxLineSpan) }) {
+                                StickerSetsSection(model)
+                            }
+                        }
                     }
                     Shelf.YOURS -> {
                         item(key = "import") {

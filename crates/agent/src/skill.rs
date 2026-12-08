@@ -618,6 +618,7 @@ mod tests {
             ("remove_pauses", "Remove pauses"),
             ("subtitles", "Captions"),
             ("add subtitles to my video", "Captions"),
+            ("translate it into Spanish", "Captions"),
             ("cut the silences", "Remove pauses"),
             ("make it vertical for reels", "Project setup"),
             ("animate a lower third", "Motion graphics"),

@@ -84,6 +84,8 @@ pub struct Settings {
     pub updates: Updates,
     #[serde(default)]
     pub speech: Speech,
+    #[serde(default)]
+    pub voice: VoiceChoice,
     /// Keys this file does not name.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -107,6 +109,7 @@ impl Default for Settings {
             recent_projects: Vec::new(),
             updates: Updates::default(),
             speech: Speech::default(),
+            voice: VoiceChoice::default(),
             rest: Map::new(),
         }
     }
@@ -153,6 +156,36 @@ pub struct Speech {
     /// Keys this record does not name.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
+}
+
+/// The voice Text to speech said with last, and how fast, so the next
+/// launch offers the same on the desktop and the phones.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VoiceChoice {
+    /// The voice's id in `cutlass-voice`'s catalog; empty for the
+    /// default.
+    #[serde(default)]
+    pub voice: String,
+    /// The speed, where 1 is the voice's own pace.
+    #[serde(default = "default_voice_speed")]
+    pub speed: f32,
+    /// Keys this record does not name.
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+fn default_voice_speed() -> f32 {
+    1.0
+}
+
+impl Default for VoiceChoice {
+    fn default() -> Self {
+        Self {
+            voice: String::new(),
+            speed: default_voice_speed(),
+            rest: Map::new(),
+        }
+    }
 }
 
 /// How many recent projects the settings keep.
@@ -577,6 +610,33 @@ mod tests {
         assert_eq!(smaller.playback.proxy_side, 540);
         assert_eq!(parsed.model, ModelChoice::default());
         assert_eq!(parsed.sandbox, SandboxChoice::default());
+    }
+
+    #[test]
+    fn the_voice_and_speed_are_kept_and_default_to_the_first_voice_at_its_own_pace() {
+        let settings = Settings::default();
+        assert_eq!(settings.voice.voice, "");
+        assert_eq!(settings.voice.speed, 1.0);
+        let parsed: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.voice, settings.voice);
+        // A voice without a speed is said at its own pace.
+        let named: Settings = serde_json::from_str(r#"{"voice":{"voice":"bf_emma"}}"#).unwrap();
+        assert_eq!(
+            (named.voice.voice.as_str(), named.voice.speed),
+            ("bf_emma", 1.0)
+        );
+        // The choice and a key a newer build wrote both come back.
+        let stored: Settings =
+            serde_json::from_str(r#"{"voice":{"voice":"bm_george","speed":1.3,"pitch":2}}"#)
+                .unwrap();
+        let again: Settings =
+            serde_json::from_str(&serde_json::to_string(&stored).unwrap()).unwrap();
+        assert_eq!(again, stored);
+        assert_eq!(
+            (again.voice.voice.as_str(), again.voice.speed),
+            ("bm_george", 1.3)
+        );
+        assert_eq!(again.voice.rest["pitch"], 2);
     }
 
     #[test]

@@ -627,6 +627,7 @@ dependencies = [
  "cutlass-transcription",
  "cutlass-update",
  "cutlass-vision",
+ "cutlass-voice",
  "cutlass-vorbis",
  "cutlass-vp8",
  "cutlass-vp9",
@@ -1638,6 +1639,17 @@ dependencies = [
  "image",
  "rustfft",
  "safetensors",
+ "serde_json",
+]
+
+[[package]]
+name = "cutlass-voice"
+version = "0.8.0"
+dependencies = [
+ "cutlass-download",
+ "cutlass-logger",
+ "cutlass-ml",
+ "rayon",
  "serde_json",
 ]
 

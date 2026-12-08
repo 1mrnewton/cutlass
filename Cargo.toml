@@ -90,6 +90,7 @@ members = [
     "crates/speech",
     "crates/update",
     "crates/vision",
+    "crates/voice",
     "crates/motion",
     "tools/h264-pgo",
     "tools/icongen",
@@ -215,4 +216,8 @@ codegen-units = 1
 [profile.dev.package.cutlass-ml]
 opt-level = 3
 [profile.dev.package.cutlass-simd]
+opt-level = 3
+# The voice model's own loops (its LSTMs, convolutions laid out as rows)
+# run its tests and a debug build's speech in seconds, not minutes.
+[profile.dev.package.cutlass-voice]
 opt-level = 3

@@ -43,6 +43,8 @@ pub const TOOL_NAMES: &[&str] = &[
     "media.probe",
     "speech.start",
     "speech.poll",
+    "voice.start",
+    "voice.poll",
     "beats.mark",
     "audio.normalize",
     "track.start",
@@ -161,6 +163,21 @@ pub struct HearAsk {
     pub language: String,
 }
 
+/// Words to say, as the host's text to speech job takes them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SayAsk {
+    /// What to say.
+    pub text: String,
+    /// The voice's id; empty for the host's default.
+    pub voice: String,
+    /// The pace, 1 the voice's own; `None` for 1.
+    pub speed: Option<f32>,
+}
+
+/// The answer of a host with no text to speech.
+const NO_VOICE: &str = "this Cutlass cannot make speech here; in the window, pick a text or \
+    caption clip and use its Text to speech tab";
+
 pub trait Speech {
     /// Starts a job hearing `[start_us, start_us + duration_us)` with the
     /// model and language `ask` names, and returns its id.
@@ -172,6 +189,18 @@ pub trait Speech {
     /// model and returns where each is in the clip's file: the source
     /// times a beat mark stores. It marks nothing; `beats.mark` does. A
     /// host that cannot hear beats keeps this answer.
+    /// Starts a job saying `ask` into a sound file in the project, and
+    /// returns its id. A host with no text to speech keeps this answer.
+    fn say(&mut self, ask: &SayAsk) -> Result<String, String> {
+        let _ = ask;
+        Err(NO_VOICE.to_owned())
+    }
+    /// What the job `job_id` made, as `path=<full path> duration_us=<n>`
+    /// to import, `None` while it is still saying, or an error string.
+    fn said(&mut self, job_id: &str) -> Result<Option<String>, String> {
+        let _ = job_id;
+        Err(NO_VOICE.to_owned())
+    }
     fn beats(&mut self, segment_id: &SegmentId) -> Result<Vec<i64>, String> {
         let _ = segment_id;
         Err(
@@ -368,6 +397,13 @@ pub enum Invocation {
     SpeechStart(HearAsk),
     /// Poll a transcription job.
     SpeechPoll {
+        /// The id returned by start.
+        job_id: String,
+    },
+    /// Start a text to speech job.
+    VoiceStart(SayAsk),
+    /// Poll a text to speech job.
+    VoicePoll {
         /// The id returned by start.
         job_id: String,
     },
@@ -758,6 +794,16 @@ where
             Invocation::SpeechPoll { job_id } => {
                 poll_speech(&self.draft, &mut self.speech, &self.speech_jobs, &job_id)
             }
+            Invocation::VoiceStart(ask) => self
+                .speech
+                .say(&ask)
+                .map(|id| format!("job={id}"))
+                .map_err(ToolError::Host),
+            Invocation::VoicePoll { job_id } => match self.speech.said(&job_id) {
+                Ok(Some(made)) => Ok(made),
+                Ok(None) => Ok("pending".to_owned()),
+                Err(error) => Err(ToolError::Host(error)),
+            },
             Invocation::BeatsMark { segment_id } => self.mark_beats(&segment_id),
             Invocation::AudioNormalize {
                 segment_ids,
@@ -897,6 +943,10 @@ where
             "speech.start" => parse_hear(arguments),
             "speech.poll" => {
                 text_arg(arguments, "speech.poll").map(|job_id| Invocation::SpeechPoll { job_id })
+            }
+            "voice.start" => parse_say(arguments),
+            "voice.poll" => {
+                text_arg(arguments, "voice.poll").map(|job_id| Invocation::VoicePoll { job_id })
             }
             "beats.mark" => text_arg(arguments, "beats.mark").map(|id| Invocation::BeatsMark {
                 segment_id: SegmentId::new(id),
@@ -1271,6 +1321,21 @@ fn description(name: &str) -> &'static str {
              a moment by itself), stale when the draft was edited since it started, or words=, \
              one line a word as \"<start_us> <end_us> <word>\" on the timeline clock. Poll \
              before you edit."
+        }
+        "voice.start" => {
+            "Say words in a voice made on this computer (Kokoro, English), \"[voice=<id>] \
+             [speed=<0.5 to 2>] <text>\"; it answers job=<id> for voice.poll. The voices are \
+             af_heart (the default), af_bella, af_nicole, af_aoede, af_kore, af_sarah, \
+             af_alloy, af_nova, am_fenrir, am_michael and am_puck (American), and bf_emma, \
+             bf_isabella, bm_george and bm_fable (British); af and bf are female, am and bm \
+             male. Numbers, money, times and dates are read out. Nothing is placed: import the \
+             file voice.poll names and place it with draft.apply, one clip per line where a \
+             voice-over follows captions."
+        }
+        "voice.poll" => {
+            "Read a text to speech job: pending while it speaks (poll again), or \
+             path=<full path of a file in the project> duration_us=<n>, a WAV to import as \
+             audio."
         }
         "beats.mark" => {
             "Find the beats of an audio clip, \"<clip id>\", with the on-device Auto beats model \
@@ -2569,6 +2634,38 @@ fn parse_look(arguments: &str) -> Result<Invocation, ToolError> {
     })
 }
 
+/// `voice.start`'s optional `voice=<id>` and `speed=<x>`, each at most
+/// once and in either order, then the words.
+fn parse_say(arguments: &str) -> Result<Invocation, ToolError> {
+    const NAME: &str = "voice.start";
+    let mut ask = SayAsk::default();
+    let mut rest = arguments.trim_start();
+    loop {
+        let word = rest.split_whitespace().next().unwrap_or_default();
+        match word.split_once('=') {
+            Some(("voice", value)) if !value.is_empty() && ask.voice.is_empty() => {
+                value.clone_into(&mut ask.voice);
+            }
+            Some(("speed", value)) if ask.speed.is_none() => {
+                let speed = value
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|speed| (0.5..=2.0).contains(speed))
+                    .ok_or_else(|| bad(NAME))?;
+                ask.speed = Some(speed);
+            }
+            _ => break,
+        }
+        rest = rest[word.len()..].trim_start();
+    }
+    let text = unquoted(rest);
+    if text.is_empty() {
+        return Err(bad(NAME));
+    }
+    text.clone_into(&mut ask.text);
+    Ok(Invocation::VoiceStart(ask))
+}
+
 /// `speech.start`'s `<start_us> <duration_us>`, then `model=<id>` and
 /// `language=<code>`, each at most once, in either order.
 /// `<clip id> [<clip id> ...] [lufs=<target>]`.
@@ -3122,6 +3219,8 @@ mod tests {
                 "media.probe",
                 "speech.start",
                 "speech.poll",
+                "voice.start",
+                "voice.poll",
                 "beats.mark",
                 "audio.normalize",
                 "track.start",
@@ -3135,7 +3234,7 @@ mod tests {
                 "mcp.call",
             ]
         );
-        assert_eq!(TOOL_NAMES.len(), 25);
+        assert_eq!(TOOL_NAMES.len(), 27);
     }
 
     #[test]
@@ -4408,6 +4507,46 @@ mod tests {
             Err(ToolError::Host(error)) if error == "the Auto beats model is not on this machine"
         ));
         assert_eq!(registry.draft.session().revision(), 0);
+    }
+
+    /// `voice.start` takes a voice and a speed before the words, and a
+    /// host with no text to speech says where to find it.
+    #[test]
+    fn voice_start_reads_its_voice_speed_and_words() {
+        use super::SayAsk;
+        let temp = Temp::new();
+        let mut registry = open(&temp, Gate::refuse());
+        let said = |registry: &TestRegistry, arguments: &str| match registry
+            .parse("voice.start", arguments)
+        {
+            Ok(Invocation::VoiceStart(ask)) => Some(ask),
+            _ => None,
+        };
+        assert_eq!(
+            said(
+                &registry,
+                "speed=1.2 voice=bf_emma \"Hello there, speed=fast.\""
+            ),
+            Some(SayAsk {
+                text: "Hello there, speed=fast.".to_owned(),
+                voice: "bf_emma".to_owned(),
+                speed: Some(1.2),
+            })
+        );
+        assert_eq!(
+            said(&registry, "Just words"),
+            Some(SayAsk {
+                text: "Just words".to_owned(),
+                ..SayAsk::default()
+            })
+        );
+        for refused in ["", "voice=af_heart", "speed=9 Hi", "speed=x Hi"] {
+            assert!(said(&registry, refused).is_none(), "{refused}");
+        }
+        let error = registry
+            .invoke(registry.parse("voice.start", "Hi").unwrap())
+            .unwrap_err();
+        assert!(error.to_string().contains("Text to speech tab"), "{error}");
     }
 
     #[test]

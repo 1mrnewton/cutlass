@@ -110,10 +110,16 @@ fn tab_labels(panel: Panel) -> &'static [&'static str] {
         Panel::Main { .. } => &["Video", "Audio", "Speed", "Animation", "Adjust"],
         // A picture over the main row can follow what moves under it.
         Panel::Overlay { .. } => &["Video", "Audio", "Speed", "Animation", "Adjust", "Tracking"],
-        // A caption's tabs lead with its list. Text to speech and AI
-        // avatars, both generative, wait for the next version.
-        Panel::Caption => &["Captions", "Text", "Animation", "Tracking"],
-        Panel::Text => &["Text", "Animation", "Tracking"],
+        // A caption's tabs lead with its list. AI avatars, generative,
+        // waits for the next version.
+        Panel::Caption => &[
+            "Captions",
+            "Text",
+            "Animation",
+            "Tracking",
+            "Text to speech",
+        ],
+        Panel::Text => &["Text", "Animation", "Tracking", "Text to speech"],
         Panel::Audio => &["Basic", "Voice changer", "Speed"],
         Panel::Sticker => &["Sticker", "Animation", "Tracking"],
         Panel::Shape => &["Vector image", "Animation", "Tracking"],
@@ -458,7 +464,88 @@ fn text_panel(
             }
         }
         "Animation" => animation_tab(shell, ui, state, &["In", "Out", "Loop"], TEXT_MOTIONS),
+        "Text to speech" => speech_tab(shell, ui, state, caption),
         _ => super::follow::follow_tab(shell, ui, state),
+    }
+}
+
+/// The Text to speech tab: a voice with a short preview, a speed, and
+/// Generate, which says the clip's words (every caption on a caption's
+/// list) as a job and places the sound under them in one undo step.
+fn speech_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, caption: bool) {
+    let lines = shell.speech_lines();
+    if lines.is_empty() {
+        note(ui, "This clip has no words to say.");
+        return;
+    }
+    note(
+        ui,
+        if caption {
+            "Says every caption on this list, each from its own start, on audio rows under them."
+        } else {
+            "Says this clip's words from its start, on an audio row under it."
+        },
+    );
+    let voice = shell.speech_voice();
+    let shown = |entry: &cutlass_voice::catalog::VoiceEntry| {
+        let accent = match entry.accent {
+            cutlass_voice::Accent::American => "American",
+            cutlass_voice::Accent::British => "British",
+        };
+        format!("{} · {accent} {}", entry.name, entry.kind.to_lowercase())
+    };
+    let mut picked = None;
+    let mut preview = false;
+    label_row(ui, "Voice", |ui| {
+        egui::ComboBox::from_id_salt("speech-voice")
+            .selected_text(shown(voice))
+            .show_ui(ui, |ui| {
+                for entry in cutlass_voice::catalog::VOICES {
+                    if ui
+                        .add(ui::Choice::new(entry.id == voice.id, shown(entry)).wide())
+                        .clicked()
+                    {
+                        picked = Some(entry.id);
+                    }
+                }
+            });
+        preview = ui
+            .add(ui::Button::new("Preview").text_size(12.0))
+            .on_hover_text("Hear a few words in this voice")
+            .clicked();
+    });
+    if let Some(id) = picked {
+        shell.set_speech_voice(id);
+    }
+    let speed = f64::from(shell.speech_speed());
+    let range = f64::from(crate::shell::SPEECH_SLOWEST)..=f64::from(crate::shell::SPEECH_FASTEST);
+    if let Some(value) = slider(ui, state, "speech speed", "Speed", speed, range, |value| {
+        format!("{value:.1}x")
+    }) {
+        shell.set_speech_speed(value as f32);
+    }
+    if preview {
+        let id = shell.speech_voice().id;
+        send(shell, |shell| shell.preview_voice(id));
+    }
+    ui.add_space(8.0);
+    let label = if lines.len() == 1 {
+        "Generate".to_owned()
+    } else {
+        format!("Generate {} lines", lines.len())
+    };
+    if ui
+        .add_enabled(shell.job().is_none(), ui::Button::primary(&label))
+        .on_hover_text("Make the speech on this computer and place it on the timeline")
+        .clicked()
+    {
+        send(shell, Shell::speak_selected);
+    }
+    if !shell.voice_model_present() {
+        note(
+            ui,
+            "The voice model downloads the first time (about 340 MB). It runs on this computer.",
+        );
     }
 }
 

@@ -36,7 +36,7 @@ import uniffi.cutlass_ffi_bindings.reframeRatios
 
 /** One choice of a row, picked or not, as Stabilize draws them. */
 @Composable
-private fun AIChoice(name: String, chosen: Boolean, modifier: Modifier, pick: () -> Unit) {
+internal fun AIChoice(name: String, chosen: Boolean, modifier: Modifier, pick: () -> Unit) {
     val shape = RoundedCornerShape(8.dp)
     Box(
         modifier
@@ -64,7 +64,7 @@ private fun AIChoice(name: String, chosen: Boolean, modifier: Modifier, pick: ()
 
 /** A row of choices sharing the width, one picked. */
 @Composable
-private fun <T> AIChoices(choices: List<Pair<T, String>>, chosen: T?, pick: (T) -> Unit) {
+internal fun <T> AIChoices(choices: List<Pair<T, String>>, chosen: T?, pick: (T) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((value, name) in choices) {
             AIChoice(name, chosen == value, Modifier.weight(1f)) { pick(value) }
@@ -74,7 +74,7 @@ private fun <T> AIChoices(choices: List<Pair<T, String>>, chosen: T?, pick: (T) 
 
 /** A job under way on this clip, in a panel: its step, share and Stop. */
 @Composable
-private fun AIProgressRow(model: EditorModel, work: AIWork) {
+internal fun AIProgressRow(model: EditorModel, work: AIWork) {
     Column(
         Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -143,12 +143,12 @@ private fun MadeElsewhere(on: Boolean) {
 }
 
 @Composable
-private fun RowName(name: String) {
+internal fun RowName(name: String) {
     Text(name, fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
 }
 
 /** The job this panel shows: one on its clip, or a download. */
-private fun EditorModel.aiFor(clip: String): AIWork? = ai?.takeIf { it.clip == clip || it.tool == AI_DOWNLOAD }
+internal fun EditorModel.aiFor(clip: String): AIWork? = ai?.takeIf { it.clip == clip || it.tool == AI_DOWNLOAD }
 
 /**
  * Remove flicker: Off or On on the selected video. The first time it is

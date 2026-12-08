@@ -135,6 +135,12 @@ sealed interface Panel {
     data object Tracking : Panel
     data object Deflicker : Panel
     data object Reframe : Panel
+    data object Normalize : Panel
+    data object FillChannel : Panel
+    data object VoiceChanger : Panel
+    data object ReduceNoise : Panel
+    data object EnhanceVoice : Panel
+    data object IsolateVoice : Panel
     data object ClipEffects : Panel
     data object EffectSettings : Panel
     data object Transitions : Panel
@@ -628,6 +634,12 @@ private fun Bottom(
             panel == Panel.Tracking && selection != null -> key(selection.id) { TrackingPanel(model, selection.id, done) }
             panel == Panel.Deflicker && selection != null -> key(selection.id) { DeflickerPanel(model, selection.id, done) }
             panel == Panel.Reframe && selection != null -> key(selection.id) { ReframePanel(model, selection.id, done) }
+            panel == Panel.Normalize && selection != null -> key(selection.id) { NormalizePanel(model, selection.id, done) }
+            panel == Panel.FillChannel && selection != null -> key(selection.id) { FillChannelPanel(model, selection.id, done) }
+            panel == Panel.VoiceChanger && selection != null -> key(selection.id) { VoiceChangerPanel(model, selection.id, done) }
+            panel == Panel.ReduceNoise && selection != null -> key(selection.id) { ReduceNoisePanel(model, selection.id, done) }
+            panel == Panel.EnhanceVoice && selection != null -> key(selection.id) { EnhanceVoicePanel(model, selection.id, done) }
+            panel == Panel.IsolateVoice && selection != null -> key(selection.id) { IsolateVoicePanel(model, selection.id, done) }
             panel == Panel.ClipEffects && selection != null -> key(selection.id) {
                 EffectsPanel(model, done, title = "Effects", pick = model::addClipEffect)
             }
@@ -734,6 +746,12 @@ private fun useTool(
         ToolKind.DEFLICKER -> setPanel(Panel.Deflicker)
         ToolKind.AUTO_REFRAME -> setPanel(Panel.Reframe)
         ToolKind.AUTO_BEATS -> model.autoBeats()
+        ToolKind.NORMALIZE -> setPanel(Panel.Normalize)
+        ToolKind.FILL_CHANNEL -> setPanel(Panel.FillChannel)
+        ToolKind.VOICE_CHANGER -> setPanel(Panel.VoiceChanger)
+        ToolKind.REDUCE_NOISE -> setPanel(Panel.ReduceNoise)
+        ToolKind.ENHANCE_VOICE -> setPanel(Panel.EnhanceVoice)
+        ToolKind.ISOLATE_VOICE -> setPanel(Panel.IsolateVoice)
         ToolKind.ADD_OVERLAY -> pick(Pick.OVERLAY)
         ToolKind.IMPORT_SOUND -> pick(Pick.SOUND)
         ToolKind.VIDEO_EFFECTS -> setPanel(Panel.Effects)
@@ -921,6 +939,12 @@ val ToolKind.icon: String
         ToolKind.FRAMELESS -> "frameless"
         ToolKind.CAPTION_LIST -> "subtitles"
         ToolKind.CAPTION_PRESETS -> "captionPresets"
+        ToolKind.NORMALIZE -> "normalize"
+        ToolKind.FILL_CHANNEL -> "fillChannel"
+        ToolKind.VOICE_CHANGER -> "voiceChanger"
+        ToolKind.REDUCE_NOISE -> "reduceNoise"
+        ToolKind.ENHANCE_VOICE -> "enhanceVoice"
+        ToolKind.ISOLATE_VOICE -> "isolateVoice"
     }
 
 @Composable

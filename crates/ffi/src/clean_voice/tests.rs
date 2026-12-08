@@ -231,7 +231,11 @@ fn a_cleaned_sound_lands_its_setting_in_one_undo_step() {
     assert!(sounds.is_dir(), "{}", sounds.display());
     std::fs::remove_dir_all(&sounds).unwrap();
     assert!(!host.clean_voice_of(&clip).unwrap().made);
-    assert_eq!(loudness(&host), Some(recorded), "it plays its file meanwhile");
+    assert_eq!(
+        loudness(&host),
+        Some(recorded),
+        "it plays its file meanwhile"
+    );
     let mut again = host.cleaning_voice(&clip, true, None).unwrap().unwrap();
     again.run(&models, &Watch::new(usize::MAX)).unwrap();
     host.land_voice(&again).unwrap();

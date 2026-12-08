@@ -989,6 +989,7 @@ dependencies = [
  "cutlass-ai",
  "cutlass-aiff",
  "cutlass-alac",
+ "cutlass-audio",
  "cutlass-av1",
  "cutlass-avi",
  "cutlass-caf",

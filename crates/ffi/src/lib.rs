@@ -17,7 +17,9 @@ mod canvas;
 mod captions;
 mod card;
 mod chroma;
+mod clean_voice;
 mod clip;
+mod clip_sound;
 mod codecs;
 mod compound;
 mod content;
@@ -78,7 +80,9 @@ pub use canvas::{
 };
 pub use card::project_card;
 pub use chroma::PhoneChroma;
+pub use clean_voice::{PhoneCleanVoice, PhoneVoiceJob};
 pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_for};
+pub use clip_sound::PhoneNormalizeJob;
 pub use codecs::{decoders, readers};
 pub use compound::PhoneCompoundText;
 pub use content::{
@@ -88,8 +92,10 @@ pub use content::{
 pub use cover::PhoneCover;
 pub use cutlass_ai::bench::time_model as time_ai_model;
 pub use cutlass_ai::{AiModel, AiTool, Device as AiDevice, Job as AiJobProgress};
+pub use cutlass_audio::{VOICE_CHARACTERS, VOICE_FILTERS, VoicePreset};
 pub use cutlass_content::{Library as ContentLibrary, OfferedSet};
 pub use cutlass_download::Http;
+pub use cutlass_editor::ClipSound;
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
     add_curve_point, clock, curve_height, curve_line, curve_point_near, curve_speed_of_height,
@@ -102,6 +108,7 @@ pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
 pub use cutlass_logger::InitError as LogError;
 pub use cutlass_model::Reframe;
 pub use cutlass_model::TrackType;
+pub use cutlass_model::{CleanVoice, FillChannel, Normalize, VoiceChange};
 pub use cutlass_model::{PatternChange, SlotTakes};
 pub use cutlass_picks::bench::{Bench as PickBench, time_pick_model};
 pub use cutlass_picks::select::SelectModel;

@@ -440,8 +440,8 @@ impl Shell {
     /// assistant, or a project opened on another machine. Looked for once a
     /// revision; a matte whose job failed is not tried again. Once no matte
     /// is missing, AI remove's filled videos, the clips' enhanced, filled or
-    /// blurred copies, and relit clips' depth are looked for the same way,
-    /// in that order.
+    /// blurred copies, relit clips' depth and cleaned sounds are looked for
+    /// the same way, in that order.
     pub(super) fn sweep_mattes(&mut self) {
         if self.job.is_some() || self.picking.is_some() || self.painting.is_some() {
             return;
@@ -460,6 +460,9 @@ impl Shell {
             }
             if self.job.is_none() {
                 self.sweep_depths(&root);
+            }
+            if self.job.is_none() {
+                self.sweep_voices(&root);
             }
             return;
         };

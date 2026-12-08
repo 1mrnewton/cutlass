@@ -95,6 +95,7 @@ mod sync;
 mod template;
 mod thumbnail;
 mod update;
+mod voice;
 
 pub use assistant::AgentRun;
 pub(crate) use assistant::log_tool_call;
@@ -10519,6 +10520,7 @@ fn clip_name(draft: &Draft, segment: &Segment) -> String {
     match draft.materials.get(segment.material_id.as_str()) {
         Some(MaterialRef::Video(video)) if video.freeze.is_some() => "Freeze".to_owned(),
         Some(MaterialRef::Video(video)) if !video.path.is_empty() => file_name(&video.path),
+        Some(MaterialRef::Audio(audio)) if let Some(name) = audio.name() => name.to_owned(),
         Some(MaterialRef::Audio(audio)) if !audio.path.is_empty() => file_name(&audio.path),
         Some(MaterialRef::Text(text)) if !text.content.is_empty() => text.content.clone(),
         Some(MaterialRef::Draft(compound)) if !compound.name.is_empty() => compound.name.clone(),

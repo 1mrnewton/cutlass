@@ -7,68 +7,24 @@
 //! are stored at once. Each goes through the session's own request, so
 //! the assistant and the phones change the same thing.
 
-use cutlass_export::{ClipLoudnessError, clip_loudness, normalize_gain};
-use cutlass_model::{
-    Draft, FillChannel, MaterialRef, Normalize, SegmentId, TrackAttribute, TrackType, VoiceChange,
-};
+use cutlass_editor::{NO_SOUND_CLIP, clip_sound, normalize_requests, sound_clip, voice_clips};
+use cutlass_export::{ClipsLoudness, clip_loudness, clips_loudness};
+use cutlass_model::{FillChannel, Normalize, SegmentId, VoiceChange};
 use cutlass_session::Request;
 
 use super::{Shell, ShellError};
 
+pub use cutlass_editor::ClipSound;
+
 /// The Normalize job's label.
 pub(crate) const NORMALIZE_JOB: &str = "Normalize loudness";
-
-/// The selected clip's sound settings, as the Audio panel shows them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ClipSound {
-    pub normalize: Option<Normalize>,
-    pub fill: Option<FillChannel>,
-    pub voice: Option<VoiceChange>,
-    /// Whether a voice can go on it: a compound clip's voice is changed on
-    /// the clips inside it.
-    pub takes_voice: bool,
-}
-
-/// Whether clip `segment_id` of `draft` can hold a sound and is on a lane
-/// that is not locked, and whether it is a compound.
-fn sound_clip(draft: &Draft, segment_id: &SegmentId) -> Option<bool> {
-    draft.tracks.iter().find_map(|track| {
-        let segment = track
-            .segments
-            .iter()
-            .find(|segment| &segment.id == segment_id)?;
-        let sounds = matches!(
-            track.kind,
-            TrackType::Audio | TrackType::Video | TrackType::Mixed
-        );
-        let locked = track.attribute.contains(TrackAttribute::LOCK);
-        let compound = matches!(
-            draft.materials.get(segment.material_id.as_str()),
-            Some(MaterialRef::Draft(_))
-        );
-        (sounds && !locked).then_some(compound)
-    })
-}
 
 impl Shell {
     /// The selected clip's sound settings, or `None` when no clip that
     /// can hold a sound is selected.
     #[must_use]
     pub fn clip_sound(&self) -> Option<ClipSound> {
-        let draft = self.draft()?;
-        let segment_id = self.selected()?;
-        let compound = sound_clip(draft, segment_id)?;
-        let segment = draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .find(|segment| &segment.id == segment_id)?;
-        Some(ClipSound {
-            normalize: segment.normalize.clone(),
-            fill: segment.fill_channel,
-            voice: segment.voice.clone(),
-            takes_voice: !compound,
-        })
+        clip_sound(self.draft()?, self.selected()?)
     }
 
     /// The selected clips that can hold a sound, the last selected first
@@ -84,9 +40,7 @@ impl Shell {
             .collect();
         clips.dedup();
         if clips.is_empty() {
-            return Err(ShellError::Unavailable(
-                "pick a clip with sound on a lane that is not locked".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(NO_SOUND_CLIP.to_owned()));
         }
         Ok(clips)
     }
@@ -113,43 +67,26 @@ impl Shell {
         let readers = self.readers.clone();
         let root = self.path.clone();
         self.start_job(NORMALIZE_JOB, move |progress| {
-            let total = clips.len();
             progress.stage("Measuring");
-            let mut measured = Vec::with_capacity(total);
-            let mut failed = None;
-            for (done, segment_id) in clips.iter().enumerate() {
-                if progress.cancelled() {
-                    return Box::new(|_: &mut Shell| Ok(()));
+            let found = clips_loudness(&draft, &clips, &readers, root.as_deref(), &mut |done| {
+                progress.fraction(done);
+                !progress.cancelled()
+            });
+            match found {
+                Some(found) => {
+                    Box::new(move |shell: &mut Shell| shell.land_normalize(found, target))
                 }
-                progress.fraction(done as f32 / total.max(1) as f32);
-                match clip_loudness(&draft, segment_id, &readers, root.as_deref()) {
-                    Ok(loudness) => measured.push((segment_id.clone(), loudness)),
-                    Err(error) => failed = Some(error),
-                }
+                None => Box::new(|_: &mut Shell| Ok(())),
             }
-            Box::new(move |shell: &mut Shell| shell.land_normalize(&measured, target, failed))
         })
     }
 
     /// Store the gain each measured clip takes to `target`, as one undo
     /// step. A clip that went meanwhile is left out.
-    fn land_normalize(
-        &mut self,
-        measured: &[(SegmentId, f64)],
-        target: f64,
-        failed: Option<ClipLoudnessError>,
-    ) -> Result<(), ShellError> {
-        let draft = self.session_draft()?;
-        let requests: Vec<Request> = measured
-            .iter()
-            .filter(|(segment_id, _)| sound_clip(draft, segment_id).is_some())
-            .map(|(segment_id, loudness)| Request::SetNormalize {
-                segment_id: segment_id.clone(),
-                normalize: Some(Normalize::new(target, normalize_gain(*loudness, target))),
-            })
-            .collect();
+    fn land_normalize(&mut self, found: ClipsLoudness, target: f64) -> Result<(), ShellError> {
+        let requests = normalize_requests(self.session_draft()?, &found.normalized(target));
         if requests.is_empty() {
-            return Err(ShellError::Unavailable(match failed {
+            return Err(ShellError::Unavailable(match found.failed {
                 Some(error) => format!("Normalize loudness: {error}"),
                 None => "Normalize loudness: the clips went while they were measured".to_owned(),
             }));
@@ -199,32 +136,13 @@ impl Shell {
         everywhere: bool,
     ) -> Result<(), ShellError> {
         let draft = self.session_draft()?;
-        let clips: Vec<SegmentId> = if everywhere {
-            draft
-                .tracks
-                .iter()
-                .flat_map(|track| &track.segments)
-                .map(|segment| segment.id.clone())
-                .filter(|id| sound_clip(draft, id) == Some(false))
-                .collect()
+        let clips = if everywhere {
+            voice_clips(draft)
         } else {
             self.sound_selection()?
-                .into_iter()
-                .filter(|id| sound_clip(draft, id) == Some(false))
-                .collect()
         };
-        if clips.is_empty() {
-            return Err(ShellError::Unavailable(
-                "a voice goes on a clip with its own sound, not a compound".to_owned(),
-            ));
-        }
-        let requests: Vec<Request> = clips
-            .into_iter()
-            .map(|segment_id| Request::SetVoice {
-                segment_id,
-                voice: voice.clone(),
-            })
-            .collect();
+        let requests = cutlass_editor::voice_requests(draft, &clips, voice.as_ref())
+            .map_err(|why| ShellError::Unavailable(why.to_owned()))?;
         self.apply_requests(&requests)
     }
 }

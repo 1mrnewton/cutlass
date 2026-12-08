@@ -20,6 +20,8 @@ std::thread_local! {
     /// The two sets of 64 vectors [`sized`] works in, kept between
     /// blocks rather than cleared for each: it loads or clears every
     /// entry a transform reads.
+    // Already `const`: clippy 1.100 reports this on aarch64 all the same.
+    #[allow(clippy::missing_const_for_thread_local)]
     static SCRATCH: core::cell::RefCell<Option<[[V; 64]; 2]>> =
         const { core::cell::RefCell::new(None) };
 }

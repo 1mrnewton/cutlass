@@ -1547,7 +1547,7 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_undo_state(uint64_t ptr,
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SPEAK
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SPEAK
-uint32_t uniffi_cutlass_ffi_bindings_fn_method_editor_speak(uint64_t ptr, RustBuffer clip_id, RustBuffer voice, float speed, uint64_t progress, RustCallStatus *_Nonnull out_status
+uint32_t uniffi_cutlass_ffi_bindings_fn_method_editor_speak(uint64_t ptr, RustBuffer clip_id, uint64_t memory, RustBuffer voice, float speed, uint64_t progress, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SPEECH_LINE_COUNT
@@ -2219,7 +2219,7 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_clear_undo_question(RustCallStatu
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DOWNLOAD_VOICE_MODEL
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DOWNLOAD_VOICE_MODEL
-void uniffi_cutlass_ffi_bindings_fn_func_download_voice_model(RustBuffer root, RustBuffer voice, uint64_t progress, RustCallStatus *_Nonnull out_status
+void uniffi_cutlass_ffi_bindings_fn_func_download_voice_model(RustBuffer root, uint64_t memory, uint64_t progress, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_RELEASE_VOICE
@@ -2228,25 +2228,36 @@ void uniffi_cutlass_ffi_bindings_fn_func_release_voice(RustCallStatus *_Nonnull 
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_SET_VOICE_CHOICE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_SET_VOICE_CHOICE
+void uniffi_cutlass_ffi_bindings_fn_func_set_voice_choice(RustBuffer root, RustBuffer choice, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_SPEECH_SPEEDS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_SPEECH_SPEEDS
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_speech_speeds(RustCallStatus *_Nonnull out_status
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOICE_DOWNLOAD
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOICE_DOWNLOAD
-RustBuffer uniffi_cutlass_ffi_bindings_fn_func_voice_download(RustBuffer root, RustBuffer voice, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOICE_CHOICE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOICE_CHOICE
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_voice_choice(RustBuffer root, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOICE_MODEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOICE_MODEL
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_voice_model(RustBuffer root, uint64_t memory, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOICE_SAMPLE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOICE_SAMPLE
-RustBuffer uniffi_cutlass_ffi_bindings_fn_func_voice_sample(RustBuffer root, RustBuffer voice, float speed, uint64_t progress, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_voice_sample(RustBuffer root, uint64_t memory, RustBuffer voice, float speed, uint64_t progress, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOICES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOICES
-RustBuffer uniffi_cutlass_ffi_bindings_fn_func_voices(RustBuffer root, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_voices(RustCallStatus *_Nonnull out_status
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_CUTLASS_FFI_BINDINGS_RUSTBUFFER_ALLOC
@@ -3127,15 +3138,27 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_release_voice(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_SET_VOICE_CHOICE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_SET_VOICE_CHOICE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_set_voice_choice(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_SPEECH_SPEEDS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_SPEECH_SPEEDS
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_speech_speeds(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_VOICE_DOWNLOAD
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_VOICE_DOWNLOAD
-uint16_t uniffi_cutlass_ffi_bindings_checksum_func_voice_download(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_VOICE_CHOICE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_VOICE_CHOICE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_voice_choice(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_VOICE_MODEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_VOICE_MODEL
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_voice_model(void
     
 );
 #endif

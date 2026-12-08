@@ -2292,10 +2292,11 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Say clip `clip_id`'s words in `voice` at `speed` and place the
      * sound under them on free audio rows: one undo step. A caption says
      * every caption on its list, each from its own start. Returns how
-     * many lines landed. Slow: call it off the main thread. The editor
-     * is free while the model speaks, and the model is let go afterwards.
+     * many lines landed. `memory` is as [`voice_model`]'s. Slow: call it
+     * off the main thread. The editor is free while the model speaks,
+     * and the model is let go afterwards.
      */
-    func speak(clipId: String, voice: String, speed: Float, progress: VoiceProgress) throws  -> UInt32
+    func speak(clipId: String, memory: UInt64, voice: String, speed: Float, progress: VoiceProgress) throws  -> UInt32
     
     /**
      * How many lines Text to speech would say for clip `clip_id`: one
@@ -5724,15 +5725,17 @@ nonisolated open func undoState()throws  -> UndoState  {
      * Say clip `clip_id`'s words in `voice` at `speed` and place the
      * sound under them on free audio rows: one undo step. A caption says
      * every caption on its list, each from its own start. Returns how
-     * many lines landed. Slow: call it off the main thread. The editor
-     * is free while the model speaks, and the model is let go afterwards.
+     * many lines landed. `memory` is as [`voice_model`]'s. Slow: call it
+     * off the main thread. The editor is free while the model speaks,
+     * and the model is let go afterwards.
      */
-nonisolated open func speak(clipId: String, voice: String, speed: Float, progress: VoiceProgress)throws  -> UInt32  {
+nonisolated open func speak(clipId: String, memory: UInt64, voice: String, speed: Float, progress: VoiceProgress)throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_speak(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
+        FfiConverterUInt64.lower(memory),
         FfiConverterString.lower(voice),
         FfiConverterFloat.lower(speed),
         FfiConverterTypeVoiceProgress_lower(progress),uniffiCallStatus
@@ -13291,10 +13294,6 @@ nonisolated public struct VoiceCard: Equatable, Hashable {
      * "Female" or "Male".
      */
     public var kind: String
-    /**
-     * Its own file is on this phone.
-     */
-    public var ready: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -13304,15 +13303,11 @@ nonisolated public struct VoiceCard: Equatable, Hashable {
          */accent: String, 
         /**
          * "Female" or "Male".
-         */kind: String, 
-        /**
-         * Its own file is on this phone.
-         */ready: Bool) {
+         */kind: String) {
         self.id = id
         self.name = name
         self.accent = accent
         self.kind = kind
-        self.ready = ready
     }
 
     
@@ -13334,8 +13329,7 @@ nonisolated public struct FfiConverterTypeVoiceCard: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 accent: FfiConverterString.read(from: &buf), 
-                kind: FfiConverterString.read(from: &buf), 
-                ready: FfiConverterBool.read(from: &buf)
+                kind: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -13344,7 +13338,6 @@ nonisolated public struct FfiConverterTypeVoiceCard: FfiConverterRustBuffer {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.accent, into: &buf)
         FfiConverterString.write(value.kind, into: &buf)
-        FfiConverterBool.write(value.ready, into: &buf)
     }
 }
 
@@ -13365,16 +13358,83 @@ nonisolated public func FfiConverterTypeVoiceCard_lower(_ value: VoiceCard) -> R
 
 
 /**
- * What the first use of a voice has to download.
+ * The voice and speed Text to speech used last.
  */
-nonisolated public struct VoiceDownload: Equatable, Hashable {
+nonisolated public struct VoiceChoice: Equatable, Hashable {
+    public var voice: String
     /**
-     * The voice model is on this phone: nothing to ask. The voice's own
-     * half megabyte, when missing, comes with its first use.
+     * 1 is the voice's own pace.
+     */
+    public var speed: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(voice: String, 
+        /**
+         * 1 is the voice's own pace.
+         */speed: Float) {
+        self.voice = voice
+        self.speed = speed
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension VoiceChoice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeVoiceChoice: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceChoice {
+        return
+            try VoiceChoice(
+                voice: FfiConverterString.read(from: &buf), 
+                speed: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VoiceChoice, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.voice, into: &buf)
+        FfiConverterFloat.write(value.speed, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceChoice_lift(_ buf: RustBuffer) throws -> VoiceChoice {
+    return try FfiConverterTypeVoiceChoice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceChoice_lower(_ value: VoiceChoice) -> RustBuffer {
+    return FfiConverterTypeVoiceChoice.lower(value)
+}
+
+
+/**
+ * How Text to speech stands on this phone.
+ */
+nonisolated public struct VoiceModel: Equatable, Hashable {
+    /**
+     * Why this phone cannot run Text to speech, to show in place of the
+     * picker; empty when it can. When it is set, offer nothing.
+     */
+    public var refusal: String
+    /**
+     * The voice model and its voices are on this phone: nothing to ask.
      */
     public var ready: Bool
     /**
-     * Bytes the download brings: the model and this voice.
+     * Bytes the download brings.
      */
     public var bytes: UInt64
     /**
@@ -13386,15 +13446,19 @@ nonisolated public struct VoiceDownload: Equatable, Hashable {
     // declare one manually.
     public init(
         /**
-         * The voice model is on this phone: nothing to ask. The voice's own
-         * half megabyte, when missing, comes with its first use.
+         * Why this phone cannot run Text to speech, to show in place of the
+         * picker; empty when it can. When it is set, offer nothing.
+         */refusal: String, 
+        /**
+         * The voice model and its voices are on this phone: nothing to ask.
          */ready: Bool, 
         /**
-         * Bytes the download brings: the model and this voice.
+         * Bytes the download brings.
          */bytes: UInt64, 
         /**
          * What to ask before it starts.
          */question: String) {
+        self.refusal = refusal
         self.ready = ready
         self.bytes = bytes
         self.question = question
@@ -13406,23 +13470,25 @@ nonisolated public struct VoiceDownload: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-nonisolated extension VoiceDownload: Sendable {}
+nonisolated extension VoiceModel: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-nonisolated public struct FfiConverterTypeVoiceDownload: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceDownload {
+nonisolated public struct FfiConverterTypeVoiceModel: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceModel {
         return
-            try VoiceDownload(
+            try VoiceModel(
+                refusal: FfiConverterString.read(from: &buf), 
                 ready: FfiConverterBool.read(from: &buf), 
                 bytes: FfiConverterUInt64.read(from: &buf), 
                 question: FfiConverterString.read(from: &buf)
         )
     }
 
-    public static func write(_ value: VoiceDownload, into buf: inout [UInt8]) {
+    public static func write(_ value: VoiceModel, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.refusal, into: &buf)
         FfiConverterBool.write(value.ready, into: &buf)
         FfiConverterUInt64.write(value.bytes, into: &buf)
         FfiConverterString.write(value.question, into: &buf)
@@ -13433,15 +13499,15 @@ nonisolated public struct FfiConverterTypeVoiceDownload: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-nonisolated public func FfiConverterTypeVoiceDownload_lift(_ buf: RustBuffer) throws -> VoiceDownload {
-    return try FfiConverterTypeVoiceDownload.lift(buf)
+nonisolated public func FfiConverterTypeVoiceModel_lift(_ buf: RustBuffer) throws -> VoiceModel {
+    return try FfiConverterTypeVoiceModel.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-nonisolated public func FfiConverterTypeVoiceDownload_lower(_ value: VoiceDownload) -> RustBuffer {
-    return FfiConverterTypeVoiceDownload.lower(value)
+nonisolated public func FfiConverterTypeVoiceModel_lower(_ value: VoiceModel) -> RustBuffer {
+    return FfiConverterTypeVoiceModel.lower(value)
 }
 
 
@@ -16120,10 +16186,6 @@ nonisolated public enum VoiceStage: Equatable, Hashable {
      * The model's first download.
      */
     case downloading
-    /**
-     * The picked voice's own file, half a megabyte.
-     */
-    case fetchingVoice
     case loading
     case speaking
 
@@ -16149,11 +16211,9 @@ nonisolated public struct FfiConverterTypeVoiceStage: FfiConverterRustBuffer {
         
         case 1: return .downloading
         
-        case 2: return .fetchingVoice
+        case 2: return .loading
         
-        case 3: return .loading
-        
-        case 4: return .speaking
+        case 3: return .speaking
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -16167,16 +16227,12 @@ nonisolated public struct FfiConverterTypeVoiceStage: FfiConverterRustBuffer {
             writeInt(&buf, Int32(1))
         
         
-        case .fetchingVoice:
+        case .loading:
             writeInt(&buf, Int32(2))
         
         
-        case .loading:
-            writeInt(&buf, Int32(3))
-        
-        
         case .speaking:
-            writeInt(&buf, Int32(4))
+            writeInt(&buf, Int32(3))
         
         }
     }
@@ -19592,16 +19648,17 @@ nonisolated public func clearUndoQuestion() -> String  {
 })
 }
 /**
- * Download the voice model and `voice` into the Cutlass folder at
- * `root`, each file checked against its pinned checksum. Slow; call it
+ * Download the voice model with every voice into the Cutlass folder at
+ * `root`, each file checked against its pinned checksum. `memory` is as
+ * [`voice_model`]'s; a phone with too little is refused. Slow; call it
  * off the main thread, after the user said yes to
- * [`VoiceDownload::question`]. Stopped, it keeps what came in.
+ * [`VoiceModel::question`]. Stopped, it keeps what came in.
  */
-nonisolated public func downloadVoiceModel(root: String, voice: String, progress: VoiceProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated public func downloadVoiceModel(root: String, memory: UInt64, progress: VoiceProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_download_voice_model(
         FfiConverterString.lower(root),
-        FfiConverterString.lower(voice),
+        FfiConverterUInt64.lower(memory),
         FfiConverterTypeVoiceProgress_lower(progress),uniffiCallStatus
     )
 }
@@ -19618,6 +19675,17 @@ nonisolated public func releaseVoice()  {try! rustCall() {
 }
 }
 /**
+ * Keep `choice` in the settings in `root`.
+ */
+nonisolated public func setVoiceChoice(root: String, choice: VoiceChoice)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_set_voice_choice(
+        FfiConverterString.lower(root),
+        FfiConverterTypeVoiceChoice_lower(choice),uniffiCallStatus
+    )
+}
+}
+/**
  * The speeds speech can be made at.
  */
 nonisolated public func speechSpeeds() -> SpeechSpeeds  {
@@ -19628,29 +19696,43 @@ nonisolated public func speechSpeeds() -> SpeechSpeeds  {
 })
 }
 /**
- * What speaking in `voice` would download into the Cutlass folder at
- * `root`, and what to ask first.
+ * The voice and speed the settings in `root` keep: the first voice at
+ * its own pace until one is picked.
  */
-nonisolated public func voiceDownload(root: String, voice: String) -> VoiceDownload  {
-    return try!  FfiConverterTypeVoiceDownload_lift(try! rustCall() {
+nonisolated public func voiceChoice(root: String) -> VoiceChoice  {
+    return try!  FfiConverterTypeVoiceChoice_lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_func_voice_download(
+    uniffi_cutlass_ffi_bindings_fn_func_voice_choice(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
+ * How Text to speech stands on this phone, whose system reports
+ * `memory` bytes of memory in all, with the Cutlass folder at `root`.
+ */
+nonisolated public func voiceModel(root: String, memory: UInt64) -> VoiceModel  {
+    return try!  FfiConverterTypeVoiceModel_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_voice_model(
         FfiConverterString.lower(root),
-        FfiConverterString.lower(voice),uniffiCallStatus
+        FfiConverterUInt64.lower(memory),uniffiCallStatus
     )
 })
 }
 /**
  * Say a few words in `voice` at `speed` and answer the sound file, a WAV
  * in the cache of the Cutlass folder at `root`, for the picker to play.
+ * `memory` is as [`voice_model`]'s.
  * Slow the first time; call it off the main thread. The model stays
  * loaded for the next call until [`release_voice`].
  */
-nonisolated public func voiceSample(root: String, voice: String, speed: Float, progress: VoiceProgress)throws  -> String  {
+nonisolated public func voiceSample(root: String, memory: UInt64, voice: String, speed: Float, progress: VoiceProgress)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_voice_sample(
         FfiConverterString.lower(root),
+        FfiConverterUInt64.lower(memory),
         FfiConverterString.lower(voice),
         FfiConverterFloat.lower(speed),
         FfiConverterTypeVoiceProgress_lower(progress),uniffiCallStatus
@@ -19658,14 +19740,12 @@ nonisolated public func voiceSample(root: String, voice: String, speed: Float, p
 })
 }
 /**
- * Every voice, the default first, and whether each is in the Cutlass
- * folder at `root`.
+ * Every voice, the default first.
  */
-nonisolated public func voices(root: String) -> [VoiceCard]  {
+nonisolated public func voices() -> [VoiceCard]  {
     return try!  FfiConverterSequenceTypeVoiceCard.lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_func_voices(
-        FfiConverterString.lower(root),uniffiCallStatus
+    uniffi_cutlass_ffi_bindings_fn_func_voices(uniffiCallStatus
     )
 })
 }
@@ -19988,22 +20068,28 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question() != 21848) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_download_voice_model() != 18450) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_download_voice_model() != 53489) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_release_voice() != 2308) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_set_voice_choice() != 32166) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_speech_speeds() != 32112) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_download() != 25710) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_choice() != 57183) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_sample() != 45155) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_model() != 50223) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_voices() != 29725) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_sample() != 56562) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voices() != 4900) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_adjustment() != 38275) {
@@ -20711,7 +20797,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_undo_state() != 21538) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_speak() != 59695) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_speak() != 38381) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_speech_line_count() != 15091) {

@@ -31,6 +31,7 @@ mod mastering;
 mod picks;
 mod place;
 mod slip;
+mod sound;
 mod speech_models;
 mod speed;
 mod stable;
@@ -1457,6 +1458,12 @@ pub enum ToolKind {
     DeselectAll,
     Slip,
     Frameless,
+    Normalize,
+    FillChannel,
+    VoiceChanger,
+    ReduceNoise,
+    EnhanceVoice,
+    IsolateVoice,
 }
 
 /// A tool as a bar shows it. `ready` says it works on the phone today;
@@ -1595,6 +1602,12 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::DeselectAll => ToolKind::DeselectAll,
         T::Slip => ToolKind::Slip,
         T::Frameless => ToolKind::Frameless,
+        T::Normalize => ToolKind::Normalize,
+        T::FillChannel => ToolKind::FillChannel,
+        T::VoiceChanger => ToolKind::VoiceChanger,
+        T::ReduceNoise => ToolKind::ReduceNoise,
+        T::EnhanceVoice => ToolKind::EnhanceVoice,
+        T::IsolateVoice => ToolKind::IsolateVoice,
     }
 }
 

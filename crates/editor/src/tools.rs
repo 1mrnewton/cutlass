@@ -124,6 +124,18 @@ pub enum ToolId {
     Slip,
     /// Draw a compound clip's clips straight onto the canvas.
     Frameless,
+    /// Bring a clip's sound to one loudness.
+    Normalize,
+    /// Play one side of a clip's sound in both ears.
+    FillChannel,
+    /// Make a clip's sound another voice.
+    VoiceChanger,
+    /// Take hum, hiss and the room out of a clip's sound.
+    ReduceNoise,
+    /// Make the voice in a clip's sound fuller and clearer.
+    EnhanceVoice,
+    /// Put the voice in a clip's sound on a clip of its own.
+    IsolateVoice,
 }
 
 /// A tool as a bar shows it.
@@ -190,6 +202,12 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),
     ready(T::Fade, "Fade"),
+    ready(T::Normalize, "Normalize"),
+    ready(T::VoiceChanger, "Voice changer"),
+    ready(T::EnhanceVoice, "Enhance voice"),
+    ready(T::ReduceNoise, "Reduce noise"),
+    ready(T::IsolateVoice, "Isolate voice"),
+    ready(T::FillChannel, "Fill channel"),
     ready(T::Reverse, "Reverse"),
     ready(T::Stabilize, "Stabilize"),
     ready(T::Deflicker, "Remove flicker"),
@@ -226,6 +244,12 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),
     ready(T::Fade, "Fade"),
+    ready(T::Normalize, "Normalize"),
+    ready(T::VoiceChanger, "Voice changer"),
+    ready(T::EnhanceVoice, "Enhance voice"),
+    ready(T::ReduceNoise, "Reduce noise"),
+    ready(T::IsolateVoice, "Isolate voice"),
+    ready(T::FillChannel, "Fill channel"),
     ready(T::Reverse, "Reverse"),
     ready(T::Stabilize, "Stabilize"),
     ready(T::Deflicker, "Remove flicker"),
@@ -244,6 +268,12 @@ const AUDIO_CLIP: &[Tool] = &[
     ready(T::Speed, "Speed"),
     ready(T::Slip, "Slip"),
     ready(T::Fade, "Fade"),
+    ready(T::Normalize, "Normalize"),
+    ready(T::VoiceChanger, "Voice changer"),
+    ready(T::EnhanceVoice, "Enhance voice"),
+    ready(T::ReduceNoise, "Reduce noise"),
+    ready(T::IsolateVoice, "Isolate voice"),
+    ready(T::FillChannel, "Fill channel"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
     ready(T::Beats, "Beats"),
@@ -527,6 +557,29 @@ mod tests {
             Bar::TextClip,
         ] {
             assert!(has(bar, ToolId::Basic), "{bar:?} lacks Basic");
+        }
+    }
+
+    #[test]
+    fn a_clip_with_a_sound_of_its_own_has_the_sound_tools() {
+        let has = |bar: Bar, id: ToolId| tools(bar).iter().any(|tool| tool.id == id && tool.ready);
+        let sound = [
+            ToolId::Normalize,
+            ToolId::FillChannel,
+            ToolId::VoiceChanger,
+            ToolId::ReduceNoise,
+            ToolId::EnhanceVoice,
+            ToolId::IsolateVoice,
+        ];
+        for id in sound {
+            for bar in [Bar::MainClip, Bar::OverlayClip, Bar::AudioClip] {
+                assert!(has(bar, id), "{bar:?} lacks {id:?}");
+            }
+            // A compound's sound is changed on the clips inside it, and
+            // text has none.
+            for bar in [Bar::CompoundClip, Bar::TextClip, Bar::StickerClip] {
+                assert!(!has(bar, id), "{bar:?} has {id:?}");
+            }
         }
     }
 

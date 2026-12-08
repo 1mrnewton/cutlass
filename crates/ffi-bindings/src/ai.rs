@@ -1,5 +1,5 @@
 //! The AI tools for the phones, Remove flicker, Auto reframe and Auto
-//! beats: their models' downloads, and the tools themselves, each a slow
+//! beats (the voice tools are in `sound`): their models' downloads, and the tools themselves, each a slow
 //! job when the project lacks what the clip needs. The heavier tools stay
 //! on the desktop (`cutlass_ffi`'s `ai` module says why).
 //! A job runs on the caller's thread (call it off the main thread) while the
@@ -20,6 +20,8 @@ pub enum AiModelKind {
     Depth,
     /// Auto beats.
     Beats,
+    /// Reduce noise, Enhance voice and Isolate voice.
+    Voice,
 }
 
 impl From<AiModelKind> for AiModel {
@@ -27,6 +29,7 @@ impl From<AiModelKind> for AiModel {
         match kind {
             AiModelKind::Depth => Self::Depth,
             AiModelKind::Beats => Self::Beats,
+            AiModelKind::Voice => Self::Voice,
         }
     }
 }
@@ -63,9 +66,9 @@ pub trait AiProgress: Send + Sync {
 }
 
 /// [`AiProgress`] as the shared jobs hear their caller.
-struct Heard {
-    progress: Arc<dyn AiProgress>,
-    stopped: AtomicBool,
+pub(crate) struct Heard {
+    pub(crate) progress: Arc<dyn AiProgress>,
+    pub(crate) stopped: AtomicBool,
 }
 
 impl cutlass_ffi::AiJobProgress for Heard {

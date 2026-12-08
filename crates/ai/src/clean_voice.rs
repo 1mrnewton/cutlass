@@ -14,6 +14,7 @@
 //! they play the file. It is a WAV of 32-bit floats, written beside its
 //! name and renamed into it whole.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -78,6 +79,26 @@ pub fn missing_sounds(draft: &Draft, root: &Path) -> Vec<VoiceAsk> {
         }
     }
     asks
+}
+
+/// The name a sound whose job failed is remembered by, so a sweep does not
+/// start it again: the sound's key and the stretch of the file.
+#[must_use]
+pub fn failure_key(ask: &VoiceAsk) -> String {
+    format!("voice {:?} {:?}", ask.key(), ask.range)
+}
+
+/// What a sweep makes: the [`missing_sounds`] of `draft` whose job has not
+/// `failed` ([`failure_key`]). A sound goes missing without its setting
+/// changing when the clip is trimmed longer, or the setting was made on
+/// another device, by the assistant or over `cutlass mcp`; every shell
+/// sweeps so the clip does not go on playing its file uncleaned.
+#[must_use]
+pub fn due_sounds(draft: &Draft, root: &Path, failed: &HashSet<String>) -> Vec<VoiceAsk> {
+    missing_sounds(draft, root)
+        .into_iter()
+        .filter(|ask| !failed.contains(&failure_key(ask)))
+        .collect()
 }
 
 /// The sound clip `segment_id` asks for, when the project at `root`

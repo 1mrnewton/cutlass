@@ -193,6 +193,26 @@ fn only_clips_with_a_tool_on_and_no_sound_yet_are_missing() {
 }
 
 #[test]
+fn a_sweep_makes_what_is_missing_but_not_what_failed() {
+    let (root, mut draft) = project("sweep", noise());
+    let mut failed = HashSet::new();
+    let due = due_sounds(&draft, &root.0, &failed);
+    assert_eq!(due, missing_sounds(&draft, &root.0));
+    assert_eq!(due.len(), 1);
+    // A failed sound is not started again, sweep after sweep.
+    failed.insert(failure_key(&due[0]));
+    assert!(due_sounds(&draft, &root.0, &failed).is_empty());
+    // Trimmed, the clip asks for another stretch: that one is due.
+    let clip = &mut draft.tracks[0].segments[0];
+    let range = clip.source_range.as_mut().unwrap();
+    range.duration = Micros(range.duration.0 + 100_000);
+    clip.target.duration = Micros(clip.target.duration.0 + 100_000);
+    let again = due_sounds(&draft, &root.0, &failed);
+    assert_eq!(again.len(), 1);
+    assert_ne!(failure_key(&again[0]), failure_key(&due[0]));
+}
+
+#[test]
 fn without_the_model_the_job_says_so_and_makes_nothing() {
     let (root, draft) = project("no-model", noise());
     let asks = missing_sounds(&draft, &root.0);

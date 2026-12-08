@@ -16,7 +16,9 @@
 
 use std::path::{Path, PathBuf};
 
-use cutlass_ai::clean_voice::{Isolated, isolate, make_sounds, missing_sound, missing_sounds};
+use cutlass_ai::clean_voice::{
+    Isolated, due_sounds, failure_key, isolate, make_sounds, missing_sound,
+};
 use cutlass_ai::{AiModel, Device};
 use cutlass_editor::{IsolatedSounds, isolable, isolate_requests};
 use cutlass_eval::{VoiceAsk, VoiceClean, isolate_ask};
@@ -44,12 +46,6 @@ fn voice_models_root() -> PathBuf {
     ai_model_dir(AiModel::Voice)
         .parent()
         .map_or_else(|| Shell::home().models(), Path::to_path_buf)
-}
-
-/// The key a sound whose job failed is remembered by, so a sweep does not
-/// start it again.
-fn failure_key(ask: &VoiceAsk) -> String {
-    format!("voice {:?} {:?}", ask.key(), ask.range)
 }
 
 impl Shell {
@@ -209,10 +205,7 @@ impl Shell {
         let Some(draft) = self.draft() else {
             return;
         };
-        let asks: Vec<VoiceAsk> = missing_sounds(draft, root)
-            .into_iter()
-            .filter(|ask| !self.matte_failed.contains(&failure_key(ask)))
-            .collect();
+        let asks = due_sounds(draft, root, &self.matte_failed);
         if asks.is_empty() {
             return;
         }

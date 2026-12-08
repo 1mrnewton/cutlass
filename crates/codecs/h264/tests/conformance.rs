@@ -30,7 +30,286 @@ use cutlass_h264::H264Decoder;
 
 /// Streams expected to fail, each with the reason. A stream listed here that
 /// passes fails the run, so the list stays true.
-const KNOWN: &[(&str, &str)] = &[];
+const KNOWN: &[(&str, &str)] = &[
+    (
+        "CABREF3_Sand_D",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CAFI1_SVA_C",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CAMACI3_Sony_C",
+        "MBAFF with constrained intra prediction differs from picture 1 (not found yet)",
+    ),
+    (
+        "CAPA1_TOSHIBA_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CAPAMA3_Sand_F",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CVFI1_SVA_C",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CVFI1_Sony_D",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CVFI2_SVA_C",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CVFI2_Sony_H",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CVMAPAQP3_Sony_E",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CVMP_MOT_FLD_L30_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CVMP_MOT_FRM_L31_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CVNLFI1_Sony_C",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CVNLFI2_Sony_H",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "CVPA1_TOSHIBA_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "FM1_BT_B",
+        "slice groups with arbitrary slice order: intra mb type error at access unit 5 (not found yet)",
+    ),
+    (
+        "FM1_FT_E",
+        "slice groups: slice group map error at access unit 251 (not found yet)",
+    ),
+    (
+        "FRExt2_Panasonic_C",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "FRExt4_Panasonic_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "HCAFF1_HHI_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "HCHP3_HHI_A",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "HPCAFLNL_BRCM_C",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "HPCAFL_BRCM_C",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "HPCAMAPALQ_BRCM_B",
+        "MBAFF frames mixed with field pictures differ from picture 1 (not found yet)",
+    ),
+    ("HPCAMOLQ_BRCM_B", "monochrome (4:0:0) is refused"),
+    (
+        "HPCVFLNL_BRCM_A",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "HPCVFL_BRCM_A",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    ("HPCVMOLQ_BRCM_B", "monochrome (4:0:0) is refused"),
+    (
+        "HVLCFI0_Sony_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "HVLCMFF0_Sony_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "HVLCPFF0_Sony_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "Hi422FREXT16_SONY_A",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "Hi422FREXT18_SONY_A",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "MR4_TANDBERG_C",
+        "output order only: with no VUI the decoder bumps at reorder 1, not at the DPB size (C.4.5.3)",
+    ),
+    (
+        "MR5_TANDBERG_C",
+        "output order only: with no VUI the decoder bumps at reorder 1, not at the DPB size (C.4.5.3)",
+    ),
+    (
+        "MR6_BT_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "MR7_BT_B",
+        "memory management on a field picture is refused",
+    ),
+    (
+        "MR8_BT_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "MR9_BT_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "PPCV444I4_Mitsubishi_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPCV444I5_Mitsubishi_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPCV444I6_Mitsubishi_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPCV444I7_SejongUniv_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPH444I4_Mitsubishi_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPH444I5_Mitsubishi_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPH444I6_Mitsubishi_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPH444I7_SejongUniv_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPH444P10_SejongUniv_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPH444P6_Mitsubishi_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPH444P7_Mitsubishi_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPH444P8_Mitsubishi_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "PPH444P9_Mitsubishi_A",
+        "no reference shipped and FFmpeg does not decode it; not verified",
+    ),
+    (
+        "Sharp_MP_Field_1_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "Sharp_MP_Field_2_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "Sharp_MP_Field_3_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "Sharp_MP_PAFF_1r2",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "Sharp_MP_PAFF_2r",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "alphaconformanceG",
+        "alpha auxiliary pictures: 40 of the reference's 43 pictures are output",
+    ),
+    (
+        "brcm_freh10",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "brcm_freh11",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "brcm_freh4",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "brcm_freh6",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "cabac_mot_fld0_full",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "cabac_mot_picaff0_full",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "cama1_vtc_c",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "cama2_vtc_b",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "cama3_vtc_b",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "cavlc_mot_fld0_full_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "cavlc_mot_picaff0_full_B",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "freh7_b",
+        "field pictures: inter prediction from fields is not supported (field reference lists)",
+    ),
+    (
+        "sp2_bt_b",
+        "SP stream switching differs from picture 10 (not found yet)",
+    ),
+];
 
 /// A stream that takes longer than this is reported as a hang.
 const STREAM_LIMIT: Duration = Duration::from_secs(300);

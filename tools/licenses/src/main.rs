@@ -4,6 +4,11 @@
 //! dependencies on every platform; build scripts and tests are not shipped.
 //! Each crate's own license files are kept word for word, and a text that
 //! several crates share is stored once.
+//!
+//! The models and data the app downloads are listed after the crates
+//! ([`DOWNLOADS`]), each with the license its authors publish at the
+//! revision Cutlass pins, read from that revision before it was written
+//! here. Their license files are kept in `crates/licenses/models`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -15,6 +20,46 @@ type Failure = Box<dyn std::error::Error>;
 
 const ROOT: &str = "cutlass";
 const OUT: &str = "crates/licenses/third_party.json";
+
+/// A model or data file the app downloads: its name, the revision
+/// pinned, its license, where it comes from, and its license file in
+/// `crates/licenses/models`, or `None` for the standard Apache 2.0 text
+/// when the authors name the license and ship no file.
+struct Download {
+    name: &'static str,
+    version: &'static str,
+    license: &'static str,
+    repository: &'static str,
+    file: Option<&'static str>,
+}
+
+/// What Text to speech downloads (`cutlass-voice`'s catalog).
+const DOWNLOADS: &[Download] = &[
+    // The model card's `license: apache-2.0` at this revision.
+    Download {
+        name: "Kokoro-82M (voice model and voices)",
+        version: "f3ff357",
+        license: "Apache-2.0",
+        repository: "https://huggingface.co/hexgrad/Kokoro-82M",
+        file: None,
+    },
+    // `LICENSE` at this commit: two-clause BSD terms, Carnegie Mellon's.
+    Download {
+        name: "CMU Pronouncing Dictionary (cmudict)",
+        version: "7479086",
+        license: "BSD-2-Clause",
+        repository: "https://github.com/cmusphinx/cmudict",
+        file: Some("cmudict-LICENSE.txt"),
+    },
+    // `LICENSE.txt` at this commit.
+    Download {
+        name: "g2p_en (spelling network)",
+        version: "c6439c2",
+        license: "Apache-2.0",
+        repository: "https://github.com/Kyubyong/g2p",
+        file: Some("g2p_en-LICENSE.txt"),
+    },
+];
 
 fn main() -> Result<(), Failure> {
     let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -109,8 +154,33 @@ fn collect(metadata: &Value) -> Result<Value, Failure> {
             }),
         );
     }
+    let mut listed = crates.into_values().collect::<Vec<_>>();
+    let models = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/licenses/models");
+    for download in DOWNLOADS {
+        let text = match download.file {
+            Some(file) => std::fs::read_to_string(models.join(file))?
+                .replace("\r\n", "\n")
+                .trim()
+                .to_owned(),
+            None => standard.apache.clone(),
+        };
+        let index = match texts.iter().position(|known| *known == text) {
+            Some(index) => index,
+            None => {
+                texts.push(text);
+                texts.len() - 1
+            }
+        };
+        listed.push(json!({
+            "name": download.name,
+            "version": download.version,
+            "license": download.license,
+            "repository": download.repository,
+            "texts": [index],
+        }));
+    }
     Ok(json!({
-        "crates": crates.into_values().collect::<Vec<_>>(),
+        "crates": listed,
         "texts": texts,
     }))
 }

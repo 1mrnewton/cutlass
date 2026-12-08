@@ -155,7 +155,8 @@ leaveCompound  Logout03Icon
 
 captionPresets TextFontIcon
 # The phones' sound tools; Normalize, Enhance voice and Reduce noise use
-# the desktop's marks above.
+# the desktop's marks above. Sound opens them from a clip's bar.
+sound          SpeakerIcon
 fillChannel    HeadphonesIcon
 voiceChanger   Mic02Icon
 isolateVoice   VoiceIcon

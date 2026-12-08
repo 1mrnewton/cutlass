@@ -22,6 +22,7 @@ mod ai_remove;
 mod assistant;
 mod audio;
 mod camera;
+mod clip_sound;
 mod cover;
 mod follow;
 mod frameless;

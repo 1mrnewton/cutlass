@@ -98,6 +98,15 @@ const VOICE: ModelFile = ModelFile {
     bytes: 7_986_207,
 };
 
+/// DeepFilterNet3, for the licenses screen.
+pub const VOICE_CREDIT: cutlass_vision::ModelCredit = cutlass_vision::ModelCredit {
+    name: "DeepFilterNet3",
+    author: "Hendrik Schröter",
+    license: "MIT license (DeepFilterNet is MIT or Apache-2.0)",
+    link: "https://github.com/Rikorose/DeepFilterNet",
+    text: include_str!("models/deepfilternet-LICENSE.txt"),
+};
+
 impl AiModel {
     /// Every model, in the order the tools list them.
     pub const ALL: [Self; 6] = [
@@ -321,6 +330,20 @@ mod tests {
         assert!(!AiModel::Voice.dir(&models).join(VOICE_ARCHIVE).exists());
         Denoiser::load(&AiModel::Voice.dir(&models)).unwrap();
         std::fs::remove_dir_all(&models).unwrap();
+    }
+
+    #[test]
+    fn the_voice_credit_carries_the_authors_notice() {
+        assert!(
+            VOICE_CREDIT
+                .text
+                .contains("Copyright (c) 2021 Hendrik Schröter")
+        );
+        assert!(
+            VOICE_CREDIT
+                .text
+                .contains("978576aa8400552a4ce9730838c635aa30db5e61")
+        );
     }
 
     #[test]

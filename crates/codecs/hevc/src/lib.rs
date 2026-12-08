@@ -44,6 +44,7 @@ mod bits;
 mod cabac;
 mod ctu;
 mod dec;
+mod enc;
 mod filter;
 mod frame;
 mod inter;

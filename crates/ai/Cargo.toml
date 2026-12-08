@@ -20,5 +20,10 @@ cutlass-store = { path = "../store", version = "0.8.0" }
 cutlass-transcription = { path = "../transcription", version = "0.8.0" }
 cutlass-vision = { path = "../vision", version = "0.8.0" }
 
+[dev-dependencies]
+cutlass-container = { path = "../container", version = "0.8.0" }
+cutlass-pcm = { path = "../codecs/pcm", version = "0.8.0" }
+cutlass-riff = { path = "../containers/riff", version = "0.8.0" }
+
 [lints]
 workspace = true

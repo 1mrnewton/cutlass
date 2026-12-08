@@ -6,7 +6,9 @@
 //! where a phone runs them ([`trust`]), and the jobs: a clip's copy for
 //! Enhance quality, Reduce image noise, Remove flicker and Optical flow
 //! ([`copies`]), its depth for Relight and its subject for Auto reframe
-//! ([`depth`]), and the beats of a sound for Auto beats ([`beats`]).
+//! ([`depth`]), the beats of a sound for Auto beats ([`beats`]), and a
+//! clip's cleaned sound for Reduce noise, Enhance voice and Isolate voice
+//! ([`voice`]).
 //!
 //! A job runs off the editor's thread and writes no draft: it reads what
 //! its ask names, keeps what it makes in the project, and reports through a
@@ -21,6 +23,7 @@ pub mod depth;
 pub mod models;
 pub mod tools;
 pub mod trust;
+pub mod voice;
 
 pub use models::AiModel;
 pub use tools::{AiTool, Device};

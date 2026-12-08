@@ -1,0 +1,350 @@
+use std::cell::{Cell, RefCell};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+use cutlass_container::{Demux, OpenError};
+use cutlass_engine::ReaderFactory;
+use cutlass_model::{
+    Draft, MaterialAudio, MaterialId, Micros, Segment, TimeRange, Track, TrackType, Voice,
+};
+
+use super::*;
+
+fn open_wav(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+    let file = File::open(path).map_err(|error| OpenError::Source {
+        message: error.to_string(),
+    })?;
+    let length = file
+        .metadata()
+        .map_err(|error| OpenError::Source {
+            message: error.to_string(),
+        })?
+        .len();
+    Ok(Box::new(cutlass_riff::WavDemux::open(file, length)?))
+}
+
+fn readers() -> ReaderFactory {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(cutlass_riff::probe, open_wav);
+    cutlass_pcm::register_decoders(readers.decoders_mut());
+    readers
+}
+
+#[derive(Default)]
+struct TestJob {
+    stop: Cell<bool>,
+    stop_at: Option<f32>,
+    stages: RefCell<Vec<String>>,
+    last: Cell<f32>,
+}
+
+impl Job for TestJob {
+    fn stage(&self, text: &str) {
+        self.stages.borrow_mut().push(text.to_owned());
+    }
+    fn fraction(&self, done: f32) {
+        assert!((0.0..=1.0).contains(&done), "{done}");
+        self.last.set(done);
+        if self.stop_at.is_some_and(|at| done >= at) {
+            self.stop.set(true);
+        }
+    }
+    fn cancelled(&self) -> bool {
+        self.stop.get()
+    }
+}
+
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp(name: &str) -> Temp {
+    let dir = std::env::temp_dir().join(format!("cutlass-ai-voice-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Temp(dir)
+}
+
+/// Two seconds of stereo at 44.1 kHz: hiss throughout, and from 0.6 s to
+/// 1.4 s a buzzing vowel, on the left and quieter on the right.
+fn talk() -> Vec<f32> {
+    let rate = 44_100.0;
+    let mut seed = 7_u32;
+    (0..88_200)
+        .flat_map(|i| {
+            let t = i as f32 / rate;
+            let swell = if (0.6..1.4).contains(&t) {
+                0.5 - 0.5 * (std::f32::consts::TAU * (t - 0.6) / 0.8).cos()
+            } else {
+                0.0
+            };
+            let voice: f32 = (1..12)
+                .map(|h| (std::f32::consts::TAU * 150.0 * h as f32 * t).sin() / h as f32)
+                .sum::<f32>()
+                * 0.15
+                * swell;
+            let mut hiss = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / 16_777_216.0 - 0.5
+            };
+            [voice + 0.05 * hiss(), 0.5 * voice + 0.05 * hiss()]
+        })
+        .collect()
+}
+
+/// A project holding `talk.wav` and a draft playing 1.5 s of it from
+/// 0.25 s in, with `voice`.
+fn project(name: &str, voice: Option<Voice>) -> (Temp, Draft) {
+    let root = temp(name);
+    let mut file = File::create(root.0.join("talk.wav")).unwrap();
+    write_float_wav(&mut file, 44_100, 2, &talk()).unwrap();
+    let mut draft = Draft::empty("draft");
+    draft.duration = Micros(1_500_000);
+    draft.materials.audios.push(MaterialAudio {
+        id: MaterialId::new("talk"),
+        path: "talk.wav".to_owned(),
+        duration: Micros(2_000_000),
+        ..MaterialAudio::default()
+    });
+    let mut track = Track::main("sound");
+    track.kind = TrackType::Audio;
+    let mut segment = Segment::new("clip", "talk", TimeRange::new(0, 1_500_000));
+    segment.source_range = Some(TimeRange::new(250_000, 1_500_000));
+    segment.voice = voice;
+    track.segments.push(segment);
+    draft.tracks = vec![track];
+    (root, draft)
+}
+
+fn noise() -> Option<Voice> {
+    Some(Voice {
+        reduce_noise: true,
+        ..Voice::default()
+    })
+}
+
+/// The model's folder: the author's checkpoint prepared into `into`, or
+/// `None` when this machine has no checkpoint.
+fn model_dir(into: &Path) -> Option<PathBuf> {
+    let checkpoint = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../local-files/models/voice/model_120.ckpt.best");
+    if !checkpoint.is_file() {
+        assert!(
+            std::env::var_os("CUTLASS_REQUIRE_VOICE_MODEL").is_none(),
+            "CUTLASS_REQUIRE_VOICE_MODEL is set and {} is missing",
+            checkpoint.display()
+        );
+        return None;
+    }
+    let dir = into.join("voice");
+    std::fs::create_dir_all(&dir).unwrap();
+    let prepared = Denoiser::prepare(&std::fs::read(&checkpoint).unwrap()).unwrap();
+    std::fs::write(dir.join(cutlass_audio::voice::VOICE_WEIGHTS), prepared).unwrap();
+    Some(dir)
+}
+
+/// The whole of a WAV in the project, read as the player reads it.
+fn read_all(path: &Path) -> (Vec<f32>, u32, usize) {
+    let mut media = readers().open(path).unwrap();
+    let rate = media
+        .info()
+        .streams
+        .iter()
+        .find_map(|stream| stream.sample_rate)
+        .unwrap();
+    let pcm = media.audio_from(Micros(0), 400_000).unwrap();
+    (pcm.as_f32().unwrap().to_vec(), rate, pcm.layout.len())
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|x| x * x).sum::<f32>() / samples.len().max(1) as f32).sqrt()
+}
+
+#[test]
+fn a_float_wave_reads_back_sample_for_sample() {
+    let root = temp("wav");
+    let path = root.0.join("x.wav");
+    let samples: Vec<f32> = (0..300).map(|i| (i as f32 / 300.0) - 0.5).collect();
+    let mut file = File::create(&path).unwrap();
+    write_float_wav(&mut file, 32_000, 3, &samples).unwrap();
+    drop(file);
+    let (read, rate, channels) = read_all(&path);
+    assert_eq!((rate, channels), (32_000, 3));
+    assert_eq!(read, samples);
+}
+
+#[test]
+fn only_clips_with_a_tool_on_and_no_sound_yet_are_missing() {
+    let (root, mut draft) = project("missing", noise());
+    let asks = missing_sounds(&draft, &root.0);
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].range, TimeRange::new(250_000, 1_500_000));
+    assert_eq!(
+        missing_sound(&draft, &root.0, &SegmentId::new("clip")).unwrap(),
+        Some(asks[0].clone())
+    );
+    draft.tracks[0].segments[0].voice = None;
+    assert!(missing_sounds(&draft, &root.0).is_empty());
+    assert!(missing_sound(&draft, &root.0, &SegmentId::new("clip")).is_err());
+}
+
+#[test]
+fn without_the_model_the_job_says_so_and_makes_nothing() {
+    let (root, draft) = project("no-model", noise());
+    let asks = missing_sounds(&draft, &root.0);
+    let empty = root.0.join("models");
+    let dirs = |model: AiModel| model.dir(&empty);
+    let job = TestJob::default();
+    let error = make_sounds(&readers(), &dirs, &asks, &root.0, &job).unwrap_err();
+    assert_eq!(
+        error,
+        JobError::Failed(
+            "the Reduce noise, Enhance voice and Isolate voice model is not on this device"
+                .to_owned()
+        )
+    );
+    assert!(!asks[0].made(&root.0));
+    // Nothing asked, nothing to do, even without the model.
+    assert_eq!(make_sounds(&readers(), &dirs, &[], &root.0, &job), Ok(()));
+}
+
+#[test]
+fn reduce_noise_makes_a_cleaned_sound_lined_up_with_the_file() {
+    let (root, draft) = project("clean", noise());
+    let Some(dir) = model_dir(&root.0) else {
+        return;
+    };
+    let dirs = |_: AiModel| dir.clone();
+    let asks = missing_sounds(&draft, &root.0);
+    let job = TestJob::default();
+    make_sounds(&readers(), &dirs, &asks, &root.0, &job).unwrap();
+    assert!(asks[0].made(&root.0));
+    assert!(missing_sounds(&draft, &root.0).is_empty());
+    assert_eq!(job.last.get(), 1.0);
+    assert_eq!(*job.stages.borrow(), [LOADING, READING, PROCESSING]);
+    let (path, _) = find_sound(
+        &root.0,
+        asks[0].clean.kind(),
+        &asks[0].key(),
+        &asks[0].range,
+    )
+    .unwrap();
+    let (cleaned, rate, channels) = read_all(&path);
+    assert_eq!((rate, channels, cleaned.len()), (44_100, 2, 66_150 * 2));
+    // The hiss goes: before the vowel comes in, the cleaned sound is much
+    // quieter than the file; under the vowel it keeps most of it.
+    let file = talk();
+    let start = 11_025 * 2;
+    let quiet = |samples: &[f32]| rms(&samples[..4_410 * 2]);
+    assert!(
+        quiet(&cleaned) < 0.3 * quiet(&file[start..]),
+        "{} against {}",
+        quiet(&cleaned),
+        quiet(&file[start..])
+    );
+    let middle = (44_100 - 11_025) * 2;
+    let loud = |samples: &[f32]| rms(&samples[middle..middle + 4_410 * 2]);
+    assert!(
+        loud(&cleaned) > 0.5 * loud(&file[start..]),
+        "{} against {}",
+        loud(&cleaned),
+        loud(&file[start..])
+    );
+}
+
+#[test]
+fn stopping_keeps_no_sound() {
+    let (root, draft) = project("stop", noise());
+    let Some(dir) = model_dir(&root.0) else {
+        return;
+    };
+    let dirs = |_: AiModel| dir.clone();
+    let asks = missing_sounds(&draft, &root.0);
+    let job = TestJob {
+        stop_at: Some(0.3),
+        ..TestJob::default()
+    };
+    assert_eq!(
+        make_sounds(&readers(), &dirs, &asks, &root.0, &job),
+        Err(JobError::Stopped)
+    );
+    assert!(!asks[0].made(&root.0));
+    let folder = root.0.join("Resources/audio_voice");
+    let left = std::fs::read_dir(&folder).map_or(0, Iterator::count);
+    assert_eq!(left, 0, "{}", folder.display());
+}
+
+#[test]
+fn isolate_makes_a_voice_and_a_rest_that_add_back_to_the_file() {
+    let (root, draft) = project("isolate", None);
+    let Some(dir) = model_dir(&root.0) else {
+        return;
+    };
+    let dirs = |_: AiModel| dir.clone();
+    let ask = cutlass_eval::isolate_ask(
+        &draft,
+        Some(&root.0),
+        &SegmentId::new("clip"),
+        VoiceClean::Voice,
+    )
+    .unwrap();
+    let job = TestJob::default();
+    let made = isolate(&readers(), &dirs, &ask, true, &root.0, &job).unwrap();
+    let rest = made.rest.clone().unwrap();
+    let (voice, _, _) = read_all(&made.voice);
+    let (others, _, _) = read_all(&rest);
+    let file = talk();
+    let start = 11_025 * 2;
+    let worst = voice
+        .iter()
+        .zip(&others)
+        .zip(&file[start..])
+        .map(|((v, r), x)| (v + r - x).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(worst < 1e-6, "{worst}");
+    assert_eq!(voice.len(), 66_150 * 2);
+    // Made once: asked again, the same files come back without a model.
+    let none = |model: AiModel| model.dir(Path::new("/nowhere"));
+    assert_eq!(
+        isolate(&readers(), &none, &ask, true, &root.0, &job),
+        Ok(made.clone())
+    );
+    let voice_only = isolate(&readers(), &none, &ask, false, &root.0, &job).unwrap();
+    assert_eq!((voice_only.voice, voice_only.rest), (made.voice, None));
+}
+
+#[test]
+fn a_clip_longer_than_an_hour_or_with_no_file_is_refused() {
+    let (root, draft) = project("refused", noise());
+    let mut ask = missing_sounds(&draft, &root.0).remove(0);
+    let part_job = TestJob::default();
+    let part = Part {
+        job: &part_job,
+        from: 0.0,
+        share: 1.0,
+    };
+    ask.range = TimeRange::new(0, LONGEST + 1);
+    assert!(read_stretch(&readers(), &ask, &part).is_err());
+    ask.range = TimeRange::new(0, 1_000);
+    ask.source = root.0.join("gone.wav");
+    assert!(read_stretch(&readers(), &ask, &part).is_err());
+}
+
+#[test]
+fn each_setting_runs_its_own_tool() {
+    let clean = |reduce_noise, enhance| VoiceClean::Clean {
+        reduce_noise,
+        enhance,
+    };
+    assert_eq!(how(clean(true, None)), Clean::ReduceNoise);
+    assert_eq!(
+        how(clean(false, Some(75))),
+        Clean::EnhanceVoice { intensity: 75.0 }
+    );
+    assert_eq!(how(clean(true, Some(20))), Clean::Both { intensity: 20.0 });
+    assert_eq!(how(VoiceClean::Rest), Clean::Rest);
+}

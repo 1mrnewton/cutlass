@@ -2,10 +2,13 @@
 //! clip said by a voice on the device and placed as sound under it.
 //!
 //! Nothing of the voice model ships in the app. The first use downloads
-//! the model and the picked voice after [`voice_download`]'s question;
-//! another voice's own small file comes when it is first used. The model
-//! is loaded once for the process and let go by [`release_voice`] and
-//! after [`Editor::speak`], since it holds about a gigabyte.
+//! it with every voice after [`VoiceModel::question`]. A phone with too
+//! little memory is told so instead ([`VoiceModel::refusal`]) and is
+//! offered nothing: the apps pass the memory the system reports into
+//! every call, and Rust holds the rule. The model is loaded once for the
+//! process and let go by [`release_voice`] and after [`Editor::speak`],
+//! since it holds about a gigabyte. The voice and speed picked last are
+//! kept in the Cutlass folder's settings, as on the desktop.
 
 use std::sync::Arc;
 
@@ -25,20 +28,28 @@ pub struct VoiceCard {
     pub accent: String,
     /// "Female" or "Male".
     pub kind: String,
-    /// Its own file is on this phone.
-    pub ready: bool,
 }
 
-/// What the first use of a voice has to download.
+/// How Text to speech stands on this phone.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct VoiceDownload {
-    /// The voice model is on this phone: nothing to ask. The voice's own
-    /// half megabyte, when missing, comes with its first use.
+pub struct VoiceModel {
+    /// Why this phone cannot run Text to speech, to show in place of the
+    /// picker; empty when it can. When it is set, offer nothing.
+    pub refusal: String,
+    /// The voice model and its voices are on this phone: nothing to ask.
     pub ready: bool,
-    /// Bytes the download brings: the model and this voice.
+    /// Bytes the download brings.
     pub bytes: u64,
     /// What to ask before it starts.
     pub question: String,
+}
+
+/// The voice and speed Text to speech used last.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct VoiceChoice {
+    pub voice: String,
+    /// 1 is the voice's own pace.
+    pub speed: f32,
 }
 
 /// The speeds the picker offers; 1 is the voice's own pace.
@@ -53,8 +64,6 @@ pub struct SpeechSpeeds {
 pub enum VoiceStage {
     /// The model's first download.
     Downloading,
-    /// The picked voice's own file, half a megabyte.
-    FetchingVoice,
     Loading,
     Speaking,
 }
@@ -71,22 +80,17 @@ pub trait VoiceProgress: Send + Sync {
     fn stopped(&self) -> bool;
 }
 
-/// Every voice, the default first, and whether each is in the Cutlass
-/// folder at `root`.
+/// Every voice, the default first.
 #[uniffi::export]
 #[must_use]
-pub fn voices(root: String) -> Vec<VoiceCard> {
-    let Ok(home) = Home::at(root) else {
-        return Vec::new();
-    };
-    cutlass_ffi::voices(&home)
+pub fn voices() -> Vec<VoiceCard> {
+    cutlass_ffi::voices()
         .into_iter()
         .map(|voice| VoiceCard {
             id: voice.id,
             name: voice.name,
             accent: voice.accent,
             kind: voice.kind,
-            ready: voice.ready,
         })
         .collect()
 }
@@ -101,39 +105,62 @@ pub fn speech_speeds() -> SpeechSpeeds {
     }
 }
 
-/// What speaking in `voice` would download into the Cutlass folder at
-/// `root`, and what to ask first.
+/// How Text to speech stands on this phone, whose system reports
+/// `memory` bytes of memory in all, with the Cutlass folder at `root`.
 #[uniffi::export]
 #[must_use]
-pub fn voice_download(root: String, voice: String) -> VoiceDownload {
+pub fn voice_model(root: String, memory: u64) -> VoiceModel {
     let Ok(home) = Home::at(root) else {
-        return VoiceDownload {
+        return VoiceModel {
+            refusal: String::new(),
             ready: false,
             bytes: 0,
             question: String::new(),
         };
     };
-    let (bytes, question) = cutlass_ffi::voice_model_question(&home, &voice);
-    VoiceDownload {
-        ready: cutlass_ffi::voice_model_ready(&home),
-        bytes,
-        question,
+    let model = cutlass_ffi::voice_model(&home, memory);
+    VoiceModel {
+        refusal: model.refusal,
+        ready: model.ready,
+        bytes: model.bytes,
+        question: model.question,
     }
 }
 
-/// Download the voice model and `voice` into the Cutlass folder at
-/// `root`, each file checked against its pinned checksum. Slow; call it
+/// The voice and speed the settings in `root` keep: the first voice at
+/// its own pace until one is picked.
+#[uniffi::export]
+#[must_use]
+pub fn voice_choice(root: String) -> VoiceChoice {
+    let (voice, speed) = Home::at(root).map_or_else(
+        |_| (String::new(), 1.0),
+        |home| cutlass_ffi::voice_choice(&home),
+    );
+    VoiceChoice { voice, speed }
+}
+
+/// Keep `choice` in the settings in `root`.
+#[uniffi::export]
+pub fn set_voice_choice(root: String, choice: VoiceChoice) -> Result<(), EditorError> {
+    let home = open_home(&root)?;
+    cutlass_ffi::set_voice_choice(&home, &choice.voice, choice.speed)?;
+    Ok(())
+}
+
+/// Download the voice model with every voice into the Cutlass folder at
+/// `root`, each file checked against its pinned checksum. `memory` is as
+/// [`voice_model`]'s; a phone with too little is refused. Slow; call it
 /// off the main thread, after the user said yes to
-/// [`VoiceDownload::question`]. Stopped, it keeps what came in.
+/// [`VoiceModel::question`]. Stopped, it keeps what came in.
 #[uniffi::export]
 pub fn download_voice_model(
     root: String,
-    voice: String,
+    memory: u64,
     progress: Arc<dyn VoiceProgress>,
 ) -> Result<(), EditorError> {
     let home = open_home(&root)?;
     progress.stage(VoiceStage::Downloading, 0, 0);
-    cutlass_ffi::download_voice_model(&home, &voice, &|| progress.stopped(), &|done| {
+    cutlass_ffi::download_voice_model(&home, memory, &|| progress.stopped(), &|done| {
         progress.fraction(done);
     })?;
     Ok(())
@@ -144,9 +171,6 @@ fn working<T>(progress: &Arc<dyn VoiceProgress>, job: impl FnOnce(&VoiceWork<'_>
     job(&VoiceWork {
         cancelled: &|| progress.stopped(),
         stage: &|stage| match stage {
-            cutlass_ffi::VoiceStage::FetchingVoice => {
-                progress.stage(VoiceStage::FetchingVoice, 0, 0);
-            }
             cutlass_ffi::VoiceStage::Loading => progress.stage(VoiceStage::Loading, 0, 0),
             cutlass_ffi::VoiceStage::Speaking { index, count } => progress.stage(
                 VoiceStage::Speaking,
@@ -160,18 +184,20 @@ fn working<T>(progress: &Arc<dyn VoiceProgress>, job: impl FnOnce(&VoiceWork<'_>
 
 /// Say a few words in `voice` at `speed` and answer the sound file, a WAV
 /// in the cache of the Cutlass folder at `root`, for the picker to play.
+/// `memory` is as [`voice_model`]'s.
 /// Slow the first time; call it off the main thread. The model stays
 /// loaded for the next call until [`release_voice`].
 #[uniffi::export]
 pub fn voice_sample(
     root: String,
+    memory: u64,
     voice: String,
     speed: f32,
     progress: Arc<dyn VoiceProgress>,
 ) -> Result<String, EditorError> {
     let home = open_home(&root)?;
     let file = working(&progress, |work| {
-        cutlass_ffi::voice_sample(&home, &VOICE, &voice, speed, work)
+        cutlass_ffi::voice_sample(&home, memory, &VOICE, &voice, speed, work)
     })?;
     Ok(file.to_string_lossy().into_owned())
 }
@@ -200,11 +226,13 @@ impl Editor {
     /// Say clip `clip_id`'s words in `voice` at `speed` and place the
     /// sound under them on free audio rows: one undo step. A caption says
     /// every caption on its list, each from its own start. Returns how
-    /// many lines landed. Slow: call it off the main thread. The editor
-    /// is free while the model speaks, and the model is let go afterwards.
+    /// many lines landed. `memory` is as [`voice_model`]'s. Slow: call it
+    /// off the main thread. The editor is free while the model speaks,
+    /// and the model is let go afterwards.
     pub fn speak(
         &self,
         clip_id: String,
+        memory: u64,
         voice: String,
         speed: f32,
         progress: Arc<dyn VoiceProgress>,
@@ -217,7 +245,7 @@ impl Editor {
             });
         }
         let files = working(&progress, |work| {
-            cutlass_ffi::make_speech(&self.home, &VOICE, &lines, &voice, speed, work)
+            cutlass_ffi::make_speech(&self.home, memory, &VOICE, &lines, &voice, speed, work)
         });
         release_voice();
         let files = files?;
@@ -296,17 +324,20 @@ mod tests {
             .collect()
     }
 
+    /// A phone with enough memory, and one sold with 4 GB.
+    const ROOMY: u64 = 8_000_000_000;
+    const SMALL: u64 = 3_800_000_000;
+
     #[test]
     fn without_the_model_the_phone_is_asked_and_nothing_is_said() {
         let temp = Temp::new();
         let editor = temp.open();
-        let listed = voices(temp.root());
+        let listed = voices();
         assert_eq!(listed.len(), 15);
-        assert!(listed.iter().all(|voice| !voice.ready));
-        let asked = voice_download(temp.root(), listed[1].id.clone());
-        assert!(!asked.ready);
-        assert!(asked.bytes > 300_000_000 && asked.bytes < 340_000_000);
-        assert!(asked.question.contains(&listed[1].name));
+        let asked = voice_model(temp.root(), ROOMY);
+        assert!(asked.refusal.is_empty() && !asked.ready);
+        assert!(asked.bytes > 340_000_000 && asked.bytes < 345_000_000);
+        assert!(asked.question.contains("342 MB"));
         let speeds = speech_speeds();
         assert!(speeds.slowest < 1.0 && speeds.fastest > 1.0);
 
@@ -317,7 +348,7 @@ mod tests {
         assert_eq!(editor.speech_line_count("nowhere".to_owned()).unwrap(), 0);
         let heard = Arc::new(Heard::default());
         let refused = editor
-            .speak(text, "af_heart".to_owned(), 1.0, heard.clone())
+            .speak(text, ROOMY, "af_heart".to_owned(), 1.0, heard.clone())
             .unwrap_err();
         assert!(
             refused.to_string().contains("is not on this device"),
@@ -325,16 +356,68 @@ mod tests {
         );
         assert!(
             editor
-                .speak("nowhere".to_owned(), String::new(), 1.0, heard)
+                .speak("nowhere".to_owned(), ROOMY, String::new(), 1.0, heard)
                 .is_err()
         );
         assert!(sounds(&editor).is_empty());
         assert!(
             voice_sample(
                 temp.root(),
+                ROOMY,
                 "af_heart".to_owned(),
                 1.0,
                 Arc::new(Heard::default())
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_small_phone_is_refused_at_every_door_and_the_choice_is_kept() {
+        let temp = Temp::new();
+        let editor = temp.open();
+        let model = voice_model(temp.root(), SMALL);
+        assert!(model.refusal.contains("does not have enough memory"));
+        let heard = Arc::new(Heard::default());
+        let no = |error: EditorError| error.to_string().contains("does not have enough memory");
+        assert!(no(
+            download_voice_model(temp.root(), SMALL, heard.clone()).unwrap_err()
+        ));
+        assert!(no(voice_sample(
+            temp.root(),
+            SMALL,
+            String::new(),
+            1.0,
+            heard.clone()
+        )
+        .unwrap_err()));
+        let text = editor
+            .add_text("Hello.".to_owned(), String::new(), 0)
+            .unwrap();
+        assert!(no(editor
+            .speak(text, SMALL, String::new(), 1.0, heard)
+            .unwrap_err()));
+        assert!(sounds(&editor).is_empty());
+
+        let first = voice_choice(temp.root());
+        assert_eq!((first.voice.as_str(), first.speed), ("af_heart", 1.0));
+        set_voice_choice(
+            temp.root(),
+            VoiceChoice {
+                voice: "bf_emma".to_owned(),
+                speed: 1.2,
+            },
+        )
+        .unwrap();
+        let kept = voice_choice(temp.root());
+        assert_eq!((kept.voice.as_str(), kept.speed), ("bf_emma", 1.2));
+        assert!(
+            set_voice_choice(
+                temp.root(),
+                VoiceChoice {
+                    voice: "zz".to_owned(),
+                    speed: 1.0
+                }
             )
             .is_err()
         );
@@ -345,36 +428,31 @@ mod tests {
     #[test]
     fn a_text_clip_is_said_and_lands_under_it() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../local-files/kokoro-82m");
-        let files = [
-            "kokoro-v1_0.pth",
-            "cmudict.dict",
-            "checkpoint20.npz",
-            "af_heart.pt",
-        ];
-        if files.iter().any(|file| !source.join(file).is_file()) {
+        if !source.join("kokoro-v1_0.pth").is_file() {
             return;
         }
+        let files: Vec<_> = std::fs::read_dir(&source)
+            .unwrap()
+            .filter_map(|entry| Some(entry.ok()?.file_name()))
+            .collect();
         let temp = Temp::new();
         let editor = temp.open();
         let models = Home::at(temp.root()).unwrap().models().join("kokoro-82m");
         std::fs::create_dir_all(&models).unwrap();
         for file in files {
-            let real = std::fs::canonicalize(source.join(file)).unwrap();
-            std::fs::hard_link(&real, models.join(file))
-                .or_else(|_| std::fs::copy(&real, models.join(file)).map(drop))
+            let real = std::fs::canonicalize(source.join(&file)).unwrap();
+            std::fs::hard_link(&real, models.join(&file))
+                .or_else(|_| std::fs::copy(&real, models.join(&file)).map(drop))
                 .unwrap();
         }
-        let asked = voice_download(temp.root(), "af_heart".to_owned());
-        assert!(asked.ready);
-        assert_eq!(asked.bytes, 0);
-        assert!(voices(temp.root())[0].ready);
+        assert!(voice_model(temp.root(), ROOMY).ready);
 
         let text = editor
             .add_text("Hello from Accra.".to_owned(), String::new(), 500_000)
             .unwrap();
         let heard = Arc::new(Heard::default());
         let landed = editor
-            .speak(text, "af_heart".to_owned(), 1.0, heard.clone())
+            .speak(text, ROOMY, "af_heart".to_owned(), 1.0, heard.clone())
             .unwrap();
         assert_eq!(landed, 1);
         assert_eq!(

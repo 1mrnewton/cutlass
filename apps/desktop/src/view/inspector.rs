@@ -545,7 +545,7 @@ fn speech_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, captio
     if !shell.voice_model_present() {
         note(
             ui,
-            "The voice model downloads the first time (about 335 MB). It runs on this computer.",
+            "The voice model downloads the first time (about 340 MB). It runs on this computer.",
         );
     }
 }

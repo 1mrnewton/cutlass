@@ -19,15 +19,13 @@ pub use cutlass_voice::{FASTEST, SLOWEST};
 
 use super::{CopyGuard, Probed, Shell, ShellError, place_in_project, probe};
 
-/// The voice model while the window runs: loaded once, kept for the next
-/// job, and what the user last picked.
+/// The voice model while the window runs: loaded once and kept for the
+/// next job. The voice and speed picked last are in the settings.
 #[derive(Default)]
 pub(crate) struct VoiceState {
     speaker: Arc<Slot>,
     /// A Generate or preview found the model missing; the window offers it.
     wants: bool,
-    voice: String,
-    speed: Option<f32>,
     /// What each of the assistant's speech jobs made, by id: the file in
     /// the project and its length, or why it failed.
     said: std::collections::HashMap<String, Result<String, String>>,
@@ -74,7 +72,6 @@ fn make_speech(
         cancelled: &|| progress.cancelled(),
         stage: &|stage| {
             progress.stage(&match stage {
-                Stage::FetchingVoice => "Downloading the voice".to_owned(),
                 Stage::Loading => "Loading the voice model".to_owned(),
                 Stage::Speaking { count: 1, .. } => "Making the speech".to_owned(),
                 Stage::Speaking { index, count } => {
@@ -100,8 +97,7 @@ fn make_speech(
 }
 
 impl Shell {
-    /// Whether the voice model is on this machine. A voice's own small
-    /// file downloads with the model, or when it is first used.
+    /// Whether the voice model is on this machine.
     #[must_use]
     pub fn voice_model_present(&self) -> bool {
         catalog::present(&voice_model_dir())
@@ -114,11 +110,10 @@ impl Shell {
         self.voice.wants
     }
 
-    /// What the user is asked before the voice model downloads: the
-    /// model and the picked voice, not every voice.
+    /// What the user is asked before the voice model downloads.
     #[must_use]
     pub fn voice_model_question(&self) -> String {
-        catalog::question(&voice_model_dir(), self.speech_voice().id)
+        catalog::question()
     }
 
     /// The user said not now.
@@ -134,10 +129,9 @@ impl Shell {
             return Ok(());
         }
         let models = Shell::home().models();
-        let voice = self.speech_voice().id;
         self.start_job("Download the voice model", move |progress| {
             progress.stage("Downloading the voice model");
-            let result = catalog::download(&models, voice, &|| progress.cancelled(), &|fraction| {
+            let result = catalog::download(&models, &|| progress.cancelled(), &|fraction| {
                 progress.fraction(fraction);
             });
             Box::new(move |shell: &mut Shell| match result {
@@ -152,24 +146,29 @@ impl Shell {
         })
     }
 
-    /// The voice picked last, by id: Kokoro's first voice at first.
+    /// The voice picked last, by id, as the settings keep it: Kokoro's
+    /// first voice at first.
     #[must_use]
     pub fn speech_voice(&self) -> &'static catalog::VoiceEntry {
-        catalog::voice(&self.voice.voice)
+        catalog::voice(&self.settings.voice.voice)
     }
 
+    /// Pick voice `id` and keep it for the next launch.
     pub fn set_speech_voice(&mut self, id: &str) {
-        catalog::voice(id).id.clone_into(&mut self.voice.voice);
+        let id = catalog::voice(id).id;
+        self.update_settings(|settings| id.clone_into(&mut settings.voice.voice));
     }
 
-    /// The speed picked last: 1 at first.
+    /// The speed picked last, as the settings keep it: 1 at first.
     #[must_use]
     pub fn speech_speed(&self) -> f32 {
-        self.voice.speed.unwrap_or(1.0)
+        self.settings.voice.speed.clamp(SLOWEST, FASTEST)
     }
 
+    /// Pick a speed and keep it for the next launch.
     pub fn set_speech_speed(&mut self, speed: f32) {
-        self.voice.speed = Some(speed.clamp(SLOWEST, FASTEST));
+        let speed = speed.clamp(SLOWEST, FASTEST);
+        self.update_settings(|settings| settings.voice.speed = speed);
     }
 
     /// What the selected clip would say: one line for a text clip, one per
@@ -398,4 +397,28 @@ fn sample_draft(path: &Path, duration: i64) -> Draft {
     track.segments.push(segment);
     draft.tracks.push(track);
     draft
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FASTEST, SLOWEST};
+    use crate::shell::tests::shell;
+
+    #[test]
+    fn the_voice_and_speed_picked_are_kept_in_the_settings() {
+        let mut desktop = shell();
+        assert_eq!(desktop.speech_voice().id, "af_heart");
+        assert_eq!(desktop.speech_speed(), 1.0);
+        desktop.set_speech_voice("bm_george");
+        desktop.set_speech_speed(9.0);
+        assert_eq!(desktop.settings.voice.voice, "bm_george");
+        assert_eq!(desktop.settings.voice.speed, FASTEST);
+        assert_eq!(desktop.speech_voice().id, "bm_george");
+        // A voice this build does not have is the default, and a speed a
+        // file names out of range is held.
+        desktop.set_speech_voice("zz_nobody");
+        assert_eq!(desktop.settings.voice.voice, "af_heart");
+        desktop.update_settings(|settings| settings.voice.speed = 0.0);
+        assert_eq!(desktop.speech_speed(), SLOWEST);
+    }
 }

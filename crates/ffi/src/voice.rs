@@ -39,15 +39,11 @@ pub struct PhoneVoice {
     pub accent: String,
     /// "Female" or "Male".
     pub kind: String,
-    /// Its own file is on this phone; otherwise it downloads, half a
-    /// megabyte, when it is first used.
-    pub ready: bool,
 }
 
 /// Every voice, the default first.
 #[must_use]
-pub fn voices(home: &Home) -> Vec<PhoneVoice> {
-    let dir = catalog::folder(&home.models());
+pub fn voices() -> Vec<PhoneVoice> {
     catalog::VOICES
         .iter()
         .map(|voice| PhoneVoice {
@@ -59,44 +55,63 @@ pub fn voices(home: &Home) -> Vec<PhoneVoice> {
             }
             .to_owned(),
             kind: voice.kind.to_owned(),
-            ready: catalog::voice_present(&dir, voice.id),
         })
         .collect()
 }
 
-/// The voice model is on this phone. A voice's own file may still be
-/// fetched when it is first used.
-#[must_use]
-pub fn voice_model_ready(home: &Home) -> bool {
-    catalog::present(&catalog::folder(&home.models()))
+/// How Text to speech stands on this phone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhoneVoiceModel {
+    /// Why this phone cannot run Text to speech, in words to show; empty
+    /// when it can. When it is set nothing is offered: no download, no
+    /// speech.
+    pub refusal: String,
+    /// The voice model and every voice are on this phone.
+    pub ready: bool,
+    /// Bytes the download brings.
+    pub bytes: u64,
+    /// What to ask the user before the download starts.
+    pub question: String,
 }
 
-/// The bytes the first download brings for voice `voice` (the model and
-/// that voice only), and what to ask the user before it starts.
-#[must_use]
-pub fn voice_model_question(home: &Home, voice: &str) -> (u64, String) {
-    let dir = catalog::folder(&home.models());
-    (
-        catalog::missing_bytes(&dir, voice),
-        catalog::question(&dir, voice),
-    )
+/// Why a phone whose system reports `memory` bytes in all is not given
+/// Text to speech ([`cutlass_voice::memory`]).
+fn fits(memory: u64) -> Result<(), FfiError> {
+    cutlass_voice::memory::phone_refusal(memory).map_or(Ok(()), |why| Err(refused(why)))
 }
 
-/// Download the voice model and voice `voice` into the phone's `Models`
+/// How Text to speech stands on a phone whose system reports `memory`
+/// bytes of memory in all: refused when that is too little, else whether
+/// the model is here, and its download's size and question.
+#[must_use]
+pub fn voice_model(home: &Home, memory: u64) -> PhoneVoiceModel {
+    PhoneVoiceModel {
+        refusal: cutlass_voice::memory::phone_refusal(memory)
+            .unwrap_or_default()
+            .to_owned(),
+        ready: catalog::present(&catalog::folder(&home.models())),
+        bytes: catalog::bytes(),
+        question: catalog::question(),
+    }
+}
+
+/// Download the voice model with every voice into the phone's `Models`
 /// folder: each file checked against its pinned checksum. `cancelled` and
 /// `fraction` are as [`catalog::download`]'s; a stopped download keeps its
 /// pieces for the next one.
 ///
 /// # Errors
 ///
-/// [`FfiError::Refused`] with why it stopped or failed.
+/// [`FfiError::Refused`] when the phone's `memory` is too little, with
+/// nothing downloaded, or with why it stopped or failed.
 pub fn download_voice_model(
     home: &Home,
-    voice: &str,
+    memory: u64,
     cancelled: &dyn Fn() -> bool,
     fraction: &dyn Fn(f32),
 ) -> Result<(), FfiError> {
-    catalog::download(&home.models(), voice, cancelled, fraction).map_err(refused)
+    fits(memory)?;
+    catalog::download(&home.models(), cancelled, fraction).map_err(refused)
 }
 
 fn failed(error: VoiceError) -> FfiError {
@@ -109,20 +124,24 @@ fn failed(error: VoiceError) -> FfiError {
 /// Say each of `lines` in voice `voice` at `speed` into the phone's cache
 /// and answer the sound files in their order. Slow: run it off the
 /// editor's thread. The model loads into `slot` and stays there for the
-/// next call; empty the slot to give its memory back.
+/// next call; empty the slot to give its memory back. A phone build says
+/// one sentence a pass ([`cutlass_voice::Pieces`]).
 ///
 /// # Errors
 ///
-/// [`FfiError::Refused`] when the model is not on the phone, when it was
-/// stopped, or with why the speech was not made.
+/// [`FfiError::Refused`] when the phone's `memory` is too little, when
+/// the model is not on the phone, when it was stopped, or with why the
+/// speech was not made.
 pub fn make_speech(
     home: &Home,
+    memory: u64,
     slot: &VoiceSlot,
     lines: &[SpeechLine],
     voice: &str,
     speed: f32,
     work: &VoiceWork<'_>,
 ) -> Result<Vec<PathBuf>, FfiError> {
+    fits(memory)?;
     let texts: Vec<String> = lines.iter().map(|line| line.text.clone()).collect();
     cutlass_voice::make(
         slot,
@@ -144,6 +163,7 @@ pub fn make_speech(
 /// As [`make_speech`].
 pub fn voice_sample(
     home: &Home,
+    memory: u64,
     slot: &VoiceSlot,
     voice: &str,
     speed: f32,
@@ -153,10 +173,60 @@ pub fn voice_sample(
         start: Micros(0),
         text: cutlass_voice::sample_text(voice),
     };
-    make_speech(home, slot, &[line], voice, speed, work)?
+    make_speech(home, memory, slot, &[line], voice, speed, work)?
         .into_iter()
         .next()
         .ok_or_else(|| refused("the sample was not made"))
+}
+
+/// The voice and speed Text to speech used last, as the settings file in
+/// the Cutlass folder keeps them, the desktop's `voice` settings: the
+/// first voice at its own pace until one is picked. A voice this build
+/// does not have is the first, and a speed out of range is held.
+#[must_use]
+pub fn voice_choice(home: &Home) -> (String, f32) {
+    let kept = cutlass_settings::load(&home.settings_file())
+        .map(|loaded| loaded.settings.voice)
+        .unwrap_or_default();
+    let speed = if kept.speed.is_finite() {
+        kept.speed.clamp(SPEECH_SLOWEST, SPEECH_FASTEST)
+    } else {
+        1.0
+    };
+    (catalog::voice(&kept.voice).id.to_owned(), speed)
+}
+
+/// Keep `voice` and `speed` as the Text to speech choice in the Cutlass
+/// folder's settings file. The file's other settings stay.
+///
+/// # Errors
+///
+/// [`FfiError::Refused`] for a voice not in the catalog, a speed that is
+/// not a number, or a settings file that cannot be written.
+pub fn set_voice_choice(home: &Home, voice: &str, speed: f32) -> Result<(), FfiError> {
+    if !catalog::VOICES.iter().any(|entry| entry.id == voice) {
+        return Err(refused(format!("there is no voice {voice}")));
+    }
+    if !speed.is_finite() {
+        return Err(refused("the speed is not a number"));
+    }
+    let path = home.settings_file();
+    let (generation, mut settings) = match cutlass_settings::load(&path) {
+        Ok(loaded) => (loaded.generation, loaded.settings),
+        Err(cutlass_settings::SettingsError::Missing { .. }) => {
+            (0, cutlass_settings::Settings::default())
+        }
+        Err(error) => return Err(refused(format!("the settings do not read: {error:?}"))),
+    };
+    voice.clone_into(&mut settings.voice.voice);
+    settings.voice.speed = speed.clamp(SPEECH_SLOWEST, SPEECH_FASTEST);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| refused(format!("the settings were not saved: {error}")))?;
+    }
+    cutlass_settings::save(&path, generation, &settings)
+        .map(drop)
+        .map_err(|error| refused(format!("the settings were not saved: {error:?}")))
 }
 
 /// Where made speech is kept between uses, as on the desktop.
@@ -328,39 +398,103 @@ mod tests {
         assert!(host.speech_lines(&SegmentId::new("nowhere")).is_empty());
     }
 
-    #[test]
-    fn the_first_download_is_the_model_and_the_picked_voice_only() {
-        let temp = Temp::new();
-        let home = Home::open(temp.path.join("Cutlass")).unwrap();
-        assert!(!voice_model_ready(&home));
-        let listed = voices(&home);
-        assert_eq!(listed.len(), catalog::VOICES.len());
-        assert_eq!(listed[0].id, "af_heart");
-        assert!(listed.iter().all(|voice| !voice.ready));
-        assert!(listed.iter().any(|voice| voice.accent == "British"));
-        let (bytes, question) = voice_model_question(&home, "bm_george");
-        assert!(bytes < catalog::bytes() && bytes > 300_000_000);
-        assert!(question.contains("George") && question.contains("335 MB"));
-        // No model: said plainly, and nothing is loaded.
-        let slot = VoiceSlot::default();
-        let work = VoiceWork {
+    /// A phone with enough memory, and one sold with 4 GB.
+    const ROOMY: u64 = 8_000_000_000;
+    const SMALL: u64 = 3_800_000_000;
+
+    fn quiet<'a>() -> VoiceWork<'a> {
+        VoiceWork {
             cancelled: &|| false,
             stage: &|_| {},
             fraction: &|_| {},
-        };
+        }
+    }
+
+    #[test]
+    fn the_download_is_asked_with_its_size_and_brings_every_voice() {
+        let temp = Temp::new();
+        let home = Home::open(temp.path.join("Cutlass")).unwrap();
+        let listed = voices();
+        assert_eq!(listed.len(), catalog::VOICES.len());
+        assert_eq!(listed[0].id, "af_heart");
+        assert!(listed.iter().any(|voice| voice.accent == "British"));
+        let model = voice_model(&home, ROOMY);
+        assert!(model.refusal.is_empty() && !model.ready);
+        assert_eq!(model.bytes, catalog::bytes());
+        assert!(model.question.contains("342 MB") && model.question.contains("15 English voices"));
+        // No model: said plainly, and nothing is loaded.
+        let slot = VoiceSlot::default();
         assert!(matches!(
-            voice_sample(&home, &slot, "bm_george", 1.0, &work),
+            voice_sample(&home, ROOMY, &slot, "bm_george", 1.0, &quiet()),
             Err(FfiError::Refused { reason }) if reason.contains("is not on this device")
         ));
         let stopped = VoiceWork {
             cancelled: &|| true,
-            ..work
+            ..quiet()
         };
         assert!(matches!(
-            voice_sample(&home, &slot, "bm_george", 1.0, &stopped),
+            voice_sample(&home, ROOMY, &slot, "bm_george", 1.0, &stopped),
             Err(FfiError::Refused { reason }) if reason == "stopped"
         ));
         assert!(slot.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_phone_with_too_little_memory_is_told_so_and_offered_nothing() {
+        let temp = Temp::new();
+        let home = Home::open(temp.path.join("Cutlass")).unwrap();
+        let model = voice_model(&home, SMALL);
+        assert!(
+            model.refusal.contains("does not have enough memory"),
+            "{}",
+            model.refusal
+        );
+        let told = |result: Result<(), FfiError>| {
+            matches!(
+                result,
+                Err(FfiError::Refused { reason }) if reason.contains("does not have enough memory")
+            )
+        };
+        // The download is refused before any address is asked or file made.
+        assert!(told(download_voice_model(&home, SMALL, &|| false, &|_| {})));
+        assert!(!catalog::folder(&home.models()).exists());
+        let slot = VoiceSlot::default();
+        let line = SpeechLine {
+            start: Micros(0),
+            text: "Hello.".to_owned(),
+        };
+        assert!(told(
+            make_speech(&home, SMALL, &slot, &[line], "", 1.0, &quiet()).map(drop)
+        ));
+        assert!(told(
+            voice_sample(&home, SMALL, &slot, "", 1.0, &quiet()).map(drop)
+        ));
+        assert!(slot.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn the_voice_and_speed_are_kept_in_the_settings_file_beside_its_other_settings() {
+        let temp = Temp::new();
+        let home = Home::open(temp.path.join("Cutlass")).unwrap();
+        assert_eq!(voice_choice(&home), ("af_heart".to_owned(), 1.0));
+        let settings = cutlass_settings::Settings {
+            step_cap: 7,
+            ..cutlass_settings::Settings::default()
+        };
+        cutlass_settings::save(&home.settings_file(), 0, &settings).unwrap();
+        set_voice_choice(&home, "bm_george", 1.3).unwrap();
+        assert_eq!(voice_choice(&home), ("bm_george".to_owned(), 1.3));
+        let kept = cutlass_settings::load(&home.settings_file())
+            .unwrap()
+            .settings;
+        assert_eq!(kept.step_cap, 7);
+        assert_eq!(kept.voice.voice, "bm_george");
+        // A speed out of range is held; a voice or speed that is not one is refused.
+        set_voice_choice(&home, "bf_emma", 9.0).unwrap();
+        assert_eq!(voice_choice(&home), ("bf_emma".to_owned(), SPEECH_FASTEST));
+        assert!(set_voice_choice(&home, "zz_nobody", 1.0).is_err());
+        assert!(set_voice_choice(&home, "bf_emma", f32::NAN).is_err());
+        assert_eq!(voice_choice(&home), ("bf_emma".to_owned(), SPEECH_FASTEST));
     }
 
     /// With the model beside the checkout: the whole path a phone takes,
@@ -370,7 +504,7 @@ mod tests {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../local-files")
             .join(catalog::FOLDER);
-        if !catalog::present(&source) || !catalog::voice_present(&source, "af_heart") {
+        if !catalog::present(&source) {
             return;
         }
         let temp = Temp::new();
@@ -378,24 +512,19 @@ mod tests {
         // The model as a download leaves it, without copying 327 MB.
         let dir = catalog::folder(&home.models());
         std::fs::create_dir_all(&dir).unwrap();
-        for file in catalog::files_for("af_heart") {
+        for file in catalog::files() {
             let real = std::fs::canonicalize(source.join(file.file)).unwrap();
             std::fs::hard_link(&real, dir.join(file.file))
                 .or_else(|_| std::fs::copy(&real, dir.join(file.file)).map(drop))
                 .unwrap();
         }
-        assert!(voice_model_ready(&home));
+        assert!(voice_model(&home, ROOMY).ready);
         let roots = Roots::new(&temp);
         let mut host = roots.create();
         let clip = title(&mut host, "Hello from Accra.");
         let lines = host.speech_lines(&clip);
         let slot = VoiceSlot::default();
-        let work = VoiceWork {
-            cancelled: &|| false,
-            stage: &|_| {},
-            fraction: &|_| {},
-        };
-        let files = make_speech(&home, &slot, &lines, "af_heart", 1.0, &work).unwrap();
+        let files = make_speech(&home, ROOMY, &slot, &lines, "af_heart", 1.0, &quiet()).unwrap();
         assert!(files[0].starts_with(home.cache().join("Speech")));
         host.land_speech(&lines, &files).unwrap();
         let placed = sounds(&host);

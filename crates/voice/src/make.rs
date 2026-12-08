@@ -2,13 +2,10 @@
 //!
 //! Each line becomes a WAV in a cache folder, named by its text, voice and
 //! speed ([`crate::key`]), so the same line is made once. The model loads
-//! into a slot the caller keeps, so the next job finds it there; a voice
-//! not yet on the device is fetched first.
+//! into a slot the caller keeps, so the next job finds it there.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-
-use cutlass_download::fetch_model;
 
 use crate::{RATE, Speaker, VoiceError, catalog, key, wav};
 
@@ -23,8 +20,6 @@ pub type Slot = Mutex<Option<Speaker>>;
 /// What a job is doing, for the shell to say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
-    /// Fetching the picked voice's own file, half a megabyte.
-    FetchingVoice,
     /// Reading the model into memory.
     Loading,
     /// Saying line `index` (from 0) of `count`.
@@ -61,14 +56,13 @@ pub fn sample_text(id: &str) -> String {
 /// `speed` (held to [`SLOWEST`]..[`FASTEST`]), and answer the files in the
 /// order of `lines`. A line made before is used again, and when every line
 /// was, the model is not loaded at all. Otherwise the model in `dir` (its
-/// folder, [`catalog::folder`]) is loaded into `slot` unless it is there,
-/// after the voice's file is fetched beside it when it is missing. Long
-/// lines are said a few sentences at a time ([`Speaker::say`]).
+/// folder, [`catalog::folder`]) is loaded into `slot` unless it is there.
+/// Long lines are said a piece at a time ([`Speaker::say`]).
 ///
 /// # Errors
 ///
 /// [`VoiceError::Cancelled`] when stopped, [`VoiceError::Io`] when the
-/// voice did not download or a file did not write, and why the model
+/// model is not on the device or a file did not write, and why the model
 /// failed otherwise. Files made before the failure stay in the cache.
 pub fn make(
     slot: &Slot,
@@ -94,7 +88,7 @@ pub fn make(
         if !file.is_file() {
             let speaker = match &mut guard {
                 Some(guard) => guard,
-                empty => empty.insert(ready(slot, dir, entry, work)?),
+                empty => empty.insert(ready(slot, dir, work)?),
             };
             let speaker = speaker
                 .as_mut()
@@ -113,40 +107,16 @@ pub fn make(
     Ok(files)
 }
 
-/// The slot with the model in it and `entry`'s file on the device.
+/// The slot with the model in it.
 fn ready<'a>(
     slot: &'a Slot,
     dir: &Path,
-    entry: &'static catalog::VoiceEntry,
     work: &Work<'_>,
 ) -> Result<std::sync::MutexGuard<'a, Option<Speaker>>, VoiceError> {
     if !catalog::present(dir) {
         return Err(VoiceError::Io(
             "the voice model is not on this device".to_owned(),
         ));
-    }
-    if !catalog::voice_present(dir, entry.id) {
-        (work.stage)(Stage::FetchingVoice);
-        // The folder is `Models/<FOLDER>`; the fetch names it itself.
-        let models = dir
-            .parent()
-            .ok_or_else(|| VoiceError::Io("the voice model has no folder".to_owned()))?;
-        if dir.file_name().and_then(|name| name.to_str()) != Some(catalog::FOLDER) {
-            return Err(VoiceError::Io(format!(
-                "the voice {} is not on this device",
-                entry.name
-            )));
-        }
-        fetch_model(&entry.file, models, work.cancelled, &|_| {}).map_err(|message| {
-            if (work.cancelled)() {
-                VoiceError::Cancelled
-            } else {
-                VoiceError::Io(format!(
-                    "the voice {} did not download: {message}",
-                    entry.name
-                ))
-            }
-        })?;
     }
     let mut guard = slot
         .lock()
@@ -259,7 +229,7 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../local-files")
             .join(catalog::FOLDER);
-        if !catalog::present(&dir) || !catalog::voice_present(&dir, "af_heart") {
+        if !catalog::present(&dir) {
             return;
         }
         let cache = temp("said-once");

@@ -221,50 +221,29 @@ pub fn voice(id: &str) -> &'static VoiceEntry {
         .unwrap_or(&VOICES[0])
 }
 
-/// What every voice needs: the model, the dictionary and the spelling
-/// network.
-pub const SHARED: [&ModelFile; 3] = [&MODEL, &DICTIONARY, &SPELLING];
-
-/// Every file of the voice model, all its voices included.
+/// Every file the voice model needs.
 pub fn files() -> impl Iterator<Item = &'static ModelFile> {
-    SHARED
+    [&MODEL, &DICTIONARY, &SPELLING]
         .into_iter()
         .chain(VOICES.iter().map(|voice| &voice.file))
 }
 
-/// Bytes of the model with every voice.
+/// Bytes to download.
 #[must_use]
 pub fn bytes() -> u64 {
     files().map(|file| file.bytes).sum()
 }
 
-/// The files speaking in voice `id` needs: the shared ones and that
-/// voice's own. The other voices are not asked for until they are picked.
-pub fn files_for(id: &str) -> impl Iterator<Item = &'static ModelFile> {
-    SHARED.into_iter().chain([&voice(id).file])
-}
-
-/// Bytes a download for voice `id` still has to bring into `dir` (the
-/// model's folder): nothing when it can speak already.
+/// What the user is asked before the download starts.
 #[must_use]
-pub fn missing_bytes(dir: &Path, id: &str) -> u64 {
-    files_for(id)
-        .filter(|file| !dir.join(file.file).is_file())
-        .map(|file| file.bytes)
-        .sum()
-}
-
-/// What the user is asked before the model downloads to speak in voice
-/// `id`, with the size of what `dir` still lacks.
-#[must_use]
-pub fn question(dir: &Path, id: &str) -> String {
+pub fn question() -> String {
     format!(
-        "Text to speech needs the voice model Kokoro-82M ({:.0} MB with the voice {}, from \
-         Hugging Face and GitHub, under the Apache License 2.0, with the CMU Pronouncing \
-         Dictionary under its BSD-style license). Each other voice is half a megabyte and \
-         downloads when it is first used. It runs on this device. Download it?",
-        missing_bytes(dir, id) as f64 / 1e6,
-        voice(id).name
+        "Text to speech needs the voice model Kokoro-82M with {} English voices ({:.0} MB, \
+         from Hugging Face and GitHub, under the Apache License 2.0, with the CMU \
+         Pronouncing Dictionary under its BSD-style license). It runs on this device. \
+         Download it?",
+        VOICES.len(),
+        bytes() as f64 / 1e6
     )
 }
 
@@ -274,34 +253,25 @@ pub fn folder(models: &Path) -> PathBuf {
     models.join(FOLDER)
 }
 
-/// Whether `dir` (the model's folder) holds what every voice needs. A
-/// voice's own file is asked of [`voice_present`].
+/// Whether `dir` (the model's folder) holds every file.
 #[must_use]
 pub fn present(dir: &Path) -> bool {
-    SHARED.iter().all(|file| dir.join(file.file).is_file())
+    files().all(|file| dir.join(file.file).is_file())
 }
 
-/// Whether `dir` holds voice `id`'s own file.
-#[must_use]
-pub fn voice_present(dir: &Path, id: &str) -> bool {
-    dir.join(voice(id).file.file).is_file()
-}
-
-/// Download into `models` what speaking in voice `id` lacks: the shared
-/// files the first time, and that voice. `cancelled` and `fraction` are as
-/// [`fetch_model`]'s, `fraction` over every file fetched.
+/// Download what is missing into `models`. `cancelled` and `fraction` are
+/// as [`fetch_model`]'s, `fraction` over every file.
 ///
 /// # Errors
 ///
 /// Why the download stopped or failed, in words for the user.
 pub fn download(
     models: &Path,
-    id: &str,
     cancelled: &dyn Fn() -> bool,
     fraction: &dyn Fn(f32),
 ) -> Result<(), String> {
     let dir = folder(models);
-    let wanted: Vec<&ModelFile> = files_for(id)
+    let wanted: Vec<&ModelFile> = files()
         .filter(|file| !dir.join(file.file).is_file())
         .collect();
     let total = wanted.iter().map(|file| file.bytes).sum::<u64>().max(1) as f32;
@@ -352,38 +322,6 @@ mod tests {
     fn an_unknown_voice_is_the_default() {
         assert_eq!(voice("zz_nobody").id, "af_heart");
         assert_eq!(voice("bm_george").accent, Accent::British);
-    }
-
-    #[test]
-    fn a_voice_asks_for_the_shared_files_and_its_own_only() {
-        let models =
-            std::env::temp_dir().join(format!("cutlass-voice-catalog-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&models);
-        let dir = folder(&models);
-        std::fs::create_dir_all(&dir).unwrap();
-        let shared: u64 = SHARED.iter().map(|file| file.bytes).sum();
-        let emma = voice("bf_emma").file.bytes;
-        // Nothing here: the shared files and one voice, not all fifteen.
-        assert!(!present(&dir) && !voice_present(&dir, "bf_emma"));
-        assert_eq!(missing_bytes(&dir, "bf_emma"), shared + emma);
-        assert!(missing_bytes(&dir, "bf_emma") < bytes());
-        let asked = question(&dir, "bf_emma");
-        assert!(
-            asked.contains("335 MB") && asked.contains("Emma"),
-            "{asked}"
-        );
-        assert_eq!(files_for("bf_emma").count(), 4);
-        // The shared files in: another voice is its own file alone.
-        for file in SHARED {
-            std::fs::write(dir.join(file.file), b"x").unwrap();
-        }
-        assert!(present(&dir));
-        assert_eq!(missing_bytes(&dir, "bf_emma"), emma);
-        std::fs::write(dir.join("bf_emma.pt"), b"x").unwrap();
-        assert!(voice_present(&dir, "bf_emma") && !voice_present(&dir, "af_heart"));
-        assert_eq!(missing_bytes(&dir, "bf_emma"), 0);
-        // Nothing to fetch: the download asks no address.
-        assert_eq!(download(&models, "bf_emma", &|| false, &|_| {}), Ok(()));
-        std::fs::remove_dir_all(&models).unwrap();
+        assert!(question().contains("342 MB"), "{}", question());
     }
 }

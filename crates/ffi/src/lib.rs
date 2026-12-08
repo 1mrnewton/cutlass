@@ -190,8 +190,8 @@ pub use transition::{
 };
 pub use undo::CLEAR_UNDO_QUESTION;
 pub use voice::{
-    PhoneVoice, SPEECH_FASTEST, SPEECH_SLOWEST, VoiceSlot, VoiceStage, VoiceWork,
-    download_voice_model, make_speech, voice_model_question, voice_model_ready, voice_sample,
+    PhoneVoice, PhoneVoiceModel, SPEECH_FASTEST, SPEECH_SLOWEST, VoiceSlot, VoiceStage, VoiceWork,
+    download_voice_model, make_speech, set_voice_choice, voice_choice, voice_model, voice_sample,
     voices,
 };
 pub use writer::settle_all as settle_saves;

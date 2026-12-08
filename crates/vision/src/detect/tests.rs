@@ -360,3 +360,81 @@ fn person_passes() {
         (started.elapsed() - first) / 50
     );
 }
+
+/// A face's five points are where the reference network's landmark heads
+/// put them, and fall as a face's do: the eyes above the nose, the nose
+/// above the mouth, the frame's left of each pair first, all in the box.
+#[test]
+fn a_faces_points_are_where_onnxruntimes_heads_put_them() {
+    let Some(bytes) = reference() else { return };
+    let tensors = SafeTensors::deserialize(&bytes).unwrap();
+    let face = Detector::load(&local_models(), Part::Face).unwrap();
+    let mut checked = 0;
+    for (k, (width, height, rgb)) in frames(&tensors).into_iter().enumerate() {
+        let image = Image {
+            width,
+            height,
+            rgb: &rgb,
+        };
+        let heads: Vec<(Vec<f32>, Vec<f32>, Vec<f32>)> = [8, 16, 32]
+            .iter()
+            .map(|stride| {
+                (
+                    floats(&tensors, &format!("{k}.face.cls_{stride}")),
+                    floats(&tensors, &format!("{k}.face.obj_{stride}")),
+                    floats(&tensors, &format!("{k}.face.bbox_{stride}")),
+                )
+            })
+            .collect();
+        let kps = [8, 16, 32].map(|stride| floats(&tensors, &format!("{k}.face.kps_{stride}")));
+        let (_, scale) = face_input(&image);
+        let expected = decode_faces(&heads, Some(&kps), scale);
+        let got = face.faces_with_points(&image).unwrap();
+        let boxes: Vec<Found> = got.iter().map(|f| f.found).collect();
+        assert_eq!(boxes, face.find(&image).unwrap(), "frame {k}");
+        assert_eq!(got.len(), expected.len(), "frame {k}");
+        let near = width.max(height) as f32 * 0.01;
+        for want in &expected {
+            let found = got
+                .iter()
+                .max_by(|a, b| {
+                    a.found
+                        .overlap(&want.found)
+                        .total_cmp(&b.found.overlap(&want.found))
+                })
+                .unwrap();
+            for (n, ((x, y), (ex, ey))) in found.points.iter().zip(want.points).enumerate() {
+                assert!(
+                    (x - ex).abs() < near && (y - ey).abs() < near,
+                    "frame {k} point {n}: ({x}, {y}) for ({ex}, {ey})"
+                );
+            }
+            let [left_eye, right_eye, nose, left_mouth, right_mouth] = found.points;
+            let f = found.found;
+            assert!(left_eye.0 < right_eye.0 && left_mouth.0 < right_mouth.0);
+            assert!(left_eye.1.max(right_eye.1) < nose.1);
+            assert!(nose.1 < left_mouth.1.min(right_mouth.1));
+            for (x, y) in found.points {
+                assert!(x >= f.x0 && x <= f.x1 && y >= f.y0 && y <= f.y1);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no face in the reference frames");
+}
+
+#[test]
+fn only_the_face_detector_finds_points() {
+    let dir = local_models();
+    if !dir.join(BODY_WEIGHTS).is_file() {
+        return;
+    }
+    let body = Detector::load(&dir, Part::Body).unwrap();
+    let rgb = vec![0; 64 * 64 * 3];
+    let image = Image {
+        width: 64,
+        height: 64,
+        rgb: &rgb,
+    };
+    assert!(body.faces_with_points(&image).is_err());
+}

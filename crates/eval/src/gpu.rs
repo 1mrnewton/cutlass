@@ -71,6 +71,9 @@ pub enum GpuSource {
     /// picture nearer when lighter, stretched to the canvas. Only on a
     /// relit clip's own upright canvas.
     Relight { depth: CpuBytes, lighting: Lighting },
+    /// Every layer before it, its faces' skin touched up. Only on a
+    /// retouched clip's own upright canvas.
+    Retouch(Box<cutlass_effects::Retouch>),
     /// A clip drawn on a canvas of its own, then mixed with every layer
     /// before it by `mode`.
     Blend {

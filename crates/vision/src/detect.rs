@@ -102,6 +102,16 @@ impl Found {
     }
 }
 
+/// A face and its five points in the frame's own pixels: the eye on the
+/// frame's left, the eye on its right, the tip of the nose, then the mouth
+/// corner on the frame's left and the one on its right, as YuNet gives
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceFound {
+    pub found: Found,
+    pub points: [(f32, f32); 5],
+}
+
 /// One of the three networks, each on `cutlass-ml` on the CPU. On an M5
 /// Pro a pass takes 11 to 14 ms, where burn's CPU path took 14 to 32 and
 /// its GPU path 0.8 to 10 s to load and run its first: a detector is
@@ -169,7 +179,36 @@ impl Detector {
         let heads = model.forward(&input).map_err(|error| VisionError::Model {
             message: error.to_string(),
         })?;
-        Ok(decode_faces(&heads, scale))
+        Ok(decode_faces(&heads, None, scale)
+            .into_iter()
+            .map(|face| face.found)
+            .collect())
+    }
+
+    /// Every face in `image` with its five points, best first, in its
+    /// pixels. Only a face detector finds them; another is refused.
+    pub fn faces_with_points(&self, image: &Image<'_>) -> Result<Vec<FaceFound>, VisionError> {
+        let Net::Face(model) = &self.net else {
+            return Err(VisionError::Model {
+                message: "only the face detector finds a face's points".into(),
+            });
+        };
+        check(image)?;
+        #[allow(clippy::cast_precision_loss)]
+        let (w, h) = (image.width as f32, image.height as f32);
+        let (input, scale) = face_input(image);
+        let (heads, points) = model
+            .forward_points(&input)
+            .map_err(|error| VisionError::Model {
+                message: error.to_string(),
+            })?;
+        Ok(decode_faces(&heads, Some(&points), scale)
+            .into_iter()
+            .map(|face| FaceFound {
+                found: face.found.clamped(w, h),
+                points: face.points.map(|(x, y)| (x.clamp(0.0, w), y.clamp(0.0, h))),
+            })
+            .collect())
     }
 
     pub(crate) fn people(model: &People, image: &Image<'_>) -> Result<Vec<Person>, VisionError> {
@@ -330,10 +369,16 @@ fn face_input(image: &Image<'_>) -> (Vec<f32>, f32) {
 /// YuNet's heads, one per stride, as class, object and box values, to
 /// faces in frame pixels: each cell's score is the root of its class and
 /// object scores, and its box is offset from the cell and sized by an
-/// exponent, as OpenCV's `FaceDetectorYN` reads them.
-fn decode_faces(heads: &[(Vec<f32>, Vec<f32>, Vec<f32>)], scale: f32) -> Vec<Found> {
+/// exponent, as OpenCV's `FaceDetectorYN` reads them. Each point, when
+/// `points` holds the landmark heads, is offset from the cell the same
+/// way; without them every point is the box's middle.
+fn decode_faces(
+    heads: &[(Vec<f32>, Vec<f32>, Vec<f32>)],
+    points: Option<&[Vec<f32>; 3]>,
+    scale: f32,
+) -> Vec<FaceFound> {
     let mut found = Vec::new();
-    for (&stride, (cls, obj, bbox)) in FACE_STRIDES.iter().zip(heads) {
+    for (index, (&stride, (cls, obj, bbox))) in FACE_STRIDES.iter().zip(heads).enumerate() {
         let cols = FACE_SIDE / stride;
         #[allow(clippy::cast_precision_loss)]
         let s = stride as f32;
@@ -349,16 +394,31 @@ fn decode_faces(heads: &[(Vec<f32>, Vec<f32>, Vec<f32>)], scale: f32) -> Vec<Fou
             let (col, row) = ((i % cols) as f32, (i / cols) as f32);
             let (cx, cy) = ((col + b[0]) * s, (row + b[1]) * s);
             let (w, h) = (b[2].exp() * s, b[3].exp() * s);
-            found.push(Found {
-                x0: (cx - w / 2.0) / scale,
-                y0: (cy - h / 2.0) / scale,
-                x1: (cx + w / 2.0) / scale,
-                y1: (cy + h / 2.0) / scale,
-                score,
+            let mut marks = [(cx / scale, cy / scale); 5];
+            if let Some(k) = points
+                .and_then(|points| points.get(index))
+                .and_then(|kps| kps.get(i * 10..i * 10 + 10))
+            {
+                for (n, mark) in marks.iter_mut().enumerate() {
+                    *mark = (
+                        (col + k[2 * n]) * s / scale,
+                        (row + k[2 * n + 1]) * s / scale,
+                    );
+                }
+            }
+            found.push(FaceFound {
+                found: Found {
+                    x0: (cx - w / 2.0) / scale,
+                    y0: (cy - h / 2.0) / scale,
+                    x1: (cx + w / 2.0) / scale,
+                    y1: (cy + h / 2.0) / scale,
+                    score,
+                },
+                points: marks,
             });
         }
     }
-    suppress(found)
+    suppress_by(found, |face| &face.found)
 }
 
 /// A frame scaled into the middle of a black square, as MediaPipe's
@@ -551,11 +611,19 @@ fn grown(found: Found, factor: f32) -> Found {
 
 /// Best first, without a box that overlaps a better one by more than
 /// [`OVERLAP`], as OpenCV's `NMSBoxes` keeps them.
-fn suppress(mut found: Vec<Found>) -> Vec<Found> {
-    found.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut kept: Vec<Found> = Vec::new();
+fn suppress(found: Vec<Found>) -> Vec<Found> {
+    suppress_by(found, |found| found)
+}
+
+/// [`suppress`] for anything holding a box, which `boxed` reads.
+fn suppress_by<T>(mut found: Vec<T>, boxed: impl Fn(&T) -> &Found) -> Vec<T> {
+    found.sort_by(|a, b| boxed(b).score.total_cmp(&boxed(a).score));
+    let mut kept: Vec<T> = Vec::new();
     for candidate in found {
-        if kept.iter().all(|k| k.overlap(&candidate) <= OVERLAP) {
+        if kept
+            .iter()
+            .all(|k| boxed(k).overlap(boxed(&candidate)) <= OVERLAP)
+        {
             kept.push(candidate);
         }
     }

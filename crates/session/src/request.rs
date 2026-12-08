@@ -1228,6 +1228,17 @@ pub enum Request {
         key: String,
         value: f64,
     },
+    /// Set Retouch's skin slider `key` on a video clip, such as
+    /// `skin_smooth`, to `value` from 0 to 1, stored as the adjust sliders
+    /// are. Zero takes it off. `material_id` names a new slider material.
+    /// The faces it touches up are found by a job and kept with the
+    /// project; a clip whose faces are not found yet is drawn as it is.
+    SetSkin {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        key: String,
+        value: f64,
+    },
     /// Store `value`, from 0 to 1, as the strength of the effect, filter,
     /// or adjustment the clip uses. When another clip uses that material too,
     /// a copy named `material_id` takes its place on this clip only.

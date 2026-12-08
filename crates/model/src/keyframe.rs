@@ -584,6 +584,19 @@ pub static ADJUST_KEYS: [&str; 17] = [
     "KFTypeAdjustGrain",
 ];
 
+/// The Retouch page's skin sliders, from 0 to 1, in the order the
+/// inspector shows them. These are Cutlass's own names.
+pub static SKIN_KEYS: [&str; 8] = [
+    "KFTypeSkinClear",
+    "KFTypeSkinSmooth",
+    "KFTypeSkinWhiten",
+    "KFTypeSkinBlemishes",
+    "KFTypeSkinDewrinkle",
+    "KFTypeSkinEven",
+    "KFTypeSkinSmileLines",
+    "KFTypeSkinDarkCircles",
+];
+
 /// A filter's Amount, from 0 to 1. A Cutlass name.
 pub static FILTER_STRENGTH_KEYS: [&str; 1] = ["KFTypeFilterStrength"];
 /// A LUT's intensity, from 0 to 1. A Cutlass name.
@@ -781,7 +794,7 @@ pub fn effect_control_id(property: &str) -> Option<&str> {
 }
 
 /// Whether a key on `property` is played: the pose, the volume, the mask,
-/// a text's color, an Adjust slider, or a filter, LUT or chroma key's
+/// a text's color, an Adjust or skin slider, or a filter, LUT or chroma key's
 /// strength, a recipe effect's control, or a text's or shape's style.
 #[must_use]
 pub fn is_keyable(property: &str) -> bool {
@@ -790,6 +803,7 @@ pub fn is_keyable(property: &str) -> bool {
         || mask_key_parts(property).is_some()
         || TEXT_COLOR_KEYS.contains(&property)
         || ADJUST_KEYS.contains(&property)
+        || SKIN_KEYS.contains(&property)
         || HSL_KEYS.contains(&property)
         || CANVAS_COLOR_KEYS.contains(&property)
         || MOTION_BLUR_LENGTH_KEYS.contains(&property)
@@ -1091,6 +1105,18 @@ mod tests {
             assert!(is_pose_key(name), "{name}");
             assert!(is_keyable(name), "{name}");
         }
+    }
+
+    #[test]
+    fn the_skin_sliders_are_played_and_named_once_each() {
+        for name in SKIN_KEYS {
+            assert!(is_keyable(name), "{name}");
+            assert!(!is_pose_key(name), "{name}");
+        }
+        let mut names = SKIN_KEYS.to_vec();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), SKIN_KEYS.len());
     }
 
     #[test]

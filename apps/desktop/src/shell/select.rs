@@ -476,7 +476,7 @@ impl Shell {
 }
 
 /// Load `part`'s detector; a job does it.
-fn load_detector(part: Part) -> Result<cutlass_vision::Detector, ShellError> {
+pub(super) fn load_detector(part: Part) -> Result<cutlass_vision::Detector, ShellError> {
     cutlass_vision::Detector::load(&detect_model_dir(), part).map_err(|error| {
         cutlass_logger::error!("{} detector: {error}", part_name(part));
         ShellError::Unavailable(format!(

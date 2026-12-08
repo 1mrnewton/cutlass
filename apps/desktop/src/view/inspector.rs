@@ -162,6 +162,7 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
                 "color-match",
                 "lut",
                 "adjust",
+                "retouch-skin",
                 "template-clips",
                 "template-volume",
                 "template-text",
@@ -325,7 +326,7 @@ fn video_panel(
                 return;
             }
             if state.page == 3 {
-                super::retouch::retouch_page(ui, state);
+                super::retouch::retouch_page(shell, ui, state);
                 return;
             }
             position_size(shell, ui, state, inspection, "Rotate");

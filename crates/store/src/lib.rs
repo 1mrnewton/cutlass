@@ -14,6 +14,7 @@ mod atomic;
 mod backup;
 mod bundle;
 mod enhance;
+mod faces;
 mod folder;
 mod history;
 mod hold;
@@ -38,6 +39,7 @@ pub use bundle::{
 };
 pub use cutlass_model::Draft;
 pub use enhance::{EnhanceKey, enhanced_file, find_enhanced};
+pub use faces::{ClipFaces, FacesKey, load_faces, save_faces};
 pub use folder::{
     DockItem, DraftMeta, Folder, IdMap, IdPair, MaterialBin, Opened, ProjectIndex, TimelineEntry,
     TimelineLayout, open,

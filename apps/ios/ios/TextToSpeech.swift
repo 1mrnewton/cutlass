@@ -79,6 +79,30 @@ extension EditorModel {
         startVoice(.sample)
     }
 
+    /// The memory the system says this phone has; Rust decides with it
+    /// whether Text to speech can run here.
+    static var phoneMemory: UInt64 { ProcessInfo.processInfo.physicalMemory }
+
+    /// Why Text to speech cannot run on this phone; empty when it can.
+    func voiceRefusal() -> String {
+        voiceModel(root: Places.root, memory: Self.phoneMemory).refusal
+    }
+
+    /// Take up the voice and speed used last, as the settings keep them.
+    func loadVoiceChoice() {
+        let kept = voiceChoice(root: Places.root)
+        voicePicked = kept.voice
+        voiceSpeed = Double(kept.speed)
+    }
+
+    /// Keep the voice and speed picked for the next launch.
+    func keepVoiceChoice() {
+        guard !voicePicked.isEmpty else { return }
+        try? setVoiceChoice(
+            root: Places.root,
+            choice: VoiceChoice(voice: voicePicked, speed: Float(voiceSpeed)))
+    }
+
     private func startVoice(_ job: VoiceJob) {
         if voiceWork != nil {
             say("Text to speech is already working")
@@ -86,7 +110,11 @@ extension EditorModel {
         }
         pause()
         voicePlayer?.stop()
-        let asked = voiceDownload(root: Places.root, voice: voicePicked)
+        let asked = voiceModel(root: Places.root, memory: Self.phoneMemory)
+        if !asked.refusal.isEmpty {
+            say(asked.refusal)
+            return
+        }
         if !asked.ready {
             voiceAsk = VoiceAsk(question: asked.question, job: job)
             return
@@ -99,8 +127,8 @@ extension EditorModel {
         voiceAsk = nil
     }
 
-    /// Download the voice model and the picked voice, then do the job
-    /// that waited for them.
+    /// Download the voice model with its voices, then do the job that
+    /// waited for it.
     func acceptVoiceModel() {
         guard let ask = voiceAsk else { return }
         voiceAsk = nil
@@ -108,11 +136,11 @@ extension EditorModel {
         let listener = makeVoiceListener()
         voiceListener = listener
         let root = Places.root
-        let voice = voicePicked
+        let memory = Self.phoneMemory
         UIApplication.shared.isIdleTimerDisabled = true
         Task.detached(priority: .userInitiated) {
             let result = Result {
-                try downloadVoiceModel(root: root, voice: voice, progress: listener)
+                try downloadVoiceModel(root: root, memory: memory, progress: listener)
             }
             await MainActor.run {
                 UIApplication.shared.isIdleTimerDisabled = StayAwake.always
@@ -153,18 +181,21 @@ extension EditorModel {
         let root = Places.root
         let voice = voicePicked
         let speed = Float(voiceSpeed)
+        let memory = Self.phoneMemory
         UIApplication.shared.isIdleTimerDisabled = true
         Task.detached(priority: .userInitiated) {
             let result = Result<VoiceMade, Error> {
                 switch job {
                 case let .make(clip):
                     let lines = try editor.speak(
-                        clipId: clip, voice: voice, speed: speed, progress: listener)
+                        clipId: clip, memory: memory, voice: voice, speed: speed,
+                        progress: listener)
                     try editor.save()
                     return .placed(lines)
                 case .sample:
                     return .sample(try voiceSample(
-                        root: root, voice: voice, speed: speed, progress: listener))
+                        root: root, memory: memory, voice: voice, speed: speed,
+                        progress: listener))
                 }
             }
             await MainActor.run {
@@ -225,7 +256,6 @@ extension VoiceWork {
     var title: String {
         switch stage {
         case .downloading: "Downloading the voice model"
-        case .fetchingVoice: "Downloading the voice"
         case .loading: "Loading the voice model"
         case .speaking:
             if sample {
@@ -245,13 +275,16 @@ extension VoiceWork {
 /// Text to speech: a voice with a sample to hear, a speed, and Make, which
 /// says the clip's words (every caption on a caption's list) on this phone
 /// and places the sound under them as one undo step. The first time, the
-/// voice model downloads after its question.
+/// voice model downloads after its question. A phone with too little
+/// memory is told so and offered nothing. The voice and speed picked are
+/// kept for the next launch.
 struct TextToSpeechPanel: View {
     let model: EditorModel
     let clip: String
     let close: () -> Void
 
     @State private var voiceList: [VoiceCard] = []
+    @State private var refusal = ""
     private static let speeds = speechSpeeds()
 
     var body: some View {
@@ -259,7 +292,12 @@ struct TextToSpeechPanel: View {
         let lines = model.speechLineCount(clip)
         PanelFrame(title: "Text to speech", close: { model.closeVoice(); close() }) {
             VStack(alignment: .leading, spacing: 12) {
-                if lines == 0 {
+                if !refusal.isEmpty {
+                    Text(refusal)
+                        .font(.footnote)
+                        .foregroundStyle(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if lines == 0 {
                     Text("This clip has no words to say.")
                         .font(.footnote)
                         .foregroundStyle(Palette.muted)
@@ -279,8 +317,11 @@ struct TextToSpeechPanel: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .onAppear { voiceList = voices(root: Places.root) }
-        .onChange(of: model.voiceWork == nil) { _, _ in voiceList = voices(root: Places.root) }
+        .onAppear {
+            voiceList = voices()
+            refusal = model.voiceRefusal()
+            if model.voiceWork == nil { model.loadVoiceChoice() }
+        }
         .alert("Download the voice model?", isPresented: Binding(
             get: { model.voiceAsk != nil },
             set: { if !$0 { model.declineVoiceModel() } }
@@ -301,7 +342,10 @@ struct TextToSpeechPanel: View {
             HStack(spacing: 8) {
                 ForEach(voiceList, id: \.id) { voice in
                     let chosen = voice.id == picked
-                    Button { model.voicePicked = voice.id } label: {
+                    Button {
+                        model.voicePicked = voice.id
+                        model.keepVoiceChoice()
+                    } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(voice.name)
                                 .font(.footnote.weight(chosen ? .semibold : .regular))
@@ -330,7 +374,8 @@ struct TextToSpeechPanel: View {
             Text("Speed").font(.footnote).foregroundStyle(Palette.muted)
             Slider(
                 value: Binding(get: { model.voiceSpeed }, set: { model.voiceSpeed = ($0 * 10).rounded() / 10 }),
-                in: Double(Self.speeds.slowest)...Double(Self.speeds.fastest)
+                in: Double(Self.speeds.slowest)...Double(Self.speeds.fastest),
+                onEditingChanged: { moving in if !moving { model.keepVoiceChoice() } }
             )
             .tint(Palette.accent)
             .accessibilityLabel("Speed")

@@ -5,10 +5,63 @@
 
 use cutlass_agent::CaptionLine;
 use cutlass_editor::CaptionRow;
-use cutlass_model::{MaterialId, SegmentId, TrackId};
+use cutlass_model::{MaterialId, SegmentId, TimeRange, TrackId, WordColumns};
 use cutlass_session::{Request, TranslatedLine};
+use cutlass_settings::Settings;
+use cutlass_transcription::HeardClip;
 
 use super::{Shell, ShellError};
+
+/// `words` heard on `clip`, split into lines as Transcribe splits them and
+/// each line translated into `language` with the model `settings` choose,
+/// its words spread over the line's time. Nothing comes back unless every
+/// line was translated and passed the checks.
+pub(crate) fn translated_lines(
+    settings: &Settings,
+    clip: &HeardClip,
+    words: &WordColumns,
+    language: &str,
+    stopped: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<Vec<(TimeRange, WordColumns)>, String> {
+    let lines = cutlass_transcription::lines_on_clip(clip, words)
+        .map_err(|miss| super::heard_error(miss).to_string())?;
+    let texts: Vec<CaptionLine> = lines
+        .iter()
+        .map(|(_, words)| CaptionLine {
+            text: line_text(words),
+        })
+        .collect();
+    let mut model = crate::assistant::caption_translator(settings)?;
+    let translated = cutlass_agent::translate(model.as_mut(), &texts, language, stopped, progress)
+        .map_err(|error| error.to_string())?;
+    Ok(lines
+        .into_iter()
+        .zip(translated)
+        .map(|((target, _), text)| {
+            let length_ms = target.duration.0 / 1_000;
+            (target, cutlass_session::words_over(&text, length_ms))
+        })
+        .collect())
+}
+
+/// What a line of words says, a line break word as a line break.
+fn line_text(words: &WordColumns) -> String {
+    let mut text = String::new();
+    for word in &words.text {
+        if word.trim_matches('\n').is_empty() {
+            if !word.is_empty() && !text.is_empty() {
+                text.push('\n');
+            }
+            continue;
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push(' ');
+        }
+        text.push_str(word.trim());
+    }
+    text
+}
 
 /// The languages captions can be translated into, by code and English name,
 /// in the order of their names.
@@ -20,6 +73,17 @@ pub fn translation_languages() -> Vec<(&'static str, &'static str)> {
 }
 
 impl Shell {
+    /// The language caption `caption`'s lane holds translated captions in,
+    /// when it is such a lane.
+    pub(crate) fn translated_lane(&self, caption: &SegmentId) -> Option<String> {
+        self.draft()?
+            .tracks
+            .iter()
+            .find(|track| track.segments.iter().any(|segment| &segment.id == caption))
+            .map(|track| track.translated_to.trim().to_owned())
+            .filter(|language| !language.is_empty())
+    }
+
     /// The captions Translate would send: every caption on the selected
     /// caption's lane, or with `only_selected` the selected ones on it.
     #[must_use]
@@ -455,6 +519,189 @@ mod tests {
         assert!(shell.translate_captions("French", false).is_err());
         assert_eq!(shell.draft().unwrap(), &before);
         let _ = std::fs::remove_dir_all(&path);
+    }
+
+    struct Heard(Vec<&'static str>);
+
+    impl cutlass_transcription::Recognizer for Heard {
+        fn sample_rate(&self) -> u32 {
+            16_000
+        }
+
+        fn recognize(
+            &self,
+            _: &cutlass_transcription::Pcm,
+        ) -> Result<Vec<cutlass_transcription::Utterance>, cutlass_transcription::RecognizeError>
+        {
+            let words = self
+                .0
+                .iter()
+                .zip(0_i64..)
+                .map(|(text, at)| cutlass_transcription::RecognizedWord {
+                    text: (*text).to_owned(),
+                    start_ms: at * 400,
+                    end_ms: at * 400 + 400,
+                })
+                .collect();
+            Ok(vec![cutlass_transcription::Utterance { words }])
+        }
+    }
+
+    struct Tone;
+
+    impl cutlass_transcription::PcmSource for Tone {
+        fn read(
+            &mut self,
+            _: &TimeRange,
+        ) -> Result<cutlass_transcription::Pcm, cutlass_transcription::PrepareError> {
+            Ok(cutlass_transcription::Pcm {
+                sample_rate: 16_000,
+                samples: vec![0.0; 16],
+            })
+        }
+    }
+
+    /// The text of each caption on the lane `pick` finds.
+    fn lane_texts(shell: &Shell, pick: impl Fn(&cutlass_model::Track) -> bool) -> Vec<String> {
+        let draft = shell.draft().unwrap();
+        draft
+            .tracks
+            .iter()
+            .filter(|track| pick(track))
+            .flat_map(|track| &track.segments)
+            .map(
+                |segment| match draft.materials.get(segment.material_id.as_str()) {
+                    Some(cutlass_model::MaterialRef::Text(text)) => text.content.clone(),
+                    _ => String::new(),
+                },
+            )
+            .collect()
+    }
+
+    #[test]
+    fn a_rerun_on_a_translated_lane_translates_what_it_hears_again_or_lands_nothing() {
+        let (port, asks, _release) = runner(vec![
+            Some(r#"{"lines":[{"id":"1","text":"Salut toi"}]}"#.to_owned()),
+            Some(r#"{"lines":[{"id":"1","text":"Bonjour"}]}"#.to_owned()),
+        ]);
+        let path =
+            std::env::temp_dir().join(format!("cutlass-translate-rerun-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut draft = Draft::empty("draft");
+        let mut video = cutlass_model::MaterialVideo::new("picture");
+        video.path = "clip".to_owned();
+        video.duration = cutlass_model::Micros(2_000_000);
+        draft.materials.videos.push(video);
+        draft.tracks[0].segments.push(Segment::new(
+            "picture",
+            "picture",
+            TimeRange::new(0, 2_000_000),
+        ));
+        Folder::new(draft).save(&path).unwrap();
+        let mut settings = Settings::default();
+        settings.model.local_url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+        settings.model.local_name = "test-model".to_owned();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, settings);
+        shell.open_folder(&path).unwrap();
+        shell.select(Some("picture".into()));
+        shell
+            .transcribe_with(&Heard(vec!["hi", "there"]), &mut Tone)
+            .unwrap();
+        let heard = |track: &cutlass_model::Track| {
+            track.kind == cutlass_model::TrackType::Text && track.translated_to.is_empty()
+        };
+        let french = |track: &cutlass_model::Track| track.translated_to == "French";
+        assert_eq!(lane_texts(&shell, heard), ["hi there"]);
+        let caption = shell
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .find(|t| heard(t))
+            .unwrap()
+            .segments[0]
+            .id
+            .clone();
+        shell.select(Some(caption));
+        shell.translate_captions("French", false).unwrap();
+        finish(&mut shell);
+        assert_eq!(lane_texts(&shell, french), ["Salut toi"]);
+        let translated = shell
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .find(|t| french(t))
+            .unwrap()
+            .segments[0]
+            .id
+            .clone();
+        assert_eq!(
+            shell.translated_lane(&translated).as_deref(),
+            Some("French")
+        );
+        // Re-run on the translated caption hears the clip and translates the new words.
+        shell.select(Some(translated.clone()));
+        assert!(shell.rerun_caption_enabled());
+        let before = shell.draft().unwrap().clone();
+        shell
+            .rerun_caption_with(&Heard(vec!["hello"]), &mut Tone)
+            .unwrap();
+        assert_eq!(lane_texts(&shell, french), ["Bonjour"]);
+        assert_eq!(lane_texts(&shell, heard), ["hi there"]);
+        let sent: Vec<Value> = asks.try_iter().collect();
+        let ask: Value =
+            serde_json::from_str(sent[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(ask["target_language"], "French");
+        assert_eq!(ask["lines"][0]["text"], "hello");
+        // The new line records no hearing, and the lane keeps its language.
+        let draft = shell.draft().unwrap();
+        assert!(
+            draft
+                .materials
+                .texts
+                .iter()
+                .any(|text| text.content == "Bonjour" && text.speech_model.is_empty())
+        );
+        assert!(draft.tracks.iter().any(french));
+        shell.undo().unwrap();
+        assert_eq!(shell.draft().unwrap(), &before);
+        // No model answers: nothing lands, and the message says how to fix it.
+        let dead = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        shell.update_settings(|settings| {
+            settings.model.local_url = format!("http://127.0.0.1:{dead}/v1/chat/completions");
+        });
+        shell.select(Some(translated.clone()));
+        let error = shell
+            .rerun_caption_with(&Heard(vec!["hello"]), &mut Tone)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no local model answered"), "{error}");
+        assert_eq!(shell.draft().unwrap(), &before);
+        // No model set up: the re-run is refused before any job starts.
+        shell.update_settings(|settings| settings.model.local = false);
+        let error = shell.rerun_caption().unwrap_err().to_string();
+        assert!(error.contains("Settings › Assistant"), "{error}");
+        assert!(shell.job().is_none());
+        assert_eq!(shell.draft().unwrap(), &before);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn a_heard_line_reads_with_its_breaks() {
+        let words = WordColumns {
+            start_time: vec![0, 1, 2, 3],
+            end_time: vec![1, 2, 2, 4],
+            text: ["one", "two", "\n", "three"].map(str::to_owned).to_vec(),
+            rest: Default::default(),
+        };
+        assert_eq!(super::line_text(&words), "one two\nthree");
+        assert_eq!(super::line_text(&WordColumns::default()), "");
     }
 
     /// A real translation by the model the settings name, on a runner on

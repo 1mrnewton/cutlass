@@ -1566,7 +1566,10 @@ mod tests {
         draft
             .tracks
             .retain(|track| track.id.as_str() == "titles" || track.id.as_str() == "subs");
-        draft.materials.texts.retain(|text| text.id.as_str() != "un");
+        draft
+            .materials
+            .texts
+            .retain(|text| text.id.as_str() != "un");
         let mut session = Session::open(draft);
         assert_eq!(order(session.draft()), ["titles", "subs"]);
         session

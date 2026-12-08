@@ -157,3 +157,22 @@ fn still_pictures_skip_whole_coding_tree_blocks() {
     packets.extend(enc.drain().unwrap());
     check(&enc, &packets, w, h, false);
 }
+
+#[test]
+fn the_stream_does_not_depend_on_the_thread_count() {
+    let (w, h) = (200, 200);
+    let streams: Vec<Vec<Packet>> = [1, 3, 8]
+        .into_iter()
+        .map(|threads| {
+            let params = CodecParams::video(CodecId::Hevc, w as u32, h as u32);
+            let mut enc = HevcEncoder::open(&params).unwrap();
+            enc.set_threads(threads);
+            let packets = encode(&mut enc, 5, w, h, false);
+            check(&enc, &packets, w, h, false);
+            packets
+        })
+        .collect();
+    for other in &streams[1..] {
+        assert!(streams[0].iter().zip(other).all(|(a, b)| a.data == b.data));
+    }
+}

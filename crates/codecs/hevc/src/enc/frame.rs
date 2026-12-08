@@ -10,6 +10,8 @@ use super::pic::{Info, Maps, Motion, Planes};
 use super::sao::{self, Sao};
 use super::syntax::{self, Cu, Pred, SliceInfo, Tu};
 use crate::cabac::{Contexts, init_contexts};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 /// Coarse luma modes tried first, then refined around the best.
 const COARSE: [u8; 11] = [0, 1, 2, 6, 10, 14, 18, 22, 26, 30, 34];
@@ -61,6 +63,58 @@ struct Choice {
     cost: f64,
     cus: Vec<Cu>,
     est: Estimator,
+}
+
+/// How far one row of CTBs has got, for the row below.
+#[derive(Default)]
+struct RowState {
+    state: Mutex<RowProgress>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct RowProgress {
+    done: usize,
+    snapshot: Option<Estimator>,
+    ctbs: Vec<Vec<Cu>>,
+}
+
+impl RowState {
+    /// Wait until `count` CTBs of the row are done; the estimator of the
+    /// row after its second CTB.
+    fn wait(&self, count: usize) -> Option<Estimator> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while state.done < count {
+            state = self
+                .moved
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        state.snapshot.clone()
+    }
+
+    fn publish(&self, done: usize, snapshot: Option<Estimator>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.done = done;
+        if snapshot.is_some() {
+            state.snapshot = snapshot;
+        }
+        self.moved.notify_all();
+    }
+
+    fn finish(&self, ctbs: Vec<Vec<Cu>>) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ctbs = ctbs;
+    }
+
+    fn into_ctbs(self) -> Vec<Vec<Cu>> {
+        self.state
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ctbs
+    }
 }
 
 /// What coding one transform block gave.
@@ -133,21 +187,108 @@ impl<'a> Picture<'a> {
         init_contexts(self.init_type(), self.qp)
     }
 
-    /// Decide every CTB: the coding units of each, in coding order.
-    pub fn analyze(&mut self) -> Vec<Vec<Cu>> {
+    /// A picture like this one, empty, to analyse rows on another thread.
+    fn worker(&self) -> Picture<'a> {
+        let mut p = Picture::new(
+            self.src,
+            self.slice,
+            self.qp,
+            self.refs.clone(),
+            self.poc,
+            self.log2_ctb,
+        );
+        p.search_range = self.search_range;
+        p
+    }
+
+    /// Decide every CTB on up to `threads` threads: the coding units of
+    /// each, in coding order. Rows run as wavefronts, each two CTBs behind
+    /// the row above, and each row starts its rate estimates from the
+    /// contexts the row above had after its second CTB, so the decisions
+    /// do not depend on the number of threads.
+    pub fn analyze(&mut self, threads: usize) -> Vec<Vec<Cu>> {
         let size = 1usize << self.log2_ctb;
         let cols = self.src.w.div_ceil(size);
         let rows = self.src.h.div_ceil(size);
-        let mut est = Estimator::new(self.contexts());
-        let mut ctbs = Vec::with_capacity(cols * rows);
-        for row in 0..rows {
-            for col in 0..cols {
-                let choice = self.compress(col * size, row * size, self.log2_ctb, 0, &est);
-                est = choice.est;
-                ctbs.push(choice.cus);
+        let threads = threads.clamp(1, rows);
+        let rows_state: Vec<RowState> = (0..rows).map(|_| RowState::default()).collect();
+        let shared = Mutex::new((
+            Planes::new(self.src.w, self.src.h),
+            Maps::new(self.src.w, self.src.h, self.log2_ctb),
+        ));
+        let next = AtomicUsize::new(0);
+        let start = Estimator::new(self.contexts());
+        let work = |me: &mut Picture<'a>| {
+            loop {
+                let row = next.fetch_add(1, Ordering::Relaxed);
+                if row >= rows {
+                    return;
+                }
+                me.analyze_row(row, (cols, size), &rows_state, &shared, &start);
             }
+        };
+        if threads == 1 {
+            work(self);
+        } else {
+            std::thread::scope(|scope| {
+                for _ in 1..threads {
+                    let mut me = self.worker();
+                    scope.spawn(move || work(&mut me));
+                }
+                work(self);
+            });
         }
-        ctbs
+        let (recon, maps) = shared.into_inner().unwrap_or_else(PoisonError::into_inner);
+        self.recon = recon;
+        self.maps = maps;
+        rows_state.into_iter().flat_map(|r| r.into_ctbs()).collect()
+    }
+
+    /// Decide one row of CTBs, copying in what the row above publishes
+    /// as it is needed, and publishing each CTB.
+    fn analyze_row(
+        &mut self,
+        row: usize,
+        (cols, size): (usize, usize),
+        rows: &[RowState],
+        shared: &Mutex<(Planes, Maps)>,
+        start: &Estimator,
+    ) {
+        let y = row * size;
+        let mut copied = 0;
+        let mut est = start.clone();
+        let mut ctbs = Vec::with_capacity(cols);
+        for col in 0..cols {
+            if row > 0 {
+                let above = &rows[row - 1];
+                let need = (col + 2).min(cols);
+                let snapshot = above.wait(need);
+                if col == 0 {
+                    est = snapshot.unwrap_or_else(|| start.clone());
+                }
+                if copied < need {
+                    let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    let area = (copied * size, y - size);
+                    let extent = ((need - copied) * size, size);
+                    self.recon.copy_area(&guard.0, area, extent);
+                    self.maps.copy_area(&guard.1, area, extent);
+                    copied = need;
+                }
+            }
+            let choice = self.compress(col * size, y, self.log2_ctb, 0, &est);
+            est = choice.est;
+            ctbs.push(choice.cus);
+            {
+                let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                guard
+                    .0
+                    .copy_area(&self.recon, (col * size, y), (size, size));
+                guard.1.copy_area(&self.maps, (col * size, y), (size, size));
+            }
+            let snapshot = (col == 1 || cols == 1).then(|| est.clone());
+            rows[row].publish(col + 1, snapshot);
+        }
+        rows[row].finish(ctbs);
     }
 
     /// The slice data of the decided CTBs, with the SAO parameters `sao`

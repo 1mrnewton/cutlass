@@ -46,6 +46,24 @@ impl Planes {
         if c == 0 { self.h } else { self.h / 2 }
     }
 
+    /// Copy the luma area at (`x`, `y`) of `w`×`h` from `from`, chroma
+    /// with it.
+    pub fn copy_area(&mut self, from: &Planes, (x, y): (usize, usize), (w, h): (usize, usize)) {
+        for c in 0..3 {
+            let sub = usize::from(c > 0);
+            let stride = self.stride(c);
+            let (cx, cy) = (x >> sub, y >> sub);
+            let cw = (w >> sub).min(stride.saturating_sub(cx));
+            let ch = (h >> sub).min(self.height(c).saturating_sub(cy));
+            let src = from.plane(c);
+            let dst = self.plane_mut(c);
+            for row in cy..cy + ch {
+                let at = row * stride + cx;
+                dst[at..at + cw].copy_from_slice(&src[at..at + cw]);
+            }
+        }
+    }
+
     /// Write a `w`×`h` block from `src` (rows `w` apart) at (`x`, `y`).
     pub fn write(&mut self, c: usize, (x, y): (usize, usize), (w, h): (usize, usize), src: &[u8]) {
         let stride = self.stride(c);
@@ -150,6 +168,17 @@ impl Maps {
         let h4 = (h >> 2).min(self.h4.saturating_sub(y4));
         for row in y4..y4 + h4 {
             self.info[row * self.w4 + x4..][..w4].fill(info);
+        }
+    }
+
+    /// Copy the blocks of a luma area from `from`.
+    pub fn copy_area(&mut self, from: &Maps, (x, y): (usize, usize), (w, h): (usize, usize)) {
+        let (x4, y4) = (x >> 2, y >> 2);
+        let w4 = (w >> 2).min(self.w4.saturating_sub(x4));
+        let h4 = (h >> 2).min(self.h4.saturating_sub(y4));
+        for row in y4..y4 + h4 {
+            let at = row * self.w4 + x4;
+            self.info[at..at + w4].copy_from_slice(&from.info[at..at + w4]);
         }
     }
 

@@ -50,6 +50,9 @@ const KEYFRAME_MS: u32 = 2000;
 const MAX_EDGE: u32 = 8192;
 const MAX_PIXELS: u64 = 35_651_584;
 
+/// The most threads one picture's analysis takes.
+const MAX_THREADS: usize = 16;
+
 /// A picture held for coding.
 struct Held {
     planes: Planes,
@@ -74,6 +77,8 @@ pub struct HevcEncoder {
     mirror_sets: Vec<u8>,
     cancel: Arc<AtomicBool>,
     drained: bool,
+    /// Threads that analyse rows of CTBs at once.
+    threads: usize,
     rate: Rate,
     /// The last anchor's reconstruction and order count.
     anchor: Option<RefPic>,
@@ -192,6 +197,9 @@ impl HevcEncoder {
             mirror_sets,
             cancel: Arc::new(AtomicBool::new(false)),
             drained: false,
+            threads: std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(MAX_THREADS),
             rate: Rate::new(
                 params.bitrate,
                 params.constant_rate,
@@ -213,6 +221,12 @@ impl HevcEncoder {
     /// IDR picture for time alone.
     pub fn set_keyframe_interval(&mut self, milliseconds: u32) {
         self.keyframe_ms = milliseconds;
+    }
+
+    /// Analyse each picture on up to `threads` threads (at least one).
+    /// The stream is the same for any number.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.threads = threads.clamp(1, MAX_THREADS);
     }
 
     /// Code every picture at this QP (0 to 51, B pictures two above),
@@ -302,7 +316,7 @@ impl HevcEncoder {
             header.poc as i32,
             self.seq.log2_ctb,
         );
-        let ctbs = picture.analyze();
+        let ctbs = picture.analyze(self.threads);
         let mut header = header;
         let mut decided = Vec::new();
         if self.seq.sao {

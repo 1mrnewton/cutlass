@@ -2,8 +2,9 @@
 //! sliders are, and the job that finds the faces they touch up. The faces
 //! are found once for the clip's whole file with the face detector and kept
 //! in the project's `Resources/video_faces`; the preview and export touch
-//! up the skin inside them as soon as the job lands. Another slider, a key,
-//! a trim or a split needs no new search.
+//! up the skin inside them as soon as the job lands. The search starts when
+//! the Retouch page opens on the clip, or with its first slider. Another
+//! slider, a key, a trim or a split needs no new search.
 //!
 //! A slider set some other way, by the assistant, over `cutlass mcp` or in
 //! a project made on another machine, has its faces found by
@@ -111,6 +112,35 @@ impl Shell {
             key: key.kind().to_owned(),
             value,
         })
+    }
+
+    /// The Retouch page shows the selected clip: find its faces now, as
+    /// the phones do, so the sliders act the moment one moves and a clip
+    /// with no face says so. Called while the page shows; the search is
+    /// started once for a clip, so one the user stopped waits for a slider.
+    /// It waits for a running job and for the face detector's download.
+    pub fn open_retouch(&mut self) {
+        let Some(selected) = self.selected().cloned() else {
+            self.retouch_opened = None;
+            return;
+        };
+        if self.retouch_opened.as_ref() == Some(&selected)
+            || self.job.is_some()
+            || !face_detector_here()
+        {
+            return;
+        }
+        self.retouch_opened = Some(selected.clone());
+        // A clip that cannot be retouched, or a project not saved yet, has
+        // nothing to find; the sliders say why when one is moved.
+        if self.retouch_segment().is_ok() {
+            let _ = self.find_faces(&selected);
+        }
+    }
+
+    /// The Retouch page went away: the next time it shows, it looks again.
+    pub fn leave_retouch(&mut self) {
+        self.retouch_opened = None;
     }
 
     /// Start a job finding clip `segment_id`'s faces when the project has

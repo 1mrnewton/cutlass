@@ -1049,6 +1049,9 @@ pub struct Shell {
     /// not start, by what they would be made from, so they are not tried
     /// again on every edit.
     matte_failed: std::collections::HashSet<String>,
+    /// The clip the Retouch page looked for faces on when it opened, so a
+    /// search the user stopped is not started again while the page stays.
+    retouch_opened: Option<SegmentId>,
     /// A track being set up on the selected clip.
     tracking: Option<follow::Tracking>,
     /// A shape being drawn with the pen, while the preview takes presses.
@@ -1235,6 +1238,7 @@ impl Shell {
             pick_for: PickFor::Matting,
             matte_swept: None,
             matte_failed: std::collections::HashSet::new(),
+            retouch_opened: None,
             tracking: None,
             pen: None,
             drawing: false,

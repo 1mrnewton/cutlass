@@ -294,3 +294,41 @@ fn a_clip_searched_with_no_face_in_it_says_so() {
     assert_eq!(shell.faces_found(), Some(FacesFound::Faces));
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn opening_the_page_finds_the_clips_faces_once_before_any_slider() {
+    let (mut shell, temp) = open("opened", Some(b"a movie"));
+    shell.open_retouch();
+    assert!(shell.job().is_none(), "nothing selected, nothing to find");
+    shell.select(Some("v".into()));
+    shell.open_retouch();
+    let started = shell.job().is_some();
+    assert_eq!(
+        started,
+        face_detector_here(),
+        "the faces are found when the detector is here"
+    );
+    assert!(shell.skin().unwrap().is_identity(), "no slider was moved");
+    if started {
+        assert!(shell.retouch_progress().is_some());
+        // The movie is not one, so the job fails; a stopped job ends the
+        // same way.
+        land(&mut shell);
+        shell.open_retouch();
+        assert!(shell.job().is_none(), "the page asks once while it shows");
+        shell.leave_retouch();
+        shell.open_retouch();
+        assert!(shell.job().is_none(), "a failed search is not tried again");
+    }
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn opening_the_page_on_a_clip_whose_faces_are_kept_starts_nothing() {
+    let (mut shell, temp) = open("opened-kept", Some(b"a movie"));
+    keep_faces(&shell, &temp);
+    shell.select(Some("v".into()));
+    shell.open_retouch();
+    assert!(shell.job().is_none());
+    let _ = std::fs::remove_dir_all(&temp);
+}

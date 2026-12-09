@@ -48,6 +48,9 @@ fn vs(@builtin(vertex_index) index: u32) -> Out {
 // The index of glass, and how much red and blue differ from it at most.
 const INDEX: f32 = 1.45;
 const SPREAD: f32 = 0.06;
+// How deep the pane is at full bend, in edges: a deeper pane moves what
+// is behind its rim further.
+const DEPTH: f32 = 2.5;
 // The steepest the curve is taken to be, so the outline itself bends a
 // ray a finite way.
 const STEEPEST: f32 = 1.45;
@@ -159,7 +162,7 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
     // Bent: each channel read where its ray came from.
     let bend = glass.shape.w;
     let split = glass.look.y;
-    let depth = bevel * bend;
+    let depth = bevel * bend * DEPTH;
     let red = shifted(incidence, INDEX - SPREAD * split, depth);
     let green = shifted(incidence, INDEX, depth);
     let blue = shifted(incidence, INDEX + SPREAD * split, depth);

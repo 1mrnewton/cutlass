@@ -240,7 +240,7 @@ pub struct ShapeGlass {
 
 /// A new glass's edge, bend, shine, split and light: a clear pane whose
 /// rim bends what is behind it, lit from the upper left.
-pub const SHAPE_GLASS: (f64, f64, f64, f64, f64) = (0.25, 0.5, 0.6, 0.15, 135.0);
+pub const SHAPE_GLASS: (f64, f64, f64, f64, f64) = (0.35, 0.5, 0.6, 0.15, 135.0);
 
 const fn glass_edge() -> f64 {
     SHAPE_GLASS.0

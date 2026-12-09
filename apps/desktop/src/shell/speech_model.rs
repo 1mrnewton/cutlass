@@ -36,12 +36,24 @@ pub(super) fn speech_model_here(model: &SpeechModel) -> bool {
     model.present(&speech_model_dir(model))
 }
 
+/// The bytes of `model`'s faster encoder still to download into `Models`
+/// when the model is there and the user has not turned it down
+/// ([`SpeechModel::speedup`]).
+pub(super) fn speech_speedup(model: &SpeechModel) -> Option<u64> {
+    model.speedup(&model.folder(&Shell::home().models()))
+}
+
 /// Load `model` from wherever it is on this machine. Old files are
 /// cleared only from Cutlass's own folder, never from `local-files`.
-pub(super) fn load_speech_model(model: &SpeechModel) -> Result<Speech, ModelError> {
+/// `first_time` is called when this machine readies the model for itself
+/// before its first use ([`SpeechModel::load_telling`]).
+pub(super) fn load_speech_model(
+    model: &SpeechModel,
+    first_time: &dyn Fn(),
+) -> Result<Speech, ModelError> {
     let dir = speech_model_dir(model);
     let owned = dir == model.folder(&Shell::home().models());
-    model.load(&dir, owned)
+    model.load_telling(&dir, owned, first_time)
 }
 
 /// Fetch `model` into `models/<folder>/<file>` as a job's work.
@@ -61,10 +73,7 @@ impl Shell {
     /// model does not hear.
     pub fn speech_choice(&self) -> (&'static SpeechModel, Option<String>) {
         let speech = &self.settings.speech;
-        let model = cutlass_speech::model::chosen(&speech.model);
-        let language =
-            Some(speech.language.clone()).filter(|code| model.multilingual() && model.hears(code));
-        (model, language)
+        cutlass_speech::model::choice(&speech.model, &speech.language)
     }
 
     /// The speech model and language asked for by id and code, for one
@@ -138,6 +147,10 @@ impl Shell {
                 model.name
             )));
         }
+        if loaded.is_none() && speech_speedup(model).is_some() {
+            // It hears now on our encoder; the window offers the faster one.
+            self.wants_speech_model = Some(model);
+        }
         Ok(loaded)
     }
 
@@ -151,20 +164,57 @@ impl Shell {
     /// What the user is asked before the offered speech model downloads.
     #[must_use]
     pub fn speech_model_question(&self) -> String {
-        self.offered_speech_model().question()
+        let model = self.offered_speech_model();
+        match self.offered_speedup() {
+            Some(bytes) => model.speedup_question(bytes),
+            None => model.question(),
+        }
+    }
+
+    /// The title over [`Self::speech_model_question`].
+    #[must_use]
+    pub fn speech_model_title(&self) -> &'static str {
+        if self.offered_speedup().is_some() {
+            "Download the faster speech encoder?"
+        } else {
+            "Download the speech model?"
+        }
+    }
+
+    /// The faster encoder's bytes still to come when the offered model is
+    /// here and only its faster encoder is missing.
+    fn offered_speedup(&self) -> Option<u64> {
+        let model = self.offered_speech_model();
+        speech_model_here(model)
+            .then(|| speech_speedup(model))
+            .flatten()
     }
 
     /// Download the offered speech model as a job. Ask the user first
     /// ([`Self::speech_model_question`]).
     pub fn download_speech_model(&mut self) -> Result<(), ShellError> {
         let model = self.offered_speech_model();
+        let speedup = self.offered_speedup().is_some();
         self.wants_speech_model = None;
-        if speech_model_here(model) {
+        if speech_model_here(model) && !speedup {
             return Ok(());
         }
         let models = Shell::home().models();
-        self.start_job("Download the speech model", move |progress| {
-            progress.stage("Downloading the speech model");
+        let (title, stage, ready) = if speedup {
+            (
+                "Download the faster speech encoder",
+                "Downloading the faster speech encoder",
+                "The faster speech encoder is in; the next transcript uses it",
+            )
+        } else {
+            (
+                "Download the speech model",
+                "Downloading the speech model",
+                "The speech model is ready",
+            )
+        };
+        self.start_job(title, move |progress| {
+            progress.stage(stage);
             let result = model.download(
                 &models,
                 &|| progress.cancelled(),
@@ -173,7 +223,14 @@ impl Shell {
             );
             Box::new(move |shell: &mut Shell| match result {
                 Ok(_) => {
-                    shell.set_notice("The speech model is ready");
+                    if speedup {
+                        // Loaded on our encoder: the next load takes Core ML's.
+                        shell
+                            .speech
+                            .borrow_mut()
+                            .take_if(|speech| speech.model() == model);
+                    }
+                    shell.set_notice(ready);
                     Ok(())
                 }
                 Err(message) => Err(ShellError::Unavailable(format!(
@@ -192,6 +249,11 @@ impl Shell {
 
     /// The user said not now.
     pub fn decline_speech_model(&mut self) {
+        if self.offered_speedup().is_some() {
+            // Not offered again; Whisper still works on our encoder.
+            let model = self.offered_speech_model();
+            model.decline_speedup(&model.folder(&Shell::home().models()));
+        }
         self.wants_speech_model = None;
     }
 }

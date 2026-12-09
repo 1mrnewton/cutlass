@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId};
-use cutlass_session::{Request, Session};
+use cutlass_session::{EditError, Request, SavedHistory, Session};
 
 use super::{Shell, ShellError, locate};
 
@@ -119,6 +119,25 @@ impl Shell {
         })?;
         self.select(Some(segment_id));
         Ok(())
+    }
+
+    /// Whether the selected compound clip is drawn frameless, as a group;
+    /// `None` when no compound clip is selected.
+    #[must_use]
+    pub fn frameless(&self) -> Option<bool> {
+        let (segment_id, _, _) = self.selected_compound()?;
+        let (segment, _) = locate(self.draft()?, &segment_id)?;
+        Some(segment.frameless)
+    }
+
+    /// Draw the selected compound clip frameless when `on`: its clips
+    /// straight onto the canvas through its pose. One undo step.
+    pub fn set_frameless(&mut self, on: bool) -> Result<(), ShellError> {
+        let (segment_id, _, _) = self
+            .selected_compound()
+            .ok_or_else(|| ShellError::Unavailable("pick a compound clip".to_owned()))?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetFrameless { segment_id, on })
     }
 
     /// Put the selected compound clip's clips back on the timeline.
@@ -269,6 +288,30 @@ impl Shell {
         Some(draft)
     }
 
+    /// The project's undo history as a save writes it beside
+    /// [`Self::root_draft`]: the project session's, and while a compound
+    /// clip is open, one more step back to that session's draft, the step
+    /// Back would make.
+    pub(super) fn root_history(&self) -> Option<SavedHistory> {
+        match self.outer.first() {
+            None => Some(self.session.as_ref()?.history_to_save()),
+            Some(root) => Some(
+                root.session
+                    .history_to_save()
+                    .with_draft(root.session.draft().clone()),
+            ),
+        }
+    }
+
+    /// Forget the undo history of every level a compound clip was opened
+    /// from.
+    pub(super) fn clear_outer_histories(&mut self) -> Result<(), EditError> {
+        for outer in &mut self.outer {
+            outer.session.clear_history()?;
+        }
+        Ok(())
+    }
+
     /// The window shows another session now: what it drew and played for
     /// the last one goes.
     fn swapped(&mut self, playhead: Micros) {
@@ -320,6 +363,40 @@ mod tests {
             .iter()
             .map(|segment| segment.id.as_str().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_save_inside_a_compound_clip_keeps_the_way_back_out_and_past_it() {
+        let temp = Temp::new();
+        let mut desktop = project(&temp);
+        let before = desktop.draft().unwrap().clone();
+        desktop.select(Some(SegmentId::new("a")));
+        desktop.toggle_selected(SegmentId::new("b"));
+        desktop.create_compound().unwrap();
+        let grouped = desktop.draft().unwrap().clone();
+        desktop.open_compound().unwrap();
+        desktop
+            .apply(cutlass_session::Request::SetOpacity {
+                segment_id: SegmentId::new("a"),
+                opacity: 0.5,
+            })
+            .unwrap();
+        desktop.save().unwrap();
+        drop(desktop);
+
+        let mut reopened = shell();
+        reopened.open_folder(&temp.path).unwrap();
+        // The project opens with the inside as it was saved, and one undo
+        // goes back to before the change inside, as Back then undo would.
+        let saved = reopened.draft().unwrap().clone();
+        assert_ne!(saved, grouped);
+        reopened.undo().unwrap();
+        assert_eq!(reopened.draft().unwrap(), &grouped);
+        reopened.undo().unwrap();
+        assert_eq!(reopened.draft().unwrap(), &before);
+        reopened.redo().unwrap();
+        reopened.redo().unwrap();
+        assert_eq!(reopened.draft().unwrap(), &saved);
     }
 
     #[test]
@@ -512,9 +589,20 @@ mod tests {
                 .duration,
             Micros(4_000_000)
         );
+        // Drawn as a group and back, each one undo step.
+        desktop.select(Some(compound.clone()));
+        assert_eq!(desktop.frameless(), Some(false));
+        desktop.set_frameless(true).unwrap();
+        assert_eq!(desktop.frameless(), Some(true));
+        desktop.undo().unwrap();
+        assert_eq!(desktop.frameless(), Some(false));
         desktop.select(Some(compound));
         desktop.ungroup_compound().unwrap();
         assert_eq!(ids(&desktop), ["a", "b", "c"]);
+        // A clip that is not a compound has no such switch.
+        desktop.select(Some(SegmentId::new("c")));
+        assert_eq!(desktop.frameless(), None);
+        assert!(desktop.set_frameless(true).is_err());
         assert!(desktop.close_compound().is_err());
         desktop.select(Some(SegmentId::new("a")));
         assert!(!desktop.compound_selected());

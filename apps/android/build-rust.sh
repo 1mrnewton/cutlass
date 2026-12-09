@@ -31,9 +31,10 @@ cargo ndk -t arm64-v8a -t x86_64 -P 28 -o "$here/app/src/main/jniLibs" \
 # The generator reads the host library's metadata: a dylib on a Mac, a
 # shared object on Linux, as in CI.
 cargo build -p cutlass-ffi-bindings --lib
+target=${CARGO_TARGET_DIR:-target}
 case "$(uname -s)" in
-Darwin) host=target/debug/libcutlass_ffi_bindings.dylib ;;
-*) host=target/debug/libcutlass_ffi_bindings.so ;;
+Darwin) host=$target/debug/libcutlass_ffi_bindings.dylib ;;
+*) host=$target/debug/libcutlass_ffi_bindings.so ;;
 esac
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT

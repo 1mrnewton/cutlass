@@ -9,7 +9,9 @@
 //! shape each step expects. Maps are kept channels last, so the file's
 //! transposes to channels last are already done.
 //!
-//! The landmark heads are not run: tracking uses the boxes only.
+//! The landmark heads give five points a face: its eyes, the tip of its
+//! nose and the corners of its mouth, which Retouch places its touch-ups
+//! by.
 
 use std::path::Path;
 
@@ -55,6 +57,10 @@ impl Head {
 /// cell in rows.
 pub(crate) type Stride = (Vec<f32>, Vec<f32>, Vec<f32>);
 
+/// One stride's landmark values, ten a cell (five points, across then
+/// down), by cell in rows.
+pub(crate) type Points = Vec<f32>;
+
 pub(crate) struct YuNet {
     stem: Conv2d,
     /// Blocks before each pool, and after the last: 1, then 4 at stride
@@ -62,10 +68,12 @@ pub(crate) struct YuNet {
     stages: [Vec<Block>; 5],
     /// The neck's blocks at strides 32, 16 and 8.
     neck: [Block; 3],
-    /// Class, object and box heads, each for strides 8, 16 and 32.
+    /// Class, object, box and landmark heads, each for strides 8, 16 and
+    /// 32.
     class: [Head; 3],
     object: [Head; 3],
     boxes: [Head; 3],
+    points: [Head; 3],
 }
 
 impl Convs<'_> {
@@ -124,10 +132,11 @@ impl YuNet {
             convs.block(WIDTH, WIDTH)?,
         ];
         // The file's heads run from stride 8 to 32 for class, box, object
-        // and landmarks in turn; the landmarks' three are left.
+        // and landmarks in turn.
         let class = convs.heads(1)?;
         let boxes = convs.heads(4)?;
         let object = convs.heads(1)?;
+        let points = convs.heads(10)?;
         Ok(Self {
             stem,
             stages,
@@ -135,12 +144,31 @@ impl YuNet {
             class,
             object,
             boxes,
+            points,
         })
     }
 
     /// The heads for a `SIDE` square given channels first (blue, green,
     /// red planes of 0 to 255), for strides 8, 16 and 32.
     pub(crate) fn forward(&self, planes: &[f32]) -> Result<[Stride; 3], MlError> {
+        Ok(self.forward_all(planes, false)?.0)
+    }
+
+    /// [`Self::forward`] and each stride's landmark values.
+    pub(crate) fn forward_points(
+        &self,
+        planes: &[f32],
+    ) -> Result<([Stride; 3], [Points; 3]), MlError> {
+        self.forward_all(planes, true)
+    }
+
+    /// The heads, and the landmark heads only `with_points`; empty
+    /// otherwise.
+    fn forward_all(
+        &self,
+        planes: &[f32],
+        with_points: bool,
+    ) -> Result<([Stride; 3], [Points; 3]), MlError> {
         let plane = SIDE * SIDE;
         if planes.len() != 3 * plane {
             return Err(MlError::Shape);
@@ -172,6 +200,7 @@ impl YuNet {
         let (p16, s16) = Self::merge(at16, &p32, s32, kept.get(1))?;
         let (p8, s8) = Self::merge(at8, &p16, s16, kept.first())?;
         let mut strides = Vec::with_capacity(3);
+        let mut points: [Points; 3] = Default::default();
         for (index, (map, size)) in [(&p8, s8), (&p16, s16), (&p32, s32)]
             .into_iter()
             .enumerate()
@@ -182,8 +211,12 @@ impl YuNet {
                 *value = cutlass_ml::sigmoid(*value);
             }
             strides.push((class, object, self.boxes[index].forward(map, size)?));
+            if with_points {
+                points[index] = self.points[index].forward(map, size)?;
+            }
         }
-        <[Stride; 3]>::try_from(strides).map_err(|_| MlError::Shape)
+        let strides = <[Stride; 3]>::try_from(strides).map_err(|_| MlError::Shape)?;
+        Ok((strides, points))
     }
 
     /// `coarse` doubled, added to `fine`, through `block`.
@@ -253,9 +286,16 @@ mod tests {
                 .iter()
                 .map(|b| f32::from_le_bytes(*b))
                 .collect();
-            let heads = net.forward(&input).unwrap();
-            for ((class, object, boxes), stride) in heads.iter().zip([8, 16, 32]) {
-                for (got, name) in [(class, "cls"), (object, "obj"), (boxes, "bbox")] {
+            let (heads, points) = net.forward_points(&input).unwrap();
+            for (((class, object, boxes), kps), stride) in
+                heads.iter().zip(&points).zip([8, 16, 32])
+            {
+                for (got, name) in [
+                    (class, "cls"),
+                    (object, "obj"),
+                    (boxes, "bbox"),
+                    (kps, "kps"),
+                ] {
                     let want = floats(&tensors, &format!("{frames}.face.{name}_{stride}"));
                     assert_eq!(got.len(), want.len(), "{name}_{stride}");
                     let worst = got

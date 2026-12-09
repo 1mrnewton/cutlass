@@ -29,7 +29,7 @@ extension EditorModel {
     /// The clip's Stabilize level, 0 when off; nil for a clip that is not
     /// a video.
     func stableLevel(_ clip: String) -> Int64? {
-        (try? editor?.stableLevel(clipId: clip)) ?? nil
+        reading("stableLevel:" + clip, or: nil) { try $0.stableLevel(clipId: clip) }
     }
 
     /// Steady the clip at `level`, or stop at 0. A clip not yet measured is
@@ -56,7 +56,7 @@ extension EditorModel {
                 try editor.save()
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = false
+                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
                 self.steadying = nil
                 self.steadyListener = nil
                 switch result {

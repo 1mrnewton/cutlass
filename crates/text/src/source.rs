@@ -270,6 +270,25 @@ pub struct TextSource {
     /// in the picture's own directions, a shadow's or a moving letter's,
     /// is turned back first, so it comes out as it was said.
     turned: bool,
+    /// The gradient the letters in the text color take in its place.
+    gradient: Option<crate::gradient::Gradient>,
+    /// Each glyph's pen place, advance, baseline and size times the font
+    /// size, in the glyph records' pixels and their order.
+    pens: Vec<[f32; 4]>,
+    /// How many characters are typed: glyphs of later characters are not
+    /// drawn. `None` shows them all.
+    typed: Option<usize>,
+    /// The caret drawn where the next character goes.
+    caret: Option<Caret>,
+}
+
+/// The bar drawn where a title's next typed character goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caret {
+    /// Straight red, green, blue and alpha.
+    pub color: [u8; 4],
+    /// How wide it is, in ems.
+    pub width: f32,
 }
 
 impl TextSource {
@@ -417,9 +436,30 @@ impl TextSource {
         }
         let mut mesh = build_faces(material.id.clone(), &laid, &atlases)?;
         let mut baselines: Vec<f32> = laid.glyphs().map(|placed| placed.y).collect();
+        let pens: Vec<[f32; 4]> = laid
+            .glyphs()
+            .map(|placed| [placed.x, placed.advance, placed.y, placed.size])
+            .collect();
         // Lines down the page do not bend.
+        // A ring is placed by its circle's middle.
+        let mut ring_middle = None;
         let bends = if material.curve_on && !laid.turned && !laid.vertical() {
-            crate::curve::bend(&mut mesh.glyphs, &mut baselines, material.curve)
+            if material.curve_fit {
+                // A ring's radius is kept in ems, so it grows with the
+                // letters when the title is drawn larger.
+                let radius =
+                    crate::layout::finite_f32(material.curve_radius.max(0.0))? * laid.font_size;
+                let (bends, middle) = crate::curve::ring(
+                    &mut mesh.glyphs,
+                    &mut baselines,
+                    material.curve >= 0.0,
+                    radius,
+                );
+                ring_middle = middle;
+                bends
+            } else {
+                crate::curve::bend(&mut mesh.glyphs, &mut baselines, material.curve)
+            }
         } else {
             Vec::new()
         };
@@ -446,7 +486,7 @@ impl TextSource {
         let middle = if bends.is_empty() {
             laid.middle()
         } else {
-            None
+            ring_middle
         };
         let (origin_x, origin_y, width, height, background) =
             picture_bounds(&mesh, &bends, &style, laid.font_size, &shadows, middle)?;
@@ -481,6 +521,12 @@ impl TextSource {
         } else {
             Vec::new()
         };
+        let gradient = match &material.fill_gradient {
+            Some(gradient) => {
+                crate::gradient::Gradient::of(gradient, laid.turned, rest_area(&mesh, &bends))?
+            }
+            None => None,
+        };
         let mut source = Self {
             range: segment.target.clone(),
             material_id: material.id.clone(),
@@ -504,7 +550,36 @@ impl TextSource {
             width,
             height,
             turned: laid.turned,
+            gradient,
+            pens,
+            typed: None,
+            caret: None,
         };
+        // A caret may stand after any character: the picture holds it
+        // wherever it goes.
+        if material
+            .typing
+            .as_ref()
+            .is_some_and(|typing| typing.caret.is_some())
+        {
+            let width = crate::layout::finite_f32(
+                material
+                    .typing
+                    .as_ref()
+                    .and_then(|typing| typing.caret.as_ref())
+                    .map_or(cutlass_model::CARET_WIDTH, |caret| caret.width),
+            )?;
+            let mut reach = Reach::default();
+            for at in 0..source.pens.len() {
+                for after in [false, true] {
+                    if let Some([left, top, right, bottom]) = source.caret_bar_at(at, after, width)
+                    {
+                        reach.hold(left, top, right, bottom);
+                    }
+                }
+            }
+            source.grow_to(&reach);
+        }
         if source
             .patterns
             .iter()
@@ -644,6 +719,61 @@ impl TextSource {
         &self.letters
     }
 
+    /// Type the first `typed` characters for the next sample, counted as
+    /// [`Letter::character`] counts them, with `caret` drawn where the next
+    /// goes; `None` shows every character. A line that bends, or runs
+    /// down the page, has no caret.
+    pub fn set_typing(&mut self, typed: Option<usize>, caret: Option<Caret>) {
+        self.typed = typed;
+        self.caret = caret;
+    }
+
+    /// The caret's bar, left, top, right and bottom, standing before the
+    /// glyph at `at` or after it, `width` ems wide and an em tall on its
+    /// baseline: none for a line that bends or runs down the page.
+    fn caret_bar_at(&self, at: usize, after: bool, width: f32) -> Option<[f32; 4]> {
+        if self.turned || !self.bends.is_empty() || !self.columns.is_empty() {
+            return None;
+        }
+        let [x, advance, baseline, size] = *self.pens.get(at)?;
+        let em = self.font_size * size;
+        let left = if after { x + advance } else { x };
+        let wide = (width * em).max(1.0);
+        let bar = [left, baseline - 0.8 * em, left + wide, baseline + 0.2 * em];
+        bar.iter().all(|value| value.is_finite()).then_some(bar)
+    }
+
+    /// Where the caret stands for the characters typed: after the last
+    /// glyph typed, or before the next when a line break or a space at a
+    /// wrap came between, or before the first when none is typed.
+    fn caret_bar(&self) -> Option<[f32; 4]> {
+        let caret = self.caret?;
+        let typed = self.typed?;
+        let mut last: Option<(usize, usize)> = None;
+        let mut next: Option<(usize, usize)> = None;
+        for (at, letter) in self.letters.iter().enumerate() {
+            let character = letter.character;
+            if character < typed {
+                if last.is_none_or(|(_, seen)| character >= seen) {
+                    last = Some((at, character));
+                }
+            } else if next.is_none_or(|(_, seen)| character < seen) {
+                next = Some((at, character));
+            }
+        }
+        let line = |at: usize| self.mesh.glyphs.get(at).map(|record| record.line);
+        match (last, next) {
+            (Some((before, seen)), Some((after, _)))
+                if seen + 1 < typed && line(before) != line(after) =>
+            {
+                self.caret_bar_at(after, false, caret.width)
+            }
+            (Some((before, _)), _) => self.caret_bar_at(before, true, caret.width),
+            (None, Some((after, _))) => self.caret_bar_at(after, false, caret.width),
+            (None, None) => None,
+        }
+    }
+
     /// Pose each glyph, in the order of [`Self::records`], for the next
     /// sample; an empty list draws every letter at rest.
     pub fn set_poses(&mut self, poses: Vec<LetterPose>) {
@@ -738,6 +868,11 @@ impl TextSource {
     /// A glyph's place and opacity under its pose: `None` when it is not
     /// drawn at all.
     fn posed(&self, at: usize, record: &GlyphRecord) -> Option<(GlyphRecord, f32)> {
+        if let (Some(typed), Some(letter)) = (self.typed, self.letters.get(at))
+            && letter.character >= typed
+        {
+            return None;
+        }
         let Some(pose) = self.poses.get(at) else {
             return Some((record.clone(), 1.0));
         };
@@ -761,6 +896,17 @@ impl TextSource {
             .iter()
             .all(|value| value.is_finite())
             .then_some((moved, alpha))
+    }
+
+    /// How far the glyph at `at` is written: the share of its outline its
+    /// pen has traced and of its fill shown; `None` when it is drawn whole.
+    fn writing(&self, at: usize) -> Option<(f32, f32)> {
+        let pose = self.poses.get(at)?;
+        if pose.trace >= 1.0 && pose.fill >= 1.0 {
+            return None;
+        }
+        let share = |value: f64| crate::layout::finite_f32(value.clamp(0.0, 1.0)).unwrap_or(0.0);
+        Some((share(pose.trace), share(pose.fill)))
     }
 
     /// How the glyph at `at` is turned: its place on an arc and its pose's
@@ -815,6 +961,8 @@ impl TextSource {
             let Some((record, alpha)) = self.posed(at, record) else {
                 continue;
             };
+            // A letter being written shows its fill as far as it has come.
+            let writing = self.writing(at);
             let draw = Mask {
                 width: self.width,
                 height: self.height,
@@ -822,7 +970,7 @@ impl TextSource {
                 image,
                 origin_x: self.origin_x,
                 origin_y: self.origin_y,
-                alpha,
+                alpha: writing.map_or(alpha, |(_, shown)| alpha * shown),
                 shear: self.patterns.get(at).map_or(0.0, |pattern| pattern.shear),
                 baseline: self.baseline(at, &record, &self.mesh.glyphs[at]),
                 bend: self.bend_at(at),
@@ -875,6 +1023,22 @@ impl TextSource {
                     rings[index] = *color;
                 }
             });
+            // And the pen's line round as much of its outline as is traced,
+            // in its ink. A letter on a curve or turned shows its fill only.
+            if let Some((trace, _)) = writing
+                && inked
+                && draw.bend.is_none()
+            {
+                draw.trace(trace, alpha, |index, cover| {
+                    if cover > fill[index] {
+                        fill[index] = cover;
+                        inks[index] = ink;
+                    }
+                    if let Some(slot) = shape.get_mut(index) {
+                        *slot = slot.max(cover);
+                    }
+                });
+            }
         }
         let outline = self.looks.iter().find_map(|look| look.outline.as_ref());
         for bar in self.underlines() {
@@ -895,6 +1059,27 @@ impl TextSource {
                         rings[index] = outline.color;
                     }
                 });
+            }
+        }
+        // What is drawn in the text color takes the gradient in its place.
+        if let Some(gradient) = &self.gradient {
+            let columns = self.width as usize;
+            for (index, ink) in inks.iter_mut().enumerate() {
+                if fill[index] <= 0.0 || *ink != base || columns == 0 {
+                    continue;
+                }
+                let (Ok(x), Ok(y)) = (
+                    u32::try_from(index % columns),
+                    u32::try_from(index / columns),
+                ) else {
+                    continue;
+                };
+                let [red, green, blue, alpha] = gradient.at(
+                    self.origin_x + pixel(x) + 0.5,
+                    self.origin_y + pixel(y) + 0.5,
+                );
+                let shown = u16::from(alpha) * u16::from(self.fill[3]) / 255;
+                *ink = premultiply([red, green, blue, u8::try_from(shown).unwrap_or(u8::MAX)]);
             }
         }
         compose(
@@ -927,10 +1112,38 @@ impl TextSource {
                 let ink = own
                     .or_else(|| self.looks.get(at).and_then(|look| look.ink))
                     .unwrap_or(self.fill);
+                let alpha = self.writing(at).map_or(alpha, |(_, shown)| alpha * shown);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let shown = (f32::from(self.fill[3]) * alpha.clamp(0.0, 1.0)).round() as u8;
                 self.splat(&mut rgba, &record, [ink[0], ink[1], ink[2], shown]);
             }
+        }
+        if let (Some(caret), Some([left, top, right, bottom])) = (self.caret, self.caret_bar()) {
+            let (x, y) = (self.origin_x, self.origin_y);
+            let bar = [left - x, top - y, right - x, bottom - y];
+            let alpha = u16::from(caret.color[3]) * u16::from(self.fill[3]) / 255;
+            let color = premultiply([
+                caret.color[0],
+                caret.color[1],
+                caret.color[2],
+                u8::try_from(alpha).unwrap_or(u8::MAX),
+            ]);
+            self.cover_bar(bar, 0.0, |index, cover| {
+                let Ok(cover) = unit_u8(f64::from(cover.clamp(0.0, 1.0))) else {
+                    return;
+                };
+                let Some(pixel) = rgba.get_mut(index * 4..index * 4 + 4) else {
+                    return;
+                };
+                let source = color.map(|channel| {
+                    u8::try_from(u16::from(channel) * u16::from(cover) / 255).unwrap_or(u8::MAX)
+                });
+                let inverse = u16::from(255_u8.saturating_sub(source[3]));
+                for (out, from) in pixel.iter_mut().zip(source) {
+                    let mixed = u16::from(from) + u16::from(*out) * inverse / 255;
+                    *out = u8::try_from(mixed.min(255)).unwrap_or(u8::MAX);
+                }
+            });
         }
         let (width, height) = self.size();
         let rgba = if self.turned {
@@ -1130,6 +1343,108 @@ impl Mask<'_> {
         }
     }
 
+    /// Hand each picture pixel the pen covers, tracing the first `trace`
+    /// of the letter's outline, contour after contour, to `put` with its
+    /// coverage under `alpha`. The pen is [`WRITE_PEN`] ems wide with round
+    /// ends; a letter leaning leans its line too.
+    fn trace(&self, trace: f32, alpha: f32, mut put: impl FnMut(usize, f32)) {
+        let Self {
+            width,
+            height,
+            record,
+            image,
+            origin_x,
+            origin_y,
+            shear,
+            baseline,
+            ..
+        } = *self;
+        if trace <= 0.0 || image.strokes.is_empty() || image.width == 0 || image.height == 0 {
+            return;
+        }
+        let across = record.width / pixel(image.width);
+        let down = record.height / pixel(image.height);
+        let (left, top) = (record.x - origin_x, record.y - origin_y);
+        let baseline = baseline - origin_y;
+        let outlines: Vec<cutlass_lottie::Outline> = image
+            .strokes
+            .iter()
+            .map(|points| {
+                let placed: Vec<[f64; 2]> = points
+                    .iter()
+                    .map(|[u, v]| {
+                        let y = top + v * down;
+                        let x = left + u * across + shear * (baseline - y);
+                        [f64::from(x), f64::from(y)]
+                    })
+                    .collect();
+                cutlass_lottie::Outline {
+                    cubics: placed
+                        .windows(2)
+                        .map(|pair| straight(pair[0], pair[1]))
+                        .collect(),
+                    closed: true,
+                }
+            })
+            .collect();
+        let traced = if trace >= 1.0 {
+            outlines
+        } else {
+            cutlass_lottie::trim_outlines(&outlines, 0.0, f64::from(trace), 0.0)
+        };
+        let em = across * image.pixels_per_em;
+        let pen = cutlass_lottie::Pen {
+            width: f64::from((WRITE_PEN * em).max(1.0)),
+            cap: cutlass_lottie::LineCap::Round,
+            join: cutlass_lottie::LineJoin::Round,
+            miter_limit: 4.0,
+        };
+        let edges = cutlass_lottie::stroke_edges(&traced, &pen, None);
+        let mut reach = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for edge in &edges {
+            reach = [
+                reach[0].min(edge.x0.min(edge.x1)),
+                reach[1].min(edge.y0.min(edge.y1)),
+                reach[2].max(edge.x0.max(edge.x1)),
+                reach[3].max(edge.y0.max(edge.y1)),
+            ];
+        }
+        let (Some((x0, x1)), Some((y0, y1))) = (
+            span(reach[0], reach[2], width),
+            span(reach[1], reach[3], height),
+        ) else {
+            return;
+        };
+        // Covered over the box the line reaches only, not the picture.
+        let (shift_x, shift_y) = (pixel(x0), pixel(y0));
+        let moved: Vec<cutlass_lottie::Edge> = edges
+            .iter()
+            .map(|edge| cutlass_lottie::Edge {
+                x0: edge.x0 - shift_x,
+                y0: edge.y0 - shift_y,
+                x1: edge.x1 - shift_x,
+                y1: edge.y1 - shift_y,
+            })
+            .collect();
+        let (box_w, box_h) = (x1 - x0, y1 - y0);
+        let covered = cutlass_lottie::coverage(&moved, box_w, box_h);
+        for row in 0..box_h {
+            for column in 0..box_w {
+                let (Ok(at), Ok(index)) = (
+                    usize::try_from(row * box_w + column),
+                    usize::try_from((y0 + row) * width + x0 + column),
+                ) else {
+                    continue;
+                };
+                if let Some(&cover) = covered.get(at)
+                    && cover > 0
+                {
+                    put(index, f32::from(cover) / 255.0 * alpha);
+                }
+            }
+        }
+    }
+
     /// How many pixels in from each side of the quad, across and down, no
     /// width of `grows` covers anything: the room a distance field keeps
     /// around its letter, less what the widest of `grows` reaches into it,
@@ -1277,6 +1592,8 @@ fn letters_of(text: &str, glyphs: &[GlyphRecord]) -> Vec<Letter> {
             index += 1;
         }
     }
+    // Where each character starts, to count them.
+    let characters: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
     glyphs
         .iter()
         .zip(indices)
@@ -1287,6 +1604,8 @@ fn letters_of(text: &str, glyphs: &[GlyphRecord]) -> Vec<Letter> {
                 .partition_point(|start| *start <= record.source)
                 .saturating_sub(1),
             words,
+            character: characters.partition_point(|start| *start < record.source),
+            characters: characters.len(),
         })
         .collect()
 }
@@ -1300,6 +1619,46 @@ fn covers(range: &TimeRange, time: Micros) -> bool {
         return false;
     };
     time.0 >= range.start.0 && time.0 < end
+}
+
+/// The box the drawn letters stand in at rest, turned where they bend, in
+/// the glyph records' pixels: what a gradient spans.
+fn rest_area(mesh: &TextMesh, bends: &[Bend]) -> Area {
+    let mut area = Area {
+        left: f32::MAX,
+        top: f32::MAX,
+        right: f32::MIN,
+        bottom: f32::MIN,
+    };
+    for (at, glyph) in mesh.glyphs.iter().enumerate() {
+        if glyph.width <= 0.0 || glyph.height <= 0.0 {
+            continue;
+        }
+        let [left, top, right, bottom] = bends.get(at).map_or(
+            [
+                glyph.x,
+                glyph.y,
+                glyph.x + glyph.width,
+                glyph.y + glyph.height,
+            ],
+            |bend| bend.extent(glyph, 0.0),
+        );
+        area = Area {
+            left: area.left.min(left),
+            top: area.top.min(top),
+            right: area.right.max(right),
+            bottom: area.bottom.max(bottom),
+        };
+    }
+    if area.left > area.right {
+        return Area {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        };
+    }
+    area
 }
 
 /// The picture's origin and size around the letters and their style, and
@@ -1475,6 +1834,21 @@ fn pixel(value: u32) -> f32 {
     }
 }
 
+/// How wide the pen writing a letter on is, in ems.
+const WRITE_PEN: f32 = 0.04;
+
+/// The straight line from `from` to `to` as a cubic, its handles a third
+/// of the way along each way.
+fn straight(from: [f64; 2], to: [f64; 2]) -> [[f64; 2]; 4] {
+    let at = |share: f64| {
+        [
+            from[0] + (to[0] - from[0]) * share,
+            from[1] + (to[1] - from[1]) * share,
+        ]
+    };
+    [from, at(1.0 / 3.0), at(2.0 / 3.0), to]
+}
+
 fn drawable(image: &crate::GlyphImage) -> bool {
     match image.kind {
         GlyphKind::Color => !image.color.is_empty(),
@@ -1634,6 +2008,24 @@ pub fn text_fill(material: &MaterialText) -> Result<[u8; 4], TextError> {
     fill_rgba(material)
 }
 
+/// The caret `material`'s typing draws: in its own color, or the text's
+/// without its alpha, which the picture takes from the text. `None` with
+/// no caret, or a color that does not read.
+#[must_use]
+pub fn text_caret(material: &MaterialText) -> Option<Caret> {
+    let caret = material.typing.as_ref()?.caret.as_ref()?;
+    let color = if caret.color.trim().is_empty() {
+        let [red, green, blue, _] = fill_rgba(material).ok()?;
+        [red, green, blue, u8::MAX]
+    } else {
+        let (rgb, alpha) = parse_hex(caret.color.trim()).ok()?;
+        [rgb[0], rgb[1], rgb[2], alpha.unwrap_or(u8::MAX)]
+    };
+    let width =
+        crate::layout::finite_f32(caret.width.clamp(0.0, cutlass_model::MAX_CARET_WIDTH)).ok()?;
+    Some(Caret { color, width })
+}
+
 pub(crate) fn fill_rgba(material: &MaterialText) -> Result<[u8; 4], TextError> {
     let text_alpha = unit_u8(material.text_alpha)?;
     let global_alpha = unit_u8(material.global_alpha)?;
@@ -1646,7 +2038,7 @@ pub(crate) fn fill_rgba(material: &MaterialText) -> Result<[u8; 4], TextError> {
     Ok([rgb[0], rgb[1], rgb[2], alpha])
 }
 
-fn unit_u8(value: f64) -> Result<u8, TextError> {
+pub(crate) fn unit_u8(value: f64) -> Result<u8, TextError> {
     if !value.is_finite() || !(0.0..=1.0).contains(&value) {
         return Err(TextError::Measure);
     }
@@ -1741,6 +2133,42 @@ mod tests {
         // Past what a picture may be, the ink's box is kept.
         assert_eq!(super::about((9_000.0, 35.0), (10.0, 20.0), (40, 30)), None);
         assert_eq!(super::about((f32::NAN, 35.0), (10.0, 20.0), (40, 30)), None);
+    }
+
+    /// Inter, which ships with the program.
+    fn inter() -> &'static [u8] {
+        cutlass_fonts::files()
+            .find(|(name, _)| name.starts_with("Inter"))
+            .map(|(_, bytes)| bytes)
+            .expect("Inter ships")
+    }
+
+    #[test]
+    fn titles_of_one_size_put_their_baseline_the_same_way_below_their_middle() {
+        // A title is placed by the box its lines stand in, not by its ink:
+        // short words and tall ones, with tails or without, in any face,
+        // have their baseline 0.3 em below the middle they are placed by.
+        let below = |words: &str, face: &[u8], size: f64| {
+            let mut text = material(words);
+            text.font_size = size;
+            text.background_color.clear();
+            let source = TextSource::open(face, None, &text, &segment()).expect("open");
+            #[allow(clippy::cast_precision_loss)]
+            let middle = source.origin_y + source.height as f32 / 2.0;
+            source.baselines[0] - middle
+        };
+        for size in [40.0, 64.0, 120.0] {
+            let expected = 0.3 * size as f32;
+            for words in ["me", "Edit", "your", "Hg", "on", "jump"] {
+                let found = below(words, inter(), size);
+                assert!(
+                    (found - expected).abs() <= 1.0,
+                    "{words} at {size}: {found} against {expected}"
+                );
+            }
+            let other = below("A", TTF, size);
+            assert!((other - expected).abs() <= 1.0, "{other} at {size}");
+        }
     }
 
     #[test]
@@ -2030,6 +2458,179 @@ mod tests {
         );
         shaded.has_shadow = false;
         assert_eq!(picture(&shaded).0, plain_w);
+    }
+
+    /// The mean red and blue of the inked pixels in each third of a
+    /// picture `width` wide, left to right.
+    fn thirds(width: u32, rgba: &[u8]) -> [(f32, f32); 3] {
+        let mut sums = [(0.0_f32, 0.0_f32, 0.0_f32); 3];
+        for (index, pixel) in rgba.chunks(4).enumerate() {
+            if pixel[3] < 250 {
+                continue;
+            }
+            let x = index as u32 % width;
+            let third = ((x * 3) / width).min(2) as usize;
+            sums[third].0 += f32::from(pixel[0]);
+            sums[third].1 += f32::from(pixel[2]);
+            sums[third].2 += 1.0;
+        }
+        sums.map(|(red, blue, count)| (red / count.max(1.0), blue / count.max(1.0)))
+    }
+
+    /// The columns of a picture `width` wide holding `color`.
+    fn columns_of(width: u32, rgba: &[u8], color: [u8; 4]) -> Vec<u32> {
+        let mut columns: Vec<u32> = rgba
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| *pixel == color)
+            .map(|(index, _)| index as u32 % width)
+            .collect();
+        columns.sort_unstable();
+        columns.dedup();
+        columns
+    }
+
+    #[test]
+    fn a_letter_written_on_traces_its_outline_and_then_fills() {
+        let mut text = material("A");
+        text.background_color.clear();
+        let mut source = TextSource::open(TTF, None, &text, &segment()).expect("open");
+        let size = source.size();
+        let mut draw = |trace: f64, fill: f64| {
+            source.set_poses(vec![LetterPose {
+                trace,
+                fill,
+                ..LetterPose::REST
+            }]);
+            assert_eq!(source.size(), size, "the picture keeps its size");
+            cpu(source.sample(Micros(1_000)))
+        };
+        let inked = |rgba: &[u8]| rgba.chunks(4).filter(|pixel| pixel[3] > 0).count();
+        let whole = draw(1.0, 1.0);
+        let nothing = draw(0.0, 0.0);
+        let half = draw(0.5, 0.0);
+        let traced = draw(1.0, 0.0);
+        let filling = draw(1.0, 0.5);
+        assert_eq!(inked(&nothing), 0);
+        assert!(0 < inked(&half) && inked(&half) < inked(&traced));
+        // Traced whole, the pen's line leaves the inside of the strokes
+        // clear, and reaches a little past the letter's edge.
+        let pairs = || whole.chunks(4).zip(traced.chunks(4));
+        assert!(pairs().any(|(rest, line)| rest[3] == 255 && line[3] == 0));
+        assert!(pairs().any(|(rest, line)| rest[3] == 0 && line[3] > 0));
+        // The line is in the letter's ink.
+        assert!(traced.chunks(4).any(|pixel| pixel == [255, 255, 255, 255]));
+        // Half filled: the inside of the strokes at half.
+        assert!(
+            whole
+                .chunks(4)
+                .zip(filling.chunks(4))
+                .any(|(rest, half)| rest[3] == 255 && (126..=129).contains(&half[3]))
+        );
+    }
+
+    #[test]
+    fn typed_characters_show_and_the_caret_stands_after_the_last() {
+        use cutlass_model::{TextCaret, TextTyping};
+        let mut text = material("AA AA");
+        text.background_color.clear();
+        text.typing = Some(TextTyping::new(
+            10.0,
+            0,
+            0,
+            Some(TextCaret::new("#FF0000", 0.1, 0.0)),
+        ));
+        let mut source = TextSource::open(TTF, None, &text, &segment()).expect("open");
+        let size = source.size();
+        let red = [255, 0, 0, 255];
+        let white = [255, 255, 255, 255];
+        let caret = Some(super::Caret {
+            color: red,
+            width: 0.1,
+        });
+        let draw = |source: &mut TextSource, typed: Option<usize>| {
+            source.set_typing(typed, caret);
+            assert_eq!(source.size(), size, "the picture keeps its size");
+            cpu(source.sample(Micros(1_000)))
+        };
+        let width = size.0;
+        // None typed: the caret alone, before the first letter.
+        let none = draw(&mut source, Some(0));
+        assert!(!has(&none, white));
+        let at_start = columns_of(width, &none, red);
+        assert!(!at_start.is_empty());
+        // Two: two letters, the caret right of them.
+        let two = draw(&mut source, Some(2));
+        let letters = columns_of(width, &two, white);
+        let bar = columns_of(width, &two, red);
+        assert!(!letters.is_empty() && !bar.is_empty());
+        assert!(
+            bar.iter().min() >= letters.iter().max(),
+            "{bar:?} {letters:?}"
+        );
+        assert!(bar.iter().min() > at_start.iter().max());
+        // Three: the space typed moves the caret on, with no new letter.
+        let three = draw(&mut source, Some(3));
+        assert_eq!(columns_of(width, &three, white), letters);
+        assert!(columns_of(width, &three, red).iter().min() > bar.iter().max());
+        // All of them; and none drawn with no caret.
+        let all = draw(&mut source, Some(5));
+        assert!(columns_of(width, &all, white).len() > letters.len());
+        assert!(
+            columns_of(width, &all, red).iter().min()
+                >= columns_of(width, &all, white).iter().max()
+        );
+        source.set_typing(None, None);
+        let plain = cpu(source.sample(Micros(1_000)));
+        assert!(!has(&plain, red));
+        assert_eq!(
+            columns_of(width, &plain, white),
+            columns_of(width, &all, white)
+        );
+    }
+
+    #[test]
+    fn a_gradient_fills_the_letters_across_and_a_painted_range_keeps_its_color() {
+        use cutlass_model::{GradientStop, TextGradient};
+        let mut text = material("AAAAAA");
+        text.fill_gradient = Some(TextGradient::new(
+            vec![
+                GradientStop::new("#FF0000", 0.0),
+                GradientStop::new("#0000FF", 1.0),
+            ],
+            0.0,
+            false,
+        ));
+        let (width, _, rgba) = picture(&text);
+        let [left, middle, right] = thirds(width, &rgba);
+        assert!(left.0 > 180.0 && left.1 < 75.0, "{left:?}");
+        assert!(right.1 > 180.0 && right.0 < 75.0, "{right:?}");
+        assert!(left.0 > middle.0 && middle.0 > right.0, "{middle:?}");
+        // No white is left: every letter in the text color took it.
+        assert!(!has(&rgba, [255, 255, 255, 255]));
+        // Turned a half round, it runs the other way.
+        text.fill_gradient.as_mut().unwrap().angle = 180.0;
+        let (_, _, back) = picture(&text);
+        let [left, _, right] = thirds(width, &back);
+        assert!(left.1 > 180.0 && right.0 > 180.0, "{left:?} {right:?}");
+        // The title's alpha fades the gradient with it.
+        text.fill_gradient.as_mut().unwrap().angle = 0.0;
+        text.text_alpha = 0.5;
+        let (_, _, faded) = picture(&text);
+        assert!(faded.chunks(4).all(|pixel| pixel[3] <= 128));
+        assert!(faded.chunks(4).any(|pixel| pixel[3] >= 126));
+        text.text_alpha = 1.0;
+        // A range painted its own color keeps it; the rest take the
+        // gradient.
+        assert!(text.set_range_color(0, 1, Some([0.0, 1.0, 0.0])));
+        let (_, _, ranged) = picture(&text);
+        assert!(has(&ranged, [0, 255, 0, 255]));
+        let [_, _, right] = thirds(width, &ranged);
+        assert!(right.1 > 180.0, "{right:?}");
+        // Without one, the title keeps its color.
+        text.fill_gradient = None;
+        let (_, _, plain) = picture(&text);
+        assert!(has(&plain, [255, 255, 255, 255]));
     }
 
     #[test]
@@ -2887,6 +3488,7 @@ mod tests {
             kind: crate::atlas::GlyphKind::Color,
             sdf: Vec::new(),
             color: vec![200, 50, 0, 255, 100, 50, 250, 255],
+            strokes: Vec::new(),
         };
         let ink = |fill: [u8; 4]| super::ink_at(&image, 0.5, 0.5, 1.0, fill);
         assert_eq!(ink([0, 0, 0, 255]), Some([200, 50, 0, 255]));

@@ -15,7 +15,8 @@ use std::time::Duration;
 use cutlass_eval::{Heard, ReaderFactory};
 use cutlass_model::{Draft, Micros};
 
-use crate::apple::{AudioOutput, AudioSink, RATE};
+use crate::apple::{AudioOutput, AudioSink, FRAME_BYTES, RATE};
+use crate::master::{Mastered, PlayMastering};
 use crate::preview::{PreviewMix, window_bytes};
 
 /// Frames kept streamed ahead of the device: about 128 ms.
@@ -29,7 +30,8 @@ const PEAKS_KEPT: usize = 32;
 /// How often a full stream is checked for room.
 const POLL: Duration = Duration::from_millis(5);
 
-/// What the mixer plays: a draft from one time to the end of its cut.
+/// What the mixer plays: a draft from one time to the end of its cut,
+/// mastered as `mastering` says.
 #[derive(Clone, Debug)]
 pub struct MixJob {
     pub draft: Draft,
@@ -37,6 +39,7 @@ pub struct MixJob {
     pub root: Option<PathBuf>,
     pub start: Micros,
     pub end: Micros,
+    pub mastering: PlayMastering,
 }
 
 impl MixJob {
@@ -150,6 +153,100 @@ impl Mixer {
             .as_ref()
             .map(|job| job.revision)
     }
+
+    /// How the playing job is mastered, if any plays.
+    #[must_use]
+    pub fn mastering(&self) -> Option<PlayMastering> {
+        lock(&self.shared.state)
+            .job
+            .as_ref()
+            .map(|job| job.mastering)
+    }
+}
+
+/// One job's stream as the mixer makes it: 20 ms windows mixed in order
+/// from the job's start and mastered as one stream, the limiter's lag
+/// let out at the end of the cut.
+struct PlayStream {
+    mastered: Mastered,
+    /// Frames of the mix taken so far.
+    fed: u64,
+    /// The limiter's last frames are let out.
+    flushed: bool,
+}
+
+/// What one step of a [`PlayStream`] made: the mix's first frame and its
+/// peaks as summed, when a window was mixed, and the mastered bytes ready.
+struct Step {
+    mixed: Option<(u64, [f32; 2])>,
+    bytes: Vec<u8>,
+}
+
+impl PlayStream {
+    fn new(job: &MixJob) -> Self {
+        Self {
+            mastered: Mastered::new(job.mastering),
+            fed: 0,
+            flushed: false,
+        }
+    }
+
+    /// Everything of the job is mixed and let out.
+    fn done(&self) -> bool {
+        self.flushed
+    }
+
+    fn step(&mut self, job: &MixJob, readers: &ReaderFactory, heard: &mut Heard) -> Step {
+        let at = job.time_at(self.fed);
+        if at.0 >= job.end.0 {
+            self.flushed = true;
+            let mut bytes = self.mastered.finish();
+            crate::preview::clip_to_full_scale(&mut bytes);
+            return Step { mixed: None, bytes };
+        }
+        let mixed = window_bytes(
+            PreviewMix {
+                draft: &job.draft,
+                revision: job.revision,
+                time: at,
+                frames: WINDOW,
+                readers,
+                heard,
+                root: job.root.as_deref(),
+                mastering: PlayMastering::NONE,
+            },
+            WINDOW,
+        );
+        // The meter reads the mix as summed; the device gets it mastered.
+        let peak = crate::meter::window_peak(&mixed);
+        let mut bytes = self.mastered.run(&mixed);
+        crate::preview::clip_to_full_scale(&mut bytes);
+        let first = self.fed;
+        self.fed = self.fed.saturating_add(u64::from(WINDOW));
+        Step {
+            mixed: Some((first, peak)),
+            bytes,
+        }
+    }
+}
+
+/// The first `frames` stereo frames the mixer streams for `job`, as
+/// interleaved `f32`: what a device playing from the job's start hears.
+#[must_use]
+pub fn mastered_mix(job: &MixJob, readers: &ReaderFactory, frames: usize) -> Vec<f32> {
+    let mut heard = Heard::new();
+    let mut stream = PlayStream::new(job);
+    let mut bytes = Vec::new();
+    while bytes.len() < frames * FRAME_BYTES && !stream.done() {
+        bytes.extend(stream.step(job, readers, &mut heard).bytes);
+    }
+    bytes.truncate(frames * FRAME_BYTES);
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| f32::from_le_bytes(*chunk))
+        .collect()
 }
 
 impl Drop for Mixer {
@@ -175,6 +272,8 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 
 fn run(shared: &Shared, readers: &ReaderFactory) {
     let mut heard = Heard::new();
+    // The stream of the generation playing.
+    let mut stream: Option<(u64, PlayStream)> = None;
     let mut state = lock(&shared.state);
     loop {
         if state.stop {
@@ -187,8 +286,17 @@ fn run(shared: &Shared, readers: &ReaderFactory) {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             continue;
         };
-        let at = job.time_at(state.mixed);
-        if at.0 >= job.end.0 || shared.sink.buffered() >= LEAD {
+        let generation = state.generation;
+        if stream
+            .as_ref()
+            .is_none_or(|(playing, _)| *playing != generation)
+        {
+            stream = Some((generation, PlayStream::new(&job)));
+        }
+        let Some((_, play)) = stream.as_mut() else {
+            continue;
+        };
+        if play.done() || shared.sink.buffered() >= LEAD {
             state = shared
                 .wake
                 .wait_timeout(state, POLL)
@@ -196,32 +304,19 @@ fn run(shared: &Shared, readers: &ReaderFactory) {
                 .unwrap_or_else(|poison| poison.into_inner().0);
             continue;
         }
-        let generation = state.generation;
         drop(state);
-        let mut bytes = window_bytes(
-            PreviewMix {
-                draft: &job.draft,
-                revision: job.revision,
-                time: at,
-                frames: WINDOW,
-                readers,
-                heard: &mut heard,
-                root: job.root.as_deref(),
-            },
-            WINDOW,
-        );
-        // The meter reads the mix as summed; the device gets it clipped.
-        let peak = crate::meter::window_peak(&bytes);
-        crate::preview::clip_to_full_scale(&mut bytes);
+        let step = play.step(&job, readers, &mut heard);
         state = lock(&shared.state);
         if state.generation == generation {
-            let first = state.mixed;
-            if state.peaks.len() >= PEAKS_KEPT {
-                state.peaks.pop_front();
+            if let Some(mixed) = step.mixed {
+                if state.peaks.len() >= PEAKS_KEPT {
+                    state.peaks.pop_front();
+                }
+                state.peaks.push_back(mixed);
             }
-            state.peaks.push_back((first, peak));
-            shared.sink.append(&bytes);
-            state.mixed = state.mixed.saturating_add(u64::from(WINDOW));
+            shared.sink.append(&step.bytes);
+            let frames = u64::try_from(step.bytes.len() / FRAME_BYTES).unwrap_or(0);
+            state.mixed = state.mixed.saturating_add(frames);
         }
     }
 }

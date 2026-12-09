@@ -1,0 +1,240 @@
+{
+  "version": 6,
+  "id": "particles",
+  "name": "Particles",
+  "category": "Atmosphere",
+  "preview": "concert",
+  "poster": 0.5,
+  "controls": [
+    {
+      "id": "speed_time",
+      "name": "Play speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "shape",
+      "name": "Shape",
+      "default": 0,
+      "min": 0,
+      "max": 4,
+      "set": [
+        [
+          0,
+          "shape"
+        ]
+      ]
+    },
+    {
+      "id": "from",
+      "name": "Colour",
+      "default": 16777215,
+      "min": 0,
+      "max": 16777215,
+      "unit": "colour",
+      "set": [
+        [
+          0,
+          "from"
+        ]
+      ]
+    },
+    {
+      "id": "to",
+      "name": "Fades to",
+      "default": 16777215,
+      "min": 0,
+      "max": 16777215,
+      "unit": "colour",
+      "set": [
+        [
+          0,
+          "to"
+        ]
+      ]
+    },
+    {
+      "id": "x",
+      "name": "Across",
+      "default": 0.5,
+      "min": -0.5,
+      "max": 1.5,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "x"
+        ]
+      ]
+    },
+    {
+      "id": "y",
+      "name": "Down",
+      "default": 0.75,
+      "min": -0.5,
+      "max": 1.5,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "y"
+        ]
+      ]
+    },
+    {
+      "id": "count",
+      "name": "Count",
+      "default": 60,
+      "min": 1,
+      "max": 300,
+      "set": [
+        [
+          0,
+          "count"
+        ]
+      ]
+    },
+    {
+      "id": "every",
+      "name": "Burst every",
+      "default": 0,
+      "min": 0,
+      "max": 10,
+      "set": [
+        [
+          0,
+          "every"
+        ]
+      ]
+    },
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 0.6,
+      "min": 0,
+      "max": 4,
+      "set": [
+        [
+          0,
+          "speed"
+        ]
+      ]
+    },
+    {
+      "id": "aim",
+      "name": "Aim",
+      "default": -0.25,
+      "min": -1,
+      "max": 1,
+      "set": [
+        [
+          0,
+          "aim"
+        ]
+      ]
+    },
+    {
+      "id": "fan",
+      "name": "Spread",
+      "default": 0.15,
+      "min": 0,
+      "max": 1,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "fan"
+        ]
+      ]
+    },
+    {
+      "id": "gravity",
+      "name": "Gravity",
+      "default": 0.6,
+      "min": -3,
+      "max": 3,
+      "set": [
+        [
+          0,
+          "gravity"
+        ]
+      ]
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "default": 0.008,
+      "min": 0.001,
+      "max": 0.5,
+      "set": [
+        [
+          0,
+          "size"
+        ]
+      ]
+    },
+    {
+      "id": "grow",
+      "name": "Grow",
+      "default": 0.4,
+      "min": 0,
+      "max": 4,
+      "unit": "times",
+      "set": [
+        [
+          0,
+          "grow"
+        ]
+      ]
+    },
+    {
+      "id": "life",
+      "name": "Life",
+      "default": 1.6,
+      "min": 0.05,
+      "max": 10,
+      "set": [
+        [
+          0,
+          "life"
+        ]
+      ]
+    },
+    {
+      "id": "seed",
+      "name": "Seed",
+      "default": 1,
+      "min": 0,
+      "max": 1000,
+      "set": [
+        [
+          0,
+          "seed"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "emitter",
+      "params": {
+        "amount": 1,
+        "time": {
+          "clock": {
+            "rate": 1
+          }
+        },
+        "y": 0.75,
+        "speed": 0.6,
+        "fan": 0.15,
+        "gravity": 0.6,
+        "size": 0.008,
+        "grow": 0.4,
+        "life": 1.6
+      }
+    }
+  ]
+}

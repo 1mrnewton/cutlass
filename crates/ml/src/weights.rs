@@ -23,6 +23,7 @@
 //! Every read checks its bounds; a file cut short or not the format is
 //! [`MlError::File`], never a panic.
 
+mod npy;
 mod pickle;
 mod safetensors;
 mod zip;
@@ -78,6 +79,19 @@ impl Weights {
         safetensors::read(bytes)
     }
 
+    /// Reads NumPy's `.npz` (`numpy.savez`, entries stored): each float
+    /// array by its name without `.npy`. Integer arrays are left out.
+    ///
+    /// # Errors
+    ///
+    /// [`MlError::File`] when it is not a stored zip of `.npy` arrays, an
+    /// array is big-endian or in Fortran order, or none holds floats.
+    pub fn npz(bytes: &[u8]) -> Result<Self, MlError> {
+        Ok(Self {
+            tensors: npy::archive(bytes)?,
+        })
+    }
+
     /// Every tensor as a safetensors file of 32-bit floats, which
     /// [`Weights::safetensors`] reads back as they are.
     #[must_use]
@@ -85,13 +99,17 @@ impl Weights {
         safetensors::write(self)
     }
 
-    /// Reads either format, told apart by the bytes and not the name.
+    /// Reads any of the formats, told apart by the bytes and not the
+    /// name: a zip without a pickle is read as `.npz`.
     ///
     /// # Errors
     ///
-    /// As [`Weights::pytorch`] and [`Weights::safetensors`].
+    /// As [`Weights::pytorch`], [`Weights::npz`] and
+    /// [`Weights::safetensors`].
     pub fn parse(bytes: &[u8]) -> Result<Self, MlError> {
-        if bytes.starts_with(&LEGACY) || bytes.starts_with(b"PK") {
+        if bytes.starts_with(b"PK") {
+            Self::pytorch(bytes).or_else(|_| Self::npz(bytes))
+        } else if bytes.starts_with(&LEGACY) {
             Self::pytorch(bytes)
         } else {
             Self::safetensors(bytes)
@@ -174,6 +192,33 @@ impl Weights {
                 Some((rest.to_owned(), stored))
             })
             .collect();
+        Self { tensors }
+    }
+
+    /// As [`Weights::under`], but moving those tensors out and keeping
+    /// the others here: a large model is built a part at a time and each
+    /// part's weights are let go as it is, without a second copy of the
+    /// file's values in memory. An empty prefix takes everything.
+    #[must_use]
+    pub fn split_under(&mut self, prefix: &str) -> Self {
+        if prefix.is_empty() {
+            return std::mem::take(self);
+        }
+        let names: Vec<String> = self
+            .tensors
+            .keys()
+            .filter(|name| {
+                name.strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('.'))
+            })
+            .cloned()
+            .collect();
+        let mut tensors = BTreeMap::new();
+        for name in names {
+            if let Some(stored) = self.tensors.remove(&name) {
+                tensors.insert(name[prefix.len() + 1..].to_owned(), stored);
+            }
+        }
         Self { tensors }
     }
 }
@@ -511,5 +556,17 @@ mod tests {
         let under = weights.clone().under("params");
         assert_eq!(under.names().collect::<Vec<_>>(), ["a", "b.c"]);
         assert_eq!(weights.clone().under(""), weights);
+        // Split out, the same tensors move and the others stay.
+        let mut rest = weights.clone();
+        assert_eq!(rest.split_under("params"), under);
+        assert!(rest.names().all(|name| !name.starts_with("params.")));
+        assert_eq!(
+            rest.names().count() + under.names().count(),
+            weights.names().count()
+        );
+        assert_eq!(rest.split_under("params").names().count(), 0);
+        let mut all = weights.clone();
+        assert_eq!(all.split_under(""), weights);
+        assert_eq!(all.names().count(), 0);
     }
 }

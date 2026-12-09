@@ -5,23 +5,68 @@
 //! strength, or the Custom light's color and angle need no new depth, so
 //! they show at once; trimming or splitting the clip keeps its depth, and a
 //! wider trim makes a new one.
+//!
+//! A light set some other way, by the assistant, over `cutlass mcp` or in a
+//! project made on another machine, has its depth guessed by
+//! [`Shell::sweep_depths`] once no job runs.
 
+use std::path::Path;
+
+use cutlass_ai::AiModel;
 use cutlass_eval::{RelightAsk, relight_ask};
 use cutlass_model::{MaterialRef, Relight, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_relight;
-use cutlass_vision::{DEPTH_WEIGHTS, DepthModel, EnhanceJobError, relight_clip};
 
-use super::enhance::model_dir;
+use super::enhance::ai_model_dir;
 use super::{KeyedSetting, Landing, Shell, ShellError};
 
 /// The job's label, which the inspector looks for to show its progress.
 pub(crate) const RELIGHT_JOB: &str = "Relight";
 
-/// The folder in `Models` holding the depth model.
-pub(super) const RELIGHT_FOLDER: &str = "relight";
+/// The key a depth whose job failed is remembered by, so a sweep does not
+/// start it again.
+fn failure_key(ask: &RelightAsk) -> String {
+    format!("depth {:?} {:?}", ask.key(), ask.range)
+}
 
 impl Shell {
+    /// Start guessing the depth of the first relit clip the project lacks
+    /// it for, as [`Self::sweep_mattes`] does for mattes, which it is called
+    /// from once nothing else is missing. A depth that could not be
+    /// started, or whose job failed, is not tried again.
+    pub(super) fn sweep_depths(&mut self, root: &Path) {
+        let Some(ask) = self.missing_depth(root) else {
+            return;
+        };
+        let tried = failure_key(&ask);
+        if let Err(error) = self.start_depth(root.to_path_buf(), ask) {
+            self.matte_failed.insert(tried);
+            cutlass_logger::warn!("{RELIGHT_JOB}: {error}");
+        }
+    }
+
+    /// The first relit clip's depth the project lacks, leaving out those
+    /// that failed before.
+    fn missing_depth(&self, root: &Path) -> Option<RelightAsk> {
+        let draft = self.draft()?;
+        draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .filter(|segment| {
+                matches!(
+                    draft.materials.get(segment.material_id.as_str()),
+                    Some(MaterialRef::Video(video)) if video.relight().is_some()
+                )
+            })
+            .filter_map(|segment| relight_ask(draft, Some(root), &segment.id).ok())
+            .find(|ask| {
+                find_relight(root, &ask.key(), &ask.range).is_none()
+                    && !self.matte_failed.contains(&failure_key(ask))
+            })
+    }
+
     /// The selected clip, when it is a movie that can be relit.
     fn relight_segment(&self) -> Result<SegmentId, ShellError> {
         let refusal = "only a video clip can be relit";
@@ -109,31 +154,32 @@ impl Shell {
     /// Guess `ask`'s depth on a job, which redraws the preview when it
     /// lands. The GPU is used when this build has one; the CPU is slower.
     fn start_depth(&mut self, root: std::path::PathBuf, ask: RelightAsk) -> Result<(), ShellError> {
-        let dir = model_dir(RELIGHT_FOLDER, DEPTH_WEIGHTS);
-        if !dir.join(DEPTH_WEIGHTS).is_file() {
+        if !ai_model_dir(AiModel::Depth)
+            .join(AiModel::Depth.weights())
+            .is_file()
+        {
             return Err(ShellError::Unavailable(format!(
                 "the {RELIGHT_JOB} model is not on this machine"
             )));
         }
         let readers = self.readers.clone();
         let encoders = self.encoders.clone();
+        let tried = failure_key(&ask);
         self.start_job(RELIGHT_JOB, move |progress| {
-            progress.stage("Loading the model");
             let compute = crate::gpu_trust::compute();
-            let made = DepthModel::load(&dir, compute)
-                .map_err(|error| Some(error.to_string()))
-                .and_then(|model| {
-                    progress.stage("Processing");
-                    relight_clip(&readers, &encoders, &model, &ask, &root, &mut |done| {
-                        progress.fraction(done);
-                        !progress.cancelled()
-                    })
-                    .map(|_| ())
-                    .map_err(|error| match error {
-                        EnhanceJobError::Stopped => None,
-                        error => Some(error.to_string()),
-                    })
-                });
+            let made = cutlass_ai::depth::make_depth(
+                &readers,
+                &encoders,
+                &ai_model_dir,
+                compute,
+                &ask,
+                &root,
+                progress,
+            )
+            .map_err(|error| match error {
+                cutlass_ai::JobError::Stopped => None,
+                cutlass_ai::JobError::Failed(reason) => Some(reason),
+            });
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
                     shell.redraw_preview();
@@ -142,6 +188,7 @@ impl Shell {
                 Err(None) => Ok(()),
                 Err(Some(reason)) => {
                     cutlass_logger::error!("{RELIGHT_JOB}: {reason}");
+                    shell.matte_failed.insert(tried);
                     Err(ShellError::Unavailable(format!(
                         "the clip's depth could not be read: {reason}"
                     )))

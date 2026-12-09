@@ -10,6 +10,9 @@ use cutlass_isobmff::IsoBmffFile;
 use cutlass_model::{Draft, FrameRate, MaterialVideo, Micros, RawMaterial, Segment};
 use cutlass_store::find_removed;
 
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder};
+
 use super::*;
 use crate::{Matte, Prompt};
 
@@ -640,6 +643,196 @@ fn the_job_writes_a_filled_video_its_clip_finds() {
 }
 
 #[test]
+fn a_photo_is_filled_as_one_picture_its_clip_finds_however_it_is_trimmed() {
+    let (temp, mut draft) = project(&picked());
+    let rgb: Vec<u8> = (0..W * H).flat_map(|_| [90, 120, 150]).collect();
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&rgb, W as u32, H as u32, ExtendedColorType::Rgb8)
+        .unwrap();
+    fs::write(temp.0.join("photo.png"), png).unwrap();
+    let video = &mut draft.materials.videos[0];
+    video.kind = "photo".into();
+    video.path = "photo.png".into();
+    video.duration = Micros(10_800_000_000);
+    // Picked where the playhead stood, past the photo's one picture.
+    let mut removal = picked();
+    removal.picks[0].frame = Micros(1_700_000);
+    draft.materials.common_mask[0].fields = removal.to_fields();
+    let ask = cutlass_eval::removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert!(ask.still);
+    let readers = crate::matte_job::tests::readers_with_stills();
+    let mut heard = Vec::new();
+    let mut asked = 0;
+    let file = remove_with(
+        &readers,
+        &encoders(),
+        &mut Middle,
+        &mut green(&mut asked),
+        &ask,
+        &temp.0,
+        &mut |done| {
+            heard.push(done);
+            true
+        },
+    )
+    .unwrap();
+    // No other frame to borrow from: all of the hole is invented.
+    assert!(asked > 0);
+    assert_eq!(heard.last().copied(), Some(1.0));
+    let (found, _) = find_removed(&temp.0, &ask.key(), &ask.range).unwrap();
+    assert_eq!(found.canonicalize().unwrap(), file.canonicalize().unwrap());
+    let mut media = readers.open(&file).unwrap();
+    let held = media.decode_at(Micros(0), &ask.range).unwrap();
+    let Ok(cutlass_picture::Picture::Cpu(picture)) = decoded_picture(&held.frame) else {
+        panic!("not in memory");
+    };
+    assert_eq!((picture.width(), picture.height()), (W as u32, H as u32));
+    let rgba = picture.rgba();
+    let middle = (16 * W + 24) * 4;
+    let corner = (2 * W + 2) * 4;
+    assert!(
+        rgba[middle + 1] > 200 && rgba[middle] < 60,
+        "{:?}",
+        &rgba[middle..middle + 4]
+    );
+    assert_eq!(&rgba[corner..corner + 3], &[90, 120, 150]);
+    let leftovers = fs::read_dir(file.parent().unwrap()).unwrap().count();
+    assert_eq!(leftovers, 1, "no part file is left");
+
+    // Trimmed elsewhere, the photo keeps its fill.
+    draft.tracks[0].segments[0].source_range = Some(TimeRange::new(5_000_000, 2_000_000));
+    let trimmed = cutlass_eval::removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert_eq!((trimmed.key(), trimmed.range), (ask.key(), ask.range));
+}
+
+/// Hides the middle third of every frame across, whatever its size.
+struct MiddleThird {
+    seen: Vec<(u32, u32)>,
+}
+
+impl Follower for MiddleThird {
+    fn id(&self) -> &str {
+        "middle third"
+    }
+
+    fn reset(&mut self) {}
+
+    fn step(&mut self, image: &Image<'_>, _: Option<&Prompt>) -> Result<Matte, VisionError> {
+        self.seen.push((image.width, image.height));
+        let (w, h) = (image.width as usize, image.height as usize);
+        let alpha = (0..w * h)
+            .map(|at| {
+                if (w / 3..2 * w / 3).contains(&(at % w)) {
+                    255
+                } else {
+                    0
+                }
+            })
+            .collect();
+        Ok(Matte::new(image.width, image.height, alpha).unwrap())
+    }
+}
+
+#[test]
+fn a_big_photo_is_followed_smaller_and_filled_at_its_own_size() {
+    let (temp, mut draft) = project(&picked());
+    let (pw, ph) = (3000_u32, 60_u32);
+    let rgb: Vec<u8> = (0..pw * ph).flat_map(|_| [90, 120, 150]).collect();
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&rgb, pw, ph, ExtendedColorType::Rgb8)
+        .unwrap();
+    fs::write(temp.0.join("wide.png"), png).unwrap();
+    let video = &mut draft.materials.videos[0];
+    video.kind = "photo".into();
+    video.path = "wide.png".into();
+    video.width = pw as i32;
+    video.height = ph as i32;
+    let ask = cutlass_eval::removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let readers = crate::matte_job::tests::readers_with_stills();
+    let mut follower = MiddleThird { seen: Vec::new() };
+    let mut asked = 0;
+    let file = remove_with(
+        &readers,
+        &encoders(),
+        &mut follower,
+        &mut green(&mut asked),
+        &ask,
+        &temp.0,
+        &mut |_| true,
+    )
+    .unwrap();
+    assert_eq!(follower.seen, vec![(2048, 41)], "followed at 2048 across");
+    let mut media = readers.open(&file).unwrap();
+    let held = media.decode_at(Micros(0), &ask.range).unwrap();
+    let Ok(cutlass_picture::Picture::Cpu(picture)) = decoded_picture(&held.frame) else {
+        panic!("not in memory");
+    };
+    assert_eq!(
+        (picture.width(), picture.height()),
+        (pw, ph),
+        "filled at its own size"
+    );
+    let rgba = picture.rgba();
+    let at = |x: u32| ((30 * pw + x) * 4) as usize;
+    assert!(
+        rgba[at(1500) + 1] > 200,
+        "{:?}",
+        &rgba[at(1500)..at(1500) + 4]
+    );
+    assert_eq!(&rgba[at(50)..at(50) + 3], &[90, 120, 150]);
+    assert_eq!(&rgba[at(2950)..at(2950) + 3], &[90, 120, 150]);
+}
+
+/// A photo's hole is what the follower found grown by the user's grow
+/// alone: no video margin past it, which on a big photo filled a wide
+/// band of what was not picked with a grey haze.
+#[test]
+fn a_photo_is_filled_only_where_the_object_is() {
+    let mut removal = picked();
+    removal.grow = 0.0;
+    let (temp, mut draft) = project(&removal);
+    let side = 600_u32;
+    let rgb: Vec<u8> = (0..side * side).flat_map(|_| [90, 120, 150]).collect();
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&rgb, side, side, ExtendedColorType::Rgb8)
+        .unwrap();
+    fs::write(temp.0.join("square.png"), png).unwrap();
+    let video = &mut draft.materials.videos[0];
+    video.kind = "photo".into();
+    video.path = "square.png".into();
+    video.width = side as i32;
+    video.height = side as i32;
+    let ask = cutlass_eval::removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let readers = crate::matte_job::tests::readers_with_stills();
+    let mut asked = 0;
+    let file = remove_with(
+        &readers,
+        &encoders(),
+        &mut MiddleThird { seen: Vec::new() },
+        &mut green(&mut asked),
+        &ask,
+        &temp.0,
+        &mut |_| true,
+    )
+    .unwrap();
+    let mut media = readers.open(&file).unwrap();
+    let held = media.decode_at(Micros(0), &ask.range).unwrap();
+    let Ok(cutlass_picture::Picture::Cpu(picture)) = decoded_picture(&held.frame) else {
+        panic!("not in memory");
+    };
+    let rgba = picture.rgba();
+    let at = |x: u32| ((300 * side + x) * 4) as usize;
+    // The middle third (200 to 400) is filled; ten pixels past it is not.
+    assert!(rgba[at(300) + 1] > 200, "{:?}", &rgba[at(300)..at(300) + 4]);
+    for x in [190, 410] {
+        assert_eq!(&rgba[at(x)..at(x) + 3], &[90, 120, 150], "at {x}");
+    }
+}
+
+#[test]
 fn a_stopped_job_leaves_nothing() {
     let (temp, draft) = project(&picked());
     let ask = cutlass_eval::removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
@@ -940,5 +1133,102 @@ fn try_hole_shapes() {
             .unwrap()
             .save(dir.join(format!("try-{name}.png")))
             .unwrap();
+    }
+}
+
+/// AI remove on a real photo, `CUTLASS_REMOVE_PHOTO`, with the real
+/// follower and fill model, from a tap at its middle: how long it takes,
+/// and, run under `/usr/bin/time -l`, how much memory a phone-sized photo
+/// needs. Set `CUTLASS_REMOVE_OUT` to keep the filled photo.
+#[test]
+#[ignore = "runs the real models on a real photo; run with --release --ignored --nocapture"]
+fn the_real_models_fill_a_photo() {
+    let Some(photo) = std::env::var_os("CUTLASS_REMOVE_PHOTO").map(PathBuf::from) else {
+        return;
+    };
+    let (follow, fill) = (
+        crate::matte_frame::real::models("follow"),
+        crate::matte_frame::real::models("inpaint"),
+    );
+    let compute = if crate::gpu_available() {
+        crate::Compute::Gpu
+    } else {
+        crate::Compute::Cpu
+    };
+    let temp = Temp::new();
+    fs::copy(&photo, temp.0.join("photo.jpg")).unwrap();
+    let (width, height) = image::image_dimensions(&photo).unwrap();
+    // `CUTLASS_REMOVE_CLICK` (`x,y` shares) taps elsewhere than the middle.
+    let spot: (f64, f64) = std::env::var("CUTLASS_REMOVE_CLICK")
+        .ok()
+        .and_then(|spot| {
+            let (x, y) = spot.split_once(',')?;
+            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+        })
+        .unwrap_or((0.5, 0.5));
+    let removal = Removal {
+        picks: vec![Pick {
+            frame: Micros(0),
+            clicks: vec![PickClick {
+                x: spot.0,
+                y: spot.1,
+                keep: true,
+            }],
+            brushes: Vec::new(),
+        }],
+        ..Removal::default()
+    };
+    let mut draft = Draft::empty("D");
+    draft.fps = 30.0;
+    draft.materials.videos.push(MaterialVideo {
+        id: "m".into(),
+        kind: "photo".into(),
+        path: "photo.jpg".into(),
+        width: width as i32,
+        height: height as i32,
+        duration: Micros(10_800_000_000),
+        ..MaterialVideo::default()
+    });
+    draft.materials.common_mask.push(RawMaterial {
+        id: "r".into(),
+        kind: REMOVAL.into(),
+        fields: removal.to_fields(),
+    });
+    let mut segment = Segment::new("v", "m", TimeRange::new(0, 3_000_000));
+    segment.source_range = Some(TimeRange::new(0, 3_000_000));
+    segment.extra_material_refs.push("r".into());
+    draft.tracks[0].segments.push(segment);
+    let ask = cutlass_eval::removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let mut readers = crate::matte_job::tests::readers_with_stills();
+    cutlass_jpeg::register_decoders(readers.decoders_mut());
+    let started = std::time::Instant::now();
+    // As a phone runs it: one model at a time.
+    let file = remove_photo(
+        &readers,
+        &mut || {
+            // `CUTLASS_REMOVE_WITH=follow` finds the hole with the follower,
+            // else with the selection model, as the apps do.
+            let boxed: Box<dyn Follower + Send> =
+                if std::env::var("CUTLASS_REMOVE_WITH").is_ok_and(|with| with == "follow") {
+                    Box::new(crate::FollowModel::load(&follow, compute)?)
+                } else {
+                    let select = crate::matte_frame::real::models("vision");
+                    Box::new(Selected(crate::MobileSam::load(&select, compute)?))
+                };
+            Ok(boxed)
+        },
+        &mut || Inpainter::load(&fill, compute),
+        &ask,
+        &temp.0,
+        &mut || {},
+        &mut |_| true,
+    )
+    .unwrap();
+    println!(
+        "a {width}x{height} photo filled on the {compute:?} in {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    if let Some(out) = std::env::var_os("CUTLASS_REMOVE_OUT").map(PathBuf::from) {
+        fs::copy(&file, out.join("filled-photo.png")).unwrap();
     }
 }

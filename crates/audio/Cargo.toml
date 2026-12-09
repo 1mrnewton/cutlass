@@ -4,10 +4,12 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "PCM resample, stretch, fades, and the limiter."
+description = "PCM resample, stretch, fades, the limiter, and speech enhancement on the on-device engine."
 
 [dependencies]
 cutlass-codec = { path = "../codec", version = "0.8.0" }
+cutlass-ml = { path = "../ml", version = "0.8.0" }
+rustfft = "6.4.1"
 
 [[bench]]
 name = "downmix"

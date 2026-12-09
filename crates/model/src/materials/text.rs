@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::caption::{CaptionTemplateInfo, Kept, SubtitleKeywords, keywords_in_ranges};
+use super::shape::GradientStop;
 use super::words::WordColumns;
 use crate::id::MaterialId;
 
@@ -37,6 +38,15 @@ pub struct MaterialText {
     /// it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub font_variations: String,
+    /// OpenType features turned on or off, as `tnum=1,liga=0`: each by
+    /// its four-letter tag, 1 on and 0 off. Empty leaves the face's own
+    /// defaults. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_font_features",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub font_features: String,
     #[serde(default)]
     pub font_title: String,
     #[serde(default)]
@@ -171,6 +181,14 @@ pub struct MaterialText {
         skip_serializing_if = "is_zero"
     )]
     pub caption_stagger_ms: i64,
+    /// The colour the caption's style marks its words in, as `#rrggbb`, in
+    /// place of the style's own; empty keeps the style's. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_caption_accent",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub caption_accent: String,
     /// The background is a box around each line, each as wide as its own
     /// letters, rather than one box around them all. The app's own.
     #[serde(
@@ -204,6 +222,41 @@ pub struct MaterialText {
     /// own.
     #[serde(default, rename = "cutlass_curve", skip_serializing_if = "is_nothing")]
     pub curve: f64,
+    /// The curve rings the lines round a whole circle, each line's letters
+    /// spread evenly round it with the seam at the bottom, whatever
+    /// [`Self::curve`]'s size; its sign stands the letters outside (zero
+    /// and above) or inside the circle. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_curve_fit",
+        skip_serializing_if = "is_false"
+    )]
+    pub curve_fit: bool,
+    /// How far a ring's first line lies from its middle, in ems of the
+    /// text size, up to [`MAX_CURVE_RADIUS`]; zero keeps the letters'
+    /// own spacing. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_curve_radius",
+        skip_serializing_if = "is_nothing"
+    )]
+    pub curve_radius: f64,
+    /// The letters drawn in the text color take a gradient in its place.
+    /// The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_fill_gradient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fill_gradient: Option<TextGradient>,
+    /// The letters are typed in, one character after another, rather
+    /// than shown at once. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_typing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub typing: Option<TextTyping>,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -211,6 +264,126 @@ pub struct MaterialText {
 /// The most a title's lines bend, in degrees of arc either way: a whole
 /// circle.
 pub const MAX_CURVE: f64 = 360.0;
+
+/// A gradient over a title's letters: its colors at their places, across
+/// the box the letters stand in at an angle, or out from its middle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextGradient {
+    /// Two or more, in order of `at`.
+    #[serde(default)]
+    pub stops: Vec<GradientStop>,
+    /// Which way a linear gradient runs, in degrees clockwise from left to
+    /// right, as a shape gradient's angle turns; from 0 to 360.
+    #[serde(default)]
+    pub angle: f64,
+    /// Out from the middle of the box to its corners rather than across.
+    #[serde(default)]
+    pub radial: bool,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+impl TextGradient {
+    /// A gradient of `stops` at `angle`, or out from the middle.
+    #[must_use]
+    pub fn new(stops: Vec<GradientStop>, angle: f64, radial: bool) -> Self {
+        Self {
+            stops,
+            angle,
+            radial,
+            rest: Map::new(),
+        }
+    }
+}
+
+/// How a title's characters are typed in: evenly, one after another,
+/// each taking the same time, spaces and line breaks too.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextTyping {
+    /// Characters a second; 0 spreads them over [`Self::duration`].
+    #[serde(default)]
+    pub rate: f64,
+    /// How long typing every character takes, in microseconds, when the
+    /// rate is 0; 0 is the rest of the clip after the delay.
+    #[serde(default)]
+    pub duration: i64,
+    /// How long after the clip starts the first character is typed, in
+    /// microseconds.
+    #[serde(default)]
+    pub delay: i64,
+    /// A bar drawn where the next character goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caret: Option<TextCaret>,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// The bar that follows typing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextCaret {
+    /// `#rrggbb`; empty is the text color.
+    #[serde(default)]
+    pub color: String,
+    /// How wide the bar is, in ems.
+    #[serde(default = "caret_width")]
+    pub width: f64,
+    /// Blinks a second while nothing is being typed; 0 stays lit.
+    #[serde(default)]
+    pub blink: f64,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+impl TextTyping {
+    /// Typing at `rate` characters a second, or over `duration`
+    /// microseconds when it is 0, from `delay` after the clip starts.
+    #[must_use]
+    pub fn new(rate: f64, duration: i64, delay: i64, caret: Option<TextCaret>) -> Self {
+        Self {
+            rate,
+            duration,
+            delay,
+            caret,
+            rest: Map::new(),
+        }
+    }
+}
+
+impl TextCaret {
+    /// A caret in `color`, `width` ems wide, blinking `blink` times a
+    /// second while nothing is typed.
+    #[must_use]
+    pub fn new(color: &str, width: f64, blink: f64) -> Self {
+        Self {
+            color: color.to_owned(),
+            width,
+            blink,
+            rest: Map::new(),
+        }
+    }
+}
+
+/// How wide a caret is unless it says, in ems.
+pub const CARET_WIDTH: f64 = 0.06;
+
+fn caret_width() -> f64 {
+    CARET_WIDTH
+}
+
+/// The most characters a second a title is typed at.
+pub const MAX_TYPING_RATE: f64 = 1_000.0;
+
+/// The widest caret, in ems.
+pub const MAX_CARET_WIDTH: f64 = 0.5;
+
+/// The most blinks a second.
+pub const MAX_CARET_BLINK: f64 = 10.0;
+
+/// The most colors a title's gradient has.
+pub const MAX_TEXT_GRADIENT_STOPS: usize = 8;
+
+/// The farthest a ring's first line lies from its middle, in ems.
+pub const MAX_CURVE_RADIUS: f64 = 100.0;
 
 /// The most axes a title sets a face along.
 pub const MAX_FONT_AXES: usize = 16;
@@ -223,6 +396,13 @@ impl MaterialText {
     #[must_use]
     pub fn font_axes(&self) -> Vec<([u8; 4], f32)> {
         read_font_axes(&self.font_variations)
+    }
+
+    /// The features [`Self::font_features`] names, each on or off, in
+    /// the order written; see [`read_font_features`].
+    #[must_use]
+    pub fn font_feature_list(&self) -> Vec<([u8; 4], bool)> {
+        read_font_features(&self.font_features)
     }
 
     /// Resource-mapping fallbacks. An absent key stays at 1, and so does [`Default`].
@@ -253,6 +433,22 @@ impl MaterialText {
             return;
         };
         self.caption_keywords = keywords_in_ranges(&self.content, &self.words, ranges);
+    }
+
+    /// [`Self::caption_accent`] as red, green and blue, each from 0 to 1;
+    /// `None` when it is empty or is not `#rrggbb`.
+    #[must_use]
+    pub fn caption_accent_rgb(&self) -> Option<[f64; 3]> {
+        let body = self.caption_accent.strip_prefix('#')?;
+        if body.len() != 6 || !body.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let channel = |at: usize| {
+            let pair = body.get(at..at + 2)?;
+            let byte = u8::from_str_radix(pair, 16).ok()?;
+            Some(f64::from(byte) / 255.0)
+        };
+        Some([channel(0)?, channel(2)?, channel(4)?])
     }
 }
 
@@ -288,6 +484,7 @@ impl Default for MaterialText {
             font_name: String::new(),
             font_path: String::new(),
             font_variations: String::new(),
+            font_features: String::new(),
             font_title: String::new(),
             alignment: 0,
             typesetting: 0,
@@ -335,11 +532,16 @@ impl Default for MaterialText {
             caption_style: String::new(),
             caption_keywords: Vec::new(),
             caption_stagger_ms: 0,
+            caption_accent: String::new(),
             background_lines: false,
             background_offset_x: 0.0,
             background_offset_y: 0.0,
             curve_on: false,
             curve: 0.0,
+            curve_fit: false,
+            curve_radius: 0.0,
+            fill_gradient: None,
+            typing: None,
             rest: Map::new(),
         }
     }
@@ -352,7 +554,7 @@ pub const TEXT_BOLD_WIDTH: f64 = 0.04;
 /// How many degrees an italic letter leans when its face has no italic.
 pub const TEXT_ITALIC_DEGREE: i32 = 12;
 
-pub const CAPTION_STYLE_KEYS: [&str; 20] = [
+pub const CAPTION_STYLE_KEYS: [&str; 21] = [
     "classic",
     "karaoke",
     "highlight",
@@ -373,6 +575,7 @@ pub const CAPTION_STYLE_KEYS: [&str; 20] = [
     "slam",
     "drop",
     "focus",
+    "new-word",
 ];
 
 /// A shape a title's background takes instead of a plain box.
@@ -465,9 +668,152 @@ pub fn write_font_axes(axes: &[([u8; 4], f32)]) -> String {
         .join(",")
 }
 
+/// The most OpenType features a title turns on or off.
+pub const MAX_FONT_FEATURES: usize = 16;
+
+/// The features a string such as `tnum=1,liga=0` names, each on (1) or off
+/// (0). A part that is not a tag of four printable letters and 0 or 1 is
+/// passed over, and so is anything past [`MAX_FONT_FEATURES`]; a tag
+/// written twice keeps the last.
+#[must_use]
+pub fn read_font_features(written: &str) -> Vec<([u8; 4], bool)> {
+    let mut features: Vec<([u8; 4], bool)> = Vec::new();
+    for part in written.split(',') {
+        let Some((tag, value)) = part.split_once('=') else {
+            continue;
+        };
+        let Ok(tag) = <[u8; 4]>::try_from(tag.trim().as_bytes()) else {
+            continue;
+        };
+        let on = match value.trim() {
+            "1" => true,
+            "0" => false,
+            _ => continue,
+        };
+        if !tag.iter().all(|byte| (0x20..0x7F).contains(byte)) {
+            continue;
+        }
+        features.retain(|(seen, _)| *seen != tag);
+        if features.len() < MAX_FONT_FEATURES {
+            features.push((tag, on));
+        }
+    }
+    features
+}
+
+/// `features` written as [`MaterialText::font_features`].
+#[must_use]
+pub fn write_font_features(features: &[([u8; 4], bool)]) -> String {
+    features
+        .iter()
+        .filter(|(tag, _)| tag.iter().all(|byte| (0x20..0x7F).contains(byte)))
+        .take(MAX_FONT_FEATURES)
+        .map(|(tag, on)| format!("{}={}", String::from_utf8_lossy(tag), u8::from(*on)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_is_kept_with_the_title_and_a_caret_takes_its_width() {
+        let mut text = MaterialText::new("t");
+        let plain = serde_json::to_value(&text).unwrap();
+        assert!(plain.get("cutlass_typing").is_none());
+        let read: MaterialText = serde_json::from_value(serde_json::json!({
+            "id": "t",
+            "cutlass_typing": {"rate": 12.0, "caret": {"blink": 2.0, "later": 1}, "later": true}
+        }))
+        .unwrap();
+        let typing = read.typing.clone().unwrap();
+        assert_eq!((typing.rate, typing.duration, typing.delay), (12.0, 0, 0));
+        let caret = typing.caret.clone().unwrap();
+        assert_eq!((caret.width, caret.blink), (CARET_WIDTH, 2.0));
+        assert!(caret.color.is_empty());
+        let back = serde_json::to_value(&read).unwrap();
+        assert_eq!(back["cutlass_typing"]["later"], true);
+        assert_eq!(back["cutlass_typing"]["caret"]["later"], 1);
+        text.typing = Some(typing);
+        let again: MaterialText =
+            serde_json::from_value(serde_json::to_value(&text).unwrap()).unwrap();
+        assert_eq!(again, text);
+    }
+
+    #[test]
+    fn a_gradient_is_kept_with_the_title_with_what_it_does_not_name() {
+        let mut text = MaterialText::new("t");
+        let plain = serde_json::to_value(&text).unwrap();
+        assert!(plain.get("cutlass_fill_gradient").is_none());
+        let read: MaterialText = serde_json::from_value(serde_json::json!({
+            "id": "t",
+            "cutlass_fill_gradient": {
+                "stops": [
+                    {"color": "#FF0000", "at": 0.0, "later": 1},
+                    {"color": "#0000FF80", "at": 1.0}
+                ],
+                "angle": 90.0,
+                "later": "kept"
+            }
+        }))
+        .unwrap();
+        let gradient = read.fill_gradient.clone().unwrap();
+        assert_eq!(gradient.stops.len(), 2);
+        assert_eq!(gradient.stops[1].color, "#0000FF80");
+        assert!(!gradient.radial);
+        let back = serde_json::to_value(&read).unwrap();
+        assert_eq!(back["cutlass_fill_gradient"]["later"], "kept");
+        assert_eq!(back["cutlass_fill_gradient"]["stops"][0]["later"], 1);
+        text.fill_gradient = Some(gradient);
+        let again: MaterialText =
+            serde_json::from_value(serde_json::to_value(&text).unwrap()).unwrap();
+        assert_eq!(again, text);
+    }
+
+    #[test]
+    fn a_ring_is_kept_with_the_title_and_absent_in_old_ones() {
+        let mut text = MaterialText::new("t");
+        let plain = serde_json::to_value(&text).unwrap();
+        assert!(plain.get("cutlass_curve_fit").is_none());
+        assert!(plain.get("cutlass_curve_radius").is_none());
+        let old: MaterialText = serde_json::from_value(plain).unwrap();
+        assert!(!old.curve_fit);
+        assert!(old.curve_radius.abs() < f64::EPSILON);
+        text.curve_fit = true;
+        text.curve_radius = 2.5;
+        let json = serde_json::to_value(&text).unwrap();
+        assert_eq!(json["cutlass_curve_fit"], true);
+        assert_eq!(json["cutlass_curve_radius"], 2.5);
+        let back: MaterialText = serde_json::from_value(json).unwrap();
+        assert_eq!(back, text);
+    }
+
+    #[test]
+    fn a_titles_features_are_written_and_read_back() {
+        let mut text = MaterialText::new("t");
+        assert!(text.font_feature_list().is_empty());
+        let plain = serde_json::to_value(&text).unwrap();
+        assert!(plain.get("cutlass_font_features").is_none());
+        text.font_features = "tnum=1,liga=0".to_owned();
+        assert_eq!(
+            text.font_feature_list(),
+            [(*b"tnum", true), (*b"liga", false)]
+        );
+        let json = serde_json::to_value(&text).unwrap();
+        assert_eq!(json["cutlass_font_features"], "tnum=1,liga=0");
+        let back: MaterialText = serde_json::from_value(json).unwrap();
+        assert_eq!(back, text);
+        assert_eq!(
+            write_font_features(&[(*b"tnum", true), (*b"kern", false)]),
+            "tnum=1,kern=0"
+        );
+        // What does not read is passed over; a tag twice keeps the last.
+        assert_eq!(
+            read_font_features(" tnum = 1 ,tn=1,smcp=2,onum=x,ss01,=1,tnum=0,zero=1"),
+            [(*b"tnum", false), (*b"zero", true)]
+        );
+    }
 
     #[test]
     fn absent_alphas_stay_opaque() {
@@ -498,6 +844,34 @@ mod tests {
         assert_eq!(Bubble::of(&back.bubble), Some(Bubble::Speech));
         assert!(back.rest.is_empty());
         assert_eq!(Bubble::of("cloud"), None);
+    }
+
+    #[test]
+    fn a_caption_accent_is_kept_by_its_key_and_read_as_a_colour() {
+        let mut text = MaterialText::new("t");
+        assert!(!serde_json::to_string(&text).unwrap().contains("accent"));
+        assert_eq!(text.caption_accent_rgb(), None);
+        text.caption_accent = "#ff8000".to_owned();
+        let json = serde_json::to_string(&text).unwrap();
+        assert!(json.contains(r##""cutlass_caption_accent":"#ff8000""##));
+        let back: MaterialText = serde_json::from_str(&json).unwrap();
+        assert!(back.rest.is_empty());
+        let [red, green, blue] = back.caption_accent_rgb().unwrap();
+        assert_eq!(red, 1.0);
+        assert!((green - 128.0 / 255.0).abs() < 1e-12);
+        assert_eq!(blue, 0.0);
+        // Anything that is not `#rrggbb` is no colour.
+        for bad in [
+            "ff8000",
+            "#ff80",
+            "#ff8000ff",
+            "#gg8000",
+            "#+f8000",
+            "#ff80é",
+        ] {
+            text.caption_accent = bad.to_owned();
+            assert_eq!(text.caption_accent_rgb(), None, "{bad}");
+        }
     }
 
     #[test]

@@ -15,7 +15,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -26,7 +25,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -49,20 +51,27 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
+import kotlin.math.floor
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -70,6 +79,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -103,15 +113,52 @@ sealed interface Panel {
     data object Fade : Panel
     data object Opacity : Panel
     data object Mask : Panel
+    data object Stickers : Panel
+    data object Draw : Panel
+    data object ShapeStyle : Panel
+    data object Basic : Panel
+    data object Slip : Panel
+    data object Frameless : Panel
+    data object Layers : Panel
+    data object Template : Panel
+    data object TemplateMark : Panel
+    data object CaptionList : Panel
+    data object CaptionPresets : Panel
+    data object TextToSpeech : Panel
+
+    /** The Captions tool's question: hear the speech, or bring in a file. */
+    data object CaptionsChoice : Panel
+    data object Crop : Panel
+    data object ChromaKey : Panel
+    data object Stabilize : Panel
+    data object RemoveBg : Panel
+    data object AiRemove : Panel
+    data object Retouch : Panel
+    data object Tracking : Panel
+    data object Deflicker : Panel
+    data object Reframe : Panel
+    data object Normalize : Panel
+    data object FillChannel : Panel
+    data object VoiceChanger : Panel
+    data object ReduceNoise : Panel
+    data object EnhanceVoice : Panel
+    data object IsolateVoice : Panel
+    data object ClipEffects : Panel
+    data object EffectSettings : Panel
+    data object Transitions : Panel
 
     /** Add text, or change the text clip with this id. */
     data class Text(val clip: String?) : Panel
 }
 
+/** Whether this panel picks on the preview. */
+val Panel?.picks: Boolean get() = this == Panel.RemoveBg || this == Panel.AiRemove || this == Panel.Tracking
+
 /** What a tool asks the system to pick. */
-enum class Pick { OVERLAY, SOUND }
+enum class Pick { OVERLAY, SOUND, REPLACE, REPLACE_SOUND, EXTRACT_SOUND }
 
 /** The editor: preview on top, the transport, the timeline, then the tools. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -126,51 +173,86 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             if (keptPlayhead > 0) model.seek(keptPlayhead)
         }
     }
-    LaunchedEffect(model.playheadUs) {
-        if (restored) keptPlayhead = model.playheadUs
+    // Kept from a flow, not read in the screen's body, so the screen does
+    // not compose again on every frame while playing.
+    LaunchedEffect(model) {
+        snapshotFlow { model.playheadUs }.collect { if (restored) keptPlayhead = it }
     }
     var panel by remember { mutableStateOf<Panel?>(null) }
     // The bar shown while nothing is selected.
     var openBar by remember { mutableStateOf(ToolBar.ROOT) }
+    // The bar a tool on the selected clip's bar opened, such as Sound.
+    var clipBar by remember { mutableStateOf<ToolBar?>(null) }
     var exporting by remember { mutableStateOf(false) }
+    var fullScreen by remember { mutableStateOf(false) }
+    var covering by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris -> importPicked(context, model, scope, uris) }
     val overlayPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> importPicked(context, model, scope, listOfNotNull(uri), overlay = true) }
+        ActivityResultContracts.PickMultipleVisualMedia(),
+    ) { uris -> importPicked(context, model, scope, uris, overlay = true) }
     val soundPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri -> importPicked(context, model, scope, listOfNotNull(uri)) }
+    val clipPick = rememberClipPickers(model)
     val pick = { what: Pick ->
         when (what) {
             Pick.OVERLAY -> overlayPicker.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
             )
             Pick.SOUND -> soundPicker.launch("audio/*")
+            else -> clipPick(what)
         }
     }
 
-    DisposableEffect(model) { onDispose { model.pause() } }
+    DisposableEffect(model) { onDispose { model.close() } }
+    if (PicksBench.on) {
+        LaunchedEffect(model) { PicksBench.run(model) }
+    }
+    if (Bench.on) {
+        val view = LocalView.current
+        LaunchedEffect(model) { Bench.run(model, view) { panel = it } }
+    }
+    if (AIBench.on) {
+        LaunchedEffect(model) { AIBench.run(model) }
+    }
+    if (GapsBench.on) {
+        LaunchedEffect(model) { GapsBench.run(model) }
+    }
     // System back steps out one layer at a time: the open panel, then the
     // selection, then a sub bar. Only then does it leave for the projects.
-    BackHandler(enabled = panel != null || model.selectedClip != null || openBar != ToolBar.ROOT) {
+    BackHandler(
+        enabled = panel != null || model.selectedClip != null || model.picked != null ||
+            openBar != ToolBar.ROOT || model.compoundDepth > 0,
+    ) {
         when {
             panel != null -> panel = null
+            model.selectedClip != null && clipBar != null -> clipBar = null
             model.selectedClip != null -> model.selectedClip = null
+            model.picked != null -> model.picked = null
+            model.compoundDepth > 0 && openBar == ToolBar.ROOT -> model.leaveCompound()
             else -> openBar = ToolBar.ROOT
         }
     }
     LaunchedEffect(model.selectedClip) {
+        clipBar = null
         if (model.selectedClip == null && panel !is Panel.Text && panel != Panel.Effects &&
             panel != Panel.Filters &&
-            panel != Panel.Ratio && panel != Panel.Background
+            panel != Panel.Ratio && panel != Panel.Background &&
+            panel != Panel.Stickers && panel != Panel.Draw &&
+            panel != Panel.Transitions
         ) {
             panel = null
         }
+        if (model.selectedClip != null && (panel == Panel.Transitions || panel == Panel.Slip)) panel = null
     }
+    // A tapped cut opens the transitions; any other panel lets the cut go.
+    LaunchedEffect(model.selectedCut) { if (model.selectedCut != null) panel = Panel.Transitions }
+    LaunchedEffect(panel) { if (panel != Panel.Transitions) model.selectedCut = null }
+    LaunchedEffect(panel) { panel?.let { RustGuard.panelOpened(it.toString()) } }
 
     Box(
         Modifier
@@ -203,20 +285,35 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                         fontSize = 15.sp,
                         modifier = Modifier
                             .alpha(if (model.hasClips) 1f else 0.4f)
+                            .padding(end = 6.dp)
+                            .height(30.dp)
                             .background(Palette.export, CircleShape)
-                            .clickable(enabled = enabled) {
+                            .clickable(role = Role.Button, enabled = enabled) {
                                 model.pause()
                                 exporting = true
                             }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                            .wrapContentHeight()
+                            .padding(horizontal = 12.dp),
                     )
                 },
             )
             // The transport, timeline and tool bar under the preview, or
             // beside it on a phone held sideways, where a preview on top
             // would leave the timeline one row tall.
+            // While the keyboard is up the preview gives the panel the
+            // room the timeline had, so a panel's search keeps its tiles in
+            // view above the keyboard, as on the iPhone.
+            val keyboardUp = WindowInsets.isImeVisible
+            val sideways = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
+            val sizer = rememberPreviewSizer()
             val controls: @Composable ColumnScope.() -> Unit = {
-                Transport(model) { panel = Panel.Graphs }
+                Transport(
+                    model,
+                    openGraphs = { panel = Panel.Graphs },
+                    openFullScreen = { fullScreen = true },
+                )
+                CompoundStrip(model)
+                if (!sideways && !keyboardUp) TimelineGrip(sizer)
                 TimelineStrip(
                     model = model,
                     onAdd = {
@@ -225,9 +322,22 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                         )
                     },
                     modifier = Modifier
-                        .weight(1f)
+                        .then(if (keyboardUp) Modifier.height(0.dp) else Modifier.weight(1f))
                         .fillMaxWidth()
+                        .measuredFor(sizer, preview = false)
                         .background(Palette.strip),
+                    openCover = {
+                        model.pause()
+                        covering = true
+                    },
+                    addAudio = {
+                        model.selectedClip = null
+                        openBar = ToolBar.AUDIO
+                    },
+                    addText = {
+                        model.selectedClip = null
+                        panel = Panel.Text(null)
+                    },
                 )
                 Bottom(
                     model = model,
@@ -235,28 +345,50 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     setPanel = { panel = it },
                     openBar = openBar,
                     setOpenBar = { openBar = it },
+                    clipBar = clipBar,
+                    setClipBar = { clipBar = it },
                     pick = pick,
                 )
             }
-            val configuration = LocalConfiguration.current
-            if (configuration.screenWidthDp > configuration.screenHeightDp) {
+            if (sideways) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
-                    Preview(model, Modifier.weight(0.42f).fillMaxHeight(), panel == Panel.Mask) { panel = Panel.Text(it) }
+                    Preview(model, Modifier.weight(0.42f).fillMaxHeight(), panel == Panel.Mask, panel == Panel.Draw, picking = panel.picks) { panel = Panel.Text(it) }
                     Column(Modifier.weight(0.58f).fillMaxHeight(), content = controls)
                 }
             } else {
-                Preview(model, masking = panel == Panel.Mask) { panel = Panel.Text(it) }
+                Preview(
+                    model,
+                    area = if (keyboardUp) Modifier.fillMaxWidth().weight(1f) else null,
+                    masking = panel == Panel.Mask,
+                    drawing = panel == Panel.Draw,
+                    picking = panel.picks,
+                    sizer = sizer,
+                ) { panel = Panel.Text(it) }
                 controls()
             }
         }
-        NoticeBanner(model, Modifier.align(Alignment.TopCenter))
-        SpeechBanner(model, Modifier.align(Alignment.TopCenter))
+        Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+            SpeechBanner(model)
+            VoiceBanner(model, hidden = panel == Panel.TextToSpeech)
+            AIBanner(model)
+            NoticeBanner(model, Modifier)
+        }
     }
+    // Always here, so its file picker still hears the file after the question closes.
+    CaptionsChooser(model, open = panel == Panel.CaptionsChoice) { panel = null }
+    PicksModelQuestion(model)
     if (model.askSpeechModel) {
         SpeechModelQuestion(model)
     }
+    AIModelQuestion(model)
     if (exporting) {
         ExportSheet(model = model, name = project.name, onDismiss = { exporting = false })
+    }
+    if (fullScreen) {
+        FullScreenPreview(model) { fullScreen = false }
+    }
+    if (covering) {
+        CoverSheet(model) { covering = false }
     }
 }
 
@@ -271,6 +403,9 @@ private fun Preview(
     model: EditorModel,
     area: Modifier? = null,
     masking: Boolean = false,
+    drawing: Boolean = false,
+    picking: Boolean = false,
+    sizer: PreviewSizer? = null,
     editText: (String) -> Unit,
 ) {
     val tallest = (LocalConfiguration.current.screenHeightDp * 0.45f).dp
@@ -280,7 +415,8 @@ private fun Preview(
         Box(
             Modifier
                 .fillMaxWidth()
-                .then(if (area == null) Modifier.height(minOf(maxWidth / 1.6f, tallest)) else Modifier.fillMaxHeight())
+                .then(if (area == null) Modifier.height(sizer?.height ?: minOf(maxWidth / 1.6f, tallest)) else Modifier.fillMaxHeight())
+                .then(if (sizer != null) Modifier.measuredFor(sizer, preview = true) else Modifier)
                 // A box larger than the preview stays inside it.
                 .clipToBounds()
                 .background(Palette.editor),
@@ -290,28 +426,46 @@ private fun Preview(
             Box(
                 Modifier
                     .aspectRatio(model.canvasAspect, matchHeightConstraintsFirst = canvasFirst)
-                    .background(Color.Black),
+                    .background(Color.Black)
+                    .benchSpot("stage"),
             ) {
-                model.picture?.let {
-                    Image(
-                        it,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                if (masking) {
+                PreviewSurface(model, Modifier.fillMaxSize())
+                if (drawing) {
+                    DrawOverlay(model)
+                } else if (masking) {
                     MaskOverlay(model)
+                } else if (picking && model.picks.finger != null && model.selectedClip != null) {
+                    PicksOverlay(model)
                 } else if (!model.isPlaying) {
                     StageOverlay(model = model, editText = editText)
                 }
             }
-            if (model.isOpening || model.isImporting) {
+            if (shownAfterWait(model.isOpening || model.isImporting)) {
                 CircularProgressIndicator(color = Color.White, modifier = Modifier.size(32.dp))
             }
         }
     }
 }
+
+/**
+ * Whether a wait that is still `busy` has lasted [SPINNER_WAIT_MS]: a
+ * project opens on a Pixel 6 Pro in about 0.1 s, and a spinner shown for
+ * that long only flashes.
+ */
+@Composable
+private fun shownAfterWait(busy: Boolean): Boolean {
+    var waited by remember { mutableStateOf(false) }
+    LaunchedEffect(busy) {
+        waited = false
+        if (busy) {
+            delay(SPINNER_WAIT_MS)
+            waited = true
+        }
+    }
+    return busy && waited
+}
+
+private const val SPINNER_WAIT_MS = 300L
 
 /**
  * The clock on the left, play pinned to the middle so it never moves with
@@ -320,16 +474,23 @@ private fun Preview(
  * is between two of its keyframes.
  */
 @Composable
-private fun Transport(model: EditorModel, openGraphs: () -> Unit) {
+private fun Transport(model: EditorModel, openGraphs: () -> Unit, openFullScreen: () -> Unit) {
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Box(
             Modifier
                 .fillMaxWidth()
+                .benchDraw("transport")
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.alpha(if (model.hasClips) 1f else 0.4f)) {
+                    IconButton("fullScreen", "Full screen", size = 20, enabled = model.hasClips, onClick = openFullScreen)
+                }
+                Spacer(Modifier.width(10.dp))
+                // The clock shows whole seconds, so play recomposes it once a second, not every frame.
+                val second by remember(model) { derivedStateOf { model.playheadUs / 1_000_000 } }
                 Text(
-                    clock(model.playheadUs) + " / " + clock(model.durationUs),
+                    clock(second * 1_000_000) + " / " + clock(model.durationUs),
                     color = Color.White.copy(alpha = 0.7f),
                     fontSize = 13.sp,
                     style = androidx.compose.ui.text.TextStyle(
@@ -360,7 +521,25 @@ private fun Transport(model: EditorModel, openGraphs: () -> Unit) {
                     }
                     Spacer(Modifier.width(16.dp))
                 }
-                IconButton("undo", "Undo") { model.undo() }
+                if (keys == null) {
+                    val linkage = model.rememberLinkage()
+                    Box(
+                        Modifier
+                            .clickable { model.toggleLinkage(!linkage) }
+                            .padding(2.dp)
+                            .semantics {
+                                contentDescription = "Linkage"
+                                stateDescription = if (linkage) "On" else "Off"
+                            },
+                    ) {
+                        HugeIcon(
+                            if (linkage) "linkage" else "unlink",
+                            tint = if (linkage) Palette.accent else Color.White,
+                        )
+                    }
+                    Spacer(Modifier.width(16.dp))
+                }
+                UndoButton(model)
                 Spacer(Modifier.width(16.dp))
                 IconButton("redo", "Redo") { model.redo() }
             }
@@ -405,6 +584,8 @@ private fun Bottom(
     setPanel: (Panel?) -> Unit,
     openBar: ToolBar,
     setOpenBar: (ToolBar) -> Unit,
+    clipBar: ToolBar?,
+    setClipBar: (ToolBar?) -> Unit,
     pick: (Pick) -> Unit,
 ) {
     val done = { setPanel(null) }
@@ -415,11 +596,14 @@ private fun Bottom(
         panel is Panel.Text -> "text:${panel.clip}"
         panel != null && panel !is Panel.Volume && panel !is Panel.Speed -> panel
         panel != null && selection != null -> panel
+        model.picked != null -> "picked"
+        selectionBar != null && clipBar != null -> "clip:$clipBar"
         selectionBar != null -> selectionBar
         else -> "open:$openBar"
     }
     AnimatedContent(
         targetState = key,
+        modifier = Modifier.benchDraw("bottom"),
         transitionSpec = {
             (slideInVertically(tween(200)) { it / 3 } + fadeIn(tween(200))) togetherWith
                 fadeOut(tween(120))
@@ -427,7 +611,9 @@ private fun Bottom(
         label = "bottom",
     ) { _ ->
         val use: (ToolItem) -> Unit = { tool ->
-            useTool(tool, model, setPanel, setOpenBar, pick)
+            // A clip's bar opens a bar of its own, and goes back to it.
+            val open: (ToolBar) -> Unit = if (selectionBar != null) setClipBar else setOpenBar
+            useTool(tool, model, setPanel, open, pick)
         }
         when {
             panel == Panel.Effects -> EffectsPanel(model, done)
@@ -443,8 +629,54 @@ private fun Bottom(
             panel == Panel.Fade && selection != null -> FadePanel(model, selection, done)
             panel == Panel.Opacity && selection != null -> OpacityPanel(model, selection, done)
             panel == Panel.Mask && selection != null -> MaskPanel(model, done)
+            panel == Panel.Stickers -> StickersPanel(model, done)
+            panel == Panel.Draw -> DrawPanel(model, done)
+            panel == Panel.ShapeStyle && selection != null -> ShapeStylePanel(model, selection.id, done)
+            panel == Panel.Basic && selection != null -> BasicPanel(model, selection.id, done)
+            panel == Panel.Slip && selection != null -> key(selection.id) { SlipPanel(model, selection.id, done) }
+            panel == Panel.Frameless && selection != null -> key(selection.id) { FramelessPanel(model, selection.id, done) }
+            panel == Panel.Layers && selection != null -> LayersPanel(model, selection.id, done)
+            panel == Panel.Template && selection != null -> TemplatePanel(model, selection.id, done)
+            panel == Panel.TemplateMark && selection != null -> TemplateMarkPanel(model, selection.id, done)
+            panel == Panel.CaptionList && selection != null -> CaptionListPanel(model, selection.id, done)
+            panel == Panel.CaptionPresets && selection != null -> CaptionPresetsPanel(model, selection.id, done)
+            panel == Panel.TextToSpeech && selection != null -> TextToSpeechPanel(model, selection.id, done)
+            panel == Panel.Crop && selection != null -> CropPanel(model, done)
+            panel == Panel.ChromaKey && selection != null -> key(selection.id) { ChromaPanel(model, selection.id, done) }
+            panel == Panel.Stabilize && selection != null -> key(selection.id) { StabilizePanel(model, selection.id, done) }
+            panel == Panel.RemoveBg && selection != null -> key(selection.id) { RemoveBgPanel(model, selection.id, done) }
+            panel == Panel.AiRemove && selection != null -> key(selection.id) { AiRemovePanel(model, selection.id, done) }
+            panel == Panel.Retouch && selection != null -> key(selection.id) { RetouchPanel(model, selection.id, done) }
+            panel == Panel.Tracking && selection != null -> key(selection.id) { TrackingPanel(model, selection.id, done) }
+            panel == Panel.Deflicker && selection != null -> key(selection.id) { DeflickerPanel(model, selection.id, done) }
+            panel == Panel.Reframe && selection != null -> key(selection.id) { ReframePanel(model, selection.id, done) }
+            panel == Panel.Normalize && selection != null -> key(selection.id) { NormalizePanel(model, selection.id, done) }
+            panel == Panel.FillChannel && selection != null -> key(selection.id) { FillChannelPanel(model, selection.id, done) }
+            panel == Panel.VoiceChanger && selection != null -> key(selection.id) { VoiceChangerPanel(model, selection.id, done) }
+            panel == Panel.ReduceNoise && selection != null -> key(selection.id) { ReduceNoisePanel(model, selection.id, done) }
+            panel == Panel.EnhanceVoice && selection != null -> key(selection.id) { EnhanceVoicePanel(model, selection.id, done) }
+            panel == Panel.IsolateVoice && selection != null -> key(selection.id) { IsolateVoicePanel(model, selection.id, done) }
+            panel == Panel.ClipEffects && selection != null -> key(selection.id) {
+                EffectsPanel(model, done, title = "Effects", pick = model::addClipEffect)
+            }
+            panel == Panel.EffectSettings && selection != null -> key(selection.id) {
+                EffectSettingsPanel(model, selection.id, done)
+            }
+            panel == Panel.Transitions && model.selectedCut != null -> TransitionsPanel(model, done)
+            model.picked != null -> ToolBarView(
+                tools = toolBar(ToolBar.PICKED).map { tool ->
+                    if (tool.kind == ToolKind.DESELECT_ALL) tool.copy(label = "${tool.label} (${model.picked?.size ?: 0})") else tool
+                },
+                back = { model.picked = null },
+                tap = use,
+            )
+            selectionBar != null && clipBar != null -> ToolBarView(
+                tools = toolBar(clipBar),
+                back = { setClipBar(null) },
+                tap = use,
+            )
             selectionBar != null -> ToolBarView(
-                tools = toolBar(selectionBar),
+                tools = model.selectionTools(toolBar(selectionBar)),
                 back = { model.selectedClip = null },
                 tap = use,
             )
@@ -479,15 +711,33 @@ private fun useTool(
         ToolKind.VOLUME -> setPanel(Panel.Volume)
         ToolKind.SPEED -> setPanel(Panel.Speed)
         ToolKind.ANIMATIONS -> setPanel(Panel.Animations)
-        ToolKind.DELETE -> model.deleteClip()
+        ToolKind.DELETE -> if (model.picked != null) model.deletePicked() else model.deleteClip()
+        ToolKind.MULTI_SELECT -> model.startPicking()
+        ToolKind.DESELECT_ALL -> model.picked = null
+        ToolKind.COMPOUND -> model.compoundPicked()
+        ToolKind.OPEN_COMPOUND -> model.openCompound()
+        ToolKind.UNGROUP -> model.ungroupSelected()
+        ToolKind.BASIC -> setPanel(Panel.Basic)
+        ToolKind.SLIP -> model.selectedClip?.let { clip ->
+            model.ask({ it.canSlip(clip) }) { can ->
+                if (can.getOrNull() == true && model.selectedClip == clip) {
+                    setPanel(Panel.Slip)
+                } else {
+                    model.say("Only a video or sound clip slips")
+                }
+            }
+        }
+        ToolKind.FRAMELESS -> setPanel(Panel.Frameless)
+        ToolKind.LAYERS -> setPanel(Panel.Layers)
         ToolKind.ADD_TEXT -> setPanel(Panel.Text(null))
         ToolKind.EDIT_TEXT -> setPanel(Panel.Text(model.selectedClip))
         ToolKind.MIRROR -> model.selectedClip?.let(model::toggleMirror)
         ToolKind.ROTATE -> model.selectedClip?.let(model::turn)
-        ToolKind.REVERSE -> model.selectedClip?.let(model::toggleReverse)
-        ToolKind.CROP -> model.selectedClip?.let(model::toggleCrop)
-        ToolKind.FREEZE -> model.selectedClip?.let(model::freeze)
-        ToolKind.EXTRACT_AUDIO -> model.selectedClip?.let(model::extractAudio)
+        ToolKind.REVERSE -> model.reverseSelected()
+        ToolKind.CROP -> setPanel(Panel.Crop)
+        ToolKind.FREEZE -> model.freezeSelected()
+        // The Audio bar takes a video's sound; a clip gives up its own.
+        ToolKind.EXTRACT_AUDIO -> if (model.selectedClip == null) pick(Pick.EXTRACT_SOUND) else model.extractOrRecoverAudio()
         ToolKind.BEATS -> model.selectedClip?.let(model::toggleBeat)
         ToolKind.SPLICE -> model.selectedClip?.let(model::toMain)
         ToolKind.FADE -> setPanel(Panel.Fade)
@@ -497,7 +747,36 @@ private fun useTool(
             model.maskTool = MaskTool.HANDLES
             setPanel(Panel.Mask)
         }
-        ToolKind.DUPLICATE -> model.selectedClip?.let(model::duplicate)
+        ToolKind.DUPLICATE -> if (model.picked != null) model.duplicatePicked() else model.duplicateSelected()
+        ToolKind.UNLINK -> model.toggleLink()
+        ToolKind.REPLACE -> pick(if (model.selectionBar == ToolBar.AUDIO_CLIP) Pick.REPLACE_SOUND else Pick.REPLACE)
+        ToolKind.CHROMA_KEY -> setPanel(Panel.ChromaKey)
+        ToolKind.STABILIZE -> setPanel(Panel.Stabilize)
+        ToolKind.REMOVE_BG -> {
+            model.pause()
+            setPanel(Panel.RemoveBg)
+        }
+        ToolKind.AI_REMOVE -> {
+            model.pause()
+            setPanel(Panel.AiRemove)
+        }
+        ToolKind.RETOUCH -> {
+            model.pause()
+            setPanel(Panel.Retouch)
+        }
+        ToolKind.TRACKING -> {
+            model.pause()
+            setPanel(Panel.Tracking)
+        }
+        ToolKind.DEFLICKER -> setPanel(Panel.Deflicker)
+        ToolKind.AUTO_REFRAME -> setPanel(Panel.Reframe)
+        ToolKind.AUTO_BEATS -> model.autoBeats()
+        ToolKind.NORMALIZE -> setPanel(Panel.Normalize)
+        ToolKind.FILL_CHANNEL -> setPanel(Panel.FillChannel)
+        ToolKind.VOICE_CHANGER -> setPanel(Panel.VoiceChanger)
+        ToolKind.REDUCE_NOISE -> setPanel(Panel.ReduceNoise)
+        ToolKind.ENHANCE_VOICE -> setPanel(Panel.EnhanceVoice)
+        ToolKind.ISOLATE_VOICE -> setPanel(Panel.IsolateVoice)
         ToolKind.ADD_OVERLAY -> pick(Pick.OVERLAY)
         ToolKind.IMPORT_SOUND -> pick(Pick.SOUND)
         ToolKind.VIDEO_EFFECTS -> setPanel(Panel.Effects)
@@ -509,12 +788,30 @@ private fun useTool(
             model.selectedClip = null
             setPanel(Panel.Background)
         }
-        ToolKind.CAPTIONS -> model.captions()
+        ToolKind.CAPTIONS -> setPanel(Panel.CaptionsChoice)
+        ToolKind.CAPTION_LIST -> setPanel(Panel.CaptionList)
+        ToolKind.CAPTION_PRESETS -> setPanel(Panel.CaptionPresets)
+        ToolKind.TEXT_TO_SPEECH -> {
+            model.pause()
+            setPanel(Panel.TextToSpeech)
+        }
         ToolKind.FILTERS -> setPanel(Panel.Filters)
         ToolKind.ADJUST -> {
+            // The new layer is selected once the queued add lands; the panel waits for it.
             if (model.selectedClip == null) model.addAdjustment()
-            if (model.selectedClip != null) setPanel(Panel.Adjust)
+            setPanel(Panel.Adjust)
         }
+        ToolKind.STICKERS -> setPanel(Panel.Stickers)
+        ToolKind.DRAW -> {
+            model.pause()
+            model.selectedClip = null
+            setPanel(Panel.Draw)
+        }
+        ToolKind.SHAPE_STYLE -> setPanel(Panel.ShapeStyle)
+        ToolKind.TEMPLATE -> setPanel(Panel.Template)
+        ToolKind.TEMPLATE_MARK -> setPanel(Panel.TemplateMark)
+        ToolKind.EFFECTS -> setPanel(Panel.ClipEffects)
+        ToolKind.EFFECT_SETTINGS -> setPanel(Panel.EffectSettings)
         else -> model.say("${tool.label} is coming soon")
     }
 }
@@ -556,24 +853,58 @@ fun ToolBarView(tools: List<ToolItem>, back: (() -> Unit)?, tap: (ToolItem) -> U
                         Modifier
                             .size(width = 68.dp, height = 52.dp)
                             .alpha(if (tool.ready) 1f else 0.4f)
-                            .clickable { tap(tool) },
+                            .clickable(role = Role.Button) { tap(tool) }
+                            .semantics { if (!tool.ready) stateDescription = "Not available yet" },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                     ) {
-                        HugeIcon(tool.kind.icon)
-                        Text(
-                            tool.label,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            textAlign = TextAlign.Center,
-                            color = Color.White,
-                        )
+                        // Link shows a whole link; Unlink, on a linked clip, a broken one.
+                        HugeIcon(if (tool.kind == ToolKind.UNLINK && tool.label == "Link") "linkage" else tool.kind.icon)
+                        ToolLabel(tool.label, room = 68.dp)
                     }
                 }
             }
         }
     }
 }
+
+/**
+ * A tool's name on one line, shrinking to 0.8 of its size before it is
+ * cut, as on iOS. It is measured once at full size and the size worked out
+ * from that, rather than by a step-by-step search, which laid out each
+ * label up to a dozen times whenever the bar came back (200 ms a panel
+ * close on the Note10+).
+ */
+@Composable
+private fun ToolLabel(label: String, room: Dp) {
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current
+    val density = LocalDensity.current
+    val size = remember(label, style, density) {
+        // Kept for the run: the bars show the same few names again and again.
+        labelSizes.getOrPut(Triple(label, density.density, density.fontScale)) {
+            val full = measurer.measure(label, style.copy(fontSize = 11.sp), maxLines = 1, softWrap = false).size.width
+            val space = with(density) { room.toPx() }
+            if (full <= space) {
+                11f
+            } else {
+                // Down to the 0.2 step below the fit, as the search did.
+                (floor(11f * space / full / 0.2f) * 0.2f).coerceAtLeast(8.8f)
+            }
+        }
+    }
+    Text(
+        label,
+        fontSize = size.sp,
+        maxLines = 1,
+        softWrap = false,
+        textAlign = TextAlign.Center,
+        color = Color.White,
+    )
+}
+
+/** Each tool name's font size, by name and screen, once measured. */
+private val labelSizes = HashMap<Triple<String, Float, Float>, Float>()
 
 /** The name in `crates/icons/icons.txt`. */
 val ToolKind.icon: String
@@ -623,102 +954,30 @@ val ToolKind.icon: String
         ToolKind.EFFECT_SETTINGS -> "settings"
         ToolKind.CHROMA_KEY -> "chromaKey"
         ToolKind.STABILIZE -> "stabilize"
+        ToolKind.REMOVE_BG -> "removeBg"
+        ToolKind.AI_REMOVE -> "aiRemove"
+        ToolKind.RETOUCH -> "retouch"
+        ToolKind.TRACKING -> "tracking"
+        ToolKind.DEFLICKER -> "deflicker"
+        ToolKind.AUTO_REFRAME -> "autoReframe"
+        ToolKind.AUTO_BEATS -> "autoBeats"
         ToolKind.TEMPLATE, ToolKind.TEMPLATE_MARK -> "templates"
         ToolKind.COMPOUND -> "compound"
         ToolKind.OPEN_COMPOUND -> "openCompound"
         ToolKind.UNGROUP -> "ungroup"
+        ToolKind.SLIP -> "slip"
+        ToolKind.FRAMELESS -> "frameless"
         ToolKind.CAPTION_LIST -> "subtitles"
         ToolKind.CAPTION_PRESETS -> "captionPresets"
+        ToolKind.TEXT_TO_SPEECH -> "textToSpeech"
+        ToolKind.SOUND -> "sound"
+        ToolKind.NORMALIZE -> "normalize"
+        ToolKind.FILL_CHANNEL -> "fillChannel"
+        ToolKind.VOICE_CHANGER -> "voiceChanger"
+        ToolKind.REDUCE_NOISE -> "reduceNoise"
+        ToolKind.ENHANCE_VOICE -> "enhanceVoice"
+        ToolKind.ISOLATE_VOICE -> "isolateVoice"
     }
-
-/** Rust's question before the speech model's download. */
-@Composable
-private fun SpeechModelQuestion(model: EditorModel) {
-    AlertDialog(
-        onDismissRequest = model::declineSpeechModel,
-        containerColor = Palette.panel,
-        titleContentColor = Palette.text,
-        textContentColor = Palette.muted,
-        title = { Text("Captions") },
-        text = { Text(model.speechQuestion) },
-        confirmButton = {
-            TextButton(onClick = model::acceptSpeechModel) { Text("Download", color = Palette.accent) }
-        },
-        dismissButton = {
-            TextButton(onClick = model::declineSpeechModel) { Text("Not now", color = Palette.text) }
-        },
-    )
-}
-
-/** What hearing speech is doing, with the download's share and a Stop while it downloads. The screen stays on meanwhile. */
-@Composable
-private fun SpeechBanner(model: EditorModel, modifier: Modifier) {
-    val work = model.speech ?: return
-    val view = LocalView.current
-    DisposableEffect(view) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
-    }
-    val downloading = work.stage == SpeechStage.DOWNLOADING
-    Column(
-        modifier
-            .padding(top = 8.dp, start = 16.dp, end = 16.dp)
-            .width(280.dp)
-            .background(Palette.panel, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                when (work.stage) {
-                    SpeechStage.DOWNLOADING -> "Downloading the speech model"
-                    SpeechStage.PREPARING -> "Preparing the speech model"
-                    SpeechStage.LOADING -> "Loading the speech model"
-                    SpeechStage.LISTENING -> "Listening for speech"
-                },
-                color = Palette.text,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
-            )
-            if (downloading) {
-                Text(
-                    "Stop",
-                    color = Palette.text,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clickable(onClick = model::stopSpeech)
-                        .semantics { role = Role.Button }
-                        .padding(start = 12.dp),
-                )
-            }
-        }
-        val share = work.fraction
-        if (downloading && share != null) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .background(Palette.raised, CircleShape),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(share.coerceIn(0f, 1f))
-                        .fillMaxHeight()
-                        .background(Palette.accent, CircleShape),
-                )
-            }
-            Text(
-                // Tenths, so a slow line still shows it moving.
-                "%.1f%%".format(share * 100),
-                color = Palette.muted,
-                fontSize = 12.sp,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-            )
-        }
-    }
-}
 
 @Composable
 private fun NoticeBanner(model: EditorModel, modifier: Modifier) {
@@ -768,18 +1027,22 @@ private fun importPicked(
             val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
             copy.onSuccess { file ->
                 if (overlay) model.importOverlay(file.path) else model.importFile(file.path)
-                file.parentFile?.deleteRecursively()
+                // The import runs on the Rust queue: the copy goes once it was read.
+                model.afterSent { file.parentFile?.deleteRecursively() }
             }.onFailure { model.show(it) }
         }
-        model.endImport()
+        model.afterSent { model.endImport() }
     }
 }
 
-private fun copyOut(context: Context, uri: Uri): File {
+internal fun copyOut(context: Context, uri: Uri): File {
     val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
         ?.replace('/', '_')
-        ?: "picked"
+        // No name: keep the kind's extension, so Rust knows what it reads.
+        ?: ("picked" + (context.contentResolver.getType(uri)
+            ?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            ?.let { ".$it" } ?: ""))
     val folder = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
     val file = File(folder, name)
     val input = context.contentResolver.openInputStream(uri)

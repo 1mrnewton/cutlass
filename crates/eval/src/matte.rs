@@ -27,6 +27,11 @@ pub const MATTE_AUTO_MODEL: &str = "birefnet-lite-1024";
 /// The model Custom removal's mattes are made with.
 pub const MATTE_FOLLOW_MODEL: &str = "sam2.1-hiera-tiny-1024";
 
+/// The model the phones' Auto removal makes its mattes with: portrait
+/// matting, lighter than [`MATTE_AUTO_MODEL`]. A matte it made is used
+/// where the Auto removal model's own is not in the project.
+pub const MATTE_PORTRAIT_MODEL: &str = "modnet-512";
+
 /// What a matte video is made from: a stretch of one file at a frame rate,
 /// by one model, from Custom removal's picks.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,9 +65,15 @@ impl MatteAsk {
     /// The name its matte video is kept under.
     #[must_use]
     pub fn key(&self) -> MatteKey {
+        self.key_by(self.model())
+    }
+
+    /// The name its matte video is kept under when `model` made it.
+    #[must_use]
+    pub fn key_by(&self, model: &str) -> MatteKey {
         MatteKey {
             source: self.source.clone(),
-            model: self.model().into(),
+            model: model.into(),
             rate: if self.still { self.rate } else { 0.0 },
             picks: self.matting.picks_key(),
         }
@@ -167,6 +178,18 @@ pub fn subject_ask(
 
 /// The matte video that finds `segment_id`'s subject and where in the file
 /// it starts, when a body effect is bound to it and that matte is made.
+/// The matte video made for `ask` in the project at `root`, and its
+/// stretch: by its own model, or for Auto removal by the phones' portrait
+/// model when the Auto removal model's is not there.
+#[must_use]
+pub fn made_matte(root: &Path, ask: &MatteAsk) -> Option<(PathBuf, TimeRange)> {
+    find_matte(root, &ask.key(), &ask.range).or_else(|| {
+        (ask.matting.mode == MattingMode::Auto)
+            .then(|| find_matte(root, &ask.key_by(MATTE_PORTRAIT_MODEL), &ask.range))
+            .flatten()
+    })
+}
+
 pub(crate) fn subject_video(
     draft: &Draft,
     root: Option<&Path>,
@@ -174,7 +197,7 @@ pub(crate) fn subject_video(
 ) -> Option<(PathBuf, Micros)> {
     let root = root?;
     let ask = subject_ask(draft, Some(root), segment_id).ok()?;
-    let (path, held) = find_matte(root, &ask.key(), &ask.range)?;
+    let (path, held) = made_matte(root, &ask)?;
     Some((path, held.start))
 }
 
@@ -187,7 +210,7 @@ pub(crate) fn matte_video(
 ) -> Option<(PathBuf, Micros)> {
     let root = root?;
     let ask = matte_ask(draft, Some(root), segment_id).ok()?;
-    let (path, held) = find_matte(root, &ask.key(), &ask.range)?;
+    let (path, held) = made_matte(root, &ask)?;
     Some((path, held.start))
 }
 

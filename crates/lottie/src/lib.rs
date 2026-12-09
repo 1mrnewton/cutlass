@@ -42,7 +42,10 @@ use std::fmt;
 
 pub use anim::Animation;
 pub use pack::{DATA_WIDTH, Packed, PackedItem, pack};
-pub use path::{LineCap, LineJoin, Outline, Pen, fill_edges, stroke_edges};
+pub use path::{
+    LineCap, LineJoin, Outline, Pen, fill_edges, outline_length, outline_point, stroke_edges,
+    trim_outlines,
+};
 pub use raster::{coverage, rasterize, shade};
 pub use scene::{
     Bounds, Edge, Expansion, Fill, FillRule, Gradient, GradientKind, Group, Item, Mask, MaskMode,

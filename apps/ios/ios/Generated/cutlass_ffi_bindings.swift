@@ -11,7 +11,7 @@ import Foundation
 import cutlass_ffi_bindingsFFI
 #endif
 
-fileprivate extension RustBuffer {
+nonisolated fileprivate extension RustBuffer {
     // Allocate a new buffer, copying the contents of a `UInt8` array.
     init(bytes: [UInt8]) {
         let rbuf = bytes.withUnsafeBufferPointer { ptr in
@@ -35,7 +35,7 @@ fileprivate extension RustBuffer {
     }
 }
 
-fileprivate extension ForeignBytes {
+nonisolated fileprivate extension ForeignBytes {
     init(bufferPointer: UnsafeBufferPointer<UInt8>) {
         self.init(len: Int32(bufferPointer.count), data: bufferPointer.baseAddress)
     }
@@ -60,7 +60,7 @@ fileprivate extension ForeignBytes {
 // pointer is only guaranteed valid for the duration of
 // `Data.withUnsafeBytes`. Callers must run the full FFI call inside
 // the closure body.
-fileprivate enum FfiConverterByRefBytes: FfiConverter {
+nonisolated fileprivate enum FfiConverterByRefBytes: FfiConverter {
     typealias SwiftType = Data
     typealias FfiType = ForeignBytes
 
@@ -94,7 +94,7 @@ fileprivate enum FfiConverterByRefBytes: FfiConverter {
 // Helper classes/extensions that don't change.
 // Someday, this will be in a library of its own.
 
-fileprivate extension Data {
+nonisolated fileprivate extension Data {
     init(rustBuffer: RustBuffer) {
         self.init(
             bytesNoCopy: rustBuffer.data!,
@@ -118,14 +118,14 @@ fileprivate extension Data {
 //
 // Instead, the read() method and these helper functions input a tuple of data
 
-fileprivate func createReader(data: Data) -> (data: Data, offset: Data.Index) {
+nonisolated fileprivate func createReader(data: Data) -> (data: Data, offset: Data.Index) {
     (data: data, offset: 0)
 }
 
 // Reads an integer at the current offset, in big-endian order, and advances
 // the offset on success. Throws if reading the integer would move the
 // offset past the end of the buffer.
-fileprivate func readInt<T: FixedWidthInteger>(_ reader: inout (data: Data, offset: Data.Index)) throws -> T {
+nonisolated fileprivate func readInt<T: FixedWidthInteger>(_ reader: inout (data: Data, offset: Data.Index)) throws -> T {
     let range = reader.offset..<reader.offset + MemoryLayout<T>.size
     guard reader.data.count >= range.upperBound else {
         throw UniffiInternalError.bufferOverflow
@@ -143,7 +143,7 @@ fileprivate func readInt<T: FixedWidthInteger>(_ reader: inout (data: Data, offs
 
 // Reads an arbitrary number of bytes, to be used to read
 // raw bytes, this is useful when lifting strings
-fileprivate func readBytes(_ reader: inout (data: Data, offset: Data.Index), count: Int) throws -> Array<UInt8> {
+nonisolated fileprivate func readBytes(_ reader: inout (data: Data, offset: Data.Index), count: Int) throws -> Array<UInt8> {
     let range = reader.offset..<(reader.offset+count)
     guard reader.data.count >= range.upperBound else {
         throw UniffiInternalError.bufferOverflow
@@ -157,17 +157,17 @@ fileprivate func readBytes(_ reader: inout (data: Data, offset: Data.Index), cou
 }
 
 // Reads a float at the current offset.
-fileprivate func readFloat(_ reader: inout (data: Data, offset: Data.Index)) throws -> Float {
+nonisolated fileprivate func readFloat(_ reader: inout (data: Data, offset: Data.Index)) throws -> Float {
     return Float(bitPattern: try readInt(&reader))
 }
 
 // Reads a float at the current offset.
-fileprivate func readDouble(_ reader: inout (data: Data, offset: Data.Index)) throws -> Double {
+nonisolated fileprivate func readDouble(_ reader: inout (data: Data, offset: Data.Index)) throws -> Double {
     return Double(bitPattern: try readInt(&reader))
 }
 
 // Indicates if the offset has reached the end of the buffer.
-fileprivate func hasRemaining(_ reader: (data: Data, offset: Data.Index)) -> Bool {
+nonisolated fileprivate func hasRemaining(_ reader: (data: Data, offset: Data.Index)) -> Bool {
     return reader.offset < reader.data.count
 }
 
@@ -175,11 +175,11 @@ fileprivate func hasRemaining(_ reader: (data: Data, offset: Data.Index)) -> Boo
 // struct, but we use standalone functions instead in order to make external
 // types work.  See the above discussion on Readers for details.
 
-fileprivate func createWriter() -> [UInt8] {
+nonisolated fileprivate func createWriter() -> [UInt8] {
     return []
 }
 
-fileprivate func writeBytes<S>(_ writer: inout [UInt8], _ byteArr: S) where S: Sequence, S.Element == UInt8 {
+nonisolated fileprivate func writeBytes<S>(_ writer: inout [UInt8], _ byteArr: S) where S: Sequence, S.Element == UInt8 {
     writer.append(contentsOf: byteArr)
 }
 
@@ -187,22 +187,22 @@ fileprivate func writeBytes<S>(_ writer: inout [UInt8], _ byteArr: S) where S: S
 //
 // Warning: make sure what you are trying to write
 // is in the correct type!
-fileprivate func writeInt<T: FixedWidthInteger>(_ writer: inout [UInt8], _ value: T) {
+nonisolated fileprivate func writeInt<T: FixedWidthInteger>(_ writer: inout [UInt8], _ value: T) {
     var value = value.bigEndian
     withUnsafeBytes(of: &value) { writer.append(contentsOf: $0) }
 }
 
-fileprivate func writeFloat(_ writer: inout [UInt8], _ value: Float) {
+nonisolated fileprivate func writeFloat(_ writer: inout [UInt8], _ value: Float) {
     writeInt(&writer, value.bitPattern)
 }
 
-fileprivate func writeDouble(_ writer: inout [UInt8], _ value: Double) {
+nonisolated fileprivate func writeDouble(_ writer: inout [UInt8], _ value: Double) {
     writeInt(&writer, value.bitPattern)
 }
 
 // Protocol for types that transfer other types across the FFI. This is
 // analogous to the Rust trait of the same name.
-fileprivate protocol FfiConverter {
+nonisolated fileprivate protocol FfiConverter {
     associatedtype FfiType
     associatedtype SwiftType
 
@@ -213,9 +213,9 @@ fileprivate protocol FfiConverter {
 }
 
 // Types conforming to `Primitive` pass themselves directly over the FFI.
-fileprivate protocol FfiConverterPrimitive: FfiConverter where FfiType == SwiftType { }
+nonisolated fileprivate protocol FfiConverterPrimitive: FfiConverter where FfiType == SwiftType { }
 
-extension FfiConverterPrimitive {
+nonisolated extension FfiConverterPrimitive {
 #if swift(>=5.8)
     @_documentation(visibility: private)
 #endif
@@ -233,9 +233,9 @@ extension FfiConverterPrimitive {
 
 // Types conforming to `FfiConverterRustBuffer` lift and lower into a `RustBuffer`.
 // Used for complex types where it's hard to write a custom lift/lower.
-fileprivate protocol FfiConverterRustBuffer: FfiConverter where FfiType == RustBuffer {}
+nonisolated fileprivate protocol FfiConverterRustBuffer: FfiConverter where FfiType == RustBuffer {}
 
-extension FfiConverterRustBuffer {
+nonisolated extension FfiConverterRustBuffer {
 #if swift(>=5.8)
     @_documentation(visibility: private)
 #endif
@@ -260,7 +260,7 @@ extension FfiConverterRustBuffer {
 }
 // An error type for FFI errors. These errors occur at the UniFFI level, not
 // the library level.
-fileprivate enum UniffiInternalError: LocalizedError {
+nonisolated fileprivate enum UniffiInternalError: LocalizedError {
     case bufferOverflow
     case incompleteData
     case unexpectedOptionalTag
@@ -286,7 +286,7 @@ fileprivate enum UniffiInternalError: LocalizedError {
     }
 }
 
-fileprivate extension NSLock {
+nonisolated fileprivate extension NSLock {
     func withLock<T>(f: () throws -> T) rethrows -> T {
         self.lock()
         defer { self.unlock() }
@@ -294,12 +294,12 @@ fileprivate extension NSLock {
     }
 }
 
-fileprivate let CALL_SUCCESS: Int8 = 0
-fileprivate let CALL_ERROR: Int8 = 1
-fileprivate let CALL_UNEXPECTED_ERROR: Int8 = 2
-fileprivate let CALL_CANCELLED: Int8 = 3
+nonisolated fileprivate let CALL_SUCCESS: Int8 = 0
+nonisolated fileprivate let CALL_ERROR: Int8 = 1
+nonisolated fileprivate let CALL_UNEXPECTED_ERROR: Int8 = 2
+nonisolated fileprivate let CALL_CANCELLED: Int8 = 3
 
-fileprivate extension RustCallStatus {
+nonisolated fileprivate extension RustCallStatus {
     init() {
         self.init(
             code: CALL_SUCCESS,
@@ -312,18 +312,18 @@ fileprivate extension RustCallStatus {
     }
 }
 
-private func rustCall<T>(_ callback: (UnsafeMutablePointer<RustCallStatus>) -> T) throws -> T {
+nonisolated private func rustCall<T>(_ callback: (UnsafeMutablePointer<RustCallStatus>) -> T) throws -> T {
     let neverThrow: ((RustBuffer) throws -> Never)? = nil
     return try makeRustCall(callback, errorHandler: neverThrow)
 }
 
-private func rustCallWithError<T, E: Swift.Error>(
+nonisolated private func rustCallWithError<T, E: Swift.Error>(
     _ errorHandler: @escaping (RustBuffer) throws -> E,
     _ callback: (UnsafeMutablePointer<RustCallStatus>) -> T) throws -> T {
     try makeRustCall(callback, errorHandler: errorHandler)
 }
 
-private func makeRustCall<T, E: Swift.Error>(
+nonisolated private func makeRustCall<T, E: Swift.Error>(
     _ callback: (UnsafeMutablePointer<RustCallStatus>) -> T,
     errorHandler: ((RustBuffer) throws -> E)?
 ) throws -> T {
@@ -334,7 +334,7 @@ private func makeRustCall<T, E: Swift.Error>(
     return returnedVal
 }
 
-private func uniffiCheckCallStatus<E: Swift.Error>(
+nonisolated private func uniffiCheckCallStatus<E: Swift.Error>(
     callStatus: RustCallStatus,
     errorHandler: ((RustBuffer) throws -> E)?
 ) throws {
@@ -369,7 +369,7 @@ private func uniffiCheckCallStatus<E: Swift.Error>(
     }
 }
 
-private func uniffiTraitInterfaceCall<T>(
+nonisolated private func uniffiTraitInterfaceCall<T>(
     callStatus: UnsafeMutablePointer<RustCallStatus>,
     makeCall: () throws -> T,
     writeReturn: (T) -> ()
@@ -382,7 +382,7 @@ private func uniffiTraitInterfaceCall<T>(
     }
 }
 
-private func uniffiTraitInterfaceCallWithError<T, E>(
+nonisolated private func uniffiTraitInterfaceCallWithError<T, E>(
     callStatus: UnsafeMutablePointer<RustCallStatus>,
     makeCall: () throws -> T,
     writeReturn: (T) -> (),
@@ -400,10 +400,10 @@ private func uniffiTraitInterfaceCallWithError<T, E>(
 }
 // Initial value and increment amount for handles. 
 // These ensure that SWIFT handles always have the lowest bit set
-fileprivate let UNIFFI_HANDLEMAP_INITIAL: UInt64 = 1
-fileprivate let UNIFFI_HANDLEMAP_DELTA: UInt64 = 2
+nonisolated fileprivate let UNIFFI_HANDLEMAP_INITIAL: UInt64 = 1
+nonisolated fileprivate let UNIFFI_HANDLEMAP_DELTA: UInt64 = 2
 
-fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
+nonisolated fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
     // All mutation happens with this lock held, which is why we implement @unchecked Sendable.
     private let lock = NSLock()
     private var map: [UInt64: T] = [:]
@@ -462,16 +462,16 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 // Public interface members begin here.
 // Magic number for the Rust proxy to call using the same mechanism as every other method,
 // to free the callback once it's dropped by Rust.
-private let IDX_CALLBACK_FREE: Int32 = 0
+nonisolated private let IDX_CALLBACK_FREE: Int32 = 0
 // Callback return codes
-private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
-private let UNIFFI_CALLBACK_ERROR: Int32 = 1
-private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
+nonisolated private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
+nonisolated private let UNIFFI_CALLBACK_ERROR: Int32 = 1
+nonisolated private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
+nonisolated fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
     typealias FfiType = UInt8
     typealias SwiftType = UInt8
 
@@ -487,7 +487,7 @@ fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
+nonisolated fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
     typealias FfiType = UInt32
     typealias SwiftType = UInt32
 
@@ -503,7 +503,7 @@ fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
+nonisolated fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
     typealias FfiType = Int32
     typealias SwiftType = Int32
 
@@ -519,7 +519,7 @@ fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
+nonisolated fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
     typealias FfiType = UInt64
     typealias SwiftType = UInt64
 
@@ -535,7 +535,7 @@ fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
+nonisolated fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
     typealias FfiType = Int64
     typealias SwiftType = Int64
 
@@ -551,7 +551,7 @@ fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterFloat: FfiConverterPrimitive {
+nonisolated fileprivate struct FfiConverterFloat: FfiConverterPrimitive {
     typealias FfiType = Float
     typealias SwiftType = Float
 
@@ -567,7 +567,7 @@ fileprivate struct FfiConverterFloat: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterDouble: FfiConverterPrimitive {
+nonisolated fileprivate struct FfiConverterDouble: FfiConverterPrimitive {
     typealias FfiType = Double
     typealias SwiftType = Double
 
@@ -583,7 +583,7 @@ fileprivate struct FfiConverterDouble: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterBool : FfiConverter {
+nonisolated fileprivate struct FfiConverterBool : FfiConverter {
     typealias FfiType = Int8
     typealias SwiftType = Bool
 
@@ -607,7 +607,7 @@ fileprivate struct FfiConverterBool : FfiConverter {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterString: FfiConverter {
+nonisolated fileprivate struct FfiConverterString: FfiConverter {
     typealias SwiftType = String
     typealias FfiType = RustBuffer
 
@@ -653,7 +653,7 @@ fileprivate struct FfiConverterString: FfiConverter {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterData: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterData: FfiConverterRustBuffer {
     typealias SwiftType = Data
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Data {
@@ -672,6 +672,250 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
 
 
 /**
+ * Hears an AI job or a model's download. `stage` names each step for the
+ * user; `fraction` is how much of it is done, 0 to 1, and returning false
+ * stops it.
+ */
+nonisolated public protocol AiProgress: AnyObject, Sendable {
+    
+    func stage(text: String) 
+    
+    func fraction(done: Float)  -> Bool
+    
+}
+/**
+ * Hears an AI job or a model's download. `stage` names each step for the
+ * user; `fraction` is how much of it is done, 0 to 1, and returning false
+ * stops it.
+ */
+nonisolated open class AiProgressImpl: AiProgress, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_cutlass_ffi_bindings_fn_clone_aiprogress(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_cutlass_ffi_bindings_fn_free_aiprogress(handle, $0) }
+    }
+
+    
+
+    
+nonisolated open func stage(text: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_aiprogress_stage(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+}
+}
+    
+nonisolated open func fraction(done: Float) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_aiprogress_fraction(
+            self.uniffiCloneHandle(),
+        FfiConverterFloat.lower(done),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+nonisolated fileprivate struct UniffiCallbackInterfaceAiProgress {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceAiProgress = UniffiVTableCallbackInterfaceAiProgress(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeAiProgress.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface AiProgress: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeAiProgress.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface AiProgress: handle missing in uniffiClone")
+            }
+        },
+        stage: { (
+            uniffiHandle: UInt64,
+            text: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeAiProgress.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.stage(
+                     text: try FfiConverterString.lift(text)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        fraction: { (
+            uniffiHandle: UInt64,
+            done: Float,
+            uniffiOutReturn: UnsafeMutablePointer<Int8>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Bool in
+                guard let uniffiObj = try? FfiConverterTypeAiProgress.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.fraction(
+                     done: try FfiConverterFloat.lift(done)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterBool.lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceAiProgress> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceAiProgress>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+nonisolated private func uniffiCallbackInitAiProgress() {
+    uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_aiprogress(UniffiCallbackInterfaceAiProgress.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeAiProgress: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<AiProgress>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = AiProgress
+
+    public static func lift(_ handle: UInt64) throws -> AiProgress {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return AiProgressImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: AiProgress) -> UInt64 {
+         if let rustImpl = value as? AiProgressImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AiProgress {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: AiProgress, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAiProgress_lift(_ handle: UInt64) throws -> AiProgress {
+    return try FfiConverterTypeAiProgress.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAiProgress_lower(_ value: AiProgress) -> UInt64 {
+    return FfiConverterTypeAiProgress.lower(value)
+}
+
+
+
+
+
+
+/**
  * One open project.
  *
  * Its host lives on a thread of its own. Dropping the editor ends that
@@ -680,7 +924,7 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
  * and is never closed: a process that exits cannot tear down the GPU
  * driver while a host is still closing a device on it.
  */
-public protocol EditorProtocol: AnyObject, Sendable {
+nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     
     /**
      * Put an adjustment layer at `at_us`, its sliders at zero. One undo
@@ -759,6 +1003,15 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func append(materialId: String) throws  -> String
     
     /**
+     * Show the live picture on the `CAMetalLayer` at the address `layer`,
+     * laid out at `width` by `height` pixels, in place of the view attached
+     * before. The caller keeps the layer alive until this returns; it is
+     * held from then on, until [`Self::detach_preview`] or the next attach.
+     * Does not wait for the editor.
+     */
+    func attachPreview(layer: UInt64, width: UInt32, height: UInt32) throws 
+    
+    /**
      * What fills the canvas around the main pictures.
      */
     func background() throws  -> Background
@@ -784,6 +1037,12 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * The cuts between touching clips on the main row, earliest first.
      */
     func cuts() throws  -> [Cut]
+    
+    /**
+     * Stop showing on the attached view and let its layer go. Does not
+     * wait for the editor; calls after it see it detached.
+     */
+    func detachPreview() throws 
     
     /**
      * Make the pen mask at `index` the outline through the canvas points
@@ -995,6 +1254,19 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func playStep(elapsedUs: Int64) throws  -> PlayStep
     
     /**
+     * Show the picture at `time_us` on the attached view, as [`Self::frame`]
+     * draws it but never read back. The first one waits for the GPU to
+     * open, on the calling thread.
+     */
+    func presentFrame(timeUs: Int64) throws  -> Shown
+    
+    /**
+     * [`Self::play_step`], with the picture shown on the attached view
+     * instead of read back.
+     */
+    func presentStep(elapsedUs: Int64) throws  -> PresentStep
+    
+    /**
      * The canvas ratios, Original first.
      */
     func ratios() throws  -> [CanvasRatio]
@@ -1005,6 +1277,14 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func recoverAudio(clipId: String) throws 
     
     func redo() throws 
+    
+    /**
+     * [`Self::detach_preview`], returning once the view is let go and
+     * nothing draws into it: for a view that goes as soon as the caller
+     * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
+     * for the editor.
+     */
+    func releasePreview() throws 
     
     func remove(clipId: String) throws 
     
@@ -1040,6 +1320,12 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * a photo or video, a sound a sound.
      */
     func replaceFile(clipId: String, path: String) throws 
+    
+    /**
+     * The attached view was laid out at `width` by `height` pixels. Does
+     * not wait for the editor.
+     */
+    func resizePreview(width: UInt32, height: UInt32) throws 
     
     /**
      * Ruler ticks from `from_us` through `to_us` at `pixel_size` points per
@@ -1118,6 +1404,15 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * Spell the text mask at `index` `text`. One undo step.
      */
     func setMaskText(clipId: String, color: Bool, index: UInt32, text: String) throws 
+    
+    /**
+     * Whether the timeline is sliding under a finger or a fling. While it
+     * is, [`Self::present_frame`] shows a clip's last decoded picture
+     * instead of waiting for a far jump to decode, so the strip's reads do
+     * not stand behind it. Set false when the motion ends, then present
+     * again for the exact picture. Does not wait for the editor.
+     */
+    func setMoving(moving: Bool) throws 
     
     /**
      * Make the picture `opacity` solid, 0 to 1. One undo step.
@@ -1201,6 +1496,13 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func showPreviewAt(width: UInt32, height: UInt32) throws 
     
     /**
+     * Everything a screen redraws after an edit, read in one trip to the
+     * editor's thread: the rows, the cuts, the length, the ratios, the
+     * background, linkage and the cover file. One wait, not seven.
+     */
+    func snapshot() throws  -> Snapshot
+    
+    /**
      * Cut a clip at `at_us`. Returns the right piece's id.
      */
     func split(clipId: String, atUs: Int64) throws  -> String
@@ -1280,6 +1582,13 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func thumb(key: String) throws  -> Frame?
     
     /**
+     * The stored pictures of the tiles named in `keys`, each with its
+     * name; names not stored yet are left out. One call for a window's
+     * tiles, where one call each stood in line behind the preview.
+     */
+    func thumbs(keys: [String]) throws  -> [NamedFrame]
+    
+    /**
      * Move a playing playhead by `elapsed_us` with the heard sound and
      * return it. Call once per screen frame while playing.
      */
@@ -1312,13 +1621,15 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func toggleReverse(clipId: String) throws 
     
     /**
-     * Hear clip `clip_id` with the speech model and place its words as
-     * caption clips lined up with it: one undo step. Slow (about a third
-     * of the clip's length on a mid-range phone): call it off the main
-     * thread. The editor answers other calls meanwhile, and a clip
-     * changed while it was heard is refused. `progress` hears each stage;
-     * [`SpeechProgress::fraction`] is not called. The model is let go
-     * afterwards, so its 0.7 GB is not held while the phone edits.
+     * Hear clip `clip_id` with the speech model and language the
+     * settings choose ([`speech_models::speech_choice`]) and place its
+     * words as caption clips lined up with it: one undo step. Slow (about
+     * a third of the clip's length on a mid-range phone with Parakeet):
+     * call it off the main thread. The editor answers other calls
+     * meanwhile, and a clip changed while it was heard is refused.
+     * `progress` hears each stage; [`SpeechProgress::fraction`] is not
+     * called. The model is let go afterwards, so it is not held while the
+     * phone edits.
      */
     func transcribe(clipId: String, progress: SpeechProgress) throws 
     
@@ -1333,6 +1644,14 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * step. Returns where the edge landed.
      */
     func trim(clipId: String, startEdge: Bool, timeUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> Int64
+    
+    /**
+     * Where dragging the start or end edge of `clip_id` to `time_us` would
+     * land it, and the clip's filmstrip tiles from `from_us` to `to_us` as
+     * that trim would leave it, from the clip's left edge then. Nothing is
+     * recorded. No tiles when the clip shows no pictures there.
+     */
+    func trimFilm(clipId: String, startEdge: Bool, timeUs: Int64, playheadUs: Int64, fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double) throws  -> TrimFilm
     
     /**
      * Turn the picture a quarter turn clockwise. One undo step.
@@ -1359,6 +1678,44 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * `lane_width` points wide allow.
      */
     func zoom(pixelSize: Double, factor: Double, laneWidth: Double) throws  -> Double
+    
+    /**
+     * Find the audio clip's beats and mark those not marked yet, one undo
+     * step. Slow: call it off the main thread. Returns how many were
+     * marked.
+     */
+    func autoBeats(clipId: String, progress: AiProgress) throws  -> Int64
+    
+    /**
+     * Whether the clip's beats can be found: an audio clip at one speed,
+     * of a length the model hears.
+     */
+    func canAutoBeats(clipId: String) throws  -> Bool
+    
+    /**
+     * The clip's Remove flicker; nil when it is not a video clip.
+     */
+    func flickerOf(clipId: String) throws  -> ClipFlicker?
+    
+    /**
+     * Cut the clip to `ratio` (from `reframe_ratios`) around its subject,
+     * or stop with an empty ratio: one undo step. The clip's subject is
+     * found first when the project has not yet, which is slow: call it
+     * off the main thread.
+     */
+    func reframe(clipId: String, ratio: String, stability: Int64, speed: Int64, progress: AiProgress) throws 
+    
+    /**
+     * The clip's Auto reframe; nil when it is off.
+     */
+    func reframeOf(clipId: String) throws  -> ClipReframe?
+    
+    /**
+     * Turn Remove flicker on the clip on (1) or off (0): one undo step.
+     * When the project lacks the clip's copy without flicker, the copy is
+     * made first, which is slow: call it off the main thread.
+     */
+    func setDeflicker(clipId: String, level: Int64, progress: AiProgress) throws 
     
     /**
      * The picture's blend; nil for a clip that takes none.
@@ -1482,6 +1839,12 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func createCompound(clipIds: [String]) throws  -> String
     
     /**
+     * Whether the compound clip is drawn frameless, so a clip past its
+     * frame shows uncut; nil for any other clip.
+     */
+    func frameless(clipId: String) throws  -> Bool?
+    
+    /**
      * Whether the clip is a compound clip.
      */
     func isCompound(clipId: String) throws  -> Bool
@@ -1501,6 +1864,12 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * Set the words of the title `text_id` inside the compound clip.
      */
     func setCompoundText(clipId: String, textId: String, words: String) throws 
+    
+    /**
+     * Draw the compound clip frameless, or as one picture of its own
+     * canvas. One undo step.
+     */
+    func setFrameless(clipId: String, on: Bool) throws 
     
     /**
      * Put the compound clip's clips back on the timeline in its place.
@@ -1588,6 +1957,129 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func setWheel(clipId: String, atUs: Int64, wheel: UInt8, value: GradeWheel) throws 
     
     /**
+     * The project's limiter ceiling and loudness target.
+     */
+    func mastering() throws  -> Mastering
+    
+    /**
+     * Measure the whole cut's mix as `mastering` holds it; no limiter and
+     * no target reads it as it sums. Slow: call it off the main thread.
+     */
+    func measureMix(mastering: Mastering) throws  -> MixLevels
+    
+    /**
+     * Set the project's limiter ceiling and loudness target: one undo
+     * step, none when nothing changes.
+     */
+    func setMastering(mastering: Mastering) throws 
+    
+    /**
+     * Add what was tapped and painted on the clip's frame at `time_us` to
+     * its Custom removal (`Keep`) or AI remove (`Remove`), one undo step,
+     * then follow it through the clip. Slow: call it off the main thread.
+     */
+    func addPick(clipId: String, timeUs: Int64, target: PickTarget, taps: [PickTap], strokes: [PickStroke], progress: JobProgress) throws 
+    
+    /**
+     * The clip's AI remove; nil when it is not a video.
+     */
+    func aiRemoveState(clipId: String) throws  -> AiRemoveState?
+    
+    /**
+     * Take AI remove off the clip, one undo step.
+     */
+    func clearAiRemove(clipId: String) throws 
+    
+    /**
+     * Take the selection shown while tapping off the clip, one undo step.
+     */
+    func clearPickSelection(clipId: String) throws 
+    
+    /**
+     * Take Remove BG off the clip, one undo step.
+     */
+    func clearRemoveBg(clipId: String) throws 
+    
+    /**
+     * Find `part` in the video under the item at `time_us`: the box around
+     * the one nearest the item, nil when there is none. Call it off the
+     * main thread.
+     */
+    func findTrackPart(itemId: String, timeUs: Int64, part: BodyPart) throws  -> CanvasRect?
+    
+    /**
+     * What the item follows, when it follows a track.
+     */
+    func following(itemId: String) throws  -> FollowState?
+    
+    /**
+     * Make the clip's matte and filled video when the project lacks them,
+     * as after a stopped job or a wider trim. Slow: off the main thread.
+     */
+    func makePicked(clipId: String, progress: JobProgress) throws 
+    
+    /**
+     * The clip's Remove BG; nil when it is not a video or a photo.
+     */
+    func removeBgState(clipId: String) throws  -> RemoveBgState?
+    
+    /**
+     * Take the pick on source frame `frame_us` out, one undo step, and
+     * follow what is left. Slow: call it off the main thread.
+     */
+    func removePick(clipId: String, target: PickTarget, frameUs: Int64, progress: JobProgress) throws 
+    
+    /**
+     * Select what `taps` land on in the clip's frame at `time_us` and show
+     * it on the clip, one undo step. The first tap on a frame reads it;
+     * later taps there answer at once. Call it off the main thread.
+     * Returns how long the model took, in milliseconds.
+     */
+    func selectByTaps(clipId: String, timeUs: Int64, taps: [PickTap]) throws  -> UInt64
+    
+    /**
+     * Grow the hole AI remove fills, 0 to 1, and fill the clip again.
+     * Slow: call it off the main thread.
+     */
+    func setAiRemoveGrow(clipId: String, grow: Double, progress: JobProgress) throws 
+    
+    /**
+     * Turn Auto removal on (one undo step) and make the clip's matte, or
+     * take Remove BG off. Slow the first time: call it off the main
+     * thread. A stopped matte leaves the setting, and the clip uncut.
+     */
+    func setAutoRemoval(clipId: String, on: Bool, progress: JobProgress) throws 
+    
+    /**
+     * Soften (`feather`) and pull in (`clean_up`) the cut edge, each 0 to 1.
+     */
+    func setRemoveBgEdge(clipId: String, feather: Double, cleanUp: Double) throws 
+    
+    /**
+     * Stop the item following its track, one undo step.
+     */
+    func stopFollowing(itemId: String) throws 
+    
+    /**
+     * The box around the object tapped at canvas `x`, `y` in the video
+     * under the item, found with MobileSAM. Call it off the main thread.
+     */
+    func tapTrackBox(itemId: String, timeUs: Int64, x: Double, y: Double) throws  -> CanvasRect
+    
+    /**
+     * Track what `rect` holds in the video under the item at `time_us`
+     * through that video, and make the item follow it: one undo step.
+     * Slow: call it off the main thread.
+     */
+    func trackItem(itemId: String, timeUs: Int64, rect: CanvasRect, progress: JobProgress) throws 
+    
+    /**
+     * The box a new track for the item starts with at `time_us`: around
+     * where it sits, over the video it will follow.
+     */
+    func trackStart(itemId: String, timeUs: Int64) throws  -> CanvasRect
+    
+    /**
      * Move the clip up or down among those it overlaps. One undo step.
      */
     func arrange(clipId: String, step: LayerStep) throws 
@@ -1603,6 +2095,153 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * that keys its pose.
      */
     func setPlace(clipId: String, atUs: Int64, change: PlaceChange) throws 
+    
+    /**
+     * Find the faces of the clip, or with nil of the first retouched clip
+     * the project lacks them for, and have the preview touch them up.
+     * Slow: call it off the main thread; the editor answers other calls
+     * meanwhile, and a stopped search changes nothing. Returns whether a
+     * search ran: false when the faces are kept already, no clip lacks
+     * them, or the face detector is not on this phone.
+     */
+    func findFaces(clipId: String?, progress: JobProgress) throws  -> Bool
+    
+    /**
+     * Take every skin slider off the clip, with their keyframes: one undo
+     * step.
+     */
+    func resetSkin(clipId: String) throws 
+    
+    /**
+     * The clip's Retouch at `at_us`; nil for a clip that is not a video
+     * or a photo.
+     */
+    func retouch(clipId: String, atUs: Int64) throws  -> ClipRetouch?
+    
+    /**
+     * Set skin slider `key` of the clip to `value`, 0 to 1; a keyed
+     * slider is keyed at `at_us`. One undo step.
+     */
+    func setSkin(clipId: String, key: String, value: Double, atUs: Int64) throws 
+    
+    /**
+     * The slider's keyframe button: take off skin slider `key`'s keyframe
+     * under `at_us`, else key the slider there. One undo step.
+     */
+    func toggleSkinKey(clipId: String, key: String, atUs: Int64) throws 
+    
+    /**
+     * Whether the clip has a stretch of video or sound to slip.
+     */
+    func canSlip(clipId: String) throws  -> Bool
+    
+    /**
+     * Frames of its own travel that smear the picture, 0 for none; nil
+     * for a clip with no picture that moves.
+     */
+    func moveBlur(clipId: String) throws  -> Double?
+    
+    /**
+     * Smear the picture along its movement by `frames`, 0 up to
+     * `max_move_blur`. One undo step.
+     */
+    func setMoveBlur(clipId: String, frames: Double) throws 
+    
+    /**
+     * Move the clip's media `moved_us` of timeline to the right, its
+     * linked sound with it, as one undo step. Returns its first source
+     * frame now.
+     */
+    func slip(clipId: String, movedUs: Int64) throws  -> Int64
+    
+    /**
+     * Where moving the clip's media `moved_us` of timeline to the right
+     * would leave it, and its filmstrip tiles from `from_us` to `to_us`
+     * then. Nothing is recorded.
+     */
+    func slipLook(clipId: String, movedUs: Int64, fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double) throws  -> SlipLook
+    
+    /**
+     * Turn Reduce noise on or off for the clip, and Enhance voice on at
+     * `enhance` (0 to 100) or off with nil: one undo step. When the
+     * project lacks the clip's cleaned sound it is made first, which is
+     * slow and needs the voice model: call it off the main thread.
+     */
+    func cleanVoice(clipId: String, reduceNoise: Bool, enhance: Double?, progress: AiProgress) throws 
+    
+    /**
+     * Take the clip's normalize gain off: one undo step.
+     */
+    func clearNormalize(clipId: String) throws 
+    
+    /**
+     * The clip's sound settings; nil for a clip that holds no sound or is
+     * on a locked row.
+     */
+    func clipSound(clipId: String) throws  -> ClipSoundSettings?
+    
+    /**
+     * Put the clip's voice, and with `keep_rest` everything else, on
+     * clips of their own under it; the clip goes silent: one undo step.
+     * Slow, and it needs the voice model: call it off the main thread.
+     */
+    func isolateVoice(clipId: String, keepRest: Bool, progress: AiProgress) throws 
+    
+    /**
+     * Bring the clip to `target` LUFS (from `normalize_targets`): one
+     * undo step. The clip is measured first, which reads its whole sound:
+     * call it off the main thread.
+     */
+    func normalize(clipId: String, target: Double, progress: AiProgress) throws 
+    
+    /**
+     * Play `side` of the clip's sound in both ears, or each side where it
+     * is with nil: one undo step.
+     */
+    func setFillChannel(clipId: String, side: FillSide?) throws 
+    
+    /**
+     * Change the clip's voice to `voice` (an id from `voice_filters` or
+     * `voice_characters`) at `amount`, 0 to 1, or back to its own with
+     * nil: one undo step.
+     */
+    func setVoice(clipId: String, voice: String?, amount: Double) throws 
+    
+    /**
+     * Make the sounds [`Self::voice_sweep_due`] counts, on one job; none
+     * due does nothing. Slow, and it needs the voice model: call it off
+     * the main thread. Nothing in the draft changes: each clip plays its
+     * sound once made. A sweep that fails or is stopped keeps the sounds
+     * it made, and the rest wait for an export or the clip's own Clean
+     * again.
+     */
+    func sweepVoices(forExport: Bool, progress: AiProgress) throws 
+    
+    /**
+     * How many cleaned sounds the clips ask for that the project lacks:
+     * a clip was trimmed longer, or its Reduce noise or Enhance voice
+     * came from another device. Those clips play their file uncleaned
+     * until [`Self::sweep_voices`] makes the sounds, and an export is
+     * refused meanwhile. After an edit ask with `for_export` false, which
+     * leaves the sounds an earlier sweep failed at or was stopped on;
+     * before an export ask with it true, which counts those again and
+     * closes a compound open for editing, as the export does.
+     */
+    func voiceSweepDue(forExport: Bool) throws  -> UInt32
+    
+    /**
+     * The clip's Reduce noise, Enhance voice and Isolate voice; nil for a
+     * clip with no sound of its own.
+     */
+    func voiceToolsOf(clipId: String) throws  -> ClipVoiceTools?
+    
+    /**
+     * Hear clip `clip_id` with speech model `model` in `language` (empty
+     * for the model to tell) and place its words as caption clips, which
+     * record the model and the language heard: one undo step. Slow: call
+     * it off the main thread. The model is let go afterwards.
+     */
+    func transcribeWith(clipId: String, model: String, language: String, progress: SpeechProgress) throws 
     
     /**
      * Let the pitch follow the speed, or keep it. One undo step.
@@ -1745,6 +2384,35 @@ public protocol EditorProtocol: AnyObject, Sendable {
      */
     func wornTextCatalog(clipId: String, catalog: TextCatalog) throws  -> String?
     
+    /**
+     * Forget every undo and redo step, the ones saved with the project
+     * too, and write the project at once. Ask first
+     * ([`clear_undo_question`]).
+     */
+    func clearUndoHistory() throws 
+    
+    /**
+     * Whether Undo and Redo have a step to take, the saved ones included.
+     */
+    func undoState() throws  -> UndoState
+    
+    /**
+     * Say clip `clip_id`'s words in `voice` at `speed` and place the
+     * sound under them on free audio rows: one undo step. A caption says
+     * every caption on its list, each from its own start. Returns how
+     * many lines landed. `memory` is as [`voice_model`]'s. Slow: call it
+     * off the main thread. The editor is free while the model speaks,
+     * and the model is let go afterwards.
+     */
+    func speak(clipId: String, memory: UInt64, voice: String, speed: Float, progress: VoiceProgress) throws  -> UInt32
+    
+    /**
+     * How many lines Text to speech would say for clip `clip_id`: one
+     * for a text clip with words, one per caption with words on a
+     * caption's list, none for any other clip.
+     */
+    func speechLineCount(clipId: String) throws  -> UInt32
+    
 }
 /**
  * One open project.
@@ -1755,7 +2423,7 @@ public protocol EditorProtocol: AnyObject, Sendable {
  * and is never closed: a process that exits cannot tear down the GPU
  * driver while a host is still closing a device on it.
  */
-open class Editor: EditorProtocol, @unchecked Sendable {
+nonisolated open class Editor: EditorProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
 
     /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
@@ -1828,7 +2496,7 @@ public static func `open`(root: String, bundle: String, project: String)throws  
      * Put an adjustment layer at `at_us`, its sliders at zero. One undo
      * step. Returns the layer's id.
      */
-open func addAdjustment(atUs: Int64)throws  -> String  {
+nonisolated open func addAdjustment(atUs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_adjustment(
@@ -1842,7 +2510,7 @@ open func addAdjustment(atUs: Int64)throws  -> String  {
      * Run effect `effect_id` over the picture clip `clip_id` alone, for
      * its span. One undo step. Returns the effect clip's id.
      */
-open func addClipEffect(clipId: String, effectId: String)throws  -> String  {
+nonisolated open func addClipEffect(clipId: String, effectId: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_clip_effect(
@@ -1857,7 +2525,7 @@ open func addClipEffect(clipId: String, effectId: String)throws  -> String  {
      * Add the effect `effect_id` at `at_us` over everything below it, as
      * one undo step. Returns the new clip's id.
      */
-open func addEffect(effectId: String, atUs: Int64)throws  -> String  {
+nonisolated open func addEffect(effectId: String, atUs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_effect(
@@ -1872,7 +2540,7 @@ open func addEffect(effectId: String, atUs: Int64)throws  -> String  {
      * Put the filter layer `filter_id` at `at_us`, over every picture
      * below it. One undo step. Returns the layer's id.
      */
-open func addFilter(filterId: String, atUs: Int64)throws  -> String  {
+nonisolated open func addFilter(filterId: String, atUs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_filter(
@@ -1887,7 +2555,7 @@ open func addFilter(filterId: String, atUs: Int64)throws  -> String  {
      * Put a new mask of `shape`, a key from [`mask_shapes`], at the end of
      * the list, and give back its place. One undo step.
      */
-open func addMask(clipId: String, color: Bool, shape: String, atUs: Int64)throws  -> UInt32  {
+nonisolated open func addMask(clipId: String, color: Bool, shape: String, atUs: Int64)throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_mask(
@@ -1903,7 +2571,7 @@ open func addMask(clipId: String, color: Bool, shape: String, atUs: Int64)throws
     /**
      * Put a library picture at `at_us` on a row above main. Returns the clip.
      */
-open func addOverlay(materialId: String, atUs: Int64)throws  -> String  {
+nonisolated open func addOverlay(materialId: String, atUs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_overlay(
@@ -1918,7 +2586,7 @@ open func addOverlay(materialId: String, atUs: Int64)throws  -> String  {
      * Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
      * shipped one. One undo step. Returns the clip's id.
      */
-open func addOwnSticker(fileName: String, atUs: Int64)throws  -> String  {
+nonisolated open func addOwnSticker(fileName: String, atUs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_own_sticker(
@@ -1933,7 +2601,7 @@ open func addOwnSticker(fileName: String, atUs: Int64)throws  -> String  {
      * Put shape `shape_id` at `at_us` on the first sticker row with room,
      * else a new one. One undo step. Returns the clip's id.
      */
-open func addShape(shapeId: String, atUs: Int64)throws  -> String  {
+nonisolated open func addShape(shapeId: String, atUs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_shape(
@@ -1948,7 +2616,7 @@ open func addShape(shapeId: String, atUs: Int64)throws  -> String  {
      * Put sticker `sticker_id` at `at_us` on the first sticker row with
      * room, else a new one. One undo step. Returns the clip's id.
      */
-open func addSticker(stickerId: String, atUs: Int64)throws  -> String  {
+nonisolated open func addSticker(stickerId: String, atUs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_sticker(
@@ -1963,7 +2631,7 @@ open func addSticker(stickerId: String, atUs: Int64)throws  -> String  {
      * Add `content` at `at_us` in `face`, or in the first face when `face`
      * is empty, as one undo step. Returns the new clip's id.
      */
-open func addText(content: String, face: String, atUs: Int64)throws  -> String  {
+nonisolated open func addText(content: String, face: String, atUs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_text(
@@ -1979,7 +2647,7 @@ open func addText(content: String, face: String, atUs: Int64)throws  -> String  
      * Every adjust slider of `clip_id`, or `None` for a clip that has
      * none.
      */
-open func adjustSliders(clipId: String)throws  -> [AdjustSlider]?  {
+nonisolated open func adjustSliders(clipId: String)throws  -> [AdjustSlider]?  {
     return try  FfiConverterOptionSequenceTypeAdjustSlider.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_adjust_sliders(
@@ -1993,7 +2661,7 @@ open func adjustSliders(clipId: String)throws  -> [AdjustSlider]?  {
      * The picture or title clip's in and out animations, or nil for a clip
      * that takes none.
      */
-open func animations(clipId: String)throws  -> ClipAnimations?  {
+nonisolated open func animations(clipId: String)throws  -> ClipAnimations?  {
     return try  FfiConverterOptionTypeClipAnimations.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_animations(
@@ -2006,7 +2674,7 @@ open func animations(clipId: String)throws  -> ClipAnimations?  {
     /**
      * Add a library item at the end of its lane. Returns the clip id.
      */
-open func append(materialId: String)throws  -> String  {
+nonisolated open func append(materialId: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_append(
@@ -2017,9 +2685,27 @@ open func append(materialId: String)throws  -> String  {
 }
     
     /**
+     * Show the live picture on the `CAMetalLayer` at the address `layer`,
+     * laid out at `width` by `height` pixels, in place of the view attached
+     * before. The caller keeps the layer alive until this returns; it is
+     * held from then on, until [`Self::detach_preview`] or the next attach.
+     * Does not wait for the editor.
+     */
+nonisolated open func attachPreview(layer: UInt64, width: UInt32, height: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_attach_preview(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(layer),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * What fills the canvas around the main pictures.
      */
-open func background()throws  -> Background  {
+nonisolated open func background()throws  -> Background  {
     return try  FfiConverterTypeBackground_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_background(
@@ -2032,7 +2718,7 @@ open func background()throws  -> Background  {
      * The tool bar for `clip_id` while it is selected, or `None` for an id
      * no row holds.
      */
-open func clipBar(clipId: String)throws  -> ToolBar?  {
+nonisolated open func clipBar(clipId: String)throws  -> ToolBar?  {
     return try  FfiConverterOptionTypeToolBar.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_clip_bar(
@@ -2045,7 +2731,7 @@ open func clipBar(clipId: String)throws  -> ToolBar?  {
     /**
      * The filter `clip_id` keeps, or a filter layer's own.
      */
-open func clipFilter(clipId: String)throws  -> ClipFilter?  {
+nonisolated open func clipFilter(clipId: String)throws  -> ClipFilter?  {
     return try  FfiConverterOptionTypeClipFilter.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_clip_filter(
@@ -2059,7 +2745,7 @@ open func clipFilter(clipId: String)throws  -> ClipFilter?  {
      * How `clip_id` stands at `at_us`, for its clip tools. `None` when no
      * row holds it.
      */
-open func clipState(clipId: String, atUs: Int64)throws  -> ClipState?  {
+nonisolated open func clipState(clipId: String, atUs: Int64)throws  -> ClipState?  {
     return try  FfiConverterOptionTypeClipState.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_clip_state(
@@ -2073,7 +2759,7 @@ open func clipState(clipId: String, atUs: Int64)throws  -> ClipState?  {
     /**
      * The cuts between touching clips on the main row, earliest first.
      */
-open func cuts()throws  -> [Cut]  {
+nonisolated open func cuts()throws  -> [Cut]  {
     return try  FfiConverterSequenceTypeCut.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_cuts(
@@ -2083,10 +2769,22 @@ open func cuts()throws  -> [Cut]  {
 }
     
     /**
+     * Stop showing on the attached view and let its layer go. Does not
+     * wait for the editor; calls after it see it detached.
+     */
+nonisolated open func detachPreview()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_detach_preview(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Make the pen mask at `index` the outline through the canvas points
      * `corners` (x, y pairs), closed on the first. One undo step.
      */
-open func drawMaskOutline(clipId: String, color: Bool, index: UInt32, atUs: Int64, corners: [Double])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func drawMaskOutline(clipId: String, color: Bool, index: UInt32, atUs: Int64, corners: [Double])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_draw_mask_outline(
             self.uniffiCloneHandle(),
@@ -2104,7 +2802,7 @@ open func drawMaskOutline(clipId: String, color: Bool, index: UInt32, atUs: Int6
      * a sticker row, `color` (`#RRGGBB`) and `width` canvas pixels wide.
      * One undo step. Returns the clip's id.
      */
-open func drawStroke(trace: [CanvasPoint], atUs: Int64, color: String, width: Double)throws  -> String  {
+nonisolated open func drawStroke(trace: [CanvasPoint], atUs: Int64, color: String, width: Double)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_draw_stroke(
@@ -2120,7 +2818,7 @@ open func drawStroke(trace: [CanvasPoint], atUs: Int64, color: String, width: Do
     /**
      * Put a copy of the clip right after it. Returns the copy.
      */
-open func duplicate(clipId: String)throws  -> String  {
+nonisolated open func duplicate(clipId: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_duplicate(
@@ -2134,7 +2832,7 @@ open func duplicate(clipId: String)throws  -> String  {
      * Copy the picked clips to just after the last of them, keeping the
      * gaps between them. One undo step. Returns the copies.
      */
-open func duplicateClips(clipIds: [String])throws  -> [String]  {
+nonisolated open func duplicateClips(clipIds: [String])throws  -> [String]  {
     return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_duplicate_clips(
@@ -2147,7 +2845,7 @@ open func duplicateClips(clipIds: [String])throws  -> [String]  {
     /**
      * The end of the last clip, in microseconds.
      */
-open func durationUs()throws  -> Int64  {
+nonisolated open func durationUs()throws  -> Int64  {
     return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_duration_us(
@@ -2160,7 +2858,7 @@ open func durationUs()throws  -> Int64  {
      * Ease the span between keyframes that `at_us` is in along the Graphs
      * curve `graph`, or make it straight with an empty name. One undo step.
      */
-open func easeKeyframes(clipId: String, atUs: Int64, graph: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func easeKeyframes(clipId: String, atUs: Int64, graph: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_ease_keyframes(
             self.uniffiCloneHandle(),
@@ -2176,7 +2874,7 @@ open func easeKeyframes(clipId: String, atUs: Int64, graph: String)throws   {try
      * keyed there. Changes made while `live` join one undo step, so a
      * slider drag is one step; its last change passes `live` false.
      */
-open func editMask(clipId: String, color: Bool, index: UInt32, atUs: Int64, mask: ClipMask, live: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func editMask(clipId: String, color: Bool, index: UInt32, atUs: Int64, mask: ClipMask, live: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_edit_mask(
             self.uniffiCloneHandle(),
@@ -2197,7 +2895,7 @@ open func editMask(clipId: String, color: Bool, index: UInt32, atUs: Int64, mask
      * by returning false; a stopped or failed export leaves no file. Every
      * other call waits until it is done.
      */
-open func export(path: String, shortSide: UInt32, progress: ExportProgress)throws  -> Exported  {
+nonisolated open func export(path: String, shortSide: UInt32, progress: ExportProgress)throws  -> Exported  {
     return try  FfiConverterTypeExported_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_export(
@@ -2213,7 +2911,7 @@ open func export(path: String, shortSide: UInt32, progress: ExportProgress)throw
      * Write the whole cut to `path` as an MP4 at the size, frame rate and
      * quality `options` asks for. Otherwise as [`Self::export`].
      */
-open func exportWith(path: String, options: ExportOptions, progress: ExportProgress)throws  -> Exported  {
+nonisolated open func exportWith(path: String, options: ExportOptions, progress: ExportProgress)throws  -> Exported  {
     return try  FfiConverterTypeExported_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_export_with(
@@ -2228,7 +2926,7 @@ open func exportWith(path: String, options: ExportOptions, progress: ExportProgr
     /**
      * Put the video's sound on a clip of its own. One undo step.
      */
-open func extractAudio(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func extractAudio(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_extract_audio(
             self.uniffiCloneHandle(),
@@ -2241,7 +2939,7 @@ open func extractAudio(clipId: String)throws   {try rustCallWithError(FfiConvert
      * Filmstrip tiles, `height` points tall, for the picture clips that
      * meet `from_us` to `to_us`. Pictures not stored yet are asked for.
      */
-open func film(fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double)throws  -> [Film]  {
+nonisolated open func film(fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double)throws  -> [Film]  {
     return try  FfiConverterSequenceTypeFilm.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_film(
@@ -2257,7 +2955,7 @@ open func film(fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double)thr
     /**
      * The faces text can be set in, by file name.
      */
-open func fonts()throws  -> [Font]  {
+nonisolated open func fonts()throws  -> [Font]  {
     return try  FfiConverterSequenceTypeFont.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_fonts(
@@ -2271,7 +2969,7 @@ open func fonts()throws  -> [Font]  {
      * `fonts` gives them; all of them for no words. Case does not
      * matter.
      */
-open func fontsMatching(query: String)throws  -> [Font]  {
+nonisolated open func fontsMatching(query: String)throws  -> [Font]  {
     return try  FfiConverterSequenceTypeFont.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_fonts_matching(
@@ -2285,7 +2983,7 @@ open func fontsMatching(query: String)throws  -> [Font]  {
      * The picture at `time_us`. The first one waits for the GPU to open,
      * on the calling thread, so the editor answers other calls meanwhile.
      */
-open func frame(timeUs: Int64)throws  -> Frame  {
+nonisolated open func frame(timeUs: Int64)throws  -> Frame  {
     return try  FfiConverterTypeFrame_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_frame(
@@ -2298,7 +2996,7 @@ open func frame(timeUs: Int64)throws  -> Frame  {
     /**
      * Hold the video's frame at `at_us` as a still there. Returns the still.
      */
-open func freeze(clipId: String, atUs: Int64)throws  -> String  {
+nonisolated open func freeze(clipId: String, atUs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_freeze(
@@ -2314,7 +3012,7 @@ open func freeze(clipId: String, atUs: Int64)throws  -> String  {
      * library. Rust probes it; the phone only hands over the path.
      * Returns the material id.
      */
-open func `import`(path: String)throws  -> String  {
+nonisolated open func `import`(path: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_import(
@@ -2327,7 +3025,7 @@ open func `import`(path: String)throws  -> String  {
     /**
      * Keep the file at `path` as your own sticker. Returns its name.
      */
-open func importOwnSticker(path: String)throws  -> String  {
+nonisolated open func importOwnSticker(path: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_import_own_sticker(
@@ -2341,7 +3039,7 @@ open func importOwnSticker(path: String)throws  -> String  {
      * Bring in the sound of the picked video at `path` as a sound in the
      * library, without its picture. Returns the material id, for `append`.
      */
-open func importSoundOf(path: String)throws  -> String  {
+nonisolated open func importSoundOf(path: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_import_sound_of(
@@ -2356,7 +3054,7 @@ open func importSoundOf(path: String)throws  -> String  {
      * `file_name`) whose `text` the phone read, as captions on a new
      * subtitle lane: one undo step.
      */
-open func importSubtitles(fileName: String, text: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func importSubtitles(fileName: String, text: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitles(
             self.uniffiCloneHandle(),
@@ -2369,7 +3067,7 @@ open func importSubtitles(fileName: String, text: String)throws   {try rustCallW
     /**
      * Play stopped at the end, or was never started.
      */
-open func isPlaying()throws  -> Bool  {
+nonisolated open func isPlaying()throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_is_playing(
@@ -2382,7 +3080,7 @@ open func isPlaying()throws  -> Bool  {
      * A picture or title clip's keyframes, and whether one is under
      * `at_us`. Other clips have none.
      */
-open func keyframes(clipId: String, atUs: Int64)throws  -> Keyframes?  {
+nonisolated open func keyframes(clipId: String, atUs: Int64)throws  -> Keyframes?  {
     return try  FfiConverterOptionTypeKeyframes.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_keyframes(
@@ -2396,7 +3094,7 @@ open func keyframes(clipId: String, atUs: Int64)throws  -> Keyframes?  {
     /**
      * The rows to draw, top first.
      */
-open func lanes()throws  -> [Lane]  {
+nonisolated open func lanes()throws  -> [Lane]  {
     return try  FfiConverterSequenceTypeLane.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_lanes(
@@ -2408,7 +3106,7 @@ open func lanes()throws  -> [Lane]  {
     /**
      * Whether clips on other rows go with the main clip they sit on.
      */
-open func linkageEnabled()throws  -> Bool  {
+nonisolated open func linkageEnabled()throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_linkage_enabled(
@@ -2421,7 +3119,7 @@ open func linkageEnabled()throws  -> Bool  {
      * Take hold of the handle of the mask at `index` under canvas point
      * `(x, y)` at `at_us`; `false` when none is there.
      */
-open func maskBegin(clipId: String, color: Bool, index: UInt32, atUs: Int64, x: Double, y: Double)throws  -> Bool  {
+nonisolated open func maskBegin(clipId: String, color: Bool, index: UInt32, atUs: Int64, x: Double, y: Double)throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_mask_begin(
@@ -2440,7 +3138,7 @@ open func maskBegin(clipId: String, color: Bool, index: UInt32, atUs: Int64, x: 
      * Move the handle taken hold of to canvas point `(x, y)`. The whole
      * drag is one undo step.
      */
-open func maskDrag(x: Double, y: Double)throws  -> ClipMask  {
+nonisolated open func maskDrag(x: Double, y: Double)throws  -> ClipMask  {
     return try  FfiConverterTypeClipMask_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_mask_drag(
@@ -2454,7 +3152,7 @@ open func maskDrag(x: Double, y: Double)throws  -> ClipMask  {
     /**
      * End the mask drag.
      */
-open func maskEnd()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func maskEnd()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_mask_end(
             self.uniffiCloneHandle(),uniffiCallStatus
@@ -2466,7 +3164,7 @@ open func maskEnd()throws   {try rustCallWithError(FfiConverterTypeEditorError_l
      * Where the handles of the mask at `index` are on the canvas at
      * `at_us`; `None` when there is no such mask or the clip is not shown.
      */
-open func maskHandles(clipId: String, color: Bool, index: UInt32, atUs: Int64)throws  -> MaskHandles?  {
+nonisolated open func maskHandles(clipId: String, color: Bool, index: UInt32, atUs: Int64)throws  -> MaskHandles?  {
     return try  FfiConverterOptionTypeMaskHandles.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_mask_handles(
@@ -2483,7 +3181,7 @@ open func maskHandles(clipId: String, color: Bool, index: UInt32, atUs: Int64)th
      * `clip_id`'s clip masks, or with `color` its colour masks, in order,
      * each as its keys have it at `at_us`.
      */
-open func masks(clipId: String, color: Bool, atUs: Int64)throws  -> [ClipMask]  {
+nonisolated open func masks(clipId: String, color: Bool, atUs: Int64)throws  -> [ClipMask]  {
     return try  FfiConverterSequenceTypeClipMask.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_masks(
@@ -2500,7 +3198,7 @@ open func masks(clipId: String, color: Bool, atUs: Int64)throws  -> [ClipMask]  
      * step. It snaps to a cut or the playhead within `snap_us`. Returns the
      * start it landed on.
      */
-open func moveClip(clipId: String, row: UInt32, startUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> Int64  {
+nonisolated open func moveClip(clipId: String, row: UInt32, startUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> Int64  {
     return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(
@@ -2517,7 +3215,7 @@ open func moveClip(clipId: String, row: UInt32, startUs: Int64, snapUs: Int64, p
     /**
      * Move the mask at `from` to `to` in the list. One undo step.
      */
-open func moveMask(clipId: String, color: Bool, from: UInt32, to: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func moveMask(clipId: String, color: Bool, from: UInt32, to: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_move_mask(
             self.uniffiCloneHandle(),
@@ -2532,7 +3230,7 @@ open func moveMask(clipId: String, color: Bool, from: UInt32, to: UInt32)throws 
     /**
      * Your own Lottie sticker `file_name`, `side` pixels square.
      */
-open func ownStickerPoster(fileName: String, side: UInt32) -> Frame?  {
+nonisolated open func ownStickerPoster(fileName: String, side: UInt32) -> Frame?  {
     return try!  FfiConverterOptionTypeFrame.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_own_sticker_poster(
@@ -2546,7 +3244,7 @@ open func ownStickerPoster(fileName: String, side: UInt32) -> Frame?  {
     /**
      * Your own stickers, kept in the Cutlass folder for every project.
      */
-open func ownStickers() -> [OwnStickerChoice]  {
+nonisolated open func ownStickers() -> [OwnStickerChoice]  {
     return try!  FfiConverterSequenceTypeOwnStickerChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_own_stickers(
@@ -2560,7 +3258,7 @@ open func ownStickers() -> [OwnStickerChoice]  {
      * through the canvas points `trace` (x, y pairs) on the brush mask at
      * `index`. One undo step.
      */
-open func paintMask(clipId: String, color: Bool, index: UInt32, atUs: Int64, trace: [Double], size: Double, erase: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func paintMask(clipId: String, color: Bool, index: UInt32, atUs: Int64, trace: [Double], size: Double, erase: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_paint_mask(
             self.uniffiCloneHandle(),
@@ -2575,7 +3273,7 @@ open func paintMask(clipId: String, color: Bool, index: UInt32, atUs: Int64, tra
 }
 }
     
-open func pause()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func pause()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_pause(
             self.uniffiCloneHandle(),uniffiCallStatus
@@ -2586,7 +3284,7 @@ open func pause()throws   {try rustCallWithError(FfiConverterTypeEditorError_lif
     /**
      * Play from the playhead with sound. An empty project does not play.
      */
-open func play()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func play()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_play(
             self.uniffiCloneHandle(),uniffiCallStatus
@@ -2599,7 +3297,7 @@ open func play()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift
      * in one call: play asks once per screen frame, and three calls in a
      * row would each wait their turn behind the picture before.
      */
-open func playStep(elapsedUs: Int64)throws  -> PlayStep  {
+nonisolated open func playStep(elapsedUs: Int64)throws  -> PlayStep  {
     return try  FfiConverterTypePlayStep_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_play_step(
@@ -2610,9 +3308,38 @@ open func playStep(elapsedUs: Int64)throws  -> PlayStep  {
 }
     
     /**
+     * Show the picture at `time_us` on the attached view, as [`Self::frame`]
+     * draws it but never read back. The first one waits for the GPU to
+     * open, on the calling thread.
+     */
+nonisolated open func presentFrame(timeUs: Int64)throws  -> Shown  {
+    return try  FfiConverterTypeShown_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_present_frame(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(timeUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`Self::play_step`], with the picture shown on the attached view
+     * instead of read back.
+     */
+nonisolated open func presentStep(elapsedUs: Int64)throws  -> PresentStep  {
+    return try  FfiConverterTypePresentStep_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_present_step(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(elapsedUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The canvas ratios, Original first.
      */
-open func ratios()throws  -> [CanvasRatio]  {
+nonisolated open func ratios()throws  -> [CanvasRatio]  {
     return try  FfiConverterSequenceTypeCanvasRatio.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_ratios(
@@ -2624,7 +3351,7 @@ open func ratios()throws  -> [CanvasRatio]  {
     /**
      * Give the video its own sound back. One undo step.
      */
-open func recoverAudio(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func recoverAudio(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_recover_audio(
             self.uniffiCloneHandle(),
@@ -2633,7 +3360,7 @@ open func recoverAudio(clipId: String)throws   {try rustCallWithError(FfiConvert
 }
 }
     
-open func redo()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func redo()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_redo(
             self.uniffiCloneHandle(),uniffiCallStatus
@@ -2641,7 +3368,21 @@ open func redo()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift
 }
 }
     
-open func remove(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+    /**
+     * [`Self::detach_preview`], returning once the view is let go and
+     * nothing draws into it: for a view that goes as soon as the caller
+     * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
+     * for the editor.
+     */
+nonisolated open func releasePreview()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_release_preview(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+nonisolated open func remove(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_remove(
             self.uniffiCloneHandle(),
@@ -2653,7 +3394,7 @@ open func remove(clipId: String)throws   {try rustCallWithError(FfiConverterType
     /**
      * Remove the clips picked with Multi-select. One undo step.
      */
-open func removeClips(clipIds: [String])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func removeClips(clipIds: [String])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_remove_clips(
             self.uniffiCloneHandle(),
@@ -2665,7 +3406,7 @@ open func removeClips(clipIds: [String])throws   {try rustCallWithError(FfiConve
     /**
      * Take the mask at `index` off. One undo step.
      */
-open func removeMask(clipId: String, color: Bool, index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func removeMask(clipId: String, color: Bool, index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_remove_mask(
             self.uniffiCloneHandle(),
@@ -2679,7 +3420,7 @@ open func removeMask(clipId: String, color: Bool, index: UInt32)throws   {try ru
     /**
      * Delete your own sticker `file_name`. Projects keep their copy.
      */
-open func removeOwnSticker(fileName: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func removeOwnSticker(fileName: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_remove_own_sticker(
             self.uniffiCloneHandle(),
@@ -2691,7 +3432,7 @@ open func removeOwnSticker(fileName: String)throws   {try rustCallWithError(FfiC
     /**
      * Take the transition off the cut after `outgoing_id`. One undo step.
      */
-open func removeTransition(outgoingId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func removeTransition(outgoingId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_remove_transition(
             self.uniffiCloneHandle(),
@@ -2704,7 +3445,7 @@ open func removeTransition(outgoingId: String)throws   {try rustCallWithError(Ff
      * Put a main clip at `place` in the main row's order, counted from zero
      * without it, as one undo step.
      */
-open func reorder(clipId: String, place: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func reorder(clipId: String, place: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_reorder(
             self.uniffiCloneHandle(),
@@ -2719,7 +3460,7 @@ open func reorder(clipId: String, place: UInt32)throws   {try rustCallWithError(
      * keeping the clip's place and edits: one undo step. A picture takes
      * a photo or video, a sound a sound.
      */
-open func replaceFile(clipId: String, path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func replaceFile(clipId: String, path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_replace_file(
             self.uniffiCloneHandle(),
@@ -2730,10 +3471,24 @@ open func replaceFile(clipId: String, path: String)throws   {try rustCallWithErr
 }
     
     /**
+     * The attached view was laid out at `width` by `height` pixels. Does
+     * not wait for the editor.
+     */
+nonisolated open func resizePreview(width: UInt32, height: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_resize_preview(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Ruler ticks from `from_us` through `to_us` at `pixel_size` points per
      * microsecond.
      */
-open func ruler(pixelSize: Double, fromUs: Int64, toUs: Int64)throws  -> [Tick]  {
+nonisolated open func ruler(pixelSize: Double, fromUs: Int64, toUs: Int64)throws  -> [Tick]  {
     return try  FfiConverterSequenceTypeTick.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_ruler(
@@ -2750,7 +3505,7 @@ open func ruler(pixelSize: Double, fromUs: Int64, toUs: Int64)throws  -> [Tick] 
      * the call does not wait for the disk. A write that failed is answered
      * by the next save. Closing the project waits for the last write.
      */
-open func save()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func save()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_save(
             self.uniffiCloneHandle(),uniffiCallStatus
@@ -2764,7 +3519,7 @@ open func save()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift
      * one each screen frame and must not stand behind a picture being
      * drawn. Calls after it still see the playhead moved, in order.
      */
-open func seek(timeUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func seek(timeUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_seek(
             self.uniffiCloneHandle(),
@@ -2777,7 +3532,7 @@ open func seek(timeUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEdi
      * Set adjust slider `key` of a picture clip or an adjustment layer to
      * `value`. One undo step.
      */
-open func setAdjust(clipId: String, key: String, value: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setAdjust(clipId: String, key: String, value: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_adjust(
             self.uniffiCloneHandle(),
@@ -2792,7 +3547,7 @@ open func setAdjust(clipId: String, key: String, value: Double)throws   {try rus
      * Give the clip the in (`enter`) or out animation `id`, `duration_us`
      * long, or clear that side with an empty id. One undo step.
      */
-open func setAnimation(clipId: String, enter: Bool, id: String, durationUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setAnimation(clipId: String, enter: Bool, id: String, durationUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_animation(
             self.uniffiCloneHandle(),
@@ -2808,7 +3563,7 @@ open func setAnimation(clipId: String, enter: Bool, id: String, durationUs: Int6
      * Give the clip `side`'s animation `id`, `duration_us` long (a loop's
      * is one round), or clear that side with an empty id. One undo step.
      */
-open func setAnimationOn(clipId: String, side: AnimationSide, id: String, durationUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setAnimationOn(clipId: String, side: AnimationSide, id: String, durationUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_animation_on(
             self.uniffiCloneHandle(),
@@ -2823,7 +3578,7 @@ open func setAnimationOn(clipId: String, side: AnimationSide, id: String, durati
     /**
      * Fill the canvas around the main pictures, as one undo step.
      */
-open func setBackground(background: Background)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setBackground(background: Background)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_background(
             self.uniffiCloneHandle(),
@@ -2837,7 +3592,7 @@ open func setBackground(background: Background)throws   {try rustCallWithError(F
      * the one it kept, or take it off with an empty id; a filter layer
      * swaps in place. One undo step. Returns the new layer's id.
      */
-open func setClipFilter(clipId: String, filterId: String)throws  -> String?  {
+nonisolated open func setClipFilter(clipId: String, filterId: String)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_clip_filter(
@@ -2852,7 +3607,7 @@ open func setClipFilter(clipId: String, filterId: String)throws  -> String?  {
      * Crop the video to its middle at `ratio`, or show the whole frame
      * for an empty ratio. One undo step.
      */
-open func setCrop(clipId: String, ratio: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setCrop(clipId: String, ratio: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_crop(
             self.uniffiCloneHandle(),
@@ -2865,7 +3620,7 @@ open func setCrop(clipId: String, ratio: String)throws   {try rustCallWithError(
     /**
      * Fade the clip in and out over these lengths. One undo step.
      */
-open func setFade(clipId: String, fadeInUs: Int64, fadeOutUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setFade(clipId: String, fadeInUs: Int64, fadeOutUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_fade(
             self.uniffiCloneHandle(),
@@ -2880,7 +3635,7 @@ open func setFade(clipId: String, fadeInUs: Int64, fadeOutUs: Int64)throws   {tr
      * Look for faces in `folders` and the folders below them, replacing
      * any found before.
      */
-open func setFontFolders(folders: [String])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setFontFolders(folders: [String])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_font_folders(
             self.uniffiCloneHandle(),
@@ -2892,7 +3647,7 @@ open func setFontFolders(folders: [String])throws   {try rustCallWithError(FfiCo
     /**
      * Turn linkage on or off. Not an undo step; kept with the project.
      */
-open func setLinkageEnabled(on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setLinkageEnabled(on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_linkage_enabled(
             self.uniffiCloneHandle(),
@@ -2904,7 +3659,7 @@ open func setLinkageEnabled(on: Bool)throws   {try rustCallWithError(FfiConverte
     /**
      * Spell the text mask at `index` `text`. One undo step.
      */
-open func setMaskText(clipId: String, color: Bool, index: UInt32, text: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setMaskText(clipId: String, color: Bool, index: UInt32, text: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_mask_text(
             self.uniffiCloneHandle(),
@@ -2917,9 +3672,25 @@ open func setMaskText(clipId: String, color: Bool, index: UInt32, text: String)t
 }
     
     /**
+     * Whether the timeline is sliding under a finger or a fling. While it
+     * is, [`Self::present_frame`] shows a clip's last decoded picture
+     * instead of waiting for a far jump to decode, so the strip's reads do
+     * not stand behind it. Set false when the motion ends, then present
+     * again for the exact picture. Does not wait for the editor.
+     */
+nonisolated open func setMoving(moving: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_moving(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(moving),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Make the picture `opacity` solid, 0 to 1. One undo step.
      */
-open func setOpacity(clipId: String, opacity: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setOpacity(clipId: String, opacity: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_opacity(
             self.uniffiCloneHandle(),
@@ -2932,7 +3703,7 @@ open func setOpacity(clipId: String, opacity: Double)throws   {try rustCallWithE
     /**
      * Give the canvas a ratio from [`Self::ratios`], as one undo step.
      */
-open func setRatio(ratio: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setRatio(ratio: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_ratio(
             self.uniffiCloneHandle(),
@@ -2944,7 +3715,7 @@ open func setRatio(ratio: String)throws   {try rustCallWithError(FfiConverterTyp
     /**
      * Mute or unmute a row. One undo step.
      */
-open func setRowMuted(rowId: String, muted: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setRowMuted(rowId: String, muted: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_row_muted(
             self.uniffiCloneHandle(),
@@ -2957,7 +3728,7 @@ open func setRowMuted(rowId: String, muted: Bool)throws   {try rustCallWithError
     /**
      * Play a clip at a constant speed, as one undo step. Its length follows.
      */
-open func setSpeed(clipId: String, speed: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setSpeed(clipId: String, speed: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_speed(
             self.uniffiCloneHandle(),
@@ -2971,7 +3742,7 @@ open func setSpeed(clipId: String, speed: Double)throws   {try rustCallWithError
      * Set how strongly a filter, effect or adjustment works, 0 to 1. One
      * undo step.
      */
-open func setStrength(clipId: String, value: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setStrength(clipId: String, value: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_strength(
             self.uniffiCloneHandle(),
@@ -2984,7 +3755,7 @@ open func setStrength(clipId: String, value: Double)throws   {try rustCallWithEr
     /**
      * Change what a text clip says, as one undo step.
      */
-open func setText(clipId: String, content: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setText(clipId: String, content: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_text(
             self.uniffiCloneHandle(),
@@ -2997,7 +3768,7 @@ open func setText(clipId: String, content: String)throws   {try rustCallWithErro
     /**
      * Set a text clip in `face`, as one undo step.
      */
-open func setTextFont(clipId: String, face: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setTextFont(clipId: String, face: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_text_font(
             self.uniffiCloneHandle(),
@@ -3013,7 +3784,7 @@ open func setTextFont(clipId: String, face: String)throws   {try rustCallWithErr
      * undo step, so a slider drag is one step; its last change passes
      * `live` false.
      */
-open func setTextFontAxis(clipId: String, tag: String, value: Double, live: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setTextFontAxis(clipId: String, tag: String, value: Double, live: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_text_font_axis(
             self.uniffiCloneHandle(),
@@ -3030,7 +3801,7 @@ open func setTextFontAxis(clipId: String, tag: String, value: Double, live: Bool
      * clip from `start` up to `end`; a part that is `None` stays as it
      * is. One undo step.
      */
-open func setTextRangePattern(clipId: String, start: UInt32, end: UInt32, bold: Bool?, italic: Bool?, underline: Bool?)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setTextRangePattern(clipId: String, start: UInt32, end: UInt32, bold: Bool?, italic: Bool?, underline: Bool?)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_text_range_pattern(
             self.uniffiCloneHandle(),
@@ -3048,7 +3819,7 @@ open func setTextRangePattern(clipId: String, start: UInt32, end: UInt32, bold: 
      * Put transition `transition_id` on the cut after `outgoing_id`,
      * fitted to the clips; one there already is swapped. One undo step.
      */
-open func setTransition(outgoingId: String, transitionId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setTransition(outgoingId: String, transitionId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_transition(
             self.uniffiCloneHandle(),
@@ -3062,7 +3833,7 @@ open func setTransition(outgoingId: String, transitionId: String)throws   {try r
      * Make the transition after `outgoing_id` last `duration_us`, held to
      * its range. One undo step.
      */
-open func setTransitionLength(outgoingId: String, durationUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setTransitionLength(outgoingId: String, durationUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_transition_length(
             self.uniffiCloneHandle(),
@@ -3076,7 +3847,7 @@ open func setTransitionLength(outgoingId: String, durationUs: Int64)throws   {tr
      * Remove one clip.
      * Set a clip's linear gain, as one undo step. Below zero is refused.
      */
-open func setVolume(clipId: String, volume: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setVolume(clipId: String, volume: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_volume(
             self.uniffiCloneHandle(),
@@ -3089,7 +3860,7 @@ open func setVolume(clipId: String, volume: Double)throws   {try rustCallWithErr
     /**
      * How a shape clip looks, or `None` when it is not a shape.
      */
-open func shapeStyle(clipId: String)throws  -> ShapeStyle?  {
+nonisolated open func shapeStyle(clipId: String)throws  -> ShapeStyle?  {
     return try  FfiConverterOptionTypeShapeStyle.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_shape_style(
@@ -3104,7 +3875,7 @@ open func shapeStyle(clipId: String)throws  -> ShapeStyle?  {
      * the preview shows them in, in screen pixels; zero draws the whole
      * canvas. A phone shows a 4K canvas in a box a tenth its size.
      */
-open func showPreviewAt(width: UInt32, height: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func showPreviewAt(width: UInt32, height: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_show_preview_at(
             self.uniffiCloneHandle(),
@@ -3115,9 +3886,23 @@ open func showPreviewAt(width: UInt32, height: UInt32)throws   {try rustCallWith
 }
     
     /**
+     * Everything a screen redraws after an edit, read in one trip to the
+     * editor's thread: the rows, the cuts, the length, the ratios, the
+     * background, linkage and the cover file. One wait, not seven.
+     */
+nonisolated open func snapshot()throws  -> Snapshot  {
+    return try  FfiConverterTypeSnapshot_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_snapshot(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Cut a clip at `at_us`. Returns the right piece's id.
      */
-open func split(clipId: String, atUs: Int64)throws  -> String  {
+nonisolated open func split(clipId: String, atUs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_split(
@@ -3132,7 +3917,7 @@ open func split(clipId: String, atUs: Int64)throws  -> String  {
      * The box of a picture clip on the canvas at `at_us`, where its
      * keyframes put it. Other clips have none.
      */
-open func stage(clipId: String, atUs: Int64)throws  -> Stage?  {
+nonisolated open func stage(clipId: String, atUs: Int64)throws  -> Stage?  {
     return try  FfiConverterOptionTypeStage.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_stage(
@@ -3147,7 +3932,7 @@ open func stage(clipId: String, atUs: Int64)throws  -> Stage?  {
      * Start moving a picture clip on the preview at `at_us`. A clip with
      * keyframes keys its new pose there.
      */
-open func stageBegin(clipId: String, atUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func stageBegin(clipId: String, atUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_stage_begin(
             self.uniffiCloneHandle(),
@@ -3163,7 +3948,7 @@ open func stageBegin(clipId: String, atUs: Int64)throws   {try rustCallWithError
      * behind a picture being drawn. Read the box with [`Self::stage`]; a
      * later call, ending the gesture among them, runs after it.
      */
-open func stageDrag(shiftX: Double, shiftY: Double, pinch: Double, turn: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func stageDrag(shiftX: Double, shiftY: Double, pinch: Double, turn: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_stage_drag(
             self.uniffiCloneHandle(),
@@ -3178,7 +3963,7 @@ open func stageDrag(shiftX: Double, shiftY: Double, pinch: Double, turn: Double)
     /**
      * End the preview gesture.
      */
-open func stageEnd()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func stageEnd()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_stage_end(
             self.uniffiCloneHandle(),uniffiCallStatus
@@ -3191,7 +3976,7 @@ open func stageEnd()throws   {try rustCallWithError(FfiConverterTypeEditorError_
      * gesture started, `pinch` times its size, turned `turn` degrees
      * clockwise. The whole gesture is one undo step.
      */
-open func stageMove(shiftX: Double, shiftY: Double, pinch: Double, turn: Double)throws  -> Stage  {
+nonisolated open func stageMove(shiftX: Double, shiftY: Double, pinch: Double, turn: Double)throws  -> Stage  {
     return try  FfiConverterTypeStage_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_stage_move(
@@ -3207,7 +3992,7 @@ open func stageMove(shiftX: Double, shiftY: Double, pinch: Double, turn: Double)
     /**
      * The topmost picture clip under the canvas point `(x, y)` at `at_us`.
      */
-open func stagePick(atUs: Int64, x: Double, y: Double)throws  -> String?  {
+nonisolated open func stagePick(atUs: Int64, x: Double, y: Double)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_stage_pick(
@@ -3224,7 +4009,7 @@ open func stagePick(atUs: Int64, x: Double, y: Double)throws  -> String?  {
      * step, so a slider drag is one step; its last change passes `live`
      * false, and so does a single tap.
      */
-open func styleShape(clipId: String, change: ShapeStyleChange, live: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func styleShape(clipId: String, change: ShapeStyleChange, live: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_style_shape(
             self.uniffiCloneHandle(),
@@ -3240,7 +4025,7 @@ open func styleShape(clipId: String, change: ShapeStyleChange, live: Bool)throws
      * step, so a slider drag is one step; its last change passes `live`
      * false, and so does a single tap.
      */
-open func styleText(clipId: String, change: TextStyleChange, live: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func styleText(clipId: String, change: TextStyleChange, live: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_style_text(
             self.uniffiCloneHandle(),
@@ -3254,7 +4039,7 @@ open func styleText(clipId: String, change: TextStyleChange, live: Bool)throws  
     /**
      * What a text clip says, or `None` when it is not a text clip.
      */
-open func text(clipId: String)throws  -> TextInfo?  {
+nonisolated open func text(clipId: String)throws  -> TextInfo?  {
     return try  FfiConverterOptionTypeTextInfo.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_text(
@@ -3268,7 +4053,7 @@ open func text(clipId: String)throws  -> TextInfo?  {
      * The axes a text clip's face varies along, each with where the
      * clip has it; none for a face that does not vary.
      */
-open func textFontAxes(clipId: String)throws  -> [FontAxis]  {
+nonisolated open func textFontAxes(clipId: String)throws  -> [FontAxis]  {
     return try  FfiConverterSequenceTypeFontAxis.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_text_font_axes(
@@ -3283,7 +4068,7 @@ open func textFontAxes(clipId: String)throws  -> [FontAxis]  {
      * from `start` up to `end` has, the two counting characters of its
      * words. `None` when it is no text clip or has no such letters.
      */
-open func textRangePattern(clipId: String, start: UInt32, end: UInt32)throws  -> TextPattern?  {
+nonisolated open func textRangePattern(clipId: String, start: UInt32, end: UInt32)throws  -> TextPattern?  {
     return try  FfiConverterOptionTypeTextPattern.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_text_range_pattern(
@@ -3298,7 +4083,7 @@ open func textRangePattern(clipId: String, start: UInt32, end: UInt32)throws  ->
     /**
      * The picture of a tile [`Self::film`] named, once stored.
      */
-open func thumb(key: String)throws  -> Frame?  {
+nonisolated open func thumb(key: String)throws  -> Frame?  {
     return try  FfiConverterOptionTypeFrame.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_thumb(
@@ -3309,10 +4094,25 @@ open func thumb(key: String)throws  -> Frame?  {
 }
     
     /**
+     * The stored pictures of the tiles named in `keys`, each with its
+     * name; names not stored yet are left out. One call for a window's
+     * tiles, where one call each stood in line behind the preview.
+     */
+nonisolated open func thumbs(keys: [String])throws  -> [NamedFrame]  {
+    return try  FfiConverterSequenceTypeNamedFrame.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_thumbs(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(keys),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Move a playing playhead by `elapsed_us` with the heard sound and
      * return it. Call once per screen frame while playing.
      */
-open func tick(elapsedUs: Int64)throws  -> Int64  {
+nonisolated open func tick(elapsedUs: Int64)throws  -> Int64  {
     return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_tick(
@@ -3325,7 +4125,7 @@ open func tick(elapsedUs: Int64)throws  -> Int64  {
     /**
      * Move a picture from another row onto main. One undo step.
      */
-open func toMain(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func toMain(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_to_main(
             self.uniffiCloneHandle(),
@@ -3337,7 +4137,7 @@ open func toMain(clipId: String)throws   {try rustCallWithError(FfiConverterType
     /**
      * Mark a beat at `at_us` on a sound clip, or take that beat off.
      */
-open func toggleBeat(clipId: String, atUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func toggleBeat(clipId: String, atUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_beat(
             self.uniffiCloneHandle(),
@@ -3351,7 +4151,7 @@ open func toggleBeat(clipId: String, atUs: Int64)throws   {try rustCallWithError
      * The keyframe button: remove the keyframe under `at_us`, else key the
      * clip there. One undo step.
      */
-open func toggleKeyframe(clipId: String, atUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func toggleKeyframe(clipId: String, atUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_keyframe(
             self.uniffiCloneHandle(),
@@ -3364,7 +4164,7 @@ open func toggleKeyframe(clipId: String, atUs: Int64)throws   {try rustCallWithE
     /**
      * Flip the picture left to right, or back. One undo step.
      */
-open func toggleMirror(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func toggleMirror(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_mirror(
             self.uniffiCloneHandle(),
@@ -3376,7 +4176,7 @@ open func toggleMirror(clipId: String)throws   {try rustCallWithError(FfiConvert
     /**
      * Play the clip backward, or forward again. One undo step.
      */
-open func toggleReverse(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func toggleReverse(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_reverse(
             self.uniffiCloneHandle(),
@@ -3386,15 +4186,17 @@ open func toggleReverse(clipId: String)throws   {try rustCallWithError(FfiConver
 }
     
     /**
-     * Hear clip `clip_id` with the speech model and place its words as
-     * caption clips lined up with it: one undo step. Slow (about a third
-     * of the clip's length on a mid-range phone): call it off the main
-     * thread. The editor answers other calls meanwhile, and a clip
-     * changed while it was heard is refused. `progress` hears each stage;
-     * [`SpeechProgress::fraction`] is not called. The model is let go
-     * afterwards, so its 0.7 GB is not held while the phone edits.
+     * Hear clip `clip_id` with the speech model and language the
+     * settings choose ([`speech_models::speech_choice`]) and place its
+     * words as caption clips lined up with it: one undo step. Slow (about
+     * a third of the clip's length on a mid-range phone with Parakeet):
+     * call it off the main thread. The editor answers other calls
+     * meanwhile, and a clip changed while it was heard is refused.
+     * `progress` hears each stage; [`SpeechProgress::fraction`] is not
+     * called. The model is let go afterwards, so it is not held while the
+     * phone edits.
      */
-open func transcribe(clipId: String, progress: SpeechProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func transcribe(clipId: String, progress: SpeechProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_transcribe(
             self.uniffiCloneHandle(),
@@ -3408,7 +4210,7 @@ open func transcribe(clipId: String, progress: SpeechProgress)throws   {try rust
      * Copy the transition after `outgoing_id` to every other cut of the
      * main row, each fitted to its clips. One undo step.
      */
-open func transitionEverywhere(outgoingId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func transitionEverywhere(outgoingId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_transition_everywhere(
             self.uniffiCloneHandle(),
@@ -3421,7 +4223,7 @@ open func transitionEverywhere(outgoingId: String)throws   {try rustCallWithErro
      * Drag a clip's start edge, or its end edge, to `time_us`, as one undo
      * step. Returns where the edge landed.
      */
-open func trim(clipId: String, startEdge: Bool, timeUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> Int64  {
+nonisolated open func trim(clipId: String, startEdge: Bool, timeUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> Int64  {
     return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_trim(
@@ -3436,9 +4238,32 @@ open func trim(clipId: String, startEdge: Bool, timeUs: Int64, snapUs: Int64, pl
 }
     
     /**
+     * Where dragging the start or end edge of `clip_id` to `time_us` would
+     * land it, and the clip's filmstrip tiles from `from_us` to `to_us` as
+     * that trim would leave it, from the clip's left edge then. Nothing is
+     * recorded. No tiles when the clip shows no pictures there.
+     */
+nonisolated open func trimFilm(clipId: String, startEdge: Bool, timeUs: Int64, playheadUs: Int64, fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double)throws  -> TrimFilm  {
+    return try  FfiConverterTypeTrimFilm_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_trim_film(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(startEdge),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterInt64.lower(playheadUs),
+        FfiConverterInt64.lower(fromUs),
+        FfiConverterInt64.lower(toUs),
+        FfiConverterDouble.lower(pixelSize),
+        FfiConverterDouble.lower(height),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Turn the picture a quarter turn clockwise. One undo step.
      */
-open func turn(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func turn(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_turn(
             self.uniffiCloneHandle(),
@@ -3453,7 +4278,7 @@ open func turn(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEd
      * typing is one undo step; blank words change nothing. Returns the
      * clip, or nothing when none has been added yet.
      */
-open func typeText(clipId: String?, content: String, face: String, atUs: Int64)throws  -> String?  {
+nonisolated open func typeText(clipId: String?, content: String, face: String, atUs: Int64)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_type_text(
@@ -3466,7 +4291,7 @@ open func typeText(clipId: String?, content: String, face: String, atUs: Int64)t
 })
 }
     
-open func undo()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func undo()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_undo(
             self.uniffiCloneHandle(),uniffiCallStatus
@@ -3477,7 +4302,7 @@ open func undo()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift
     /**
      * The waveforms of the clips with sound from `from_us` to `to_us`.
      */
-open func waves(fromUs: Int64, toUs: Int64, pixelSize: Double)throws  -> [Wave]  {
+nonisolated open func waves(fromUs: Int64, toUs: Int64, pixelSize: Double)throws  -> [Wave]  {
     return try  FfiConverterSequenceTypeWave.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_waves(
@@ -3493,7 +4318,7 @@ open func waves(fromUs: Int64, toUs: Int64, pixelSize: Double)throws  -> [Wave] 
      * `pixel_size` times `factor`, held inside what the cut and a row
      * `lane_width` points wide allow.
      */
-open func zoom(pixelSize: Double, factor: Double, laneWidth: Double)throws  -> Double  {
+nonisolated open func zoom(pixelSize: Double, factor: Double, laneWidth: Double)throws  -> Double  {
     return try  FfiConverterDouble.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_zoom(
@@ -3506,9 +4331,100 @@ open func zoom(pixelSize: Double, factor: Double, laneWidth: Double)throws  -> D
 }
     
     /**
+     * Find the audio clip's beats and mark those not marked yet, one undo
+     * step. Slow: call it off the main thread. Returns how many were
+     * marked.
+     */
+nonisolated open func autoBeats(clipId: String, progress: AiProgress)throws  -> Int64  {
+    return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_auto_beats(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the clip's beats can be found: an audio clip at one speed,
+     * of a length the model hears.
+     */
+nonisolated open func canAutoBeats(clipId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_can_auto_beats(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The clip's Remove flicker; nil when it is not a video clip.
+     */
+nonisolated open func flickerOf(clipId: String)throws  -> ClipFlicker?  {
+    return try  FfiConverterOptionTypeClipFlicker.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_flicker_of(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Cut the clip to `ratio` (from `reframe_ratios`) around its subject,
+     * or stop with an empty ratio: one undo step. The clip's subject is
+     * found first when the project has not yet, which is slow: call it
+     * off the main thread.
+     */
+nonisolated open func reframe(clipId: String, ratio: String, stability: Int64, speed: Int64, progress: AiProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_reframe(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(ratio),
+        FfiConverterInt64.lower(stability),
+        FfiConverterInt64.lower(speed),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip's Auto reframe; nil when it is off.
+     */
+nonisolated open func reframeOf(clipId: String)throws  -> ClipReframe?  {
+    return try  FfiConverterOptionTypeClipReframe.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_reframe_of(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Turn Remove flicker on the clip on (1) or off (0): one undo step.
+     * When the project lacks the clip's copy without flicker, the copy is
+     * made first, which is slow: call it off the main thread.
+     */
+nonisolated open func setDeflicker(clipId: String, level: Int64, progress: AiProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_deflicker(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(level),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * The picture's blend; nil for a clip that takes none.
      */
-open func blend(clipId: String)throws  -> ClipBlend?  {
+nonisolated open func blend(clipId: String)throws  -> ClipBlend?  {
     return try  FfiConverterOptionTypeClipBlend.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_blend(
@@ -3521,7 +4437,7 @@ open func blend(clipId: String)throws  -> ClipBlend?  {
     /**
      * Whether the clip is linked to another clip.
      */
-open func clipLinked(clipId: String)throws  -> Bool  {
+nonisolated open func clipLinked(clipId: String)throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_clip_linked(
@@ -3535,7 +4451,7 @@ open func clipLinked(clipId: String)throws  -> Bool  {
      * Mix the picture with the one below by mode `index` of
      * `blend_modes`; Normal takes the blend off. One undo step.
      */
-open func setBlend(clipId: String, index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setBlend(clipId: String, index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_blend(
             self.uniffiCloneHandle(),
@@ -3549,7 +4465,7 @@ open func setBlend(clipId: String, index: UInt32)throws   {try rustCallWithError
      * Turn the picture's Blend switch on or off; its mode and opacity
      * stay. One undo step.
      */
-open func setBlendOn(clipId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setBlendOn(clipId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_blend_on(
             self.uniffiCloneHandle(),
@@ -3564,7 +4480,7 @@ open func setBlendOn(clipId: String, on: Bool)throws   {try rustCallWithError(Ff
      * under its start, or link the free clips over a main clip. One undo
      * step.
      */
-open func toggleLink(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func toggleLink(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_link(
             self.uniffiCloneHandle(),
@@ -3576,7 +4492,7 @@ open func toggleLink(clipId: String)throws   {try rustCallWithError(FfiConverter
     /**
      * Add a caption after this one, looking like it. Returns the new one.
      */
-open func addCaptionAfter(clipId: String)throws  -> String  {
+nonisolated open func addCaptionAfter(clipId: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_caption_after(
@@ -3590,7 +4506,7 @@ open func addCaptionAfter(clipId: String)throws  -> String  {
      * Whether a caption's look and place changes reach every caption on
      * its subtitle lane.
      */
-open func allCaptions()throws  -> Bool  {
+nonisolated open func allCaptions()throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_all_captions(
@@ -3603,7 +4519,7 @@ open func allCaptions()throws  -> Bool  {
      * Every caption on the clip's lane, in timeline order. Empty when the
      * clip is not a caption.
      */
-open func captionLines(clipId: String)throws  -> [CaptionLine]  {
+nonisolated open func captionLines(clipId: String)throws  -> [CaptionLine]  {
     return try  FfiConverterSequenceTypeCaptionLine.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_caption_lines(
@@ -3616,7 +4532,7 @@ open func captionLines(clipId: String)throws  -> [CaptionLine]  {
     /**
      * The preset the caption was styled with, by its id.
      */
-open func captionPresetOf(clipId: String)throws  -> String?  {
+nonisolated open func captionPresetOf(clipId: String)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_caption_preset_of(
@@ -3629,7 +4545,7 @@ open func captionPresetOf(clipId: String)throws  -> String?  {
     /**
      * Take the caption's preset off.
      */
-open func clearCaptionPreset(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func clearCaptionPreset(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_clear_caption_preset(
             self.uniffiCloneHandle(),
@@ -3642,7 +4558,7 @@ open func clearCaptionPreset(clipId: String)throws   {try rustCallWithError(FfiC
      * Whether the clip is a caption on a subtitle lane, where "Apply to
      * all main captions" reaches.
      */
-open func isMainCaption(clipId: String)throws  -> Bool  {
+nonisolated open func isMainCaption(clipId: String)throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_is_main_caption(
@@ -3656,7 +4572,7 @@ open func isMainCaption(clipId: String)throws  -> Bool  {
      * Replace `find` with `with`, case ignored, in every caption on the
      * clip's lane. Returns how many were replaced.
      */
-open func replaceInCaptions(clipId: String, find: String, with: String)throws  -> UInt32  {
+nonisolated open func replaceInCaptions(clipId: String, find: String, with: String)throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_replace_in_captions(
@@ -3668,7 +4584,7 @@ open func replaceInCaptions(clipId: String, find: String, with: String)throws  -
 })
 }
     
-open func setAllCaptions(on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setAllCaptions(on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_all_captions(
             self.uniffiCloneHandle(),
@@ -3681,7 +4597,7 @@ open func setAllCaptions(on: Bool)throws   {try rustCallWithError(FfiConverterTy
      * Rewrite the caption's words in `letters`; every main caption while
      * "Apply to all main captions" is on.
      */
-open func setCaptionCase(clipId: String, letters: CaptionCase)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setCaptionCase(clipId: String, letters: CaptionCase)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_caption_case(
             self.uniffiCloneHandle(),
@@ -3695,7 +4611,7 @@ open func setCaptionCase(clipId: String, letters: CaptionCase)throws   {try rust
      * Make the caption say `text`, keeping the times of the words that
      * stay. One undo step.
      */
-open func setCaptionLine(clipId: String, text: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setCaptionLine(clipId: String, text: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_caption_line(
             self.uniffiCloneHandle(),
@@ -3709,7 +4625,7 @@ open func setCaptionLine(clipId: String, text: String)throws   {try rustCallWith
      * Style the caption as preset `id`; every main caption while "Apply
      * to all main captions" is on.
      */
-open func setCaptionPreset(clipId: String, id: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setCaptionPreset(clipId: String, id: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_caption_preset(
             self.uniffiCloneHandle(),
@@ -3722,7 +4638,7 @@ open func setCaptionPreset(clipId: String, id: String)throws   {try rustCallWith
     /**
      * The clip's chroma key as it plays at `at_us`; nil when it has none.
      */
-open func chroma(clipId: String, atUs: Int64)throws  -> ClipChroma?  {
+nonisolated open func chroma(clipId: String, atUs: Int64)throws  -> ClipChroma?  {
     return try  FfiConverterOptionTypeClipChroma.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_chroma(
@@ -3738,7 +4654,7 @@ open func chroma(clipId: String, atUs: Int64)throws  -> ClipChroma?  {
      * part is keyed at `at_us`. An empty colour takes the key off. One
      * undo step.
      */
-open func setChroma(clipId: String, atUs: Int64, chroma: ClipChroma)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setChroma(clipId: String, atUs: Int64, chroma: ClipChroma)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_chroma(
             self.uniffiCloneHandle(),
@@ -3753,7 +4669,7 @@ open func setChroma(clipId: String, atUs: Int64, chroma: ClipChroma)throws   {tr
      * Leave the open compound clip, keeping what changed inside as one
      * undo step. Returns the compound clip, to select again.
      */
-open func closeCompound()throws  -> String  {
+nonisolated open func closeCompound()throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_close_compound(
@@ -3765,7 +4681,7 @@ open func closeCompound()throws  -> String  {
     /**
      * How many compound clips deep the editor is: 0 on the project.
      */
-open func compoundDepth()throws  -> UInt32  {
+nonisolated open func compoundDepth()throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_compound_depth(
@@ -3777,7 +4693,7 @@ open func compoundDepth()throws  -> UInt32  {
     /**
      * The titles inside the compound clip, first first.
      */
-open func compoundTexts(clipId: String)throws  -> [CompoundWords]  {
+nonisolated open func compoundTexts(clipId: String)throws  -> [CompoundWords]  {
     return try  FfiConverterSequenceTypeCompoundWords.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_compound_texts(
@@ -3790,7 +4706,7 @@ open func compoundTexts(clipId: String)throws  -> [CompoundWords]  {
     /**
      * Put the picked clips together as one compound clip. Returns it.
      */
-open func createCompound(clipIds: [String])throws  -> String  {
+nonisolated open func createCompound(clipIds: [String])throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_create_compound(
@@ -3801,9 +4717,23 @@ open func createCompound(clipIds: [String])throws  -> String  {
 }
     
     /**
+     * Whether the compound clip is drawn frameless, so a clip past its
+     * frame shows uncut; nil for any other clip.
+     */
+nonisolated open func frameless(clipId: String)throws  -> Bool?  {
+    return try  FfiConverterOptionBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_frameless(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Whether the clip is a compound clip.
      */
-open func isCompound(clipId: String)throws  -> Bool  {
+nonisolated open func isCompound(clipId: String)throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_is_compound(
@@ -3817,7 +4747,7 @@ open func isCompound(clipId: String)throws  -> Bool  {
      * Edit inside the compound clip: every call works on its inside until
      * [`Self::close_compound`].
      */
-open func openCompound(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func openCompound(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_open_compound(
             self.uniffiCloneHandle(),
@@ -3829,7 +4759,7 @@ open func openCompound(clipId: String)throws   {try rustCallWithError(FfiConvert
     /**
      * Where the playhead is, in microseconds.
      */
-open func playheadUs()throws  -> Int64  {
+nonisolated open func playheadUs()throws  -> Int64  {
     return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_playhead_us(
@@ -3841,7 +4771,7 @@ open func playheadUs()throws  -> Int64  {
     /**
      * Set the words of the title `text_id` inside the compound clip.
      */
-open func setCompoundText(clipId: String, textId: String, words: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setCompoundText(clipId: String, textId: String, words: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_compound_text(
             self.uniffiCloneHandle(),
@@ -3853,9 +4783,23 @@ open func setCompoundText(clipId: String, textId: String, words: String)throws  
 }
     
     /**
+     * Draw the compound clip frameless, or as one picture of its own
+     * canvas. One undo step.
+     */
+nonisolated open func setFrameless(clipId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_frameless(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Put the compound clip's clips back on the timeline in its place.
      */
-open func ungroup(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func ungroup(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_ungroup(
             self.uniffiCloneHandle(),
@@ -3867,7 +4811,7 @@ open func ungroup(clipId: String)throws   {try rustCallWithError(FfiConverterTyp
     /**
      * Take the cover away. One undo step.
      */
-open func clearCover()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func clearCover()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_clear_cover(
             self.uniffiCloneHandle(),uniffiCallStatus
@@ -3878,7 +4822,7 @@ open func clearCover()throws   {try rustCallWithError(FfiConverterTypeEditorErro
     /**
      * The project's cover; nil when none was picked.
      */
-open func cover()throws  -> ProjectCover?  {
+nonisolated open func cover()throws  -> ProjectCover?  {
     return try  FfiConverterOptionTypeProjectCover.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_cover(
@@ -3890,7 +4834,7 @@ open func cover()throws  -> ProjectCover?  {
     /**
      * The cover's JPEG file; nil when there is no cover or no file.
      */
-open func coverFile()throws  -> String?  {
+nonisolated open func coverFile()throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_cover_file(
@@ -3902,7 +4846,7 @@ open func coverFile()throws  -> String?  {
     /**
      * Make the timeline's picture at `time_us` the cover. One undo step.
      */
-open func setCoverFrame(timeUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setCoverFrame(timeUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_cover_frame(
             self.uniffiCloneHandle(),
@@ -3915,7 +4859,7 @@ open func setCoverFrame(timeUs: Int64)throws   {try rustCallWithError(FfiConvert
      * Make the picture at `path` the cover, cut to the canvas from its
      * middle. One undo step.
      */
-open func setCoverImage(path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setCoverImage(path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_cover_image(
             self.uniffiCloneHandle(),
@@ -3928,7 +4872,7 @@ open func setCoverImage(path: String)throws   {try rustCallWithError(FfiConverte
      * The effect clip's own controls with their values at `at_us`; nil
      * for a clip that is not an effect.
      */
-open func effectControls(clipId: String, atUs: Int64)throws  -> [EffectControl]?  {
+nonisolated open func effectControls(clipId: String, atUs: Int64)throws  -> [EffectControl]?  {
     return try  FfiConverterOptionSequenceTypeEffectControl.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_effect_controls(
@@ -3943,7 +4887,7 @@ open func effectControls(clipId: String, atUs: Int64)throws  -> [EffectControl]?
      * How many effects "Save as preset" on the effect clip keeps together;
      * 0 when it is not an effect.
      */
-open func effectPresetSize(clipId: String, atUs: Int64)throws  -> UInt32  {
+nonisolated open func effectPresetSize(clipId: String, atUs: Int64)throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_effect_preset_size(
@@ -3958,7 +4902,7 @@ open func effectPresetSize(clipId: String, atUs: Int64)throws  -> UInt32  {
      * Take your own effect `effect_id` off the shelf. Projects using it
      * keep it.
      */
-open func forgetEffectPreset(effectId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func forgetEffectPreset(effectId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_forget_effect_preset(
             self.uniffiCloneHandle(),
@@ -3972,7 +4916,7 @@ open func forgetEffectPreset(effectId: String)throws   {try rustCallWithError(Ff
      * their values at `at_us`, as one effect of your own named `name`,
      * under Yours for every project. Returns its name.
      */
-open func saveEffectPreset(clipId: String, atUs: Int64, name: String)throws  -> String  {
+nonisolated open func saveEffectPreset(clipId: String, atUs: Int64, name: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_save_effect_preset(
@@ -3988,7 +4932,7 @@ open func saveEffectPreset(clipId: String, atUs: Int64, name: String)throws  -> 
      * Set the effect clip's control `control_id` to `value`, keyed at
      * `at_us` when it is keyed. One undo step.
      */
-open func setEffectControl(clipId: String, atUs: Int64, controlId: String, value: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setEffectControl(clipId: String, atUs: Int64, controlId: String, value: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_effect_control(
             self.uniffiCloneHandle(),
@@ -4003,7 +4947,7 @@ open func setEffectControl(clipId: String, atUs: Int64, controlId: String, value
     /**
      * The picture's grade at `at_us`; nil for a clip that takes none.
      */
-open func grade(clipId: String, atUs: Int64)throws  -> ClipGrade?  {
+nonisolated open func grade(clipId: String, atUs: Int64)throws  -> ClipGrade?  {
     return try  FfiConverterOptionTypeClipGrade.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_grade(
@@ -4018,7 +4962,7 @@ open func grade(clipId: String, atUs: Int64)throws  -> ClipGrade?  {
      * Set curve `channel` (0 RGB, 1 red, 2 green, 3 blue) to `points`;
      * none is the straight line. One undo step.
      */
-open func setCurve(clipId: String, channel: UInt8, points: [GradePoint])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setCurve(clipId: String, channel: UInt8, points: [GradePoint])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_curve(
             self.uniffiCloneHandle(),
@@ -4033,7 +4977,7 @@ open func setCurve(clipId: String, channel: UInt8, points: [GradePoint])throws  
      * Set HSL colour `color` (0 red to 7 magenta), keyed at `at_us` where
      * keyed. One undo step.
      */
-open func setHsl(clipId: String, atUs: Int64, color: UInt8, value: HslColor)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setHsl(clipId: String, atUs: Int64, color: UInt8, value: HslColor)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_hsl(
             self.uniffiCloneHandle(),
@@ -4049,7 +4993,7 @@ open func setHsl(clipId: String, atUs: Int64, color: UInt8, value: HslColor)thro
      * Set wheel `wheel` (0 lift, 1 gamma, 2 gain), keyed at `at_us` where
      * keyed. One undo step.
      */
-open func setWheel(clipId: String, atUs: Int64, wheel: UInt8, value: GradeWheel)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setWheel(clipId: String, atUs: Int64, wheel: UInt8, value: GradeWheel)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_wheel(
             self.uniffiCloneHandle(),
@@ -4062,9 +5006,313 @@ open func setWheel(clipId: String, atUs: Int64, wheel: UInt8, value: GradeWheel)
 }
     
     /**
+     * The project's limiter ceiling and loudness target.
+     */
+nonisolated open func mastering()throws  -> Mastering  {
+    return try  FfiConverterTypeMastering_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_mastering(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Measure the whole cut's mix as `mastering` holds it; no limiter and
+     * no target reads it as it sums. Slow: call it off the main thread.
+     */
+nonisolated open func measureMix(mastering: Mastering)throws  -> MixLevels  {
+    return try  FfiConverterTypeMixLevels_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_measure_mix(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeMastering_lower(mastering),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Set the project's limiter ceiling and loudness target: one undo
+     * step, none when nothing changes.
+     */
+nonisolated open func setMastering(mastering: Mastering)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_mastering(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeMastering_lower(mastering),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Add what was tapped and painted on the clip's frame at `time_us` to
+     * its Custom removal (`Keep`) or AI remove (`Remove`), one undo step,
+     * then follow it through the clip. Slow: call it off the main thread.
+     */
+nonisolated open func addPick(clipId: String, timeUs: Int64, target: PickTarget, taps: [PickTap], strokes: [PickStroke], progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_add_pick(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterTypePickTarget_lower(target),
+        FfiConverterSequenceTypePickTap.lower(taps),
+        FfiConverterSequenceTypePickStroke.lower(strokes),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip's AI remove; nil when it is not a video.
+     */
+nonisolated open func aiRemoveState(clipId: String)throws  -> AiRemoveState?  {
+    return try  FfiConverterOptionTypeAiRemoveState.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_ai_remove_state(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take AI remove off the clip, one undo step.
+     */
+nonisolated open func clearAiRemove(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clear_ai_remove(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Take the selection shown while tapping off the clip, one undo step.
+     */
+nonisolated open func clearPickSelection(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clear_pick_selection(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Take Remove BG off the clip, one undo step.
+     */
+nonisolated open func clearRemoveBg(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clear_remove_bg(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Find `part` in the video under the item at `time_us`: the box around
+     * the one nearest the item, nil when there is none. Call it off the
+     * main thread.
+     */
+nonisolated open func findTrackPart(itemId: String, timeUs: Int64, part: BodyPart)throws  -> CanvasRect?  {
+    return try  FfiConverterOptionTypeCanvasRect.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_find_track_part(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterTypeBodyPart_lower(part),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What the item follows, when it follows a track.
+     */
+nonisolated open func following(itemId: String)throws  -> FollowState?  {
+    return try  FfiConverterOptionTypeFollowState.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_following(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Make the clip's matte and filled video when the project lacks them,
+     * as after a stopped job or a wider trim. Slow: off the main thread.
+     */
+nonisolated open func makePicked(clipId: String, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_make_picked(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip's Remove BG; nil when it is not a video or a photo.
+     */
+nonisolated open func removeBgState(clipId: String)throws  -> RemoveBgState?  {
+    return try  FfiConverterOptionTypeRemoveBgState.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_remove_bg_state(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take the pick on source frame `frame_us` out, one undo step, and
+     * follow what is left. Slow: call it off the main thread.
+     */
+nonisolated open func removePick(clipId: String, target: PickTarget, frameUs: Int64, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_remove_pick(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypePickTarget_lower(target),
+        FfiConverterInt64.lower(frameUs),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Select what `taps` land on in the clip's frame at `time_us` and show
+     * it on the clip, one undo step. The first tap on a frame reads it;
+     * later taps there answer at once. Call it off the main thread.
+     * Returns how long the model took, in milliseconds.
+     */
+nonisolated open func selectByTaps(clipId: String, timeUs: Int64, taps: [PickTap])throws  -> UInt64  {
+    return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_select_by_taps(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterSequenceTypePickTap.lower(taps),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Grow the hole AI remove fills, 0 to 1, and fill the clip again.
+     * Slow: call it off the main thread.
+     */
+nonisolated open func setAiRemoveGrow(clipId: String, grow: Double, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_ai_remove_grow(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterDouble.lower(grow),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Turn Auto removal on (one undo step) and make the clip's matte, or
+     * take Remove BG off. Slow the first time: call it off the main
+     * thread. A stopped matte leaves the setting, and the clip uncut.
+     */
+nonisolated open func setAutoRemoval(clipId: String, on: Bool, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_auto_removal(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(on),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Soften (`feather`) and pull in (`clean_up`) the cut edge, each 0 to 1.
+     */
+nonisolated open func setRemoveBgEdge(clipId: String, feather: Double, cleanUp: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_remove_bg_edge(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterDouble.lower(feather),
+        FfiConverterDouble.lower(cleanUp),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Stop the item following its track, one undo step.
+     */
+nonisolated open func stopFollowing(itemId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_stop_following(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The box around the object tapped at canvas `x`, `y` in the video
+     * under the item, found with MobileSAM. Call it off the main thread.
+     */
+nonisolated open func tapTrackBox(itemId: String, timeUs: Int64, x: Double, y: Double)throws  -> CanvasRect  {
+    return try  FfiConverterTypeCanvasRect_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_tap_track_box(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterDouble.lower(x),
+        FfiConverterDouble.lower(y),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Track what `rect` holds in the video under the item at `time_us`
+     * through that video, and make the item follow it: one undo step.
+     * Slow: call it off the main thread.
+     */
+nonisolated open func trackItem(itemId: String, timeUs: Int64, rect: CanvasRect, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_track_item(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterTypeCanvasRect_lower(rect),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The box a new track for the item starts with at `time_us`: around
+     * where it sits, over the video it will follow.
+     */
+nonisolated open func trackStart(itemId: String, timeUs: Int64)throws  -> CanvasRect  {
+    return try  FfiConverterTypeCanvasRect_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_track_start(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),
+        FfiConverterInt64.lower(timeUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Move the clip up or down among those it overlaps. One undo step.
      */
-open func arrange(clipId: String, step: LayerStep)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func arrange(clipId: String, step: LayerStep)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_arrange(
             self.uniffiCloneHandle(),
@@ -4078,7 +5326,7 @@ open func arrange(clipId: String, step: LayerStep)throws   {try rustCallWithErro
      * Where the picture or title sits at `at_us`; nil for a clip with no
      * place on the canvas.
      */
-open func place(clipId: String, atUs: Int64)throws  -> ClipPlace?  {
+nonisolated open func place(clipId: String, atUs: Int64)throws  -> ClipPlace?  {
     return try  FfiConverterOptionTypeClipPlace.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_place(
@@ -4093,7 +5341,7 @@ open func place(clipId: String, atUs: Int64)throws  -> ClipPlace?  {
      * Change the placement as one undo step, keyed at `at_us` on a clip
      * that keys its pose.
      */
-open func setPlace(clipId: String, atUs: Int64, change: PlaceChange)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setPlace(clipId: String, atUs: Int64, change: PlaceChange)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_place(
             self.uniffiCloneHandle(),
@@ -4105,9 +5353,340 @@ open func setPlace(clipId: String, atUs: Int64, change: PlaceChange)throws   {tr
 }
     
     /**
+     * Find the faces of the clip, or with nil of the first retouched clip
+     * the project lacks them for, and have the preview touch them up.
+     * Slow: call it off the main thread; the editor answers other calls
+     * meanwhile, and a stopped search changes nothing. Returns whether a
+     * search ran: false when the faces are kept already, no clip lacks
+     * them, or the face detector is not on this phone.
+     */
+nonisolated open func findFaces(clipId: String?, progress: JobProgress)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_find_faces(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(clipId),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take every skin slider off the clip, with their keyframes: one undo
+     * step.
+     */
+nonisolated open func resetSkin(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_reset_skin(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip's Retouch at `at_us`; nil for a clip that is not a video
+     * or a photo.
+     */
+nonisolated open func retouch(clipId: String, atUs: Int64)throws  -> ClipRetouch?  {
+    return try  FfiConverterOptionTypeClipRetouch.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_retouch(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Set skin slider `key` of the clip to `value`, 0 to 1; a keyed
+     * slider is keyed at `at_us`. One undo step.
+     */
+nonisolated open func setSkin(clipId: String, key: String, value: Double, atUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_skin(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(key),
+        FfiConverterDouble.lower(value),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The slider's keyframe button: take off skin slider `key`'s keyframe
+     * under `at_us`, else key the slider there. One undo step.
+     */
+nonisolated open func toggleSkinKey(clipId: String, key: String, atUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_skin_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(key),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Whether the clip has a stretch of video or sound to slip.
+     */
+nonisolated open func canSlip(clipId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_can_slip(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Frames of its own travel that smear the picture, 0 for none; nil
+     * for a clip with no picture that moves.
+     */
+nonisolated open func moveBlur(clipId: String)throws  -> Double?  {
+    return try  FfiConverterOptionDouble.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_move_blur(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Smear the picture along its movement by `frames`, 0 up to
+     * `max_move_blur`. One undo step.
+     */
+nonisolated open func setMoveBlur(clipId: String, frames: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_move_blur(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterDouble.lower(frames),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Move the clip's media `moved_us` of timeline to the right, its
+     * linked sound with it, as one undo step. Returns its first source
+     * frame now.
+     */
+nonisolated open func slip(clipId: String, movedUs: Int64)throws  -> Int64  {
+    return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_slip(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(movedUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Where moving the clip's media `moved_us` of timeline to the right
+     * would leave it, and its filmstrip tiles from `from_us` to `to_us`
+     * then. Nothing is recorded.
+     */
+nonisolated open func slipLook(clipId: String, movedUs: Int64, fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double)throws  -> SlipLook  {
+    return try  FfiConverterTypeSlipLook_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_slip_look(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(movedUs),
+        FfiConverterInt64.lower(fromUs),
+        FfiConverterInt64.lower(toUs),
+        FfiConverterDouble.lower(pixelSize),
+        FfiConverterDouble.lower(height),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Turn Reduce noise on or off for the clip, and Enhance voice on at
+     * `enhance` (0 to 100) or off with nil: one undo step. When the
+     * project lacks the clip's cleaned sound it is made first, which is
+     * slow and needs the voice model: call it off the main thread.
+     */
+nonisolated open func cleanVoice(clipId: String, reduceNoise: Bool, enhance: Double?, progress: AiProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clean_voice(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(reduceNoise),
+        FfiConverterOptionDouble.lower(enhance),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Take the clip's normalize gain off: one undo step.
+     */
+nonisolated open func clearNormalize(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clear_normalize(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip's sound settings; nil for a clip that holds no sound or is
+     * on a locked row.
+     */
+nonisolated open func clipSound(clipId: String)throws  -> ClipSoundSettings?  {
+    return try  FfiConverterOptionTypeClipSoundSettings.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clip_sound(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Put the clip's voice, and with `keep_rest` everything else, on
+     * clips of their own under it; the clip goes silent: one undo step.
+     * Slow, and it needs the voice model: call it off the main thread.
+     */
+nonisolated open func isolateVoice(clipId: String, keepRest: Bool, progress: AiProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_isolate_voice(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(keepRest),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Bring the clip to `target` LUFS (from `normalize_targets`): one
+     * undo step. The clip is measured first, which reads its whole sound:
+     * call it off the main thread.
+     */
+nonisolated open func normalize(clipId: String, target: Double, progress: AiProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_normalize(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterDouble.lower(target),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Play `side` of the clip's sound in both ears, or each side where it
+     * is with nil: one undo step.
+     */
+nonisolated open func setFillChannel(clipId: String, side: FillSide?)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_fill_channel(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterOptionTypeFillSide.lower(side),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Change the clip's voice to `voice` (an id from `voice_filters` or
+     * `voice_characters`) at `amount`, 0 to 1, or back to its own with
+     * nil: one undo step.
+     */
+nonisolated open func setVoice(clipId: String, voice: String?, amount: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_voice(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterOptionString.lower(voice),
+        FfiConverterDouble.lower(amount),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Make the sounds [`Self::voice_sweep_due`] counts, on one job; none
+     * due does nothing. Slow, and it needs the voice model: call it off
+     * the main thread. Nothing in the draft changes: each clip plays its
+     * sound once made. A sweep that fails or is stopped keeps the sounds
+     * it made, and the rest wait for an export or the clip's own Clean
+     * again.
+     */
+nonisolated open func sweepVoices(forExport: Bool, progress: AiProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_sweep_voices(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(forExport),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * How many cleaned sounds the clips ask for that the project lacks:
+     * a clip was trimmed longer, or its Reduce noise or Enhance voice
+     * came from another device. Those clips play their file uncleaned
+     * until [`Self::sweep_voices`] makes the sounds, and an export is
+     * refused meanwhile. After an edit ask with `for_export` false, which
+     * leaves the sounds an earlier sweep failed at or was stopped on;
+     * before an export ask with it true, which counts those again and
+     * closes a compound open for editing, as the export does.
+     */
+nonisolated open func voiceSweepDue(forExport: Bool)throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_voice_sweep_due(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(forExport),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The clip's Reduce noise, Enhance voice and Isolate voice; nil for a
+     * clip with no sound of its own.
+     */
+nonisolated open func voiceToolsOf(clipId: String)throws  -> ClipVoiceTools?  {
+    return try  FfiConverterOptionTypeClipVoiceTools.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_voice_tools_of(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Hear clip `clip_id` with speech model `model` in `language` (empty
+     * for the model to tell) and place its words as caption clips, which
+     * record the model and the language heard: one undo step. Slow: call
+     * it off the main thread. The model is let go afterwards.
+     */
+nonisolated open func transcribeWith(clipId: String, model: String, language: String, progress: SpeechProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_transcribe_with(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(model),
+        FfiConverterString.lower(language),
+        FfiConverterTypeSpeechProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Let the pitch follow the speed, or keep it. One undo step.
      */
-open func setChangePitch(clipId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setChangePitch(clipId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_change_pitch(
             self.uniffiCloneHandle(),
@@ -4121,7 +5700,7 @@ open func setChangePitch(clipId: String, on: Bool)throws   {try rustCallWithErro
      * Run the clip on `curve`, or at a constant 1× for an empty one. One
      * undo step.
      */
-open func setSpeedCurve(clipId: String, curve: [CurvePoint])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setSpeedCurve(clipId: String, curve: [CurvePoint])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_speed_curve(
             self.uniffiCloneHandle(),
@@ -4134,7 +5713,7 @@ open func setSpeedCurve(clipId: String, curve: [CurvePoint])throws   {try rustCa
     /**
      * Run the clip on the preset `id`. One undo step.
      */
-open func setSpeedPreset(clipId: String, id: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setSpeedPreset(clipId: String, id: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_speed_preset(
             self.uniffiCloneHandle(),
@@ -4147,7 +5726,7 @@ open func setSpeedPreset(clipId: String, id: String)throws   {try rustCallWithEr
     /**
      * How the clip plays; `None` for a clip that has no speed.
      */
-open func speed(clipId: String)throws  -> ClipSpeed?  {
+nonisolated open func speed(clipId: String)throws  -> ClipSpeed?  {
     return try  FfiConverterOptionTypeClipSpeed.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_speed(
@@ -4160,7 +5739,7 @@ open func speed(clipId: String)throws  -> ClipSpeed?  {
     /**
      * How long the clip would run on `curve`, or at 1× for an empty one.
      */
-open func speedLength(clipId: String, curve: [CurvePoint])throws  -> Int64  {
+nonisolated open func speedLength(clipId: String, curve: [CurvePoint])throws  -> Int64  {
     return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_speed_length(
@@ -4178,7 +5757,7 @@ open func speedLength(clipId: String, curve: [CurvePoint])throws  -> Int64  {
      * thread. The editor answers other calls meanwhile; a stopped job
      * changes nothing.
      */
-open func stabilize(clipId: String, level: Int64, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func stabilize(clipId: String, level: Int64, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_stabilize(
             self.uniffiCloneHandle(),
@@ -4193,7 +5772,7 @@ open func stabilize(clipId: String, level: Int64, progress: JobProgress)throws  
      * The clip's Stabilize level, 0 when it is not steadied; nil when it
      * is not a video clip.
      */
-open func stableLevel(clipId: String)throws  -> Int64?  {
+nonisolated open func stableLevel(clipId: String)throws  -> Int64?  {
     return try  FfiConverterOptionInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_stable_level(
@@ -4206,7 +5785,7 @@ open func stableLevel(clipId: String)throws  -> Int64?  {
     /**
      * Add one more place after `slot_id`, when the template allows it.
      */
-open func addTemplatePlace(clipId: String, slotId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func addTemplatePlace(clipId: String, slotId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_add_template_place(
             self.uniffiCloneHandle(),
@@ -4219,7 +5798,7 @@ open func addTemplatePlace(clipId: String, slotId: String)throws   {try rustCall
     /**
      * Put the photo or video at `path` in the place `slot_id`.
      */
-open func fillTemplateSlot(clipId: String, slotId: String, path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func fillTemplateSlot(clipId: String, slotId: String, path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_fill_template_slot(
             self.uniffiCloneHandle(),
@@ -4233,7 +5812,7 @@ open func fillTemplateSlot(clipId: String, slotId: String, path: String)throws  
     /**
      * Take the place `slot_id` out, when the template allows it.
      */
-open func removeTemplatePlace(clipId: String, slotId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func removeTemplatePlace(clipId: String, slotId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_remove_template_place(
             self.uniffiCloneHandle(),
@@ -4246,7 +5825,7 @@ open func removeTemplatePlace(clipId: String, slotId: String)throws   {try rustC
     /**
      * Turn the sound of the place `slot_id` on or off.
      */
-open func setSlotSound(clipId: String, slotId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setSlotSound(clipId: String, slotId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_slot_sound(
             self.uniffiCloneHandle(),
@@ -4260,7 +5839,7 @@ open func setSlotSound(clipId: String, slotId: String, on: Bool)throws   {try ru
     /**
      * Mark the clip for its project's template, or take the mark off.
      */
-open func setTemplateMark(clipId: String, mark: TemplateMarkKind)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setTemplateMark(clipId: String, mark: TemplateMarkKind)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_template_mark(
             self.uniffiCloneHandle(),
@@ -4273,7 +5852,7 @@ open func setTemplateMark(clipId: String, mark: TemplateMarkKind)throws   {try r
     /**
      * Play the sound at `path` in place of the template's music.
      */
-open func setTemplateMusic(clipId: String, path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setTemplateMusic(clipId: String, path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_template_music(
             self.uniffiCloneHandle(),
@@ -4286,7 +5865,7 @@ open func setTemplateMusic(clipId: String, path: String)throws   {try rustCallWi
     /**
      * How loud the template's music plays; 1 is as the author left it.
      */
-open func setTemplateMusicVolume(clipId: String, volume: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setTemplateMusicVolume(clipId: String, volume: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_template_music_volume(
             self.uniffiCloneHandle(),
@@ -4299,7 +5878,7 @@ open func setTemplateMusicVolume(clipId: String, volume: Double)throws   {try ru
     /**
      * Give the text `text_id` new words.
      */
-open func setTemplateText(clipId: String, textId: String, words: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setTemplateText(clipId: String, textId: String, words: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_template_text(
             self.uniffiCloneHandle(),
@@ -4313,7 +5892,7 @@ open func setTemplateText(clipId: String, textId: String, words: String)throws  
     /**
      * How the clip is marked for its project's template.
      */
-open func templateMark(clipId: String)throws  -> TemplateMarkKind  {
+nonisolated open func templateMark(clipId: String)throws  -> TemplateMarkKind  {
     return try  FfiConverterTypeTemplateMarkKind_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_template_mark(
@@ -4327,7 +5906,7 @@ open func templateMark(clipId: String)throws  -> TemplateMarkKind  {
      * The picture of the place `slot_id`, `side` pixels on its long
      * side; nil when its file cannot be read.
      */
-open func templatePoster(clipId: String, slotId: String, side: UInt32)throws  -> Frame?  {
+nonisolated open func templatePoster(clipId: String, slotId: String, side: UInt32)throws  -> Frame?  {
     return try  FfiConverterOptionTypeFrame.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_template_poster(
@@ -4342,7 +5921,7 @@ open func templatePoster(clipId: String, slotId: String, side: UInt32)throws  ->
     /**
      * The clip as a template; nil for any other clip.
      */
-open func templateView(clipId: String)throws  -> TemplateView?  {
+nonisolated open func templateView(clipId: String)throws  -> TemplateView?  {
     return try  FfiConverterOptionTypeTemplateView.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_template_view(
@@ -4355,7 +5934,7 @@ open func templateView(clipId: String)throws  -> TemplateView?  {
     /**
      * Take saved look `index` off the shelf.
      */
-open func forgetLook(index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func forgetLook(index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_forget_look(
             self.uniffiCloneHandle(),
@@ -4367,7 +5946,7 @@ open func forgetLook(index: UInt32)throws   {try rustCallWithError(FfiConverterT
     /**
      * Keep the title's look as a preset and return its name.
      */
-open func saveLook(clipId: String)throws  -> String  {
+nonisolated open func saveLook(clipId: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_save_look(
@@ -4381,7 +5960,7 @@ open func saveLook(clipId: String)throws  -> String  {
      * The looks saved with "Save as preset", oldest first, kept in the
      * Cutlass folder for every project.
      */
-open func savedLooks()throws  -> [TextPresetLook]  {
+nonisolated open func savedLooks()throws  -> [TextPresetLook]  {
     return try  FfiConverterSequenceTypeTextPresetLook.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_saved_looks(
@@ -4393,7 +5972,7 @@ open func savedLooks()throws  -> [TextPresetLook]  {
     /**
      * Give the title saved look `index`. One undo step.
      */
-open func setSavedLook(clipId: String, index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setSavedLook(clipId: String, index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_saved_look(
             self.uniffiCloneHandle(),
@@ -4407,7 +5986,7 @@ open func setSavedLook(clipId: String, index: UInt32)throws   {try rustCallWithE
      * Give the title the tile `id` of `catalog`, or take every effect off
      * with "none". One undo step.
      */
-open func setTextCatalog(clipId: String, catalog: TextCatalog, id: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setTextCatalog(clipId: String, catalog: TextCatalog, id: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_text_catalog(
             self.uniffiCloneHandle(),
@@ -4422,7 +6001,7 @@ open func setTextCatalog(clipId: String, catalog: TextCatalog, id: String)throws
      * Give the title preset look `index` of `text_preset_looks`. One undo
      * step.
      */
-open func setTextPreset(clipId: String, index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func setTextPreset(clipId: String, index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_set_text_preset(
             self.uniffiCloneHandle(),
@@ -4435,7 +6014,7 @@ open func setTextPreset(clipId: String, index: UInt32)throws   {try rustCallWith
     /**
      * The picture on the tile `id` of `catalog`: a short text in its look.
      */
-open func textCatalogTile(catalog: TextCatalog, id: String)throws  -> Frame  {
+nonisolated open func textCatalogTile(catalog: TextCatalog, id: String)throws  -> Frame  {
     return try  FfiConverterTypeFrame_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_text_catalog_tile(
@@ -4450,13 +6029,75 @@ open func textCatalogTile(catalog: TextCatalog, id: String)throws  -> Frame  {
      * The tile of `catalog` the title wears: "none" for no effect, empty
      * for a look no tile is, nil for a clip that is not a title.
      */
-open func wornTextCatalog(clipId: String, catalog: TextCatalog)throws  -> String?  {
+nonisolated open func wornTextCatalog(clipId: String, catalog: TextCatalog)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_worn_text_catalog(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterTypeTextCatalog_lower(catalog),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Forget every undo and redo step, the ones saved with the project
+     * too, and write the project at once. Ask first
+     * ([`clear_undo_question`]).
+     */
+nonisolated open func clearUndoHistory()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clear_undo_history(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Whether Undo and Redo have a step to take, the saved ones included.
+     */
+nonisolated open func undoState()throws  -> UndoState  {
+    return try  FfiConverterTypeUndoState_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_undo_state(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Say clip `clip_id`'s words in `voice` at `speed` and place the
+     * sound under them on free audio rows: one undo step. A caption says
+     * every caption on its list, each from its own start. Returns how
+     * many lines landed. `memory` is as [`voice_model`]'s. Slow: call it
+     * off the main thread. The editor is free while the model speaks,
+     * and the model is let go afterwards.
+     */
+nonisolated open func speak(clipId: String, memory: UInt64, voice: String, speed: Float, progress: VoiceProgress)throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_speak(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterUInt64.lower(memory),
+        FfiConverterString.lower(voice),
+        FfiConverterFloat.lower(speed),
+        FfiConverterTypeVoiceProgress_lower(progress),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * How many lines Text to speech would say for clip `clip_id`: one
+     * for a text clip with words, one per caption with words on a
+     * caption's list, none for any other clip.
+     */
+nonisolated open func speechLineCount(clipId: String)throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_speech_line_count(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
     )
 })
 }
@@ -4469,7 +6110,7 @@ open func wornTextCatalog(clipId: String, catalog: TextCatalog)throws  -> String
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeEditor: FfiConverter {
+nonisolated public struct FfiConverterTypeEditor: FfiConverter {
     typealias FfiType = UInt64
     typealias SwiftType = Editor
 
@@ -4495,14 +6136,14 @@ public struct FfiConverterTypeEditor: FfiConverter {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeEditor_lift(_ handle: UInt64) throws -> Editor {
+nonisolated public func FfiConverterTypeEditor_lift(_ handle: UInt64) throws -> Editor {
     return try FfiConverterTypeEditor.lift(handle)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeEditor_lower(_ value: Editor) -> UInt64 {
+nonisolated public func FfiConverterTypeEditor_lower(_ value: Editor) -> UInt64 {
     return FfiConverterTypeEditor.lower(value)
 }
 
@@ -4515,7 +6156,7 @@ public func FfiConverterTypeEditor_lower(_ value: Editor) -> UInt64 {
  * Hears an export's progress: the pictures done and the pictures in all.
  * Returning false stops it.
  */
-public protocol ExportProgress: AnyObject, Sendable {
+nonisolated public protocol ExportProgress: AnyObject, Sendable {
     
     func progress(done: UInt64, total: UInt64)  -> Bool
     
@@ -4524,7 +6165,7 @@ public protocol ExportProgress: AnyObject, Sendable {
  * Hears an export's progress: the pictures done and the pictures in all.
  * Returning false stops it.
  */
-open class ExportProgressImpl: ExportProgress, @unchecked Sendable {
+nonisolated open class ExportProgressImpl: ExportProgress, @unchecked Sendable {
     fileprivate let handle: UInt64
 
     /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
@@ -4577,7 +6218,7 @@ open class ExportProgressImpl: ExportProgress, @unchecked Sendable {
     
 
     
-open func progress(done: UInt64, total: UInt64) -> Bool  {
+nonisolated open func progress(done: UInt64, total: UInt64) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_exportprogress_progress(
@@ -4595,7 +6236,7 @@ open func progress(done: UInt64, total: UInt64) -> Bool  {
 
 
 // Put the implementation in a struct so we don't pollute the top-level namespace
-fileprivate struct UniffiCallbackInterfaceExportProgress {
+nonisolated fileprivate struct UniffiCallbackInterfaceExportProgress {
 
     // Create the VTable using a series of closures.
     // Swift automatically converts these into C callback functions.
@@ -4657,14 +6298,14 @@ fileprivate struct UniffiCallbackInterfaceExportProgress {
     }()
 }
 
-private func uniffiCallbackInitExportProgress() {
+nonisolated private func uniffiCallbackInitExportProgress() {
     uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_exportprogress(UniffiCallbackInterfaceExportProgress.vtablePtr)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeExportProgress: FfiConverter {
+nonisolated public struct FfiConverterTypeExportProgress: FfiConverter {
     fileprivate static let handleMap = UniffiHandleMap<ExportProgress>()
 
     typealias FfiType = UInt64
@@ -4705,14 +6346,14 @@ public struct FfiConverterTypeExportProgress: FfiConverter {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeExportProgress_lift(_ handle: UInt64) throws -> ExportProgress {
+nonisolated public func FfiConverterTypeExportProgress_lift(_ handle: UInt64) throws -> ExportProgress {
     return try FfiConverterTypeExportProgress.lift(handle)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeExportProgress_lower(_ value: ExportProgress) -> UInt64 {
+nonisolated public func FfiConverterTypeExportProgress_lower(_ value: ExportProgress) -> UInt64 {
     return FfiConverterTypeExportProgress.lower(value)
 }
 
@@ -4725,7 +6366,7 @@ public func FfiConverterTypeExportProgress_lower(_ value: ExportProgress) -> UIn
  * How far a long job is. `fraction` hears the share done, 0 to 1;
  * returning false stops the job.
  */
-public protocol JobProgress: AnyObject, Sendable {
+nonisolated public protocol JobProgress: AnyObject, Sendable {
     
     func fraction(done: Float)  -> Bool
     
@@ -4734,7 +6375,7 @@ public protocol JobProgress: AnyObject, Sendable {
  * How far a long job is. `fraction` hears the share done, 0 to 1;
  * returning false stops the job.
  */
-open class JobProgressImpl: JobProgress, @unchecked Sendable {
+nonisolated open class JobProgressImpl: JobProgress, @unchecked Sendable {
     fileprivate let handle: UInt64
 
     /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
@@ -4787,7 +6428,7 @@ open class JobProgressImpl: JobProgress, @unchecked Sendable {
     
 
     
-open func fraction(done: Float) -> Bool  {
+nonisolated open func fraction(done: Float) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_jobprogress_fraction(
@@ -4804,7 +6445,7 @@ open func fraction(done: Float) -> Bool  {
 
 
 // Put the implementation in a struct so we don't pollute the top-level namespace
-fileprivate struct UniffiCallbackInterfaceJobProgress {
+nonisolated fileprivate struct UniffiCallbackInterfaceJobProgress {
 
     // Create the VTable using a series of closures.
     // Swift automatically converts these into C callback functions.
@@ -4864,14 +6505,14 @@ fileprivate struct UniffiCallbackInterfaceJobProgress {
     }()
 }
 
-private func uniffiCallbackInitJobProgress() {
+nonisolated private func uniffiCallbackInitJobProgress() {
     uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_jobprogress(UniffiCallbackInterfaceJobProgress.vtablePtr)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeJobProgress: FfiConverter {
+nonisolated public struct FfiConverterTypeJobProgress: FfiConverter {
     fileprivate static let handleMap = UniffiHandleMap<JobProgress>()
 
     typealias FfiType = UInt64
@@ -4912,14 +6553,14 @@ public struct FfiConverterTypeJobProgress: FfiConverter {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeJobProgress_lift(_ handle: UInt64) throws -> JobProgress {
+nonisolated public func FfiConverterTypeJobProgress_lift(_ handle: UInt64) throws -> JobProgress {
     return try FfiConverterTypeJobProgress.lift(handle)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeJobProgress_lower(_ value: JobProgress) -> UInt64 {
+nonisolated public func FfiConverterTypeJobProgress_lower(_ value: JobProgress) -> UInt64 {
     return FfiConverterTypeJobProgress.lower(value)
 }
 
@@ -4933,7 +6574,7 @@ public func FfiConverterTypeJobProgress_lower(_ value: JobProgress) -> UInt64 {
  * much of the download is in, 0 to 1; returning false stops it, and the
  * next download goes on from what came in.
  */
-public protocol SpeechProgress: AnyObject, Sendable {
+nonisolated public protocol SpeechProgress: AnyObject, Sendable {
     
     func stage(stage: SpeechStage) 
     
@@ -4945,7 +6586,7 @@ public protocol SpeechProgress: AnyObject, Sendable {
  * much of the download is in, 0 to 1; returning false stops it, and the
  * next download goes on from what came in.
  */
-open class SpeechProgressImpl: SpeechProgress, @unchecked Sendable {
+nonisolated open class SpeechProgressImpl: SpeechProgress, @unchecked Sendable {
     fileprivate let handle: UInt64
 
     /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
@@ -4998,7 +6639,7 @@ open class SpeechProgressImpl: SpeechProgress, @unchecked Sendable {
     
 
     
-open func stage(stage: SpeechStage)  {try! rustCall() {
+nonisolated open func stage(stage: SpeechStage)  {try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_speechprogress_stage(
             self.uniffiCloneHandle(),
@@ -5007,7 +6648,7 @@ open func stage(stage: SpeechStage)  {try! rustCall() {
 }
 }
     
-open func fraction(done: Float) -> Bool  {
+nonisolated open func fraction(done: Float) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_speechprogress_fraction(
@@ -5024,7 +6665,7 @@ open func fraction(done: Float) -> Bool  {
 
 
 // Put the implementation in a struct so we don't pollute the top-level namespace
-fileprivate struct UniffiCallbackInterfaceSpeechProgress {
+nonisolated fileprivate struct UniffiCallbackInterfaceSpeechProgress {
 
     // Create the VTable using a series of closures.
     // Swift automatically converts these into C callback functions.
@@ -5108,14 +6749,14 @@ fileprivate struct UniffiCallbackInterfaceSpeechProgress {
     }()
 }
 
-private func uniffiCallbackInitSpeechProgress() {
+nonisolated private func uniffiCallbackInitSpeechProgress() {
     uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_speechprogress(UniffiCallbackInterfaceSpeechProgress.vtablePtr)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeSpeechProgress: FfiConverter {
+nonisolated public struct FfiConverterTypeSpeechProgress: FfiConverter {
     fileprivate static let handleMap = UniffiHandleMap<SpeechProgress>()
 
     typealias FfiType = UInt64
@@ -5156,15 +6797,301 @@ public struct FfiConverterTypeSpeechProgress: FfiConverter {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSpeechProgress_lift(_ handle: UInt64) throws -> SpeechProgress {
+nonisolated public func FfiConverterTypeSpeechProgress_lift(_ handle: UInt64) throws -> SpeechProgress {
     return try FfiConverterTypeSpeechProgress.lift(handle)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSpeechProgress_lower(_ value: SpeechProgress) -> UInt64 {
+nonisolated public func FfiConverterTypeSpeechProgress_lower(_ value: SpeechProgress) -> UInt64 {
     return FfiConverterTypeSpeechProgress.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Hears a voice download or a speech job. `stage` names the step, and
+ * while speaking, the line being said (from 1) of how many. `fraction`
+ * is how far the download or the speech is, 0 to 1. `stopped` is asked
+ * often; true stops the job, and a stopped download goes on from what
+ * came in next time.
+ */
+nonisolated public protocol VoiceProgress: AnyObject, Sendable {
+    
+    func stage(stage: VoiceStage, line: UInt32, lines: UInt32) 
+    
+    func fraction(done: Float) 
+    
+    func stopped()  -> Bool
+    
+}
+/**
+ * Hears a voice download or a speech job. `stage` names the step, and
+ * while speaking, the line being said (from 1) of how many. `fraction`
+ * is how far the download or the speech is, 0 to 1. `stopped` is asked
+ * often; true stops the job, and a stopped download goes on from what
+ * came in next time.
+ */
+nonisolated open class VoiceProgressImpl: VoiceProgress, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_cutlass_ffi_bindings_fn_clone_voiceprogress(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_cutlass_ffi_bindings_fn_free_voiceprogress(handle, $0) }
+    }
+
+    
+
+    
+nonisolated open func stage(stage: VoiceStage, line: UInt32, lines: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_voiceprogress_stage(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeVoiceStage_lower(stage),
+        FfiConverterUInt32.lower(line),
+        FfiConverterUInt32.lower(lines),uniffiCallStatus
+    )
+}
+}
+    
+nonisolated open func fraction(done: Float)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_voiceprogress_fraction(
+            self.uniffiCloneHandle(),
+        FfiConverterFloat.lower(done),uniffiCallStatus
+    )
+}
+}
+    
+nonisolated open func stopped() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_voiceprogress_stopped(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+nonisolated fileprivate struct UniffiCallbackInterfaceVoiceProgress {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceVoiceProgress = UniffiVTableCallbackInterfaceVoiceProgress(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeVoiceProgress.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface VoiceProgress: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeVoiceProgress.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface VoiceProgress: handle missing in uniffiClone")
+            }
+        },
+        stage: { (
+            uniffiHandle: UInt64,
+            stage: RustBuffer,
+            line: UInt32,
+            lines: UInt32,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeVoiceProgress.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.stage(
+                     stage: try FfiConverterTypeVoiceStage_lift(stage),
+                     line: try FfiConverterUInt32.lift(line),
+                     lines: try FfiConverterUInt32.lift(lines)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        fraction: { (
+            uniffiHandle: UInt64,
+            done: Float,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeVoiceProgress.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.fraction(
+                     done: try FfiConverterFloat.lift(done)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        stopped: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<Int8>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Bool in
+                guard let uniffiObj = try? FfiConverterTypeVoiceProgress.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.stopped(
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterBool.lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceVoiceProgress> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceVoiceProgress>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+nonisolated private func uniffiCallbackInitVoiceProgress() {
+    uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_voiceprogress(UniffiCallbackInterfaceVoiceProgress.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeVoiceProgress: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<VoiceProgress>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = VoiceProgress
+
+    public static func lift(_ handle: UInt64) throws -> VoiceProgress {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return VoiceProgressImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: VoiceProgress) -> UInt64 {
+         if let rustImpl = value as? VoiceProgressImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceProgress {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: VoiceProgress, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceProgress_lift(_ handle: UInt64) throws -> VoiceProgress {
+    return try FfiConverterTypeVoiceProgress.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceProgress_lower(_ value: VoiceProgress) -> UInt64 {
+    return FfiConverterTypeVoiceProgress.lower(value)
 }
 
 
@@ -5174,7 +7101,7 @@ public func FfiConverterTypeSpeechProgress_lower(_ value: SpeechProgress) -> UIn
  * One adjust slider and where it stands. `key` is what `set_adjust`
  * takes; `min` is -1, or 0 for a slider that only adds; the top is 1.
  */
-public struct AdjustSlider: Equatable, Hashable {
+nonisolated public struct AdjustSlider: Equatable, Hashable {
     public var key: String
     public var label: String
     public var min: Double
@@ -5195,13 +7122,13 @@ public struct AdjustSlider: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension AdjustSlider: Sendable {}
+nonisolated extension AdjustSlider: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeAdjustSlider: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeAdjustSlider: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AdjustSlider {
         return
             try AdjustSlider(
@@ -5224,22 +7151,93 @@ public struct FfiConverterTypeAdjustSlider: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAdjustSlider_lift(_ buf: RustBuffer) throws -> AdjustSlider {
+nonisolated public func FfiConverterTypeAdjustSlider_lift(_ buf: RustBuffer) throws -> AdjustSlider {
     return try FfiConverterTypeAdjustSlider.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAdjustSlider_lower(_ value: AdjustSlider) -> RustBuffer {
+nonisolated public func FfiConverterTypeAdjustSlider_lower(_ value: AdjustSlider) -> RustBuffer {
     return FfiConverterTypeAdjustSlider.lower(value)
+}
+
+
+/**
+ * A clip's AI remove.
+ */
+nonisolated public struct AiRemoveState: Equatable, Hashable {
+    public var on: Bool
+    public var grow: Double
+    public var picks: [PickRowInfo]
+    /**
+     * The filled video is in the project.
+     */
+    public var made: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(on: Bool, grow: Double, picks: [PickRowInfo], 
+        /**
+         * The filled video is in the project.
+         */made: Bool) {
+        self.on = on
+        self.grow = grow
+        self.picks = picks
+        self.made = made
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension AiRemoveState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeAiRemoveState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AiRemoveState {
+        return
+            try AiRemoveState(
+                on: FfiConverterBool.read(from: &buf), 
+                grow: FfiConverterDouble.read(from: &buf), 
+                picks: FfiConverterSequenceTypePickRowInfo.read(from: &buf), 
+                made: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AiRemoveState, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.on, into: &buf)
+        FfiConverterDouble.write(value.grow, into: &buf)
+        FfiConverterSequenceTypePickRowInfo.write(value.picks, into: &buf)
+        FfiConverterBool.write(value.made, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAiRemoveState_lift(_ buf: RustBuffer) throws -> AiRemoveState {
+    return try FfiConverterTypeAiRemoveState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAiRemoveState_lower(_ value: AiRemoveState) -> RustBuffer {
+    return FfiConverterTypeAiRemoveState.lower(value)
 }
 
 
 /**
  * One animation in the Animations panel.
  */
-public struct AnimationPreset: Equatable, Hashable {
+nonisolated public struct AnimationPreset: Equatable, Hashable {
     public var name: String
     /**
      * On the In tab; otherwise on Out.
@@ -5272,13 +7270,13 @@ public struct AnimationPreset: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension AnimationPreset: Sendable {}
+nonisolated extension AnimationPreset: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeAnimationPreset: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeAnimationPreset: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AnimationPreset {
         return
             try AnimationPreset(
@@ -5301,14 +7299,14 @@ public struct FfiConverterTypeAnimationPreset: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAnimationPreset_lift(_ buf: RustBuffer) throws -> AnimationPreset {
+nonisolated public func FfiConverterTypeAnimationPreset_lift(_ buf: RustBuffer) throws -> AnimationPreset {
     return try FfiConverterTypeAnimationPreset.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAnimationPreset_lower(_ value: AnimationPreset) -> RustBuffer {
+nonisolated public func FfiConverterTypeAnimationPreset_lower(_ value: AnimationPreset) -> RustBuffer {
     return FfiConverterTypeAnimationPreset.lower(value)
 }
 
@@ -5316,7 +7314,7 @@ public func FfiConverterTypeAnimationPreset_lower(_ value: AnimationPreset) -> R
 /**
  * A point on the canvas, in canvas pixels from the top left, y down.
  */
-public struct CanvasPoint: Equatable, Hashable {
+nonisolated public struct CanvasPoint: Equatable, Hashable {
     public var x: Double
     public var y: Double
 
@@ -5333,13 +7331,13 @@ public struct CanvasPoint: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension CanvasPoint: Sendable {}
+nonisolated extension CanvasPoint: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeCanvasPoint: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeCanvasPoint: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CanvasPoint {
         return
             try CanvasPoint(
@@ -5358,14 +7356,14 @@ public struct FfiConverterTypeCanvasPoint: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCanvasPoint_lift(_ buf: RustBuffer) throws -> CanvasPoint {
+nonisolated public func FfiConverterTypeCanvasPoint_lift(_ buf: RustBuffer) throws -> CanvasPoint {
     return try FfiConverterTypeCanvasPoint.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCanvasPoint_lower(_ value: CanvasPoint) -> RustBuffer {
+nonisolated public func FfiConverterTypeCanvasPoint_lower(_ value: CanvasPoint) -> RustBuffer {
     return FfiConverterTypeCanvasPoint.lower(value)
 }
 
@@ -5374,7 +7372,7 @@ public func FfiConverterTypeCanvasPoint_lower(_ value: CanvasPoint) -> RustBuffe
  * A canvas ratio the picker shows. `ratio` is what `set_ratio` takes;
  * `width` and `height` are the frame it gives this project.
  */
-public struct CanvasRatio: Equatable, Hashable {
+nonisolated public struct CanvasRatio: Equatable, Hashable {
     public var ratio: String
     public var label: String
     public var width: Int32
@@ -5397,13 +7395,13 @@ public struct CanvasRatio: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension CanvasRatio: Sendable {}
+nonisolated extension CanvasRatio: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeCanvasRatio: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeCanvasRatio: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CanvasRatio {
         return
             try CanvasRatio(
@@ -5428,22 +7426,87 @@ public struct FfiConverterTypeCanvasRatio: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCanvasRatio_lift(_ buf: RustBuffer) throws -> CanvasRatio {
+nonisolated public func FfiConverterTypeCanvasRatio_lift(_ buf: RustBuffer) throws -> CanvasRatio {
     return try FfiConverterTypeCanvasRatio.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCanvasRatio_lower(_ value: CanvasRatio) -> RustBuffer {
+nonisolated public func FfiConverterTypeCanvasRatio_lower(_ value: CanvasRatio) -> RustBuffer {
     return FfiConverterTypeCanvasRatio.lower(value)
+}
+
+
+/**
+ * A box on the canvas: top left and bottom right, in canvas pixels.
+ */
+nonisolated public struct CanvasRect: Equatable, Hashable {
+    public var x0: Double
+    public var y0: Double
+    public var x1: Double
+    public var y1: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(x0: Double, y0: Double, x1: Double, y1: Double) {
+        self.x0 = x0
+        self.y0 = y0
+        self.x1 = x1
+        self.y1 = y1
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension CanvasRect: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeCanvasRect: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CanvasRect {
+        return
+            try CanvasRect(
+                x0: FfiConverterDouble.read(from: &buf), 
+                y0: FfiConverterDouble.read(from: &buf), 
+                x1: FfiConverterDouble.read(from: &buf), 
+                y1: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CanvasRect, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.x0, into: &buf)
+        FfiConverterDouble.write(value.y0, into: &buf)
+        FfiConverterDouble.write(value.x1, into: &buf)
+        FfiConverterDouble.write(value.y1, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeCanvasRect_lift(_ buf: RustBuffer) throws -> CanvasRect {
+    return try FfiConverterTypeCanvasRect.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeCanvasRect_lower(_ value: CanvasRect) -> RustBuffer {
+    return FfiConverterTypeCanvasRect.lower(value)
 }
 
 
 /**
  * One caption as the list shows it.
  */
-public struct CaptionLine: Equatable, Hashable {
+nonisolated public struct CaptionLine: Equatable, Hashable {
     public var clipId: String
     public var startUs: Int64
     public var durationUs: Int64
@@ -5464,13 +7527,13 @@ public struct CaptionLine: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension CaptionLine: Sendable {}
+nonisolated extension CaptionLine: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeCaptionLine: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeCaptionLine: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CaptionLine {
         return
             try CaptionLine(
@@ -5493,14 +7556,14 @@ public struct FfiConverterTypeCaptionLine: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCaptionLine_lift(_ buf: RustBuffer) throws -> CaptionLine {
+nonisolated public func FfiConverterTypeCaptionLine_lift(_ buf: RustBuffer) throws -> CaptionLine {
     return try FfiConverterTypeCaptionLine.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCaptionLine_lower(_ value: CaptionLine) -> RustBuffer {
+nonisolated public func FfiConverterTypeCaptionLine_lower(_ value: CaptionLine) -> RustBuffer {
     return FfiConverterTypeCaptionLine.lower(value)
 }
 
@@ -5508,7 +7571,7 @@ public func FfiConverterTypeCaptionLine_lower(_ value: CaptionLine) -> RustBuffe
 /**
  * A caption preset as the Presets page lists it.
  */
-public struct CaptionPresetCard: Equatable, Hashable {
+nonisolated public struct CaptionPresetCard: Equatable, Hashable {
     public var id: String
     public var name: String
     /**
@@ -5549,13 +7612,13 @@ public struct CaptionPresetCard: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension CaptionPresetCard: Sendable {}
+nonisolated extension CaptionPresetCard: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeCaptionPresetCard: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeCaptionPresetCard: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CaptionPresetCard {
         return
             try CaptionPresetCard(
@@ -5580,14 +7643,14 @@ public struct FfiConverterTypeCaptionPresetCard: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCaptionPresetCard_lift(_ buf: RustBuffer) throws -> CaptionPresetCard {
+nonisolated public func FfiConverterTypeCaptionPresetCard_lift(_ buf: RustBuffer) throws -> CaptionPresetCard {
     return try FfiConverterTypeCaptionPresetCard.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCaptionPresetCard_lower(_ value: CaptionPresetCard) -> RustBuffer {
+nonisolated public func FfiConverterTypeCaptionPresetCard_lower(_ value: CaptionPresetCard) -> RustBuffer {
     return FfiConverterTypeCaptionPresetCard.lower(value)
 }
 
@@ -5595,7 +7658,7 @@ public func FfiConverterTypeCaptionPresetCard_lower(_ value: CaptionPresetCard) 
 /**
  * One tile on a catalog page.
  */
-public struct CatalogItem: Equatable, Hashable {
+nonisolated public struct CatalogItem: Equatable, Hashable {
     public var id: String
     public var name: String
     public var categories: [String]
@@ -5614,13 +7677,13 @@ public struct CatalogItem: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension CatalogItem: Sendable {}
+nonisolated extension CatalogItem: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeCatalogItem: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeCatalogItem: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CatalogItem {
         return
             try CatalogItem(
@@ -5641,14 +7704,14 @@ public struct FfiConverterTypeCatalogItem: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCatalogItem_lift(_ buf: RustBuffer) throws -> CatalogItem {
+nonisolated public func FfiConverterTypeCatalogItem_lift(_ buf: RustBuffer) throws -> CatalogItem {
     return try FfiConverterTypeCatalogItem.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCatalogItem_lower(_ value: CatalogItem) -> RustBuffer {
+nonisolated public func FfiConverterTypeCatalogItem_lower(_ value: CatalogItem) -> RustBuffer {
     return FfiConverterTypeCatalogItem.lower(value)
 }
 
@@ -5656,7 +7719,7 @@ public func FfiConverterTypeCatalogItem_lower(_ value: CatalogItem) -> RustBuffe
 /**
  * One clip on a row.
  */
-public struct Clip: Equatable, Hashable {
+nonisolated public struct Clip: Equatable, Hashable {
     public var id: String
     public var name: String
     public var startUs: Int64
@@ -5701,13 +7764,13 @@ public struct Clip: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Clip: Sendable {}
+nonisolated extension Clip: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeClip: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeClip: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Clip {
         return
             try Clip(
@@ -5736,14 +7799,14 @@ public struct FfiConverterTypeClip: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClip_lift(_ buf: RustBuffer) throws -> Clip {
+nonisolated public func FfiConverterTypeClip_lift(_ buf: RustBuffer) throws -> Clip {
     return try FfiConverterTypeClip.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClip_lower(_ value: Clip) -> RustBuffer {
+nonisolated public func FfiConverterTypeClip_lower(_ value: Clip) -> RustBuffer {
     return FfiConverterTypeClip.lower(value)
 }
 
@@ -5752,7 +7815,7 @@ public func FfiConverterTypeClip_lower(_ value: Clip) -> RustBuffer {
  * A clip's in and out animations, each a preset's resource id and length
  * in microseconds; an empty id is none.
  */
-public struct ClipAnimations: Equatable, Hashable {
+nonisolated public struct ClipAnimations: Equatable, Hashable {
     public var inId: String
     public var inUs: Int64
     public var outId: String
@@ -5799,13 +7862,13 @@ public struct ClipAnimations: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ClipAnimations: Sendable {}
+nonisolated extension ClipAnimations: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeClipAnimations: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeClipAnimations: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipAnimations {
         return
             try ClipAnimations(
@@ -5836,14 +7899,14 @@ public struct FfiConverterTypeClipAnimations: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipAnimations_lift(_ buf: RustBuffer) throws -> ClipAnimations {
+nonisolated public func FfiConverterTypeClipAnimations_lift(_ buf: RustBuffer) throws -> ClipAnimations {
     return try FfiConverterTypeClipAnimations.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipAnimations_lower(_ value: ClipAnimations) -> RustBuffer {
+nonisolated public func FfiConverterTypeClipAnimations_lower(_ value: ClipAnimations) -> RustBuffer {
     return FfiConverterTypeClipAnimations.lower(value)
 }
 
@@ -5852,7 +7915,7 @@ public func FfiConverterTypeClipAnimations_lower(_ value: ClipAnimations) -> Rus
  * A picture's blend: its mode's index in `blend_modes` and whether its
  * Blend switch is on.
  */
-public struct ClipBlend: Equatable, Hashable {
+nonisolated public struct ClipBlend: Equatable, Hashable {
     public var mode: UInt32
     public var on: Bool
 
@@ -5869,13 +7932,13 @@ public struct ClipBlend: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ClipBlend: Sendable {}
+nonisolated extension ClipBlend: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeClipBlend: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeClipBlend: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipBlend {
         return
             try ClipBlend(
@@ -5894,14 +7957,14 @@ public struct FfiConverterTypeClipBlend: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipBlend_lift(_ buf: RustBuffer) throws -> ClipBlend {
+nonisolated public func FfiConverterTypeClipBlend_lift(_ buf: RustBuffer) throws -> ClipBlend {
     return try FfiConverterTypeClipBlend.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipBlend_lower(_ value: ClipBlend) -> RustBuffer {
+nonisolated public func FfiConverterTypeClipBlend_lower(_ value: ClipBlend) -> RustBuffer {
     return FfiConverterTypeClipBlend.lower(value)
 }
 
@@ -5909,7 +7972,7 @@ public func FfiConverterTypeClipBlend_lower(_ value: ClipBlend) -> RustBuffer {
 /**
  * A clip's chroma key: the colour as `#rrggbb` and each part 0 to 1.
  */
-public struct ClipChroma: Equatable, Hashable {
+nonisolated public struct ClipChroma: Equatable, Hashable {
     public var color: String
     public var strength: Double
     public var shadow: Double
@@ -5932,13 +7995,13 @@ public struct ClipChroma: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ClipChroma: Sendable {}
+nonisolated extension ClipChroma: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeClipChroma: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeClipChroma: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipChroma {
         return
             try ClipChroma(
@@ -5963,14 +8026,14 @@ public struct FfiConverterTypeClipChroma: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipChroma_lift(_ buf: RustBuffer) throws -> ClipChroma {
+nonisolated public func FfiConverterTypeClipChroma_lift(_ buf: RustBuffer) throws -> ClipChroma {
     return try FfiConverterTypeClipChroma.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipChroma_lower(_ value: ClipChroma) -> RustBuffer {
+nonisolated public func FfiConverterTypeClipChroma_lower(_ value: ClipChroma) -> RustBuffer {
     return FfiConverterTypeClipChroma.lower(value)
 }
 
@@ -5979,7 +8042,7 @@ public func FfiConverterTypeClipChroma_lower(_ value: ClipChroma) -> RustBuffer 
  * The filter a clip keeps: its filter layer, the filter, and how strong
  * it is, 0 to 1.
  */
-public struct ClipFilter: Equatable, Hashable {
+nonisolated public struct ClipFilter: Equatable, Hashable {
     public var layerId: String
     public var filterId: String
     public var strength: Double
@@ -5998,13 +8061,13 @@ public struct ClipFilter: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ClipFilter: Sendable {}
+nonisolated extension ClipFilter: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeClipFilter: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeClipFilter: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipFilter {
         return
             try ClipFilter(
@@ -6025,15 +8088,96 @@ public struct FfiConverterTypeClipFilter: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipFilter_lift(_ buf: RustBuffer) throws -> ClipFilter {
+nonisolated public func FfiConverterTypeClipFilter_lift(_ buf: RustBuffer) throws -> ClipFilter {
     return try FfiConverterTypeClipFilter.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipFilter_lower(_ value: ClipFilter) -> RustBuffer {
+nonisolated public func FfiConverterTypeClipFilter_lower(_ value: ClipFilter) -> RustBuffer {
     return FfiConverterTypeClipFilter.lower(value)
+}
+
+
+/**
+ * A clip's Remove flicker on a phone.
+ */
+nonisolated public struct ClipFlicker: Equatable, Hashable {
+    /**
+     * 0 off, 1 on.
+     */
+    public var level: Int64
+    /**
+     * The clip's other enhancements were made on a computer: the phone
+     * keeps them and their copy, and leaves Remove flicker as it is.
+     */
+    public var madeElsewhere: Bool
+    /**
+     * The copy the clip plays, when it has one in the project.
+     */
+    public var copy: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * 0 off, 1 on.
+         */level: Int64, 
+        /**
+         * The clip's other enhancements were made on a computer: the phone
+         * keeps them and their copy, and leaves Remove flicker as it is.
+         */madeElsewhere: Bool, 
+        /**
+         * The copy the clip plays, when it has one in the project.
+         */copy: String?) {
+        self.level = level
+        self.madeElsewhere = madeElsewhere
+        self.copy = copy
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ClipFlicker: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeClipFlicker: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipFlicker {
+        return
+            try ClipFlicker(
+                level: FfiConverterInt64.read(from: &buf), 
+                madeElsewhere: FfiConverterBool.read(from: &buf), 
+                copy: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipFlicker, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.level, into: &buf)
+        FfiConverterBool.write(value.madeElsewhere, into: &buf)
+        FfiConverterOptionString.write(value.copy, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipFlicker_lift(_ buf: RustBuffer) throws -> ClipFlicker {
+    return try FfiConverterTypeClipFlicker.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipFlicker_lower(_ value: ClipFlicker) -> RustBuffer {
+    return FfiConverterTypeClipFlicker.lower(value)
 }
 
 
@@ -6041,7 +8185,7 @@ public func FfiConverterTypeClipFilter_lower(_ value: ClipFilter) -> RustBuffer 
  * A clip's grade: HSL for each colour of `hsl_color_names`, the RGB, red,
  * green and blue curves, and the lift, gamma and gain wheels.
  */
-public struct ClipGrade: Equatable, Hashable {
+nonisolated public struct ClipGrade: Equatable, Hashable {
     public var hsl: [HslColor]
     public var curves: [GradeCurve]
     public var wheels: [GradeWheel]
@@ -6060,13 +8204,13 @@ public struct ClipGrade: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ClipGrade: Sendable {}
+nonisolated extension ClipGrade: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeClipGrade: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeClipGrade: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipGrade {
         return
             try ClipGrade(
@@ -6087,14 +8231,14 @@ public struct FfiConverterTypeClipGrade: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipGrade_lift(_ buf: RustBuffer) throws -> ClipGrade {
+nonisolated public func FfiConverterTypeClipGrade_lift(_ buf: RustBuffer) throws -> ClipGrade {
     return try FfiConverterTypeClipGrade.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipGrade_lower(_ value: ClipGrade) -> RustBuffer {
+nonisolated public func FfiConverterTypeClipGrade_lower(_ value: ClipGrade) -> RustBuffer {
     return FfiConverterTypeClipGrade.lower(value)
 }
 
@@ -6105,7 +8249,7 @@ public func FfiConverterTypeClipGrade_lower(_ value: ClipGrade) -> RustBuffer {
  * `intersect`. The box is in the clip's own frame, -1 to 1 each way with
  * y up; `rotation` is degrees anticlockwise.
  */
-public struct ClipMask: Equatable, Hashable {
+nonisolated public struct ClipMask: Equatable, Hashable {
     public var shape: String
     public var mode: String
     public var x: Double
@@ -6154,13 +8298,13 @@ public struct ClipMask: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ClipMask: Sendable {}
+nonisolated extension ClipMask: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeClipMask: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeClipMask: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipMask {
         return
             try ClipMask(
@@ -6199,14 +8343,14 @@ public struct FfiConverterTypeClipMask: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipMask_lift(_ buf: RustBuffer) throws -> ClipMask {
+nonisolated public func FfiConverterTypeClipMask_lift(_ buf: RustBuffer) throws -> ClipMask {
     return try FfiConverterTypeClipMask.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipMask_lower(_ value: ClipMask) -> RustBuffer {
+nonisolated public func FfiConverterTypeClipMask_lower(_ value: ClipMask) -> RustBuffer {
     return FfiConverterTypeClipMask.lower(value)
 }
 
@@ -6215,7 +8359,7 @@ public func FfiConverterTypeClipMask_lower(_ value: ClipMask) -> RustBuffer {
  * A clip's placement: canvas pixels from the middle, right and down; its
  * size, 1 fitted; and its turn, degrees counter-clockwise.
  */
-public struct ClipPlace: Equatable, Hashable {
+nonisolated public struct ClipPlace: Equatable, Hashable {
     public var x: Double
     public var y: Double
     public var scale: Double
@@ -6236,13 +8380,13 @@ public struct ClipPlace: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ClipPlace: Sendable {}
+nonisolated extension ClipPlace: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeClipPlace: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeClipPlace: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipPlace {
         return
             try ClipPlace(
@@ -6265,22 +8409,271 @@ public struct FfiConverterTypeClipPlace: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipPlace_lift(_ buf: RustBuffer) throws -> ClipPlace {
+nonisolated public func FfiConverterTypeClipPlace_lift(_ buf: RustBuffer) throws -> ClipPlace {
     return try FfiConverterTypeClipPlace.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipPlace_lower(_ value: ClipPlace) -> RustBuffer {
+nonisolated public func FfiConverterTypeClipPlace_lower(_ value: ClipPlace) -> RustBuffer {
     return FfiConverterTypeClipPlace.lower(value)
+}
+
+
+/**
+ * A clip's Auto reframe.
+ */
+nonisolated public struct ClipReframe: Equatable, Hashable {
+    public var ratio: String
+    /**
+     * 1 Flexible, 2 Default, 3 Stable.
+     */
+    public var stability: Int64
+    /**
+     * 1 Fast, 2 Default, 3 Slow.
+     */
+    public var speed: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ratio: String, 
+        /**
+         * 1 Flexible, 2 Default, 3 Stable.
+         */stability: Int64, 
+        /**
+         * 1 Fast, 2 Default, 3 Slow.
+         */speed: Int64) {
+        self.ratio = ratio
+        self.stability = stability
+        self.speed = speed
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ClipReframe: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeClipReframe: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipReframe {
+        return
+            try ClipReframe(
+                ratio: FfiConverterString.read(from: &buf), 
+                stability: FfiConverterInt64.read(from: &buf), 
+                speed: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipReframe, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.ratio, into: &buf)
+        FfiConverterInt64.write(value.stability, into: &buf)
+        FfiConverterInt64.write(value.speed, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipReframe_lift(_ buf: RustBuffer) throws -> ClipReframe {
+    return try FfiConverterTypeClipReframe.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipReframe_lower(_ value: ClipReframe) -> RustBuffer {
+    return FfiConverterTypeClipReframe.lower(value)
+}
+
+
+/**
+ * A clip's Retouch at a moment.
+ */
+nonisolated public struct ClipRetouch: Equatable, Hashable {
+    /**
+     * The eight skin sliders, in the panel's order.
+     */
+    public var sliders: [SkinSliderInfo]
+    public var faces: FaceSearch
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The eight skin sliders, in the panel's order.
+         */sliders: [SkinSliderInfo], faces: FaceSearch) {
+        self.sliders = sliders
+        self.faces = faces
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ClipRetouch: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeClipRetouch: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipRetouch {
+        return
+            try ClipRetouch(
+                sliders: FfiConverterSequenceTypeSkinSliderInfo.read(from: &buf), 
+                faces: FfiConverterTypeFaceSearch.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipRetouch, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeSkinSliderInfo.write(value.sliders, into: &buf)
+        FfiConverterTypeFaceSearch.write(value.faces, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipRetouch_lift(_ buf: RustBuffer) throws -> ClipRetouch {
+    return try FfiConverterTypeClipRetouch.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipRetouch_lower(_ value: ClipRetouch) -> RustBuffer {
+    return FfiConverterTypeClipRetouch.lower(value)
+}
+
+
+/**
+ * A clip's own sound settings.
+ */
+nonisolated public struct ClipSoundSettings: Equatable, Hashable {
+    /**
+     * The loudness the clip was normalized to, in LUFS; nil when it is
+     * not normalized.
+     */
+    public var normalizeTarget: Double?
+    /**
+     * The gain that brought it there, in dB; 0 when it is not normalized.
+     */
+    public var normalizeGainDb: Double
+    /**
+     * The side played in both ears; nil for each side where it is.
+     */
+    public var fill: FillSide?
+    /**
+     * The voice on the clip, by id; nil for its own.
+     */
+    public var voice: String?
+    /**
+     * How much of the voice, 0 to 1; 1 with none on.
+     */
+    public var voiceAmount: Double
+    /**
+     * Whether a voice can go on it: a compound clip's voice is changed
+     * on the clips inside it.
+     */
+    public var takesVoice: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The loudness the clip was normalized to, in LUFS; nil when it is
+         * not normalized.
+         */normalizeTarget: Double?, 
+        /**
+         * The gain that brought it there, in dB; 0 when it is not normalized.
+         */normalizeGainDb: Double, 
+        /**
+         * The side played in both ears; nil for each side where it is.
+         */fill: FillSide?, 
+        /**
+         * The voice on the clip, by id; nil for its own.
+         */voice: String?, 
+        /**
+         * How much of the voice, 0 to 1; 1 with none on.
+         */voiceAmount: Double, 
+        /**
+         * Whether a voice can go on it: a compound clip's voice is changed
+         * on the clips inside it.
+         */takesVoice: Bool) {
+        self.normalizeTarget = normalizeTarget
+        self.normalizeGainDb = normalizeGainDb
+        self.fill = fill
+        self.voice = voice
+        self.voiceAmount = voiceAmount
+        self.takesVoice = takesVoice
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ClipSoundSettings: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeClipSoundSettings: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipSoundSettings {
+        return
+            try ClipSoundSettings(
+                normalizeTarget: FfiConverterOptionDouble.read(from: &buf), 
+                normalizeGainDb: FfiConverterDouble.read(from: &buf), 
+                fill: FfiConverterOptionTypeFillSide.read(from: &buf), 
+                voice: FfiConverterOptionString.read(from: &buf), 
+                voiceAmount: FfiConverterDouble.read(from: &buf), 
+                takesVoice: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipSoundSettings, into buf: inout [UInt8]) {
+        FfiConverterOptionDouble.write(value.normalizeTarget, into: &buf)
+        FfiConverterDouble.write(value.normalizeGainDb, into: &buf)
+        FfiConverterOptionTypeFillSide.write(value.fill, into: &buf)
+        FfiConverterOptionString.write(value.voice, into: &buf)
+        FfiConverterDouble.write(value.voiceAmount, into: &buf)
+        FfiConverterBool.write(value.takesVoice, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipSoundSettings_lift(_ buf: RustBuffer) throws -> ClipSoundSettings {
+    return try FfiConverterTypeClipSoundSettings.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipSoundSettings_lower(_ value: ClipSoundSettings) -> RustBuffer {
+    return FfiConverterTypeClipSoundSettings.lower(value)
 }
 
 
 /**
  * How a clip plays its source.
  */
-public struct ClipSpeed: Equatable, Hashable {
+nonisolated public struct ClipSpeed: Equatable, Hashable {
     /**
      * Its constant speed; 1 while it runs on a curve.
      */
@@ -6331,13 +8724,13 @@ public struct ClipSpeed: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ClipSpeed: Sendable {}
+nonisolated extension ClipSpeed: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeClipSpeed: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeClipSpeed: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipSpeed {
         return
             try ClipSpeed(
@@ -6366,14 +8759,14 @@ public struct FfiConverterTypeClipSpeed: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipSpeed_lift(_ buf: RustBuffer) throws -> ClipSpeed {
+nonisolated public func FfiConverterTypeClipSpeed_lift(_ buf: RustBuffer) throws -> ClipSpeed {
     return try FfiConverterTypeClipSpeed.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipSpeed_lower(_ value: ClipSpeed) -> RustBuffer {
+nonisolated public func FfiConverterTypeClipSpeed_lower(_ value: ClipSpeed) -> RustBuffer {
     return FfiConverterTypeClipSpeed.lower(value)
 }
 
@@ -6381,7 +8774,7 @@ public func FfiConverterTypeClipSpeed_lower(_ value: ClipSpeed) -> RustBuffer {
 /**
  * How a selected clip stands, and which clip tools can change it.
  */
-public struct ClipState: Equatable, Hashable {
+nonisolated public struct ClipState: Equatable, Hashable {
     /**
      * A picture that mirrors, turns, crops and fades out of sight.
      */
@@ -6424,6 +8817,14 @@ public struct ClipState: Equatable, Hashable {
      * A picture on another row, which can move to main.
      */
     public var canSplice: Bool
+    /**
+     * A photo: on a phone AI remove fills photos only.
+     */
+    public var canAiRemove: Bool
+    /**
+     * A photo: Remove BG's Auto is `PickFeature::AutoRemovalPhoto` there.
+     */
+    public var isPhoto: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6452,7 +8853,13 @@ public struct ClipState: Equatable, Hashable {
          */beatHere: Bool, onMain: Bool, 
         /**
          * A picture on another row, which can move to main.
-         */canSplice: Bool) {
+         */canSplice: Bool, 
+        /**
+         * A photo: on a phone AI remove fills photos only.
+         */canAiRemove: Bool, 
+        /**
+         * A photo: Remove BG's Auto is `PickFeature::AutoRemovalPhoto` there.
+         */isPhoto: Bool) {
         self.picture = picture
         self.mirrored = mirrored
         self.rotation = rotation
@@ -6470,6 +8877,8 @@ public struct ClipState: Equatable, Hashable {
         self.beatHere = beatHere
         self.onMain = onMain
         self.canSplice = canSplice
+        self.canAiRemove = canAiRemove
+        self.isPhoto = isPhoto
     }
 
     
@@ -6478,13 +8887,13 @@ public struct ClipState: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ClipState: Sendable {}
+nonisolated extension ClipState: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeClipState: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeClipState: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipState {
         return
             try ClipState(
@@ -6504,7 +8913,9 @@ public struct FfiConverterTypeClipState: FfiConverterRustBuffer {
                 canBeat: FfiConverterBool.read(from: &buf), 
                 beatHere: FfiConverterBool.read(from: &buf), 
                 onMain: FfiConverterBool.read(from: &buf), 
-                canSplice: FfiConverterBool.read(from: &buf)
+                canSplice: FfiConverterBool.read(from: &buf), 
+                canAiRemove: FfiConverterBool.read(from: &buf), 
+                isPhoto: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -6526,6 +8937,8 @@ public struct FfiConverterTypeClipState: FfiConverterRustBuffer {
         FfiConverterBool.write(value.beatHere, into: &buf)
         FfiConverterBool.write(value.onMain, into: &buf)
         FfiConverterBool.write(value.canSplice, into: &buf)
+        FfiConverterBool.write(value.canAiRemove, into: &buf)
+        FfiConverterBool.write(value.isPhoto, into: &buf)
     }
 }
 
@@ -6533,22 +8946,109 @@ public struct FfiConverterTypeClipState: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipState_lift(_ buf: RustBuffer) throws -> ClipState {
+nonisolated public func FfiConverterTypeClipState_lift(_ buf: RustBuffer) throws -> ClipState {
     return try FfiConverterTypeClipState.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeClipState_lower(_ value: ClipState) -> RustBuffer {
+nonisolated public func FfiConverterTypeClipState_lower(_ value: ClipState) -> RustBuffer {
     return FfiConverterTypeClipState.lower(value)
+}
+
+
+/**
+ * A clip's Reduce noise, Enhance voice and Isolate voice.
+ */
+nonisolated public struct ClipVoiceTools: Equatable, Hashable {
+    public var reduceNoise: Bool
+    /**
+     * Enhance voice's intensity, 0 to 100; nil when it is off.
+     */
+    public var enhance: Double?
+    /**
+     * A tool is on and the clip plays its cleaned sound. False with a
+     * tool on, the clip plays its file until the sound is made again.
+     */
+    public var made: Bool
+    /**
+     * Why the clip's voice cannot go on a clip of its own; empty when it
+     * can.
+     */
+    public var isolateRefusal: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(reduceNoise: Bool, 
+        /**
+         * Enhance voice's intensity, 0 to 100; nil when it is off.
+         */enhance: Double?, 
+        /**
+         * A tool is on and the clip plays its cleaned sound. False with a
+         * tool on, the clip plays its file until the sound is made again.
+         */made: Bool, 
+        /**
+         * Why the clip's voice cannot go on a clip of its own; empty when it
+         * can.
+         */isolateRefusal: String) {
+        self.reduceNoise = reduceNoise
+        self.enhance = enhance
+        self.made = made
+        self.isolateRefusal = isolateRefusal
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ClipVoiceTools: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeClipVoiceTools: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipVoiceTools {
+        return
+            try ClipVoiceTools(
+                reduceNoise: FfiConverterBool.read(from: &buf), 
+                enhance: FfiConverterOptionDouble.read(from: &buf), 
+                made: FfiConverterBool.read(from: &buf), 
+                isolateRefusal: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipVoiceTools, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.reduceNoise, into: &buf)
+        FfiConverterOptionDouble.write(value.enhance, into: &buf)
+        FfiConverterBool.write(value.made, into: &buf)
+        FfiConverterString.write(value.isolateRefusal, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipVoiceTools_lift(_ buf: RustBuffer) throws -> ClipVoiceTools {
+    return try FfiConverterTypeClipVoiceTools.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipVoiceTools_lower(_ value: ClipVoiceTools) -> RustBuffer {
+    return FfiConverterTypeClipVoiceTools.lower(value)
 }
 
 
 /**
  * A title inside a compound clip.
  */
-public struct CompoundWords: Equatable, Hashable {
+nonisolated public struct CompoundWords: Equatable, Hashable {
     public var textId: String
     public var words: String
 
@@ -6565,13 +9065,13 @@ public struct CompoundWords: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension CompoundWords: Sendable {}
+nonisolated extension CompoundWords: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeCompoundWords: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeCompoundWords: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CompoundWords {
         return
             try CompoundWords(
@@ -6590,14 +9090,14 @@ public struct FfiConverterTypeCompoundWords: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCompoundWords_lift(_ buf: RustBuffer) throws -> CompoundWords {
+nonisolated public func FfiConverterTypeCompoundWords_lift(_ buf: RustBuffer) throws -> CompoundWords {
     return try FfiConverterTypeCompoundWords.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCompoundWords_lower(_ value: CompoundWords) -> RustBuffer {
+nonisolated public func FfiConverterTypeCompoundWords_lower(_ value: CompoundWords) -> RustBuffer {
     return FfiConverterTypeCompoundWords.lower(value)
 }
 
@@ -6605,7 +9105,7 @@ public func FfiConverterTypeCompoundWords_lower(_ value: CompoundWords) -> RustB
 /**
  * A curve's points and the point a change is about.
  */
-public struct CurveEdit: Equatable, Hashable {
+nonisolated public struct CurveEdit: Equatable, Hashable {
     public var points: [GradePoint]
     public var index: UInt32
 
@@ -6622,13 +9122,13 @@ public struct CurveEdit: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension CurveEdit: Sendable {}
+nonisolated extension CurveEdit: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeCurveEdit: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeCurveEdit: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CurveEdit {
         return
             try CurveEdit(
@@ -6647,14 +9147,14 @@ public struct FfiConverterTypeCurveEdit: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCurveEdit_lift(_ buf: RustBuffer) throws -> CurveEdit {
+nonisolated public func FfiConverterTypeCurveEdit_lift(_ buf: RustBuffer) throws -> CurveEdit {
     return try FfiConverterTypeCurveEdit.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCurveEdit_lower(_ value: CurveEdit) -> RustBuffer {
+nonisolated public func FfiConverterTypeCurveEdit_lower(_ value: CurveEdit) -> RustBuffer {
     return FfiConverterTypeCurveEdit.lower(value)
 }
 
@@ -6663,7 +9163,7 @@ public func FfiConverterTypeCurveEdit_lower(_ value: CurveEdit) -> RustBuffer {
  * A point of a speed curve: `x` the share of the clip, 0 to 1, and `y`
  * the speed there.
  */
-public struct CurvePoint: Equatable, Hashable {
+nonisolated public struct CurvePoint: Equatable, Hashable {
     public var x: Double
     public var y: Double
 
@@ -6680,13 +9180,13 @@ public struct CurvePoint: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension CurvePoint: Sendable {}
+nonisolated extension CurvePoint: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeCurvePoint: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeCurvePoint: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CurvePoint {
         return
             try CurvePoint(
@@ -6705,14 +9205,14 @@ public struct FfiConverterTypeCurvePoint: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCurvePoint_lift(_ buf: RustBuffer) throws -> CurvePoint {
+nonisolated public func FfiConverterTypeCurvePoint_lift(_ buf: RustBuffer) throws -> CurvePoint {
     return try FfiConverterTypeCurvePoint.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCurvePoint_lower(_ value: CurvePoint) -> RustBuffer {
+nonisolated public func FfiConverterTypeCurvePoint_lower(_ value: CurvePoint) -> RustBuffer {
     return FfiConverterTypeCurvePoint.lower(value)
 }
 
@@ -6720,7 +9220,7 @@ public func FfiConverterTypeCurvePoint_lower(_ value: CurvePoint) -> RustBuffer 
 /**
  * A cut between two touching clips on the main row, and its transition.
  */
-public struct Cut: Equatable, Hashable {
+nonisolated public struct Cut: Equatable, Hashable {
     /**
      * The clip before the cut, which the transition calls take.
      */
@@ -6773,13 +9273,13 @@ public struct Cut: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Cut: Sendable {}
+nonisolated extension Cut: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeCut: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeCut: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Cut {
         return
             try Cut(
@@ -6808,27 +9308,25 @@ public struct FfiConverterTypeCut: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCut_lift(_ buf: RustBuffer) throws -> Cut {
+nonisolated public func FfiConverterTypeCut_lift(_ buf: RustBuffer) throws -> Cut {
     return try FfiConverterTypeCut.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCut_lower(_ value: Cut) -> RustBuffer {
+nonisolated public func FfiConverterTypeCut_lower(_ value: Cut) -> RustBuffer {
     return FfiConverterTypeCut.lower(value)
 }
 
 
 /**
- * An effect the picker shows. `id` is what `add_effect` takes; `preview`
- * is the file name of its looping preview video in the app bundle, empty
- * for your own.
+ * An effect the picker shows. `id` is what `add_effect` takes, and what
+ * `draw_tiles` draws its playing tile from; your own have no tile.
  */
-public struct EffectChoice: Equatable, Hashable {
+nonisolated public struct EffectChoice: Equatable, Hashable {
     public var id: String
     public var name: String
-    public var preview: String
     /**
      * Its shelf category; "Yours" for your own.
      */
@@ -6840,7 +9338,7 @@ public struct EffectChoice: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, preview: String, 
+    public init(id: String, name: String, 
         /**
          * Its shelf category; "Yours" for your own.
          */category: String, 
@@ -6849,7 +9347,6 @@ public struct EffectChoice: Equatable, Hashable {
          */mine: Bool) {
         self.id = id
         self.name = name
-        self.preview = preview
         self.category = category
         self.mine = mine
     }
@@ -6860,19 +9357,18 @@ public struct EffectChoice: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension EffectChoice: Sendable {}
+nonisolated extension EffectChoice: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeEffectChoice: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeEffectChoice: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EffectChoice {
         return
             try EffectChoice(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                preview: FfiConverterString.read(from: &buf), 
                 category: FfiConverterString.read(from: &buf), 
                 mine: FfiConverterBool.read(from: &buf)
         )
@@ -6881,7 +9377,6 @@ public struct FfiConverterTypeEffectChoice: FfiConverterRustBuffer {
     public static func write(_ value: EffectChoice, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
-        FfiConverterString.write(value.preview, into: &buf)
         FfiConverterString.write(value.category, into: &buf)
         FfiConverterBool.write(value.mine, into: &buf)
     }
@@ -6891,14 +9386,14 @@ public struct FfiConverterTypeEffectChoice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeEffectChoice_lift(_ buf: RustBuffer) throws -> EffectChoice {
+nonisolated public func FfiConverterTypeEffectChoice_lift(_ buf: RustBuffer) throws -> EffectChoice {
     return try FfiConverterTypeEffectChoice.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeEffectChoice_lower(_ value: EffectChoice) -> RustBuffer {
+nonisolated public func FfiConverterTypeEffectChoice_lower(_ value: EffectChoice) -> RustBuffer {
     return FfiConverterTypeEffectChoice.lower(value)
 }
 
@@ -6907,7 +9402,7 @@ public func FfiConverterTypeEffectChoice_lower(_ value: EffectChoice) -> RustBuf
  * One of an effect clip's own controls: its value in the recipe's terms,
  * its range, and the value as the slider shows it.
  */
-public struct EffectControl: Equatable, Hashable {
+nonisolated public struct EffectControl: Equatable, Hashable {
     public var id: String
     public var name: String
     public var value: Double
@@ -6934,13 +9429,13 @@ public struct EffectControl: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension EffectControl: Sendable {}
+nonisolated extension EffectControl: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeEffectControl: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeEffectControl: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EffectControl {
         return
             try EffectControl(
@@ -6969,14 +9464,14 @@ public struct FfiConverterTypeEffectControl: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeEffectControl_lift(_ buf: RustBuffer) throws -> EffectControl {
+nonisolated public func FfiConverterTypeEffectControl_lift(_ buf: RustBuffer) throws -> EffectControl {
     return try FfiConverterTypeEffectControl.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeEffectControl_lower(_ value: EffectControl) -> RustBuffer {
+nonisolated public func FfiConverterTypeEffectControl_lower(_ value: EffectControl) -> RustBuffer {
     return FfiConverterTypeEffectControl.lower(value)
 }
 
@@ -6985,7 +9480,7 @@ public func FfiConverterTypeEffectControl_lower(_ value: EffectControl) -> RustB
  * How an export is made: `short_side` one of [`export_sides`],
  * `frame_rate` one of [`export_rates`] or 0 for the project's own.
  */
-public struct ExportOptions: Equatable, Hashable {
+nonisolated public struct ExportOptions: Equatable, Hashable {
     public var shortSide: UInt32
     public var frameRate: UInt32
     public var quality: ExportQuality
@@ -7004,13 +9499,13 @@ public struct ExportOptions: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ExportOptions: Sendable {}
+nonisolated extension ExportOptions: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeExportOptions: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeExportOptions: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ExportOptions {
         return
             try ExportOptions(
@@ -7031,14 +9526,14 @@ public struct FfiConverterTypeExportOptions: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeExportOptions_lift(_ buf: RustBuffer) throws -> ExportOptions {
+nonisolated public func FfiConverterTypeExportOptions_lift(_ buf: RustBuffer) throws -> ExportOptions {
     return try FfiConverterTypeExportOptions.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeExportOptions_lower(_ value: ExportOptions) -> RustBuffer {
+nonisolated public func FfiConverterTypeExportOptions_lower(_ value: ExportOptions) -> RustBuffer {
     return FfiConverterTypeExportOptions.lower(value)
 }
 
@@ -7046,7 +9541,7 @@ public func FfiConverterTypeExportOptions_lower(_ value: ExportOptions) -> RustB
 /**
  * A finished export.
  */
-public struct Exported: Equatable, Hashable {
+nonisolated public struct Exported: Equatable, Hashable {
     public var path: String
     public var frames: UInt64
     public var width: UInt32
@@ -7067,13 +9562,13 @@ public struct Exported: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Exported: Sendable {}
+nonisolated extension Exported: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeExported: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeExported: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Exported {
         return
             try Exported(
@@ -7096,14 +9591,14 @@ public struct FfiConverterTypeExported: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeExported_lift(_ buf: RustBuffer) throws -> Exported {
+nonisolated public func FfiConverterTypeExported_lift(_ buf: RustBuffer) throws -> Exported {
     return try FfiConverterTypeExported.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeExported_lower(_ value: Exported) -> RustBuffer {
+nonisolated public func FfiConverterTypeExported_lower(_ value: Exported) -> RustBuffer {
     return FfiConverterTypeExported.lower(value)
 }
 
@@ -7111,7 +9606,7 @@ public func FfiConverterTypeExported_lower(_ value: Exported) -> RustBuffer {
 /**
  * The filmstrip tiles of one clip.
  */
-public struct Film: Equatable, Hashable {
+nonisolated public struct Film: Equatable, Hashable {
     public var clipId: String
     public var tiles: [Tile]
 
@@ -7128,13 +9623,13 @@ public struct Film: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Film: Sendable {}
+nonisolated extension Film: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeFilm: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeFilm: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Film {
         return
             try Film(
@@ -7153,14 +9648,14 @@ public struct FfiConverterTypeFilm: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFilm_lift(_ buf: RustBuffer) throws -> Film {
+nonisolated public func FfiConverterTypeFilm_lift(_ buf: RustBuffer) throws -> Film {
     return try FfiConverterTypeFilm.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFilm_lower(_ value: Film) -> RustBuffer {
+nonisolated public func FfiConverterTypeFilm_lower(_ value: Film) -> RustBuffer {
     return FfiConverterTypeFilm.lower(value)
 }
 
@@ -7168,7 +9663,7 @@ public func FfiConverterTypeFilm_lower(_ value: Film) -> RustBuffer {
 /**
  * A filter the picker shows. `id` is what the filter calls take.
  */
-public struct FilterChoice: Equatable, Hashable {
+nonisolated public struct FilterChoice: Equatable, Hashable {
     public var id: String
     public var name: String
     /**
@@ -7193,13 +9688,13 @@ public struct FilterChoice: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension FilterChoice: Sendable {}
+nonisolated extension FilterChoice: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeFilterChoice: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeFilterChoice: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FilterChoice {
         return
             try FilterChoice(
@@ -7220,14 +9715,14 @@ public struct FfiConverterTypeFilterChoice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFilterChoice_lift(_ buf: RustBuffer) throws -> FilterChoice {
+nonisolated public func FfiConverterTypeFilterChoice_lift(_ buf: RustBuffer) throws -> FilterChoice {
     return try FfiConverterTypeFilterChoice.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFilterChoice_lower(_ value: FilterChoice) -> RustBuffer {
+nonisolated public func FfiConverterTypeFilterChoice_lower(_ value: FilterChoice) -> RustBuffer {
     return FfiConverterTypeFilterChoice.lower(value)
 }
 
@@ -7235,7 +9730,7 @@ public func FfiConverterTypeFilterChoice_lower(_ value: FilterChoice) -> RustBuf
 /**
  * One step of a timeline coast: points moved, and the speed after.
  */
-public struct Fling: Equatable, Hashable {
+nonisolated public struct Fling: Equatable, Hashable {
     public var distance: Double
     public var velocity: Double
 
@@ -7252,13 +9747,13 @@ public struct Fling: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Fling: Sendable {}
+nonisolated extension Fling: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeFling: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeFling: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Fling {
         return
             try Fling(
@@ -7277,15 +9772,78 @@ public struct FfiConverterTypeFling: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFling_lift(_ buf: RustBuffer) throws -> Fling {
+nonisolated public func FfiConverterTypeFling_lift(_ buf: RustBuffer) throws -> Fling {
     return try FfiConverterTypeFling.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFling_lower(_ value: Fling) -> RustBuffer {
+nonisolated public func FfiConverterTypeFling_lower(_ value: Fling) -> RustBuffer {
     return FfiConverterTypeFling.lower(value)
+}
+
+
+/**
+ * What a clip follows.
+ */
+nonisolated public struct FollowState: Equatable, Hashable {
+    /**
+     * The video clip tracked.
+     */
+    public var targetId: String
+    public var byMask: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The video clip tracked.
+         */targetId: String, byMask: Bool) {
+        self.targetId = targetId
+        self.byMask = byMask
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension FollowState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeFollowState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FollowState {
+        return
+            try FollowState(
+                targetId: FfiConverterString.read(from: &buf), 
+                byMask: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FollowState, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.targetId, into: &buf)
+        FfiConverterBool.write(value.byMask, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFollowState_lift(_ buf: RustBuffer) throws -> FollowState {
+    return try FfiConverterTypeFollowState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFollowState_lower(_ value: FollowState) -> RustBuffer {
+    return FfiConverterTypeFollowState.lower(value)
 }
 
 
@@ -7293,7 +9851,7 @@ public func FfiConverterTypeFling_lower(_ value: Fling) -> RustBuffer {
  * A face text can be set in. `name` is what a clip stores; `label` is for
  * people.
  */
-public struct Font: Equatable, Hashable {
+nonisolated public struct Font: Equatable, Hashable {
     public var name: String
     public var label: String
 
@@ -7310,13 +9868,13 @@ public struct Font: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Font: Sendable {}
+nonisolated extension Font: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeFont: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeFont: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Font {
         return
             try Font(
@@ -7335,14 +9893,14 @@ public struct FfiConverterTypeFont: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFont_lift(_ buf: RustBuffer) throws -> Font {
+nonisolated public func FfiConverterTypeFont_lift(_ buf: RustBuffer) throws -> Font {
     return try FfiConverterTypeFont.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFont_lower(_ value: Font) -> RustBuffer {
+nonisolated public func FfiConverterTypeFont_lower(_ value: Font) -> RustBuffer {
     return FfiConverterTypeFont.lower(value)
 }
 
@@ -7352,7 +9910,7 @@ public func FfiConverterTypeFont_lower(_ value: Font) -> RustBuffer {
  * and whatever else the face's maker gave it. `tag` names the axis when
  * it is set; `name` is for people.
  */
-public struct FontAxis: Equatable, Hashable {
+nonisolated public struct FontAxis: Equatable, Hashable {
     public var tag: String
     public var name: String
     public var min: Double
@@ -7383,13 +9941,13 @@ public struct FontAxis: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension FontAxis: Sendable {}
+nonisolated extension FontAxis: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeFontAxis: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeFontAxis: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FontAxis {
         return
             try FontAxis(
@@ -7416,14 +9974,14 @@ public struct FfiConverterTypeFontAxis: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFontAxis_lift(_ buf: RustBuffer) throws -> FontAxis {
+nonisolated public func FfiConverterTypeFontAxis_lift(_ buf: RustBuffer) throws -> FontAxis {
     return try FfiConverterTypeFontAxis.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFontAxis_lower(_ value: FontAxis) -> RustBuffer {
+nonisolated public func FfiConverterTypeFontAxis_lower(_ value: FontAxis) -> RustBuffer {
     return FfiConverterTypeFontAxis.lower(value)
 }
 
@@ -7431,7 +9989,7 @@ public func FfiConverterTypeFontAxis_lower(_ value: FontAxis) -> RustBuffer {
 /**
  * A composited picture, eight-bit RGBA, rows top to bottom.
  */
-public struct Frame: Equatable, Hashable {
+nonisolated public struct Frame: Equatable, Hashable {
     public var width: UInt32
     public var height: UInt32
     public var rgba: Data
@@ -7450,13 +10008,13 @@ public struct Frame: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Frame: Sendable {}
+nonisolated extension Frame: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeFrame: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeFrame: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Frame {
         return
             try Frame(
@@ -7477,14 +10035,14 @@ public struct FfiConverterTypeFrame: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFrame_lift(_ buf: RustBuffer) throws -> Frame {
+nonisolated public func FfiConverterTypeFrame_lift(_ buf: RustBuffer) throws -> Frame {
     return try FfiConverterTypeFrame.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeFrame_lower(_ value: Frame) -> RustBuffer {
+nonisolated public func FfiConverterTypeFrame_lower(_ value: Frame) -> RustBuffer {
     return FfiConverterTypeFrame.lower(value)
 }
 
@@ -7493,7 +10051,7 @@ public func FfiConverterTypeFrame_lower(_ value: Frame) -> RustBuffer {
  * One curve: its points, by x, and its height at even steps from 0 to 1
  * as it renders. No points is the straight line.
  */
-public struct GradeCurve: Equatable, Hashable {
+nonisolated public struct GradeCurve: Equatable, Hashable {
     public var points: [GradePoint]
     public var shape: [Double]
 
@@ -7510,13 +10068,13 @@ public struct GradeCurve: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension GradeCurve: Sendable {}
+nonisolated extension GradeCurve: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeGradeCurve: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeGradeCurve: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GradeCurve {
         return
             try GradeCurve(
@@ -7535,14 +10093,14 @@ public struct FfiConverterTypeGradeCurve: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeGradeCurve_lift(_ buf: RustBuffer) throws -> GradeCurve {
+nonisolated public func FfiConverterTypeGradeCurve_lift(_ buf: RustBuffer) throws -> GradeCurve {
     return try FfiConverterTypeGradeCurve.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeGradeCurve_lower(_ value: GradeCurve) -> RustBuffer {
+nonisolated public func FfiConverterTypeGradeCurve_lower(_ value: GradeCurve) -> RustBuffer {
     return FfiConverterTypeGradeCurve.lower(value)
 }
 
@@ -7550,7 +10108,7 @@ public func FfiConverterTypeGradeCurve_lower(_ value: GradeCurve) -> RustBuffer 
 /**
  * A point on a curve, each from 0 to 1.
  */
-public struct GradePoint: Equatable, Hashable {
+nonisolated public struct GradePoint: Equatable, Hashable {
     public var x: Double
     public var y: Double
 
@@ -7567,13 +10125,13 @@ public struct GradePoint: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension GradePoint: Sendable {}
+nonisolated extension GradePoint: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeGradePoint: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeGradePoint: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GradePoint {
         return
             try GradePoint(
@@ -7592,14 +10150,14 @@ public struct FfiConverterTypeGradePoint: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeGradePoint_lift(_ buf: RustBuffer) throws -> GradePoint {
+nonisolated public func FfiConverterTypeGradePoint_lift(_ buf: RustBuffer) throws -> GradePoint {
     return try FfiConverterTypeGradePoint.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeGradePoint_lower(_ value: GradePoint) -> RustBuffer {
+nonisolated public func FfiConverterTypeGradePoint_lower(_ value: GradePoint) -> RustBuffer {
     return FfiConverterTypeGradePoint.lower(value)
 }
 
@@ -7607,7 +10165,7 @@ public func FfiConverterTypeGradePoint_lower(_ value: GradePoint) -> RustBuffer 
 /**
  * One colour wheel: the puck in the unit circle and the ring, -1 to 1.
  */
-public struct GradeWheel: Equatable, Hashable {
+nonisolated public struct GradeWheel: Equatable, Hashable {
     public var x: Double
     public var y: Double
     public var luma: Double
@@ -7626,13 +10184,13 @@ public struct GradeWheel: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension GradeWheel: Sendable {}
+nonisolated extension GradeWheel: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeGradeWheel: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeGradeWheel: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GradeWheel {
         return
             try GradeWheel(
@@ -7653,14 +10211,14 @@ public struct FfiConverterTypeGradeWheel: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeGradeWheel_lift(_ buf: RustBuffer) throws -> GradeWheel {
+nonisolated public func FfiConverterTypeGradeWheel_lift(_ buf: RustBuffer) throws -> GradeWheel {
     return try FfiConverterTypeGradeWheel.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeGradeWheel_lower(_ value: GradeWheel) -> RustBuffer {
+nonisolated public func FfiConverterTypeGradeWheel_lower(_ value: GradeWheel) -> RustBuffer {
     return FfiConverterTypeGradeWheel.lower(value)
 }
 
@@ -7669,7 +10227,7 @@ public func FfiConverterTypeGradeWheel_lower(_ value: GradeWheel) -> RustBuffer 
  * A Graphs curve: its name and its line through the unit square, x the
  * share of time and y the share of the change, y up.
  */
-public struct GraphCurve: Equatable, Hashable {
+nonisolated public struct GraphCurve: Equatable, Hashable {
     public var name: String
     public var xs: [Double]
     public var ys: [Double]
@@ -7688,13 +10246,13 @@ public struct GraphCurve: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension GraphCurve: Sendable {}
+nonisolated extension GraphCurve: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeGraphCurve: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeGraphCurve: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GraphCurve {
         return
             try GraphCurve(
@@ -7715,14 +10273,14 @@ public struct FfiConverterTypeGraphCurve: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeGraphCurve_lift(_ buf: RustBuffer) throws -> GraphCurve {
+nonisolated public func FfiConverterTypeGraphCurve_lift(_ buf: RustBuffer) throws -> GraphCurve {
     return try FfiConverterTypeGraphCurve.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeGraphCurve_lower(_ value: GraphCurve) -> RustBuffer {
+nonisolated public func FfiConverterTypeGraphCurve_lower(_ value: GraphCurve) -> RustBuffer {
     return FfiConverterTypeGraphCurve.lower(value)
 }
 
@@ -7730,7 +10288,7 @@ public func FfiConverterTypeGraphCurve_lower(_ value: GraphCurve) -> RustBuffer 
 /**
  * One HSL colour's settings, each -1 to 1.
  */
-public struct HslColor: Equatable, Hashable {
+nonisolated public struct HslColor: Equatable, Hashable {
     public var hue: Double
     public var saturation: Double
     public var lightness: Double
@@ -7749,13 +10307,13 @@ public struct HslColor: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension HslColor: Sendable {}
+nonisolated extension HslColor: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeHslColor: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeHslColor: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HslColor {
         return
             try HslColor(
@@ -7776,14 +10334,14 @@ public struct FfiConverterTypeHslColor: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeHslColor_lift(_ buf: RustBuffer) throws -> HslColor {
+nonisolated public func FfiConverterTypeHslColor_lift(_ buf: RustBuffer) throws -> HslColor {
     return try FfiConverterTypeHslColor.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeHslColor_lower(_ value: HslColor) -> RustBuffer {
+nonisolated public func FfiConverterTypeHslColor_lower(_ value: HslColor) -> RustBuffer {
     return FfiConverterTypeHslColor.lower(value)
 }
 
@@ -7792,7 +10350,7 @@ public func FfiConverterTypeHslColor_lower(_ value: HslColor) -> RustBuffer {
  * A clip's keyframes as timeline times, earliest first, the one under the
  * playhead, and the span between two of them the playhead is in.
  */
-public struct Keyframes: Equatable, Hashable {
+nonisolated public struct Keyframes: Equatable, Hashable {
     public var timesUs: [Int64]
     /**
      * A keyframe is within a frame of the playhead.
@@ -7831,13 +10389,13 @@ public struct Keyframes: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Keyframes: Sendable {}
+nonisolated extension Keyframes: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeKeyframes: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeKeyframes: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Keyframes {
         return
             try Keyframes(
@@ -7860,14 +10418,14 @@ public struct FfiConverterTypeKeyframes: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeKeyframes_lift(_ buf: RustBuffer) throws -> Keyframes {
+nonisolated public func FfiConverterTypeKeyframes_lift(_ buf: RustBuffer) throws -> Keyframes {
     return try FfiConverterTypeKeyframes.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeKeyframes_lower(_ value: Keyframes) -> RustBuffer {
+nonisolated public func FfiConverterTypeKeyframes_lower(_ value: Keyframes) -> RustBuffer {
     return FfiConverterTypeKeyframes.lower(value)
 }
 
@@ -7875,7 +10433,7 @@ public func FfiConverterTypeKeyframes_lower(_ value: Keyframes) -> RustBuffer {
 /**
  * One timeline row, top first.
  */
-public struct Lane: Equatable, Hashable {
+nonisolated public struct Lane: Equatable, Hashable {
     public var id: String
     public var kind: LaneKind
     public var main: Bool
@@ -7906,13 +10464,13 @@ public struct Lane: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Lane: Sendable {}
+nonisolated extension Lane: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeLane: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeLane: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Lane {
         return
             try Lane(
@@ -7939,14 +10497,14 @@ public struct FfiConverterTypeLane: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLane_lift(_ buf: RustBuffer) throws -> Lane {
+nonisolated public func FfiConverterTypeLane_lift(_ buf: RustBuffer) throws -> Lane {
     return try FfiConverterTypeLane.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLane_lower(_ value: Lane) -> RustBuffer {
+nonisolated public func FfiConverterTypeLane_lower(_ value: Lane) -> RustBuffer {
     return FfiConverterTypeLane.lower(value)
 }
 
@@ -7956,7 +10514,7 @@ public func FfiConverterTypeLane_lower(_ value: Lane) -> RustBuffer {
  * and `line` are x, y pairs; `line` is empty unless the mask is a line or
  * a mirror. `reach` is how far from a knob a finger still takes it.
  */
-public struct MaskHandles: Equatable, Hashable {
+nonisolated public struct MaskHandles: Equatable, Hashable {
     public var canvasWidth: Double
     public var canvasHeight: Double
     public var middleX: Double
@@ -7991,13 +10549,13 @@ public struct MaskHandles: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension MaskHandles: Sendable {}
+nonisolated extension MaskHandles: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeMaskHandles: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeMaskHandles: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MaskHandles {
         return
             try MaskHandles(
@@ -8034,14 +10592,14 @@ public struct FfiConverterTypeMaskHandles: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeMaskHandles_lift(_ buf: RustBuffer) throws -> MaskHandles {
+nonisolated public func FfiConverterTypeMaskHandles_lift(_ buf: RustBuffer) throws -> MaskHandles {
     return try FfiConverterTypeMaskHandles.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeMaskHandles_lower(_ value: MaskHandles) -> RustBuffer {
+nonisolated public func FfiConverterTypeMaskHandles_lower(_ value: MaskHandles) -> RustBuffer {
     return FfiConverterTypeMaskHandles.lower(value)
 }
 
@@ -8049,7 +10607,7 @@ public func FfiConverterTypeMaskHandles_lower(_ value: MaskHandles) -> RustBuffe
 /**
  * A shape a mask can take: the key `add_mask` takes, and a tile's name.
  */
-public struct MaskShapeChoice: Equatable, Hashable {
+nonisolated public struct MaskShapeChoice: Equatable, Hashable {
     public var key: String
     public var label: String
 
@@ -8066,13 +10624,13 @@ public struct MaskShapeChoice: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension MaskShapeChoice: Sendable {}
+nonisolated extension MaskShapeChoice: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeMaskShapeChoice: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeMaskShapeChoice: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MaskShapeChoice {
         return
             try MaskShapeChoice(
@@ -8091,15 +10649,219 @@ public struct FfiConverterTypeMaskShapeChoice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeMaskShapeChoice_lift(_ buf: RustBuffer) throws -> MaskShapeChoice {
+nonisolated public func FfiConverterTypeMaskShapeChoice_lift(_ buf: RustBuffer) throws -> MaskShapeChoice {
     return try FfiConverterTypeMaskShapeChoice.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeMaskShapeChoice_lower(_ value: MaskShapeChoice) -> RustBuffer {
+nonisolated public func FfiConverterTypeMaskShapeChoice_lower(_ value: MaskShapeChoice) -> RustBuffer {
     return FfiConverterTypeMaskShapeChoice.lower(value)
+}
+
+
+/**
+ * The project's limiter ceiling, in dBTP, and loudness target, in LUFS;
+ * `None` for no limiter, or for the mix's own loudness ("As mixed").
+ */
+nonisolated public struct Mastering: Equatable, Hashable {
+    public var ceiling: Float?
+    public var loudness: Float?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ceiling: Float?, loudness: Float?) {
+        self.ceiling = ceiling
+        self.loudness = loudness
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension Mastering: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeMastering: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Mastering {
+        return
+            try Mastering(
+                ceiling: FfiConverterOptionFloat.read(from: &buf), 
+                loudness: FfiConverterOptionFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Mastering, into buf: inout [UInt8]) {
+        FfiConverterOptionFloat.write(value.ceiling, into: &buf)
+        FfiConverterOptionFloat.write(value.loudness, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMastering_lift(_ buf: RustBuffer) throws -> Mastering {
+    return try FfiConverterTypeMastering.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMastering_lower(_ value: Mastering) -> RustBuffer {
+    return FfiConverterTypeMastering.lower(value)
+}
+
+
+/**
+ * How loud a mix measured.
+ */
+nonisolated public struct MixLevels: Equatable, Hashable {
+    /**
+     * Integrated loudness, in LUFS; `None` when too short or quiet to read.
+     */
+    public var integrated: Double?
+    /**
+     * The true peak, in dBTP.
+     */
+    public var truePeakDb: Double
+    /**
+     * The gain, in dB, a loudness target took.
+     */
+    public var gainDb: Double
+    /**
+     * Seconds measured.
+     */
+    public var seconds: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Integrated loudness, in LUFS; `None` when too short or quiet to read.
+         */integrated: Double?, 
+        /**
+         * The true peak, in dBTP.
+         */truePeakDb: Double, 
+        /**
+         * The gain, in dB, a loudness target took.
+         */gainDb: Double, 
+        /**
+         * Seconds measured.
+         */seconds: Double) {
+        self.integrated = integrated
+        self.truePeakDb = truePeakDb
+        self.gainDb = gainDb
+        self.seconds = seconds
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension MixLevels: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeMixLevels: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MixLevels {
+        return
+            try MixLevels(
+                integrated: FfiConverterOptionDouble.read(from: &buf), 
+                truePeakDb: FfiConverterDouble.read(from: &buf), 
+                gainDb: FfiConverterDouble.read(from: &buf), 
+                seconds: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MixLevels, into buf: inout [UInt8]) {
+        FfiConverterOptionDouble.write(value.integrated, into: &buf)
+        FfiConverterDouble.write(value.truePeakDb, into: &buf)
+        FfiConverterDouble.write(value.gainDb, into: &buf)
+        FfiConverterDouble.write(value.seconds, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMixLevels_lift(_ buf: RustBuffer) throws -> MixLevels {
+    return try FfiConverterTypeMixLevels.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMixLevels_lower(_ value: MixLevels) -> RustBuffer {
+    return FfiConverterTypeMixLevels.lower(value)
+}
+
+
+/**
+ * A filmstrip tile's picture with the name [`Editor::film`] gave it.
+ */
+nonisolated public struct NamedFrame: Equatable, Hashable {
+    public var key: String
+    public var frame: Frame
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, frame: Frame) {
+        self.key = key
+        self.frame = frame
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension NamedFrame: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeNamedFrame: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NamedFrame {
+        return
+            try NamedFrame(
+                key: FfiConverterString.read(from: &buf), 
+                frame: FfiConverterTypeFrame.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NamedFrame, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterTypeFrame.write(value.frame, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeNamedFrame_lift(_ buf: RustBuffer) throws -> NamedFrame {
+    return try FfiConverterTypeNamedFrame.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeNamedFrame_lower(_ value: NamedFrame) -> RustBuffer {
+    return FfiConverterTypeNamedFrame.lower(value)
 }
 
 
@@ -8107,7 +10869,7 @@ public func FfiConverterTypeMaskShapeChoice_lower(_ value: MaskShapeChoice) -> R
  * One line on the About page: a sticker set or a crate the app is built
  * from.
  */
-public struct Notice: Equatable, Hashable {
+nonisolated public struct Notice: Equatable, Hashable {
     public var title: String
     public var license: String
     public var link: String
@@ -8126,13 +10888,13 @@ public struct Notice: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Notice: Sendable {}
+nonisolated extension Notice: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeNotice: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeNotice: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Notice {
         return
             try Notice(
@@ -8153,14 +10915,14 @@ public struct FfiConverterTypeNotice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeNotice_lift(_ buf: RustBuffer) throws -> Notice {
+nonisolated public func FfiConverterTypeNotice_lift(_ buf: RustBuffer) throws -> Notice {
     return try FfiConverterTypeNotice.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeNotice_lower(_ value: Notice) -> RustBuffer {
+nonisolated public func FfiConverterTypeNotice_lower(_ value: Notice) -> RustBuffer {
     return FfiConverterTypeNotice.lower(value)
 }
 
@@ -8170,7 +10932,7 @@ public func FfiConverterTypeNotice_lower(_ value: Notice) -> RustBuffer {
  * `add_own_sticker` takes; a picture's tile is drawn from `path`, a
  * Lottie one's from `own_sticker_poster`.
  */
-public struct OwnStickerChoice: Equatable, Hashable {
+nonisolated public struct OwnStickerChoice: Equatable, Hashable {
     public var fileName: String
     public var name: String
     public var path: String
@@ -8191,13 +10953,13 @@ public struct OwnStickerChoice: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension OwnStickerChoice: Sendable {}
+nonisolated extension OwnStickerChoice: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeOwnStickerChoice: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeOwnStickerChoice: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OwnStickerChoice {
         return
             try OwnStickerChoice(
@@ -8220,15 +10982,236 @@ public struct FfiConverterTypeOwnStickerChoice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeOwnStickerChoice_lift(_ buf: RustBuffer) throws -> OwnStickerChoice {
+nonisolated public func FfiConverterTypeOwnStickerChoice_lift(_ buf: RustBuffer) throws -> OwnStickerChoice {
     return try FfiConverterTypeOwnStickerChoice.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeOwnStickerChoice_lower(_ value: OwnStickerChoice) -> RustBuffer {
+nonisolated public func FfiConverterTypeOwnStickerChoice_lower(_ value: OwnStickerChoice) -> RustBuffer {
     return FfiConverterTypeOwnStickerChoice.lower(value)
+}
+
+
+/**
+ * One pick as a panel lists it.
+ */
+nonisolated public struct PickRowInfo: Equatable, Hashable {
+    /**
+     * The source time of the frame picked on.
+     */
+    public var frameUs: Int64
+    /**
+     * Where the timeline shows that frame, when it does.
+     */
+    public var atUs: Int64?
+    public var taps: UInt32
+    public var strokes: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The source time of the frame picked on.
+         */frameUs: Int64, 
+        /**
+         * Where the timeline shows that frame, when it does.
+         */atUs: Int64?, taps: UInt32, strokes: UInt32) {
+        self.frameUs = frameUs
+        self.atUs = atUs
+        self.taps = taps
+        self.strokes = strokes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension PickRowInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickRowInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickRowInfo {
+        return
+            try PickRowInfo(
+                frameUs: FfiConverterInt64.read(from: &buf), 
+                atUs: FfiConverterOptionInt64.read(from: &buf), 
+                taps: FfiConverterUInt32.read(from: &buf), 
+                strokes: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PickRowInfo, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.frameUs, into: &buf)
+        FfiConverterOptionInt64.write(value.atUs, into: &buf)
+        FfiConverterUInt32.write(value.taps, into: &buf)
+        FfiConverterUInt32.write(value.strokes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickRowInfo_lift(_ buf: RustBuffer) throws -> PickRowInfo {
+    return try FfiConverterTypePickRowInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickRowInfo_lower(_ value: PickRowInfo) -> RustBuffer {
+    return FfiConverterTypePickRowInfo.lower(value)
+}
+
+
+/**
+ * A stroke painted on the preview, in canvas pixels.
+ */
+nonisolated public struct PickStroke: Equatable, Hashable {
+    public var points: [CanvasPoint]
+    /**
+     * The brush's size, 0 (smallest) to 1.
+     */
+    public var size: Double
+    /**
+     * Paint in, or erase.
+     */
+    public var keep: Bool
+    /**
+     * The model finds the edge of what the brush touches.
+     */
+    public var smart: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(points: [CanvasPoint], 
+        /**
+         * The brush's size, 0 (smallest) to 1.
+         */size: Double, 
+        /**
+         * Paint in, or erase.
+         */keep: Bool, 
+        /**
+         * The model finds the edge of what the brush touches.
+         */smart: Bool) {
+        self.points = points
+        self.size = size
+        self.keep = keep
+        self.smart = smart
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension PickStroke: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickStroke: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickStroke {
+        return
+            try PickStroke(
+                points: FfiConverterSequenceTypeCanvasPoint.read(from: &buf), 
+                size: FfiConverterDouble.read(from: &buf), 
+                keep: FfiConverterBool.read(from: &buf), 
+                smart: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PickStroke, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeCanvasPoint.write(value.points, into: &buf)
+        FfiConverterDouble.write(value.size, into: &buf)
+        FfiConverterBool.write(value.keep, into: &buf)
+        FfiConverterBool.write(value.smart, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickStroke_lift(_ buf: RustBuffer) throws -> PickStroke {
+    return try FfiConverterTypePickStroke.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickStroke_lower(_ value: PickStroke) -> RustBuffer {
+    return FfiConverterTypePickStroke.lower(value)
+}
+
+
+/**
+ * A tap on the preview: keep what is under it, or take it out.
+ */
+nonisolated public struct PickTap: Equatable, Hashable {
+    public var x: Double
+    public var y: Double
+    public var keep: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(x: Double, y: Double, keep: Bool) {
+        self.x = x
+        self.y = y
+        self.keep = keep
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension PickTap: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickTap: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickTap {
+        return
+            try PickTap(
+                x: FfiConverterDouble.read(from: &buf), 
+                y: FfiConverterDouble.read(from: &buf), 
+                keep: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PickTap, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.x, into: &buf)
+        FfiConverterDouble.write(value.y, into: &buf)
+        FfiConverterBool.write(value.keep, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickTap_lift(_ buf: RustBuffer) throws -> PickTap {
+    return try FfiConverterTypePickTap.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickTap_lower(_ value: PickTap) -> RustBuffer {
+    return FfiConverterTypePickTap.lower(value)
 }
 
 
@@ -8236,7 +11219,7 @@ public func FfiConverterTypeOwnStickerChoice_lower(_ value: OwnStickerChoice) ->
  * One screen frame of play: where the playhead went, whether play goes
  * on, and the picture there.
  */
-public struct PlayStep: Equatable, Hashable {
+nonisolated public struct PlayStep: Equatable, Hashable {
     public var timeUs: Int64
     /**
      * False once play stopped at the end of the cut.
@@ -8267,13 +11250,13 @@ public struct PlayStep: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension PlayStep: Sendable {}
+nonisolated extension PlayStep: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypePlayStep: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypePlayStep: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlayStep {
         return
             try PlayStep(
@@ -8294,15 +11277,90 @@ public struct FfiConverterTypePlayStep: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePlayStep_lift(_ buf: RustBuffer) throws -> PlayStep {
+nonisolated public func FfiConverterTypePlayStep_lift(_ buf: RustBuffer) throws -> PlayStep {
     return try FfiConverterTypePlayStep.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePlayStep_lower(_ value: PlayStep) -> RustBuffer {
+nonisolated public func FfiConverterTypePlayStep_lower(_ value: PlayStep) -> RustBuffer {
     return FfiConverterTypePlayStep.lower(value)
+}
+
+
+/**
+ * One screen frame of play shown on the attached preview view: where the
+ * playhead went, whether play goes on, and the size the picture was drawn
+ * at.
+ */
+nonisolated public struct PresentStep: Equatable, Hashable {
+    public var timeUs: Int64
+    /**
+     * False once play stopped at the end of the cut.
+     */
+    public var playing: Bool
+    /**
+     * None when the picture could not be drawn or shown; play goes on.
+     */
+    public var shown: Shown?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(timeUs: Int64, 
+        /**
+         * False once play stopped at the end of the cut.
+         */playing: Bool, 
+        /**
+         * None when the picture could not be drawn or shown; play goes on.
+         */shown: Shown?) {
+        self.timeUs = timeUs
+        self.playing = playing
+        self.shown = shown
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension PresentStep: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePresentStep: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PresentStep {
+        return
+            try PresentStep(
+                timeUs: FfiConverterInt64.read(from: &buf), 
+                playing: FfiConverterBool.read(from: &buf), 
+                shown: FfiConverterOptionTypeShown.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PresentStep, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.timeUs, into: &buf)
+        FfiConverterBool.write(value.playing, into: &buf)
+        FfiConverterOptionTypeShown.write(value.shown, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePresentStep_lift(_ buf: RustBuffer) throws -> PresentStep {
+    return try FfiConverterTypePresentStep.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePresentStep_lower(_ value: PresentStep) -> RustBuffer {
+    return FfiConverterTypePresentStep.lower(value)
 }
 
 
@@ -8310,7 +11368,7 @@ public func FfiConverterTypePlayStep_lower(_ value: PlayStep) -> RustBuffer {
  * One saved project in the launch list. `modified_ms` is milliseconds
  * since 1970.
  */
-public struct ProjectSummary: Equatable, Hashable {
+nonisolated public struct ProjectSummary: Equatable, Hashable {
     public var path: String
     public var name: String
     public var durationUs: Int64
@@ -8331,13 +11389,13 @@ public struct ProjectSummary: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ProjectSummary: Sendable {}
+nonisolated extension ProjectSummary: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeProjectSummary: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeProjectSummary: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectSummary {
         return
             try ProjectSummary(
@@ -8360,15 +11418,102 @@ public struct FfiConverterTypeProjectSummary: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeProjectSummary_lift(_ buf: RustBuffer) throws -> ProjectSummary {
+nonisolated public func FfiConverterTypeProjectSummary_lift(_ buf: RustBuffer) throws -> ProjectSummary {
     return try FfiConverterTypeProjectSummary.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeProjectSummary_lower(_ value: ProjectSummary) -> RustBuffer {
+nonisolated public func FfiConverterTypeProjectSummary_lower(_ value: ProjectSummary) -> RustBuffer {
     return FfiConverterTypeProjectSummary.lower(value)
+}
+
+
+/**
+ * A clip's Remove BG.
+ */
+nonisolated public struct RemoveBgState: Equatable, Hashable {
+    public var mode: RemoveBgMode
+    public var feather: Double
+    public var cleanUp: Double
+    public var picks: [PickRowInfo]
+    /**
+     * The matte is in the project: the clip is cut.
+     */
+    public var made: Bool
+    /**
+     * Custom removal is offered: always on a photo, and on a video
+     * where this phone follows one quickly enough.
+     */
+    public var customOffered: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(mode: RemoveBgMode, feather: Double, cleanUp: Double, picks: [PickRowInfo], 
+        /**
+         * The matte is in the project: the clip is cut.
+         */made: Bool, 
+        /**
+         * Custom removal is offered: always on a photo, and on a video
+         * where this phone follows one quickly enough.
+         */customOffered: Bool) {
+        self.mode = mode
+        self.feather = feather
+        self.cleanUp = cleanUp
+        self.picks = picks
+        self.made = made
+        self.customOffered = customOffered
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension RemoveBgState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeRemoveBgState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RemoveBgState {
+        return
+            try RemoveBgState(
+                mode: FfiConverterTypeRemoveBgMode.read(from: &buf), 
+                feather: FfiConverterDouble.read(from: &buf), 
+                cleanUp: FfiConverterDouble.read(from: &buf), 
+                picks: FfiConverterSequenceTypePickRowInfo.read(from: &buf), 
+                made: FfiConverterBool.read(from: &buf), 
+                customOffered: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RemoveBgState, into buf: inout [UInt8]) {
+        FfiConverterTypeRemoveBgMode.write(value.mode, into: &buf)
+        FfiConverterDouble.write(value.feather, into: &buf)
+        FfiConverterDouble.write(value.cleanUp, into: &buf)
+        FfiConverterSequenceTypePickRowInfo.write(value.picks, into: &buf)
+        FfiConverterBool.write(value.made, into: &buf)
+        FfiConverterBool.write(value.customOffered, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeRemoveBgState_lift(_ buf: RustBuffer) throws -> RemoveBgState {
+    return try FfiConverterTypeRemoveBgState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeRemoveBgState_lower(_ value: RemoveBgState) -> RustBuffer {
+    return FfiConverterTypeRemoveBgState.lower(value)
 }
 
 
@@ -8376,7 +11521,7 @@ public func FfiConverterTypeProjectSummary_lower(_ value: ProjectSummary) -> Rus
  * A shape the shelf shows. `id` is what `add_shape` takes; `name` is the
  * shape's own, such as `Circle`, for the phone to draw its tile.
  */
-public struct ShapeChoice: Equatable, Hashable {
+nonisolated public struct ShapeChoice: Equatable, Hashable {
     public var id: String
     public var name: String
 
@@ -8393,13 +11538,13 @@ public struct ShapeChoice: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ShapeChoice: Sendable {}
+nonisolated extension ShapeChoice: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeShapeChoice: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeShapeChoice: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ShapeChoice {
         return
             try ShapeChoice(
@@ -8418,14 +11563,14 @@ public struct FfiConverterTypeShapeChoice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeShapeChoice_lift(_ buf: RustBuffer) throws -> ShapeChoice {
+nonisolated public func FfiConverterTypeShapeChoice_lift(_ buf: RustBuffer) throws -> ShapeChoice {
     return try FfiConverterTypeShapeChoice.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeShapeChoice_lower(_ value: ShapeChoice) -> RustBuffer {
+nonisolated public func FfiConverterTypeShapeChoice_lower(_ value: ShapeChoice) -> RustBuffer {
     return FfiConverterTypeShapeChoice.lower(value)
 }
 
@@ -8434,7 +11579,7 @@ public func FfiConverterTypeShapeChoice_lower(_ value: ShapeChoice) -> RustBuffe
  * How a shape looks. Widths, corners and distances are canvas pixels;
  * opacities 0 to 1; colors `#RRGGBB`.
  */
-public struct ShapeStyle: Equatable, Hashable {
+nonisolated public struct ShapeStyle: Equatable, Hashable {
     /**
      * An open line: it has no fill and no corners.
      */
@@ -8509,13 +11654,13 @@ public struct ShapeStyle: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ShapeStyle: Sendable {}
+nonisolated extension ShapeStyle: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeShapeStyle: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeShapeStyle: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ShapeStyle {
         return
             try ShapeStyle(
@@ -8556,14 +11701,14 @@ public struct FfiConverterTypeShapeStyle: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeShapeStyle_lift(_ buf: RustBuffer) throws -> ShapeStyle {
+nonisolated public func FfiConverterTypeShapeStyle_lift(_ buf: RustBuffer) throws -> ShapeStyle {
     return try FfiConverterTypeShapeStyle.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeShapeStyle_lower(_ value: ShapeStyle) -> RustBuffer {
+nonisolated public func FfiConverterTypeShapeStyle_lower(_ value: ShapeStyle) -> RustBuffer {
     return FfiConverterTypeShapeStyle.lower(value)
 }
 
@@ -8571,7 +11716,7 @@ public func FfiConverterTypeShapeStyle_lower(_ value: ShapeStyle) -> RustBuffer 
 /**
  * The shape panel's slider ends and where a part starts when switched on.
  */
-public struct ShapeStyleRanges: Equatable, Hashable {
+nonisolated public struct ShapeStyleRanges: Equatable, Hashable {
     public var fillStart: String
     public var strokeMax: Double
     public var strokeStart: Double
@@ -8604,13 +11749,13 @@ public struct ShapeStyleRanges: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ShapeStyleRanges: Sendable {}
+nonisolated extension ShapeStyleRanges: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeShapeStyleRanges: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeShapeStyleRanges: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ShapeStyleRanges {
         return
             try ShapeStyleRanges(
@@ -8645,22 +11790,669 @@ public struct FfiConverterTypeShapeStyleRanges: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeShapeStyleRanges_lift(_ buf: RustBuffer) throws -> ShapeStyleRanges {
+nonisolated public func FfiConverterTypeShapeStyleRanges_lift(_ buf: RustBuffer) throws -> ShapeStyleRanges {
     return try FfiConverterTypeShapeStyleRanges.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeShapeStyleRanges_lower(_ value: ShapeStyleRanges) -> RustBuffer {
+nonisolated public func FfiConverterTypeShapeStyleRanges_lower(_ value: ShapeStyleRanges) -> RustBuffer {
     return FfiConverterTypeShapeStyleRanges.lower(value)
+}
+
+
+/**
+ * The size a picture shown on the attached preview view was drawn at,
+ * in pixels: the canvas fitted inside the view, never larger than either.
+ */
+nonisolated public struct Shown: Equatable, Hashable {
+    public var width: UInt32
+    public var height: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(width: UInt32, height: UInt32) {
+        self.width = width
+        self.height = height
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension Shown: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeShown: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Shown {
+        return
+            try Shown(
+                width: FfiConverterUInt32.read(from: &buf), 
+                height: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Shown, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.width, into: &buf)
+        FfiConverterUInt32.write(value.height, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeShown_lift(_ buf: RustBuffer) throws -> Shown {
+    return try FfiConverterTypeShown.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeShown_lower(_ value: Shown) -> RustBuffer {
+    return FfiConverterTypeShown.lower(value)
+}
+
+
+/**
+ * One skin slider at a moment.
+ */
+nonisolated public struct SkinSliderInfo: Equatable, Hashable {
+    /**
+     * What `set_skin` takes, such as `skin_smooth`.
+     */
+    public var key: String
+    public var label: String
+    /**
+     * 0 to 1, as it plays at the moment asked.
+     */
+    public var value: Double
+    /**
+     * The slider has keyframes on this clip.
+     */
+    public var keyed: Bool
+    /**
+     * One of them is under the playhead.
+     */
+    public var keyHere: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * What `set_skin` takes, such as `skin_smooth`.
+         */key: String, label: String, 
+        /**
+         * 0 to 1, as it plays at the moment asked.
+         */value: Double, 
+        /**
+         * The slider has keyframes on this clip.
+         */keyed: Bool, 
+        /**
+         * One of them is under the playhead.
+         */keyHere: Bool) {
+        self.key = key
+        self.label = label
+        self.value = value
+        self.keyed = keyed
+        self.keyHere = keyHere
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension SkinSliderInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeSkinSliderInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkinSliderInfo {
+        return
+            try SkinSliderInfo(
+                key: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                value: FfiConverterDouble.read(from: &buf), 
+                keyed: FfiConverterBool.read(from: &buf), 
+                keyHere: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SkinSliderInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterDouble.write(value.value, into: &buf)
+        FfiConverterBool.write(value.keyed, into: &buf)
+        FfiConverterBool.write(value.keyHere, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSkinSliderInfo_lift(_ buf: RustBuffer) throws -> SkinSliderInfo {
+    return try FfiConverterTypeSkinSliderInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSkinSliderInfo_lower(_ value: SkinSliderInfo) -> RustBuffer {
+    return FfiConverterTypeSkinSliderInfo.lower(value)
+}
+
+
+/**
+ * Where a slip would leave a clip's media, and its filmstrip then.
+ */
+nonisolated public struct SlipLook: Equatable, Hashable {
+    /**
+     * The first source frame the clip would play.
+     */
+    public var startUs: Int64
+    /**
+     * How much source the clip shows.
+     */
+    public var lengthUs: Int64
+    /**
+     * How long the media runs; 0 when the file does not say.
+     */
+    public var mediaUs: Int64
+    /**
+     * The tiles, in points from the clip's left edge; empty for a sound.
+     */
+    public var tiles: [Tile]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The first source frame the clip would play.
+         */startUs: Int64, 
+        /**
+         * How much source the clip shows.
+         */lengthUs: Int64, 
+        /**
+         * How long the media runs; 0 when the file does not say.
+         */mediaUs: Int64, 
+        /**
+         * The tiles, in points from the clip's left edge; empty for a sound.
+         */tiles: [Tile]) {
+        self.startUs = startUs
+        self.lengthUs = lengthUs
+        self.mediaUs = mediaUs
+        self.tiles = tiles
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension SlipLook: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeSlipLook: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SlipLook {
+        return
+            try SlipLook(
+                startUs: FfiConverterInt64.read(from: &buf), 
+                lengthUs: FfiConverterInt64.read(from: &buf), 
+                mediaUs: FfiConverterInt64.read(from: &buf), 
+                tiles: FfiConverterSequenceTypeTile.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SlipLook, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.startUs, into: &buf)
+        FfiConverterInt64.write(value.lengthUs, into: &buf)
+        FfiConverterInt64.write(value.mediaUs, into: &buf)
+        FfiConverterSequenceTypeTile.write(value.tiles, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSlipLook_lift(_ buf: RustBuffer) throws -> SlipLook {
+    return try FfiConverterTypeSlipLook.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSlipLook_lower(_ value: SlipLook) -> RustBuffer {
+    return FfiConverterTypeSlipLook.lower(value)
+}
+
+
+/**
+ * What the phone redraws after an edit, read in one trip; see
+ * [`Editor::snapshot`].
+ */
+nonisolated public struct Snapshot: Equatable, Hashable {
+    /**
+     * The rows to draw, top first.
+     */
+    public var lanes: [Lane]
+    /**
+     * The cuts between touching clips on the main row, earliest first.
+     */
+    public var cuts: [Cut]
+    /**
+     * The end of the last clip, in microseconds.
+     */
+    public var durationUs: Int64
+    /**
+     * The canvas ratios, Original first.
+     */
+    public var ratios: [CanvasRatio]
+    /**
+     * What fills the canvas around the main pictures.
+     */
+    public var background: Background
+    /**
+     * Whether clips on other rows go with the main clip they sit on.
+     */
+    public var linkageEnabled: Bool
+    /**
+     * The cover's JPEG file; nil when there is no cover or no file.
+     */
+    public var coverFile: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The rows to draw, top first.
+         */lanes: [Lane], 
+        /**
+         * The cuts between touching clips on the main row, earliest first.
+         */cuts: [Cut], 
+        /**
+         * The end of the last clip, in microseconds.
+         */durationUs: Int64, 
+        /**
+         * The canvas ratios, Original first.
+         */ratios: [CanvasRatio], 
+        /**
+         * What fills the canvas around the main pictures.
+         */background: Background, 
+        /**
+         * Whether clips on other rows go with the main clip they sit on.
+         */linkageEnabled: Bool, 
+        /**
+         * The cover's JPEG file; nil when there is no cover or no file.
+         */coverFile: String?) {
+        self.lanes = lanes
+        self.cuts = cuts
+        self.durationUs = durationUs
+        self.ratios = ratios
+        self.background = background
+        self.linkageEnabled = linkageEnabled
+        self.coverFile = coverFile
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension Snapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeSnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Snapshot {
+        return
+            try Snapshot(
+                lanes: FfiConverterSequenceTypeLane.read(from: &buf), 
+                cuts: FfiConverterSequenceTypeCut.read(from: &buf), 
+                durationUs: FfiConverterInt64.read(from: &buf), 
+                ratios: FfiConverterSequenceTypeCanvasRatio.read(from: &buf), 
+                background: FfiConverterTypeBackground.read(from: &buf), 
+                linkageEnabled: FfiConverterBool.read(from: &buf), 
+                coverFile: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Snapshot, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeLane.write(value.lanes, into: &buf)
+        FfiConverterSequenceTypeCut.write(value.cuts, into: &buf)
+        FfiConverterInt64.write(value.durationUs, into: &buf)
+        FfiConverterSequenceTypeCanvasRatio.write(value.ratios, into: &buf)
+        FfiConverterTypeBackground.write(value.background, into: &buf)
+        FfiConverterBool.write(value.linkageEnabled, into: &buf)
+        FfiConverterOptionString.write(value.coverFile, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSnapshot_lift(_ buf: RustBuffer) throws -> Snapshot {
+    return try FfiConverterTypeSnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSnapshot_lower(_ value: Snapshot) -> RustBuffer {
+    return FfiConverterTypeSnapshot.lower(value)
+}
+
+
+/**
+ * The model captions are heard with, and the language: empty for the
+ * model to tell.
+ */
+nonisolated public struct SpeechChoice: Equatable, Hashable {
+    public var model: String
+    public var language: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(model: String, language: String) {
+        self.model = model
+        self.language = language
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension SpeechChoice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeSpeechChoice: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpeechChoice {
+        return
+            try SpeechChoice(
+                model: FfiConverterString.read(from: &buf), 
+                language: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SpeechChoice, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.model, into: &buf)
+        FfiConverterString.write(value.language, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSpeechChoice_lift(_ buf: RustBuffer) throws -> SpeechChoice {
+    return try FfiConverterTypeSpeechChoice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSpeechChoice_lower(_ value: SpeechChoice) -> RustBuffer {
+    return FfiConverterTypeSpeechChoice.lower(value)
+}
+
+
+/**
+ * A language a model hears.
+ */
+nonisolated public struct SpeechLanguage: Equatable, Hashable {
+    public var code: String
+    public var name: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(code: String, name: String) {
+        self.code = code
+        self.name = name
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension SpeechLanguage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeSpeechLanguage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpeechLanguage {
+        return
+            try SpeechLanguage(
+                code: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SpeechLanguage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSpeechLanguage_lift(_ buf: RustBuffer) throws -> SpeechLanguage {
+    return try FfiConverterTypeSpeechLanguage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSpeechLanguage_lower(_ value: SpeechLanguage) -> RustBuffer {
+    return FfiConverterTypeSpeechLanguage.lower(value)
+}
+
+
+/**
+ * A speech model as the picker shows it.
+ */
+nonisolated public struct SpeechModelCard: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var short: String
+    public var note: String
+    public var license: String
+    public var bytes: UInt64
+    /**
+     * One means it hears only that language.
+     */
+    public var languages: [SpeechLanguage]
+    /**
+     * It is on this phone.
+     */
+    public var ready: Bool
+    /**
+     * What to ask before it downloads.
+     */
+    public var question: String
+    /**
+     * What to ask before its faster encoder downloads, when it is here
+     * without it and the user has not turned that down; empty otherwise.
+     */
+    public var speedup: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, short: String, note: String, license: String, bytes: UInt64, 
+        /**
+         * One means it hears only that language.
+         */languages: [SpeechLanguage], 
+        /**
+         * It is on this phone.
+         */ready: Bool, 
+        /**
+         * What to ask before it downloads.
+         */question: String, 
+        /**
+         * What to ask before its faster encoder downloads, when it is here
+         * without it and the user has not turned that down; empty otherwise.
+         */speedup: String) {
+        self.id = id
+        self.name = name
+        self.short = short
+        self.note = note
+        self.license = license
+        self.bytes = bytes
+        self.languages = languages
+        self.ready = ready
+        self.question = question
+        self.speedup = speedup
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension SpeechModelCard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeSpeechModelCard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpeechModelCard {
+        return
+            try SpeechModelCard(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                short: FfiConverterString.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                license: FfiConverterString.read(from: &buf), 
+                bytes: FfiConverterUInt64.read(from: &buf), 
+                languages: FfiConverterSequenceTypeSpeechLanguage.read(from: &buf), 
+                ready: FfiConverterBool.read(from: &buf), 
+                question: FfiConverterString.read(from: &buf), 
+                speedup: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SpeechModelCard, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.short, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterString.write(value.license, into: &buf)
+        FfiConverterUInt64.write(value.bytes, into: &buf)
+        FfiConverterSequenceTypeSpeechLanguage.write(value.languages, into: &buf)
+        FfiConverterBool.write(value.ready, into: &buf)
+        FfiConverterString.write(value.question, into: &buf)
+        FfiConverterString.write(value.speedup, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSpeechModelCard_lift(_ buf: RustBuffer) throws -> SpeechModelCard {
+    return try FfiConverterTypeSpeechModelCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSpeechModelCard_lower(_ value: SpeechModelCard) -> RustBuffer {
+    return FfiConverterTypeSpeechModelCard.lower(value)
+}
+
+
+/**
+ * The speeds the picker offers; 1 is the voice's own pace.
+ */
+nonisolated public struct SpeechSpeeds: Equatable, Hashable {
+    public var slowest: Float
+    public var fastest: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(slowest: Float, fastest: Float) {
+        self.slowest = slowest
+        self.fastest = fastest
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension SpeechSpeeds: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeSpeechSpeeds: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpeechSpeeds {
+        return
+            try SpeechSpeeds(
+                slowest: FfiConverterFloat.read(from: &buf), 
+                fastest: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SpeechSpeeds, into buf: inout [UInt8]) {
+        FfiConverterFloat.write(value.slowest, into: &buf)
+        FfiConverterFloat.write(value.fastest, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSpeechSpeeds_lift(_ buf: RustBuffer) throws -> SpeechSpeeds {
+    return try FfiConverterTypeSpeechSpeeds.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSpeechSpeeds_lower(_ value: SpeechSpeeds) -> RustBuffer {
+    return FfiConverterTypeSpeechSpeeds.lower(value)
 }
 
 
 /**
  * A curve the Curve tab offers.
  */
-public struct SpeedCurvePreset: Equatable, Hashable {
+nonisolated public struct SpeedCurvePreset: Equatable, Hashable {
     public var id: String
     public var label: String
     public var points: [CurvePoint]
@@ -8679,13 +12471,13 @@ public struct SpeedCurvePreset: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension SpeedCurvePreset: Sendable {}
+nonisolated extension SpeedCurvePreset: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeSpeedCurvePreset: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeSpeedCurvePreset: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpeedCurvePreset {
         return
             try SpeedCurvePreset(
@@ -8706,14 +12498,14 @@ public struct FfiConverterTypeSpeedCurvePreset: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSpeedCurvePreset_lift(_ buf: RustBuffer) throws -> SpeedCurvePreset {
+nonisolated public func FfiConverterTypeSpeedCurvePreset_lift(_ buf: RustBuffer) throws -> SpeedCurvePreset {
     return try FfiConverterTypeSpeedCurvePreset.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSpeedCurvePreset_lower(_ value: SpeedCurvePreset) -> RustBuffer {
+nonisolated public func FfiConverterTypeSpeedCurvePreset_lower(_ value: SpeedCurvePreset) -> RustBuffer {
     return FfiConverterTypeSpeedCurvePreset.lower(value)
 }
 
@@ -8722,7 +12514,7 @@ public func FfiConverterTypeSpeedCurvePreset_lower(_ value: SpeedCurvePreset) ->
  * A picture clip's box on the canvas, in canvas pixels with y down. The
  * guides say the clip's centre sits on a canvas centre line.
  */
-public struct Stage: Equatable, Hashable {
+nonisolated public struct Stage: Equatable, Hashable {
     public var canvasWidth: Double
     public var canvasHeight: Double
     public var centerX: Double
@@ -8767,13 +12559,13 @@ public struct Stage: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Stage: Sendable {}
+nonisolated extension Stage: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeStage: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeStage: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Stage {
         return
             try Stage(
@@ -8808,14 +12600,14 @@ public struct FfiConverterTypeStage: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeStage_lift(_ buf: RustBuffer) throws -> Stage {
+nonisolated public func FfiConverterTypeStage_lift(_ buf: RustBuffer) throws -> Stage {
     return try FfiConverterTypeStage.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeStage_lower(_ value: Stage) -> RustBuffer {
+nonisolated public func FfiConverterTypeStage_lower(_ value: Stage) -> RustBuffer {
     return FfiConverterTypeStage.lower(value)
 }
 
@@ -8823,7 +12615,7 @@ public func FfiConverterTypeStage_lower(_ value: Stage) -> RustBuffer {
 /**
  * A sticker the shelf shows. `id` is what `add_sticker` takes.
  */
-public struct StickerChoice: Equatable, Hashable {
+nonisolated public struct StickerChoice: Equatable, Hashable {
     public var id: String
     public var name: String
     /**
@@ -8848,13 +12640,13 @@ public struct StickerChoice: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension StickerChoice: Sendable {}
+nonisolated extension StickerChoice: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeStickerChoice: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeStickerChoice: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StickerChoice {
         return
             try StickerChoice(
@@ -8875,22 +12667,133 @@ public struct FfiConverterTypeStickerChoice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeStickerChoice_lift(_ buf: RustBuffer) throws -> StickerChoice {
+nonisolated public func FfiConverterTypeStickerChoice_lift(_ buf: RustBuffer) throws -> StickerChoice {
     return try FfiConverterTypeStickerChoice.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeStickerChoice_lower(_ value: StickerChoice) -> RustBuffer {
+nonisolated public func FfiConverterTypeStickerChoice_lower(_ value: StickerChoice) -> RustBuffer {
     return FfiConverterTypeStickerChoice.lower(value)
+}
+
+
+/**
+ * A sticker set the shelf offers or holds.
+ */
+nonisolated public struct StickerSetCard: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    /**
+     * Empty for a set in the folder the index no longer names.
+     */
+    public var author: String
+    public var license: String
+    /**
+     * How many stickers it holds; 0 when the index does not name it.
+     */
+    public var stickers: UInt32
+    /**
+     * Its download, in bytes; 0 when the index does not name it.
+     */
+    public var bytes: UInt64
+    /**
+     * It is on this phone.
+     */
+    public var installed: Bool
+    /**
+     * A newer version than the one on this phone is offered.
+     */
+    public var update: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, 
+        /**
+         * Empty for a set in the folder the index no longer names.
+         */author: String, license: String, 
+        /**
+         * How many stickers it holds; 0 when the index does not name it.
+         */stickers: UInt32, 
+        /**
+         * Its download, in bytes; 0 when the index does not name it.
+         */bytes: UInt64, 
+        /**
+         * It is on this phone.
+         */installed: Bool, 
+        /**
+         * A newer version than the one on this phone is offered.
+         */update: Bool) {
+        self.id = id
+        self.name = name
+        self.author = author
+        self.license = license
+        self.stickers = stickers
+        self.bytes = bytes
+        self.installed = installed
+        self.update = update
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension StickerSetCard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStickerSetCard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StickerSetCard {
+        return
+            try StickerSetCard(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                author: FfiConverterString.read(from: &buf), 
+                license: FfiConverterString.read(from: &buf), 
+                stickers: FfiConverterUInt32.read(from: &buf), 
+                bytes: FfiConverterUInt64.read(from: &buf), 
+                installed: FfiConverterBool.read(from: &buf), 
+                update: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StickerSetCard, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.author, into: &buf)
+        FfiConverterString.write(value.license, into: &buf)
+        FfiConverterUInt32.write(value.stickers, into: &buf)
+        FfiConverterUInt64.write(value.bytes, into: &buf)
+        FfiConverterBool.write(value.installed, into: &buf)
+        FfiConverterBool.write(value.update, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStickerSetCard_lift(_ buf: RustBuffer) throws -> StickerSetCard {
+    return try FfiConverterTypeStickerSetCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStickerSetCard_lower(_ value: StickerSetCard) -> RustBuffer {
+    return FfiConverterTypeStickerSetCard.lower(value)
 }
 
 
 /**
  * One place of a template clip a person fills.
  */
-public struct TemplatePlace: Equatable, Hashable {
+nonisolated public struct TemplatePlace: Equatable, Hashable {
     public var slotId: String
     /**
      * How many slots this place fills together.
@@ -8949,13 +12852,13 @@ public struct TemplatePlace: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TemplatePlace: Sendable {}
+nonisolated extension TemplatePlace: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTemplatePlace: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTemplatePlace: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TemplatePlace {
         return
             try TemplatePlace(
@@ -8986,14 +12889,14 @@ public struct FfiConverterTypeTemplatePlace: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTemplatePlace_lift(_ buf: RustBuffer) throws -> TemplatePlace {
+nonisolated public func FfiConverterTypeTemplatePlace_lift(_ buf: RustBuffer) throws -> TemplatePlace {
     return try FfiConverterTypeTemplatePlace.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTemplatePlace_lower(_ value: TemplatePlace) -> RustBuffer {
+nonisolated public func FfiConverterTypeTemplatePlace_lower(_ value: TemplatePlace) -> RustBuffer {
     return FfiConverterTypeTemplatePlace.lower(value)
 }
 
@@ -9002,7 +12905,7 @@ public func FfiConverterTypeTemplatePlace_lower(_ value: TemplatePlace) -> RustB
  * One project template in the gallery. `modified_ms` is milliseconds
  * since 1970.
  */
-public struct TemplateSummary: Equatable, Hashable {
+nonisolated public struct TemplateSummary: Equatable, Hashable {
     public var path: String
     public var name: String
     public var category: String
@@ -9037,13 +12940,13 @@ public struct TemplateSummary: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TemplateSummary: Sendable {}
+nonisolated extension TemplateSummary: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTemplateSummary: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTemplateSummary: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TemplateSummary {
         return
             try TemplateSummary(
@@ -9074,14 +12977,14 @@ public struct FfiConverterTypeTemplateSummary: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTemplateSummary_lift(_ buf: RustBuffer) throws -> TemplateSummary {
+nonisolated public func FfiConverterTypeTemplateSummary_lift(_ buf: RustBuffer) throws -> TemplateSummary {
     return try FfiConverterTypeTemplateSummary.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTemplateSummary_lower(_ value: TemplateSummary) -> RustBuffer {
+nonisolated public func FfiConverterTypeTemplateSummary_lower(_ value: TemplateSummary) -> RustBuffer {
     return FfiConverterTypeTemplateSummary.lower(value)
 }
 
@@ -9089,7 +12992,7 @@ public func FfiConverterTypeTemplateSummary_lower(_ value: TemplateSummary) -> R
 /**
  * A template clip, as the editor shows it.
  */
-public struct TemplateView: Equatable, Hashable {
+nonisolated public struct TemplateView: Equatable, Hashable {
     public var clipId: String
     public var name: String
     public var badge: String
@@ -9132,13 +13035,13 @@ public struct TemplateView: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TemplateView: Sendable {}
+nonisolated extension TemplateView: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTemplateView: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTemplateView: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TemplateView {
         return
             try TemplateView(
@@ -9171,14 +13074,14 @@ public struct FfiConverterTypeTemplateView: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTemplateView_lift(_ buf: RustBuffer) throws -> TemplateView {
+nonisolated public func FfiConverterTypeTemplateView_lift(_ buf: RustBuffer) throws -> TemplateView {
     return try FfiConverterTypeTemplateView.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTemplateView_lower(_ value: TemplateView) -> RustBuffer {
+nonisolated public func FfiConverterTypeTemplateView_lower(_ value: TemplateView) -> RustBuffer {
     return FfiConverterTypeTemplateView.lower(value)
 }
 
@@ -9186,7 +13089,7 @@ public func FfiConverterTypeTemplateView_lower(_ value: TemplateView) -> RustBuf
 /**
  * One editable text of a template clip.
  */
-public struct TemplateWords: Equatable, Hashable {
+nonisolated public struct TemplateWords: Equatable, Hashable {
     public var textId: String
     public var words: String
 
@@ -9203,13 +13106,13 @@ public struct TemplateWords: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TemplateWords: Sendable {}
+nonisolated extension TemplateWords: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTemplateWords: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTemplateWords: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TemplateWords {
         return
             try TemplateWords(
@@ -9228,14 +13131,14 @@ public struct FfiConverterTypeTemplateWords: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTemplateWords_lift(_ buf: RustBuffer) throws -> TemplateWords {
+nonisolated public func FfiConverterTypeTemplateWords_lift(_ buf: RustBuffer) throws -> TemplateWords {
     return try FfiConverterTypeTemplateWords.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTemplateWords_lower(_ value: TemplateWords) -> RustBuffer {
+nonisolated public func FfiConverterTypeTemplateWords_lower(_ value: TemplateWords) -> RustBuffer {
     return FfiConverterTypeTemplateWords.lower(value)
 }
 
@@ -9243,7 +13146,7 @@ public func FfiConverterTypeTemplateWords_lower(_ value: TemplateWords) -> RustB
 /**
  * What a text clip says, the face it says it in, and how it looks.
  */
-public struct TextInfo: Equatable, Hashable {
+nonisolated public struct TextInfo: Equatable, Hashable {
     public var content: String
     public var face: String
     public var style: TextStyle
@@ -9262,13 +13165,13 @@ public struct TextInfo: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TextInfo: Sendable {}
+nonisolated extension TextInfo: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTextInfo: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTextInfo: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextInfo {
         return
             try TextInfo(
@@ -9289,14 +13192,14 @@ public struct FfiConverterTypeTextInfo: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextInfo_lift(_ buf: RustBuffer) throws -> TextInfo {
+nonisolated public func FfiConverterTypeTextInfo_lift(_ buf: RustBuffer) throws -> TextInfo {
     return try FfiConverterTypeTextInfo.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextInfo_lower(_ value: TextInfo) -> RustBuffer {
+nonisolated public func FfiConverterTypeTextInfo_lower(_ value: TextInfo) -> RustBuffer {
     return FfiConverterTypeTextInfo.lower(value)
 }
 
@@ -9305,7 +13208,7 @@ public func FfiConverterTypeTextInfo_lower(_ value: TextInfo) -> RustBuffer {
  * Which of bold, italic and underline every letter of a stretch of a
  * text clip has.
  */
-public struct TextPattern: Equatable, Hashable {
+nonisolated public struct TextPattern: Equatable, Hashable {
     public var bold: Bool
     public var italic: Bool
     public var underline: Bool
@@ -9324,13 +13227,13 @@ public struct TextPattern: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TextPattern: Sendable {}
+nonisolated extension TextPattern: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTextPattern: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTextPattern: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextPattern {
         return
             try TextPattern(
@@ -9351,14 +13254,14 @@ public struct FfiConverterTypeTextPattern: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextPattern_lift(_ buf: RustBuffer) throws -> TextPattern {
+nonisolated public func FfiConverterTypeTextPattern_lift(_ buf: RustBuffer) throws -> TextPattern {
     return try FfiConverterTypeTextPattern.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextPattern_lower(_ value: TextPattern) -> RustBuffer {
+nonisolated public func FfiConverterTypeTextPattern_lower(_ value: TextPattern) -> RustBuffer {
     return FfiConverterTypeTextPattern.lower(value)
 }
 
@@ -9367,7 +13270,7 @@ public func FfiConverterTypeTextPattern_lower(_ value: TextPattern) -> RustBuffe
  * A preset look: its letters' color and, each empty when off, its
  * outline, box and shadow.
  */
-public struct TextPresetLook: Equatable, Hashable {
+nonisolated public struct TextPresetLook: Equatable, Hashable {
     public var name: String
     public var color: String
     public var outline: String
@@ -9390,13 +13293,13 @@ public struct TextPresetLook: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TextPresetLook: Sendable {}
+nonisolated extension TextPresetLook: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTextPresetLook: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTextPresetLook: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextPresetLook {
         return
             try TextPresetLook(
@@ -9421,14 +13324,14 @@ public struct FfiConverterTypeTextPresetLook: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextPresetLook_lift(_ buf: RustBuffer) throws -> TextPresetLook {
+nonisolated public func FfiConverterTypeTextPresetLook_lift(_ buf: RustBuffer) throws -> TextPresetLook {
     return try FfiConverterTypeTextPresetLook.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextPresetLook_lower(_ value: TextPresetLook) -> RustBuffer {
+nonisolated public func FfiConverterTypeTextPresetLook_lower(_ value: TextPresetLook) -> RustBuffer {
     return FfiConverterTypeTextPresetLook.lower(value)
 }
 
@@ -9437,7 +13340,7 @@ public func FfiConverterTypeTextPresetLook_lower(_ value: TextPresetLook) -> Rus
  * How a title looks. A part with an empty color is off. Widths and
  * distances are in ems and hundredths of an em; the rest are 0 to 1.
  */
-public struct TextStyle: Equatable, Hashable {
+nonisolated public struct TextStyle: Equatable, Hashable {
     public var size: Double
     public var color: String
     public var outlineColor: String
@@ -9502,13 +13405,13 @@ public struct TextStyle: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TextStyle: Sendable {}
+nonisolated extension TextStyle: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTextStyle: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTextStyle: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextStyle {
         return
             try TextStyle(
@@ -9561,14 +13464,14 @@ public struct FfiConverterTypeTextStyle: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextStyle_lift(_ buf: RustBuffer) throws -> TextStyle {
+nonisolated public func FfiConverterTypeTextStyle_lift(_ buf: RustBuffer) throws -> TextStyle {
     return try FfiConverterTypeTextStyle.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextStyle_lower(_ value: TextStyle) -> RustBuffer {
+nonisolated public func FfiConverterTypeTextStyle_lower(_ value: TextStyle) -> RustBuffer {
     return FfiConverterTypeTextStyle.lower(value)
 }
 
@@ -9578,7 +13481,7 @@ public func FfiConverterTypeTextStyle_lower(_ value: TextStyle) -> RustBuffer {
  * pixels, outlines ems, shadow distances hundredths of an em; the rest are
  * 0 to 1.
  */
-public struct TextStyleRanges: Equatable, Hashable {
+nonisolated public struct TextStyleRanges: Equatable, Hashable {
     public var sizeMin: Double
     public var sizeMax: Double
     public var outlineMax: Double
@@ -9627,13 +13530,13 @@ public struct TextStyleRanges: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TextStyleRanges: Sendable {}
+nonisolated extension TextStyleRanges: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTextStyleRanges: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTextStyleRanges: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextStyleRanges {
         return
             try TextStyleRanges(
@@ -9678,14 +13581,14 @@ public struct FfiConverterTypeTextStyleRanges: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextStyleRanges_lift(_ buf: RustBuffer) throws -> TextStyleRanges {
+nonisolated public func FfiConverterTypeTextStyleRanges_lift(_ buf: RustBuffer) throws -> TextStyleRanges {
     return try FfiConverterTypeTextStyleRanges.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextStyleRanges_lower(_ value: TextStyleRanges) -> RustBuffer {
+nonisolated public func FfiConverterTypeTextStyleRanges_lower(_ value: TextStyleRanges) -> RustBuffer {
     return FfiConverterTypeTextStyleRanges.lower(value)
 }
 
@@ -9693,7 +13596,7 @@ public func FfiConverterTypeTextStyleRanges_lower(_ value: TextStyleRanges) -> R
 /**
  * One ruler tick. A major tick carries its label.
  */
-public struct Tick: Equatable, Hashable {
+nonisolated public struct Tick: Equatable, Hashable {
     public var timeUs: Int64
     public var major: Bool
     public var label: String?
@@ -9712,13 +13615,13 @@ public struct Tick: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Tick: Sendable {}
+nonisolated extension Tick: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTick: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTick: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Tick {
         return
             try Tick(
@@ -9739,14 +13642,14 @@ public struct FfiConverterTypeTick: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTick_lift(_ buf: RustBuffer) throws -> Tick {
+nonisolated public func FfiConverterTypeTick_lift(_ buf: RustBuffer) throws -> Tick {
     return try FfiConverterTypeTick.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTick_lower(_ value: Tick) -> RustBuffer {
+nonisolated public func FfiConverterTypeTick_lower(_ value: Tick) -> RustBuffer {
     return FfiConverterTypeTick.lower(value)
 }
 
@@ -9755,7 +13658,7 @@ public func FfiConverterTypeTick_lower(_ value: Tick) -> RustBuffer {
  * One filmstrip tile, in points from the clip's left edge. `key` names the
  * picture for [`Editor::thumb`]; `ready` says it is stored.
  */
-public struct Tile: Equatable, Hashable {
+nonisolated public struct Tile: Equatable, Hashable {
     public var left: Double
     public var width: Double
     public var key: String
@@ -9776,13 +13679,13 @@ public struct Tile: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Tile: Sendable {}
+nonisolated extension Tile: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTile: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTile: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Tile {
         return
             try Tile(
@@ -9805,14 +13708,14 @@ public struct FfiConverterTypeTile: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTile_lift(_ buf: RustBuffer) throws -> Tile {
+nonisolated public func FfiConverterTypeTile_lift(_ buf: RustBuffer) throws -> Tile {
     return try FfiConverterTypeTile.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTile_lower(_ value: Tile) -> RustBuffer {
+nonisolated public func FfiConverterTypeTile_lower(_ value: Tile) -> RustBuffer {
     return FfiConverterTypeTile.lower(value)
 }
 
@@ -9821,7 +13724,7 @@ public func FfiConverterTypeTile_lower(_ value: Tile) -> RustBuffer {
  * A tool as a bar shows it. `ready` says it works on the phone today;
  * `opens` names the bar it opens instead of acting.
  */
-public struct ToolItem: Equatable, Hashable {
+nonisolated public struct ToolItem: Equatable, Hashable {
     public var kind: ToolKind
     public var label: String
     public var ready: Bool
@@ -9842,13 +13745,13 @@ public struct ToolItem: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ToolItem: Sendable {}
+nonisolated extension ToolItem: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeToolItem: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeToolItem: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToolItem {
         return
             try ToolItem(
@@ -9871,41 +13774,39 @@ public struct FfiConverterTypeToolItem: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeToolItem_lift(_ buf: RustBuffer) throws -> ToolItem {
+nonisolated public func FfiConverterTypeToolItem_lift(_ buf: RustBuffer) throws -> ToolItem {
     return try FfiConverterTypeToolItem.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeToolItem_lower(_ value: ToolItem) -> RustBuffer {
+nonisolated public func FfiConverterTypeToolItem_lower(_ value: ToolItem) -> RustBuffer {
     return FfiConverterTypeToolItem.lower(value)
 }
 
 
 /**
- * A transition the shelf shows. `id` is what `set_transition` takes;
- * `preview` is the file name of its looping preview video in the app.
+ * A transition the shelf shows. `id` is what `set_transition` takes, and
+ * what `draw_tiles` draws its playing tile from.
  */
-public struct TransitionChoice: Equatable, Hashable {
+nonisolated public struct TransitionChoice: Equatable, Hashable {
     public var id: String
     public var name: String
     /**
      * The shelf tab it sits under.
      */
     public var category: String
-    public var preview: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(id: String, name: String, 
         /**
          * The shelf tab it sits under.
-         */category: String, preview: String) {
+         */category: String) {
         self.id = id
         self.name = name
         self.category = category
-        self.preview = preview
     }
 
     
@@ -9914,20 +13815,19 @@ public struct TransitionChoice: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TransitionChoice: Sendable {}
+nonisolated extension TransitionChoice: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTransitionChoice: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTransitionChoice: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TransitionChoice {
         return
             try TransitionChoice(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                category: FfiConverterString.read(from: &buf), 
-                preview: FfiConverterString.read(from: &buf)
+                category: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -9935,7 +13835,6 @@ public struct FfiConverterTypeTransitionChoice: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.category, into: &buf)
-        FfiConverterString.write(value.preview, into: &buf)
     }
 }
 
@@ -9943,15 +13842,429 @@ public struct FfiConverterTypeTransitionChoice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTransitionChoice_lift(_ buf: RustBuffer) throws -> TransitionChoice {
+nonisolated public func FfiConverterTypeTransitionChoice_lift(_ buf: RustBuffer) throws -> TransitionChoice {
     return try FfiConverterTypeTransitionChoice.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTransitionChoice_lower(_ value: TransitionChoice) -> RustBuffer {
+nonisolated public func FfiConverterTypeTransitionChoice_lower(_ value: TransitionChoice) -> RustBuffer {
     return FfiConverterTypeTransitionChoice.lower(value)
+}
+
+
+/**
+ * A clip's filmstrip as a trim being dragged would leave it.
+ */
+nonisolated public struct TrimFilm: Equatable, Hashable {
+    /**
+     * Where the dragged edge would land, held by the media's length.
+     */
+    public var edgeUs: Int64
+    /**
+     * The tiles, in points from the clip's left edge then.
+     */
+    public var tiles: [Tile]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Where the dragged edge would land, held by the media's length.
+         */edgeUs: Int64, 
+        /**
+         * The tiles, in points from the clip's left edge then.
+         */tiles: [Tile]) {
+        self.edgeUs = edgeUs
+        self.tiles = tiles
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension TrimFilm: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeTrimFilm: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TrimFilm {
+        return
+            try TrimFilm(
+                edgeUs: FfiConverterInt64.read(from: &buf), 
+                tiles: FfiConverterSequenceTypeTile.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TrimFilm, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.edgeUs, into: &buf)
+        FfiConverterSequenceTypeTile.write(value.tiles, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTrimFilm_lift(_ buf: RustBuffer) throws -> TrimFilm {
+    return try FfiConverterTypeTrimFilm.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTrimFilm_lower(_ value: TrimFilm) -> RustBuffer {
+    return FfiConverterTypeTrimFilm.lower(value)
+}
+
+
+/**
+ * Whether Undo and Redo have a step to take.
+ */
+nonisolated public struct UndoState: Equatable, Hashable {
+    public var canUndo: Bool
+    public var canRedo: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(canUndo: Bool, canRedo: Bool) {
+        self.canUndo = canUndo
+        self.canRedo = canRedo
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension UndoState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeUndoState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UndoState {
+        return
+            try UndoState(
+                canUndo: FfiConverterBool.read(from: &buf), 
+                canRedo: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: UndoState, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.canUndo, into: &buf)
+        FfiConverterBool.write(value.canRedo, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeUndoState_lift(_ buf: RustBuffer) throws -> UndoState {
+    return try FfiConverterTypeUndoState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeUndoState_lower(_ value: UndoState) -> RustBuffer {
+    return FfiConverterTypeUndoState.lower(value)
+}
+
+
+/**
+ * A voice as the picker shows it.
+ */
+nonisolated public struct VoiceCard: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    /**
+     * "American" or "British".
+     */
+    public var accent: String
+    /**
+     * "Female" or "Male".
+     */
+    public var kind: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, 
+        /**
+         * "American" or "British".
+         */accent: String, 
+        /**
+         * "Female" or "Male".
+         */kind: String) {
+        self.id = id
+        self.name = name
+        self.accent = accent
+        self.kind = kind
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension VoiceCard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeVoiceCard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceCard {
+        return
+            try VoiceCard(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                accent: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VoiceCard, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.accent, into: &buf)
+        FfiConverterString.write(value.kind, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceCard_lift(_ buf: RustBuffer) throws -> VoiceCard {
+    return try FfiConverterTypeVoiceCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceCard_lower(_ value: VoiceCard) -> RustBuffer {
+    return FfiConverterTypeVoiceCard.lower(value)
+}
+
+
+/**
+ * The voice and speed Text to speech used last.
+ */
+nonisolated public struct VoiceChoice: Equatable, Hashable {
+    public var voice: String
+    /**
+     * 1 is the voice's own pace.
+     */
+    public var speed: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(voice: String, 
+        /**
+         * 1 is the voice's own pace.
+         */speed: Float) {
+        self.voice = voice
+        self.speed = speed
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension VoiceChoice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeVoiceChoice: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceChoice {
+        return
+            try VoiceChoice(
+                voice: FfiConverterString.read(from: &buf), 
+                speed: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VoiceChoice, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.voice, into: &buf)
+        FfiConverterFloat.write(value.speed, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceChoice_lift(_ buf: RustBuffer) throws -> VoiceChoice {
+    return try FfiConverterTypeVoiceChoice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceChoice_lower(_ value: VoiceChoice) -> RustBuffer {
+    return FfiConverterTypeVoiceChoice.lower(value)
+}
+
+
+/**
+ * One voice the Voice changer offers.
+ */
+nonisolated public struct VoiceEffect: Equatable, Hashable {
+    public var id: String
+    public var name: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension VoiceEffect: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeVoiceEffect: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceEffect {
+        return
+            try VoiceEffect(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VoiceEffect, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceEffect_lift(_ buf: RustBuffer) throws -> VoiceEffect {
+    return try FfiConverterTypeVoiceEffect.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceEffect_lower(_ value: VoiceEffect) -> RustBuffer {
+    return FfiConverterTypeVoiceEffect.lower(value)
+}
+
+
+/**
+ * How Text to speech stands on this phone.
+ */
+nonisolated public struct VoiceModel: Equatable, Hashable {
+    /**
+     * Why this phone cannot run Text to speech, to show in place of the
+     * picker; empty when it can. When it is set, offer nothing.
+     */
+    public var refusal: String
+    /**
+     * The voice model and its voices are on this phone: nothing to ask.
+     */
+    public var ready: Bool
+    /**
+     * Bytes the download brings.
+     */
+    public var bytes: UInt64
+    /**
+     * What to ask before it starts.
+     */
+    public var question: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Why this phone cannot run Text to speech, to show in place of the
+         * picker; empty when it can. When it is set, offer nothing.
+         */refusal: String, 
+        /**
+         * The voice model and its voices are on this phone: nothing to ask.
+         */ready: Bool, 
+        /**
+         * Bytes the download brings.
+         */bytes: UInt64, 
+        /**
+         * What to ask before it starts.
+         */question: String) {
+        self.refusal = refusal
+        self.ready = ready
+        self.bytes = bytes
+        self.question = question
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension VoiceModel: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeVoiceModel: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceModel {
+        return
+            try VoiceModel(
+                refusal: FfiConverterString.read(from: &buf), 
+                ready: FfiConverterBool.read(from: &buf), 
+                bytes: FfiConverterUInt64.read(from: &buf), 
+                question: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VoiceModel, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.refusal, into: &buf)
+        FfiConverterBool.write(value.ready, into: &buf)
+        FfiConverterUInt64.write(value.bytes, into: &buf)
+        FfiConverterString.write(value.question, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceModel_lift(_ buf: RustBuffer) throws -> VoiceModel {
+    return try FfiConverterTypeVoiceModel.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceModel_lower(_ value: VoiceModel) -> RustBuffer {
+    return FfiConverterTypeVoiceModel.lower(value)
 }
 
 
@@ -9959,7 +14272,7 @@ public func FfiConverterTypeTransitionChoice_lower(_ value: TransitionChoice) ->
  * One clip's sound: a level, 0 to 1, per point from `first`, points from
  * the clip's left edge. `ready` is false while the file is still read.
  */
-public struct Wave: Equatable, Hashable {
+nonisolated public struct Wave: Equatable, Hashable {
     public var clipId: String
     public var first: UInt32
     public var levels: [Float]
@@ -9984,13 +14297,13 @@ public struct Wave: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Wave: Sendable {}
+nonisolated extension Wave: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeWave: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeWave: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Wave {
         return
             try Wave(
@@ -10017,23 +14330,108 @@ public struct FfiConverterTypeWave: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeWave_lift(_ buf: RustBuffer) throws -> Wave {
+nonisolated public func FfiConverterTypeWave_lift(_ buf: RustBuffer) throws -> Wave {
     return try FfiConverterTypeWave.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeWave_lower(_ value: Wave) -> RustBuffer {
+nonisolated public func FfiConverterTypeWave_lower(_ value: Wave) -> RustBuffer {
     return FfiConverterTypeWave.lower(value)
 }
+
+
+/**
+ * A model the AI tools download.
+ */
+
+nonisolated public enum AiModelKind: Equatable, Hashable {
+    
+    /**
+     * Auto reframe.
+     */
+    case depth
+    /**
+     * Auto beats.
+     */
+    case beats
+    /**
+     * Reduce noise, Enhance voice and Isolate voice.
+     */
+    case voice
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension AiModelKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeAiModelKind: FfiConverterRustBuffer {
+    typealias SwiftType = AiModelKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AiModelKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .depth
+        
+        case 2: return .beats
+        
+        case 3: return .voice
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AiModelKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .depth:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .beats:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .voice:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAiModelKind_lift(_ buf: RustBuffer) throws -> AiModelKind {
+    return try FfiConverterTypeAiModelKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAiModelKind_lower(_ value: AiModelKind) -> RustBuffer {
+    return FfiConverterTypeAiModelKind.lower(value)
+}
+
 
 
 /**
  * A side of the Animation panel.
  */
 
-public enum AnimationSide: Equatable, Hashable {
+nonisolated public enum AnimationSide: Equatable, Hashable {
     
     case `in`
     case out
@@ -10049,13 +14447,13 @@ public enum AnimationSide: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension AnimationSide: Sendable {}
+nonisolated extension AnimationSide: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeAnimationSide: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeAnimationSide: FfiConverterRustBuffer {
     typealias SwiftType = AnimationSide
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AnimationSide {
@@ -10095,14 +14493,14 @@ public struct FfiConverterTypeAnimationSide: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAnimationSide_lift(_ buf: RustBuffer) throws -> AnimationSide {
+nonisolated public func FfiConverterTypeAnimationSide_lift(_ buf: RustBuffer) throws -> AnimationSide {
     return try FfiConverterTypeAnimationSide.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeAnimationSide_lower(_ value: AnimationSide) -> RustBuffer {
+nonisolated public func FfiConverterTypeAnimationSide_lower(_ value: AnimationSide) -> RustBuffer {
     return FfiConverterTypeAnimationSide.lower(value)
 }
 
@@ -10112,7 +14510,7 @@ public func FfiConverterTypeAnimationSide_lower(_ value: AnimationSide) -> RustB
  * What fills the canvas around the main pictures.
  */
 
-public enum Background: Equatable, Hashable {
+nonisolated public enum Background: Equatable, Hashable {
     
     /**
      * Clear: black shows.
@@ -10136,13 +14534,13 @@ public enum Background: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Background: Sendable {}
+nonisolated extension Background: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeBackground: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeBackground: FfiConverterRustBuffer {
     typealias SwiftType = Background
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Background {
@@ -10186,15 +14584,91 @@ public struct FfiConverterTypeBackground: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeBackground_lift(_ buf: RustBuffer) throws -> Background {
+nonisolated public func FfiConverterTypeBackground_lift(_ buf: RustBuffer) throws -> Background {
     return try FfiConverterTypeBackground.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeBackground_lower(_ value: Background) -> RustBuffer {
+nonisolated public func FfiConverterTypeBackground_lower(_ value: Background) -> RustBuffer {
     return FfiConverterTypeBackground.lower(value)
+}
+
+
+
+/**
+ * What a track starts from.
+ */
+
+nonisolated public enum BodyPart: Equatable, Hashable {
+    
+    case face
+    case body
+    case hand
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension BodyPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeBodyPart: FfiConverterRustBuffer {
+    typealias SwiftType = BodyPart
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BodyPart {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .face
+        
+        case 2: return .body
+        
+        case 3: return .hand
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BodyPart, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .face:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .body:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .hand:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeBodyPart_lift(_ buf: RustBuffer) throws -> BodyPart {
+    return try FfiConverterTypeBodyPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeBodyPart_lower(_ value: BodyPart) -> RustBuffer {
+    return FfiConverterTypeBodyPart.lower(value)
 }
 
 
@@ -10203,7 +14677,7 @@ public func FfiConverterTypeBackground_lower(_ value: Background) -> RustBuffer 
  * A letter case to rewrite caption words in.
  */
 
-public enum CaptionCase: Equatable, Hashable {
+nonisolated public enum CaptionCase: Equatable, Hashable {
     
     case upper
     case lower
@@ -10216,13 +14690,13 @@ public enum CaptionCase: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension CaptionCase: Sendable {}
+nonisolated extension CaptionCase: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeCaptionCase: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeCaptionCase: FfiConverterRustBuffer {
     typealias SwiftType = CaptionCase
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CaptionCase {
@@ -10262,14 +14736,14 @@ public struct FfiConverterTypeCaptionCase: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCaptionCase_lift(_ buf: RustBuffer) throws -> CaptionCase {
+nonisolated public func FfiConverterTypeCaptionCase_lift(_ buf: RustBuffer) throws -> CaptionCase {
     return try FfiConverterTypeCaptionCase.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeCaptionCase_lower(_ value: CaptionCase) -> RustBuffer {
+nonisolated public func FfiConverterTypeCaptionCase_lower(_ value: CaptionCase) -> RustBuffer {
     return FfiConverterTypeCaptionCase.lower(value)
 }
 
@@ -10279,7 +14753,7 @@ public func FfiConverterTypeCaptionCase_lower(_ value: CaptionCase) -> RustBuffe
  * Why a call left the project as it was.
  */
 public 
-enum EditorError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+nonisolated enum EditorError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
     
     
@@ -10298,13 +14772,13 @@ enum EditorError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 }
 
 #if compiler(>=6)
-extension EditorError: Sendable {}
+nonisolated extension EditorError: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeEditorError: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeEditorError: FfiConverterRustBuffer {
     typealias SwiftType = EditorError
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EditorError {
@@ -10341,14 +14815,14 @@ public struct FfiConverterTypeEditorError: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeEditorError_lift(_ buf: RustBuffer) throws -> EditorError {
+nonisolated public func FfiConverterTypeEditorError_lift(_ buf: RustBuffer) throws -> EditorError {
     return try FfiConverterTypeEditorError.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeEditorError_lower(_ value: EditorError) -> RustBuffer {
+nonisolated public func FfiConverterTypeEditorError_lower(_ value: EditorError) -> RustBuffer {
     return FfiConverterTypeEditorError.lower(value)
 }
 
@@ -10357,7 +14831,7 @@ public func FfiConverterTypeEditorError_lower(_ value: EditorError) -> RustBuffe
  * How many bits a second an export's picture gets.
  */
 
-public enum ExportQuality: Equatable, Hashable {
+nonisolated public enum ExportQuality: Equatable, Hashable {
     
     /**
      * Half the recommended: a smaller file.
@@ -10379,13 +14853,13 @@ public enum ExportQuality: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ExportQuality: Sendable {}
+nonisolated extension ExportQuality: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeExportQuality: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeExportQuality: FfiConverterRustBuffer {
     typealias SwiftType = ExportQuality
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ExportQuality {
@@ -10425,15 +14899,179 @@ public struct FfiConverterTypeExportQuality: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeExportQuality_lift(_ buf: RustBuffer) throws -> ExportQuality {
+nonisolated public func FfiConverterTypeExportQuality_lift(_ buf: RustBuffer) throws -> ExportQuality {
     return try FfiConverterTypeExportQuality.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeExportQuality_lower(_ value: ExportQuality) -> RustBuffer {
+nonisolated public func FfiConverterTypeExportQuality_lower(_ value: ExportQuality) -> RustBuffer {
     return FfiConverterTypeExportQuality.lower(value)
+}
+
+
+
+/**
+ * Where a clip's face search stands.
+ */
+
+nonisolated public enum FaceSearch: Equatable, Hashable {
+    
+    /**
+     * The face detector is not on this phone: offer its download.
+     */
+    case noDetector
+    /**
+     * Not searched yet: `find_faces` searches it.
+     */
+    case notLooked
+    /**
+     * Searched, and the clip has no face: say `no_face_message`.
+     */
+    case noFace
+    /**
+     * A face is in at least part of the clip.
+     */
+    case faces
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension FaceSearch: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeFaceSearch: FfiConverterRustBuffer {
+    typealias SwiftType = FaceSearch
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FaceSearch {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .noDetector
+        
+        case 2: return .notLooked
+        
+        case 3: return .noFace
+        
+        case 4: return .faces
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FaceSearch, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .noDetector:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .notLooked:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .noFace:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .faces:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFaceSearch_lift(_ buf: RustBuffer) throws -> FaceSearch {
+    return try FfiConverterTypeFaceSearch.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFaceSearch_lower(_ value: FaceSearch) -> RustBuffer {
+    return FfiConverterTypeFaceSearch.lower(value)
+}
+
+
+
+/**
+ * The side of a clip's sound Fill channel plays in both ears.
+ */
+
+nonisolated public enum FillSide: Equatable, Hashable {
+    
+    case left
+    case right
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension FillSide: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeFillSide: FfiConverterRustBuffer {
+    typealias SwiftType = FillSide
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FillSide {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .left
+        
+        case 2: return .right
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FillSide, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .left:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .right:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFillSide_lift(_ buf: RustBuffer) throws -> FillSide {
+    return try FfiConverterTypeFillSide.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFillSide_lower(_ value: FillSide) -> RustBuffer {
+    return FfiConverterTypeFillSide.lower(value)
 }
 
 
@@ -10442,7 +15080,7 @@ public func FfiConverterTypeExportQuality_lower(_ value: ExportQuality) -> RustB
  * What a row holds.
  */
 
-public enum LaneKind: Equatable, Hashable {
+nonisolated public enum LaneKind: Equatable, Hashable {
     
     case video
     case audio
@@ -10460,13 +15098,13 @@ public enum LaneKind: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension LaneKind: Sendable {}
+nonisolated extension LaneKind: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeLaneKind: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeLaneKind: FfiConverterRustBuffer {
     typealias SwiftType = LaneKind
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LaneKind {
@@ -10536,14 +15174,14 @@ public struct FfiConverterTypeLaneKind: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLaneKind_lift(_ buf: RustBuffer) throws -> LaneKind {
+nonisolated public func FfiConverterTypeLaneKind_lift(_ buf: RustBuffer) throws -> LaneKind {
     return try FfiConverterTypeLaneKind.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLaneKind_lower(_ value: LaneKind) -> RustBuffer {
+nonisolated public func FfiConverterTypeLaneKind_lower(_ value: LaneKind) -> RustBuffer {
     return FfiConverterTypeLaneKind.lower(value)
 }
 
@@ -10553,7 +15191,7 @@ public func FfiConverterTypeLaneKind_lower(_ value: LaneKind) -> RustBuffer {
  * Where Layers moves a clip among those it overlaps.
  */
 
-public enum LayerStep: Equatable, Hashable {
+nonisolated public enum LayerStep: Equatable, Hashable {
     
     case forward
     case backward
@@ -10567,13 +15205,13 @@ public enum LayerStep: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension LayerStep: Sendable {}
+nonisolated extension LayerStep: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeLayerStep: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeLayerStep: FfiConverterRustBuffer {
     typealias SwiftType = LayerStep
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LayerStep {
@@ -10619,15 +15257,329 @@ public struct FfiConverterTypeLayerStep: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLayerStep_lift(_ buf: RustBuffer) throws -> LayerStep {
+nonisolated public func FfiConverterTypeLayerStep_lift(_ buf: RustBuffer) throws -> LayerStep {
     return try FfiConverterTypeLayerStep.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLayerStep_lower(_ value: LayerStep) -> RustBuffer {
+nonisolated public func FfiConverterTypeLayerStep_lower(_ value: LayerStep) -> RustBuffer {
     return FfiConverterTypeLayerStep.lower(value)
+}
+
+
+
+/**
+ * A picking model to time on the phone.
+ */
+
+nonisolated public enum PickBenchModel: Equatable, Hashable {
+    
+    /**
+     * Auto removal's model, reading squares of `side` pixels.
+     */
+    case auto(side: UInt32
+    )
+    /**
+     * Portrait matting, MODNet.
+     */
+    case portrait
+    /**
+     * MobileSAM: reading a frame, and a click.
+     */
+    case select
+    /**
+     * The follower: one frame of a run, reading squares of `side` and
+     * looking back at `recent` frames, in 16-bit floats when `half`.
+     */
+    case follow(side: UInt32, recent: UInt32, half: Bool
+    )
+    /**
+     * LaMa: one frame filled.
+     */
+    case inpaint
+    /**
+     * The face detector.
+     */
+    case face
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension PickBenchModel: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer {
+    typealias SwiftType = PickBenchModel
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickBenchModel {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .auto(side: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 2: return .portrait
+        
+        case 3: return .select
+        
+        case 4: return .follow(side: try FfiConverterUInt32.read(from: &buf), recent: try FfiConverterUInt32.read(from: &buf), half: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 5: return .inpaint
+        
+        case 6: return .face
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PickBenchModel, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .auto(side):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt32.write(side, into: &buf)
+            
+        
+        case .portrait:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .select:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .follow(side,recent,half):
+            writeInt(&buf, Int32(4))
+            FfiConverterUInt32.write(side, into: &buf)
+            FfiConverterUInt32.write(recent, into: &buf)
+            FfiConverterBool.write(half, into: &buf)
+            
+        
+        case .inpaint:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .face:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickBenchModel_lift(_ buf: RustBuffer) throws -> PickBenchModel {
+    return try FfiConverterTypePickBenchModel.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickBenchModel_lower(_ value: PickBenchModel) -> RustBuffer {
+    return FfiConverterTypePickBenchModel.lower(value)
+}
+
+
+
+/**
+ * A feature whose models download together.
+ */
+
+nonisolated public enum PickFeature: Equatable, Hashable {
+    
+    /**
+     * Remove BG's Auto removal on a video.
+     */
+    case autoRemoval
+    /**
+     * Remove BG's Auto removal on a photo, by the desktop's model.
+     */
+    case autoRemovalPhoto
+    /**
+     * Remove BG's Custom removal: select by taps or paint, followed.
+     */
+    case customRemoval
+    /**
+     * AI remove: select or paint, follow, fill.
+     */
+    case aiRemove
+    /**
+     * Tracking: face, body and hand detectors, the box tracker, a tap.
+     */
+    case tracking
+    /**
+     * Retouch: the face detector.
+     */
+    case retouch
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension PickFeature: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickFeature: FfiConverterRustBuffer {
+    typealias SwiftType = PickFeature
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickFeature {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .autoRemoval
+        
+        case 2: return .autoRemovalPhoto
+        
+        case 3: return .customRemoval
+        
+        case 4: return .aiRemove
+        
+        case 5: return .tracking
+        
+        case 6: return .retouch
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PickFeature, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .autoRemoval:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .autoRemovalPhoto:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .customRemoval:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .aiRemove:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .tracking:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .retouch:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickFeature_lift(_ buf: RustBuffer) throws -> PickFeature {
+    return try FfiConverterTypePickFeature.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickFeature_lower(_ value: PickFeature) -> RustBuffer {
+    return FfiConverterTypePickFeature.lower(value)
+}
+
+
+
+/**
+ * Which tool picks go to.
+ */
+
+nonisolated public enum PickTarget: Equatable, Hashable {
+    
+    /**
+     * Remove BG's Custom removal: what to keep.
+     */
+    case keep
+    /**
+     * AI remove: what to take out.
+     */
+    case remove
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension PickTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickTarget: FfiConverterRustBuffer {
+    typealias SwiftType = PickTarget
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickTarget {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .keep
+        
+        case 2: return .remove
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PickTarget, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .keep:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .remove:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickTarget_lift(_ buf: RustBuffer) throws -> PickTarget {
+    return try FfiConverterTypePickTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickTarget_lower(_ value: PickTarget) -> RustBuffer {
+    return FfiConverterTypePickTarget.lower(value)
 }
 
 
@@ -10636,7 +15588,7 @@ public func FfiConverterTypeLayerStep_lower(_ value: LayerStep) -> RustBuffer {
  * One change on the Basic page.
  */
 
-public enum PlaceChange: Equatable, Hashable {
+nonisolated public enum PlaceChange: Equatable, Hashable {
     
     case position(x: Double, y: Double
     )
@@ -10656,13 +15608,13 @@ public enum PlaceChange: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension PlaceChange: Sendable {}
+nonisolated extension PlaceChange: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypePlaceChange: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypePlaceChange: FfiConverterRustBuffer {
     typealias SwiftType = PlaceChange
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlaceChange {
@@ -10715,14 +15667,14 @@ public struct FfiConverterTypePlaceChange: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePlaceChange_lift(_ buf: RustBuffer) throws -> PlaceChange {
+nonisolated public func FfiConverterTypePlaceChange_lift(_ buf: RustBuffer) throws -> PlaceChange {
     return try FfiConverterTypePlaceChange.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypePlaceChange_lower(_ value: PlaceChange) -> RustBuffer {
+nonisolated public func FfiConverterTypePlaceChange_lower(_ value: PlaceChange) -> RustBuffer {
     return FfiConverterTypePlaceChange.lower(value)
 }
 
@@ -10732,7 +15684,7 @@ public func FfiConverterTypePlaceChange_lower(_ value: PlaceChange) -> RustBuffe
  * Which cover the project has.
  */
 
-public enum ProjectCover: Equatable, Hashable {
+nonisolated public enum ProjectCover: Equatable, Hashable {
     
     /**
      * The timeline's picture at this time.
@@ -10751,13 +15703,13 @@ public enum ProjectCover: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ProjectCover: Sendable {}
+nonisolated extension ProjectCover: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeProjectCover: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeProjectCover: FfiConverterRustBuffer {
     typealias SwiftType = ProjectCover
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectCover {
@@ -10793,15 +15745,91 @@ public struct FfiConverterTypeProjectCover: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeProjectCover_lift(_ buf: RustBuffer) throws -> ProjectCover {
+nonisolated public func FfiConverterTypeProjectCover_lift(_ buf: RustBuffer) throws -> ProjectCover {
     return try FfiConverterTypeProjectCover.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeProjectCover_lower(_ value: ProjectCover) -> RustBuffer {
+nonisolated public func FfiConverterTypeProjectCover_lower(_ value: ProjectCover) -> RustBuffer {
     return FfiConverterTypeProjectCover.lower(value)
+}
+
+
+
+/**
+ * How a clip's background is removed.
+ */
+
+nonisolated public enum RemoveBgMode: Equatable, Hashable {
+    
+    case off
+    case auto
+    case custom
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension RemoveBgMode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeRemoveBgMode: FfiConverterRustBuffer {
+    typealias SwiftType = RemoveBgMode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RemoveBgMode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .off
+        
+        case 2: return .auto
+        
+        case 3: return .custom
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RemoveBgMode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .off:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .auto:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .custom:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeRemoveBgMode_lift(_ buf: RustBuffer) throws -> RemoveBgMode {
+    return try FfiConverterTypeRemoveBgMode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeRemoveBgMode_lower(_ value: RemoveBgMode) -> RustBuffer {
+    return FfiConverterTypeRemoveBgMode.lower(value)
 }
 
 
@@ -10810,7 +15838,7 @@ public func FfiConverterTypeProjectCover_lower(_ value: ProjectCover) -> RustBuf
  * One change to a shape's look. See [`ShapeStyle`] for the units.
  */
 
-public enum ShapeStyleChange: Equatable, Hashable {
+nonisolated public enum ShapeStyleChange: Equatable, Hashable {
     
     /**
      * An empty color takes the fill off.
@@ -10837,13 +15865,13 @@ public enum ShapeStyleChange: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ShapeStyleChange: Sendable {}
+nonisolated extension ShapeStyleChange: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeShapeStyleChange: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeShapeStyleChange: FfiConverterRustBuffer {
     typealias SwiftType = ShapeStyleChange
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ShapeStyleChange {
@@ -10904,14 +15932,14 @@ public struct FfiConverterTypeShapeStyleChange: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeShapeStyleChange_lift(_ buf: RustBuffer) throws -> ShapeStyleChange {
+nonisolated public func FfiConverterTypeShapeStyleChange_lift(_ buf: RustBuffer) throws -> ShapeStyleChange {
     return try FfiConverterTypeShapeStyleChange.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeShapeStyleChange_lower(_ value: ShapeStyleChange) -> RustBuffer {
+nonisolated public func FfiConverterTypeShapeStyleChange_lower(_ value: ShapeStyleChange) -> RustBuffer {
     return FfiConverterTypeShapeStyleChange.lower(value)
 }
 
@@ -10921,7 +15949,7 @@ public func FfiConverterTypeShapeStyleChange_lower(_ value: ShapeStyleChange) ->
  * What a place of a template takes.
  */
 
-public enum SlotKind: Equatable, Hashable {
+nonisolated public enum SlotKind: Equatable, Hashable {
     
     case either
     case video
@@ -10935,13 +15963,13 @@ public enum SlotKind: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension SlotKind: Sendable {}
+nonisolated extension SlotKind: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeSlotKind: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeSlotKind: FfiConverterRustBuffer {
     typealias SwiftType = SlotKind
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SlotKind {
@@ -10987,14 +16015,14 @@ public struct FfiConverterTypeSlotKind: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSlotKind_lift(_ buf: RustBuffer) throws -> SlotKind {
+nonisolated public func FfiConverterTypeSlotKind_lift(_ buf: RustBuffer) throws -> SlotKind {
     return try FfiConverterTypeSlotKind.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSlotKind_lower(_ value: SlotKind) -> RustBuffer {
+nonisolated public func FfiConverterTypeSlotKind_lower(_ value: SlotKind) -> RustBuffer {
     return FfiConverterTypeSlotKind.lower(value)
 }
 
@@ -11004,7 +16032,7 @@ public func FfiConverterTypeSlotKind_lower(_ value: SlotKind) -> RustBuffer {
  * A step of getting or using the speech model.
  */
 
-public enum SpeechStage: Equatable, Hashable {
+nonisolated public enum SpeechStage: Equatable, Hashable {
     
     case downloading
     /**
@@ -11012,6 +16040,12 @@ public enum SpeechStage: Equatable, Hashable {
      */
     case preparing
     case loading
+    /**
+     * This device readies the model for itself before its first use (on
+     * Apple's devices, Core ML compiling Whisper's encoder and checking
+     * it), 15 to 50 s, in its first launch only.
+     */
+    case readyingOnDevice
     case listening
 
 
@@ -11021,13 +16055,13 @@ public enum SpeechStage: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension SpeechStage: Sendable {}
+nonisolated extension SpeechStage: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeSpeechStage: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeSpeechStage: FfiConverterRustBuffer {
     typealias SwiftType = SpeechStage
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpeechStage {
@@ -11040,7 +16074,9 @@ public struct FfiConverterTypeSpeechStage: FfiConverterRustBuffer {
         
         case 3: return .loading
         
-        case 4: return .listening
+        case 4: return .readyingOnDevice
+        
+        case 5: return .listening
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -11062,8 +16098,12 @@ public struct FfiConverterTypeSpeechStage: FfiConverterRustBuffer {
             writeInt(&buf, Int32(3))
         
         
-        case .listening:
+        case .readyingOnDevice:
             writeInt(&buf, Int32(4))
+        
+        
+        case .listening:
+            writeInt(&buf, Int32(5))
         
         }
     }
@@ -11073,14 +16113,14 @@ public struct FfiConverterTypeSpeechStage: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSpeechStage_lift(_ buf: RustBuffer) throws -> SpeechStage {
+nonisolated public func FfiConverterTypeSpeechStage_lift(_ buf: RustBuffer) throws -> SpeechStage {
     return try FfiConverterTypeSpeechStage.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeSpeechStage_lower(_ value: SpeechStage) -> RustBuffer {
+nonisolated public func FfiConverterTypeSpeechStage_lower(_ value: SpeechStage) -> RustBuffer {
     return FfiConverterTypeSpeechStage.lower(value)
 }
 
@@ -11090,7 +16130,7 @@ public func FfiConverterTypeSpeechStage_lower(_ value: SpeechStage) -> RustBuffe
  * How a clip is marked for its project's template.
  */
 
-public enum TemplateMarkKind: Equatable, Hashable {
+nonisolated public enum TemplateMarkKind: Equatable, Hashable {
     
     case none
     case slot
@@ -11104,13 +16144,13 @@ public enum TemplateMarkKind: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TemplateMarkKind: Sendable {}
+nonisolated extension TemplateMarkKind: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTemplateMarkKind: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTemplateMarkKind: FfiConverterRustBuffer {
     typealias SwiftType = TemplateMarkKind
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TemplateMarkKind {
@@ -11156,14 +16196,14 @@ public struct FfiConverterTypeTemplateMarkKind: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTemplateMarkKind_lift(_ buf: RustBuffer) throws -> TemplateMarkKind {
+nonisolated public func FfiConverterTypeTemplateMarkKind_lift(_ buf: RustBuffer) throws -> TemplateMarkKind {
     return try FfiConverterTypeTemplateMarkKind.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTemplateMarkKind_lower(_ value: TemplateMarkKind) -> RustBuffer {
+nonisolated public func FfiConverterTypeTemplateMarkKind_lower(_ value: TemplateMarkKind) -> RustBuffer {
     return FfiConverterTypeTemplateMarkKind.lower(value)
 }
 
@@ -11173,7 +16213,7 @@ public func FfiConverterTypeTemplateMarkKind_lower(_ value: TemplateMarkKind) ->
  * A catalog page of the text panel.
  */
 
-public enum TextCatalog: Equatable, Hashable {
+nonisolated public enum TextCatalog: Equatable, Hashable {
     
     /**
      * Looks that set the outline, shadow and glow together.
@@ -11191,13 +16231,13 @@ public enum TextCatalog: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TextCatalog: Sendable {}
+nonisolated extension TextCatalog: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTextCatalog: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTextCatalog: FfiConverterRustBuffer {
     typealias SwiftType = TextCatalog
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextCatalog {
@@ -11231,14 +16271,14 @@ public struct FfiConverterTypeTextCatalog: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextCatalog_lift(_ buf: RustBuffer) throws -> TextCatalog {
+nonisolated public func FfiConverterTypeTextCatalog_lift(_ buf: RustBuffer) throws -> TextCatalog {
     return try FfiConverterTypeTextCatalog.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextCatalog_lower(_ value: TextCatalog) -> RustBuffer {
+nonisolated public func FfiConverterTypeTextCatalog_lower(_ value: TextCatalog) -> RustBuffer {
     return FfiConverterTypeTextCatalog.lower(value)
 }
 
@@ -11248,7 +16288,7 @@ public func FfiConverterTypeTextCatalog_lower(_ value: TextCatalog) -> RustBuffe
  * One change to a title's look. See [`TextStyle`] for the units.
  */
 
-public enum TextStyleChange: Equatable, Hashable {
+nonisolated public enum TextStyleChange: Equatable, Hashable {
     
     case size(size: Double
     )
@@ -11278,13 +16318,13 @@ public enum TextStyleChange: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension TextStyleChange: Sendable {}
+nonisolated extension TextStyleChange: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeTextStyleChange: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeTextStyleChange: FfiConverterRustBuffer {
     typealias SwiftType = TextStyleChange
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextStyleChange {
@@ -11395,14 +16435,14 @@ public struct FfiConverterTypeTextStyleChange: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextStyleChange_lift(_ buf: RustBuffer) throws -> TextStyleChange {
+nonisolated public func FfiConverterTypeTextStyleChange_lift(_ buf: RustBuffer) throws -> TextStyleChange {
     return try FfiConverterTypeTextStyleChange.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeTextStyleChange_lower(_ value: TextStyleChange) -> RustBuffer {
+nonisolated public func FfiConverterTypeTextStyleChange_lower(_ value: TextStyleChange) -> RustBuffer {
     return FfiConverterTypeTextStyleChange.lower(value)
 }
 
@@ -11412,7 +16452,7 @@ public func FfiConverterTypeTextStyleChange_lower(_ value: TextStyleChange) -> R
  * A phone tool bar. See [`tool_bar`].
  */
 
-public enum ToolBar: Equatable, Hashable {
+nonisolated public enum ToolBar: Equatable, Hashable {
     
     case root
     case mainClip
@@ -11435,6 +16475,10 @@ public enum ToolBar: Equatable, Hashable {
      * Clips picked with Multi-select.
      */
     case picked
+    /**
+     * The picked clip's sound tools, opened by its Sound tool.
+     */
+    case sound
 
 
 
@@ -11443,13 +16487,13 @@ public enum ToolBar: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ToolBar: Sendable {}
+nonisolated extension ToolBar: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
     typealias SwiftType = ToolBar
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToolBar {
@@ -11491,6 +16535,8 @@ public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
         case 17: return .stickerClip
         
         case 18: return .picked
+        
+        case 19: return .sound
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -11571,6 +16617,10 @@ public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
         case .picked:
             writeInt(&buf, Int32(18))
         
+        
+        case .sound:
+            writeInt(&buf, Int32(19))
+        
         }
     }
 }
@@ -11579,14 +16629,14 @@ public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeToolBar_lift(_ buf: RustBuffer) throws -> ToolBar {
+nonisolated public func FfiConverterTypeToolBar_lift(_ buf: RustBuffer) throws -> ToolBar {
     return try FfiConverterTypeToolBar.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeToolBar_lower(_ value: ToolBar) -> RustBuffer {
+nonisolated public func FfiConverterTypeToolBar_lower(_ value: ToolBar) -> RustBuffer {
     return FfiConverterTypeToolBar.lower(value)
 }
 
@@ -11596,7 +16646,7 @@ public func FfiConverterTypeToolBar_lower(_ value: ToolBar) -> RustBuffer {
  * One tool. Each shell maps it to its own icon.
  */
 
-public enum ToolKind: Equatable, Hashable {
+nonisolated public enum ToolKind: Equatable, Hashable {
     
     case edit
     case audio
@@ -11645,6 +16695,13 @@ public enum ToolKind: Equatable, Hashable {
     case effectSettings
     case chromaKey
     case stabilize
+    case removeBg
+    case aiRemove
+    case retouch
+    case tracking
+    case deflicker
+    case autoReframe
+    case autoBeats
     case template
     case templateMark
     case compound
@@ -11652,7 +16709,17 @@ public enum ToolKind: Equatable, Hashable {
     case ungroup
     case captionList
     case captionPresets
+    case textToSpeech
     case deselectAll
+    case slip
+    case frameless
+    case sound
+    case normalize
+    case fillChannel
+    case voiceChanger
+    case reduceNoise
+    case enhanceVoice
+    case isolateVoice
 
 
 
@@ -11661,13 +16728,13 @@ public enum ToolKind: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension ToolKind: Sendable {}
+nonisolated extension ToolKind: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
+nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
     typealias SwiftType = ToolKind
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToolKind {
@@ -11762,21 +16829,55 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case 44: return .stabilize
         
-        case 45: return .template
+        case 45: return .removeBg
         
-        case 46: return .templateMark
+        case 46: return .aiRemove
         
-        case 47: return .compound
+        case 47: return .retouch
         
-        case 48: return .openCompound
+        case 48: return .tracking
         
-        case 49: return .ungroup
+        case 49: return .deflicker
         
-        case 50: return .captionList
+        case 50: return .autoReframe
         
-        case 51: return .captionPresets
+        case 51: return .autoBeats
         
-        case 52: return .deselectAll
+        case 52: return .template
+        
+        case 53: return .templateMark
+        
+        case 54: return .compound
+        
+        case 55: return .openCompound
+        
+        case 56: return .ungroup
+        
+        case 57: return .captionList
+        
+        case 58: return .captionPresets
+        
+        case 59: return .textToSpeech
+        
+        case 60: return .deselectAll
+        
+        case 61: return .slip
+        
+        case 62: return .frameless
+        
+        case 63: return .sound
+        
+        case 64: return .normalize
+        
+        case 65: return .fillChannel
+        
+        case 66: return .voiceChanger
+        
+        case 67: return .reduceNoise
+        
+        case 68: return .enhanceVoice
+        
+        case 69: return .isolateVoice
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -11962,36 +17063,104 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(44))
         
         
-        case .template:
+        case .removeBg:
             writeInt(&buf, Int32(45))
         
         
-        case .templateMark:
+        case .aiRemove:
             writeInt(&buf, Int32(46))
         
         
-        case .compound:
+        case .retouch:
             writeInt(&buf, Int32(47))
         
         
-        case .openCompound:
+        case .tracking:
             writeInt(&buf, Int32(48))
         
         
-        case .ungroup:
+        case .deflicker:
             writeInt(&buf, Int32(49))
         
         
-        case .captionList:
+        case .autoReframe:
             writeInt(&buf, Int32(50))
         
         
-        case .captionPresets:
+        case .autoBeats:
             writeInt(&buf, Int32(51))
         
         
-        case .deselectAll:
+        case .template:
             writeInt(&buf, Int32(52))
+        
+        
+        case .templateMark:
+            writeInt(&buf, Int32(53))
+        
+        
+        case .compound:
+            writeInt(&buf, Int32(54))
+        
+        
+        case .openCompound:
+            writeInt(&buf, Int32(55))
+        
+        
+        case .ungroup:
+            writeInt(&buf, Int32(56))
+        
+        
+        case .captionList:
+            writeInt(&buf, Int32(57))
+        
+        
+        case .captionPresets:
+            writeInt(&buf, Int32(58))
+        
+        
+        case .textToSpeech:
+            writeInt(&buf, Int32(59))
+        
+        
+        case .deselectAll:
+            writeInt(&buf, Int32(60))
+        
+        
+        case .slip:
+            writeInt(&buf, Int32(61))
+        
+        
+        case .frameless:
+            writeInt(&buf, Int32(62))
+        
+        
+        case .sound:
+            writeInt(&buf, Int32(63))
+        
+        
+        case .normalize:
+            writeInt(&buf, Int32(64))
+        
+        
+        case .fillChannel:
+            writeInt(&buf, Int32(65))
+        
+        
+        case .voiceChanger:
+            writeInt(&buf, Int32(66))
+        
+        
+        case .reduceNoise:
+            writeInt(&buf, Int32(67))
+        
+        
+        case .enhanceVoice:
+            writeInt(&buf, Int32(68))
+        
+        
+        case .isolateVoice:
+            writeInt(&buf, Int32(69))
         
         }
     }
@@ -12001,22 +17170,101 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeToolKind_lift(_ buf: RustBuffer) throws -> ToolKind {
+nonisolated public func FfiConverterTypeToolKind_lift(_ buf: RustBuffer) throws -> ToolKind {
     return try FfiConverterTypeToolKind.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeToolKind_lower(_ value: ToolKind) -> RustBuffer {
+nonisolated public func FfiConverterTypeToolKind_lower(_ value: ToolKind) -> RustBuffer {
     return FfiConverterTypeToolKind.lower(value)
+}
+
+
+
+/**
+ * A step of getting the voice model or making speech.
+ */
+
+nonisolated public enum VoiceStage: Equatable, Hashable {
+    
+    /**
+     * The model's first download.
+     */
+    case downloading
+    case loading
+    case speaking
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension VoiceStage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeVoiceStage: FfiConverterRustBuffer {
+    typealias SwiftType = VoiceStage
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceStage {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .downloading
+        
+        case 2: return .loading
+        
+        case 3: return .speaking
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: VoiceStage, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .downloading:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .loading:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .speaking:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
 }
 
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
+nonisolated public func FfiConverterTypeVoiceStage_lift(_ buf: RustBuffer) throws -> VoiceStage {
+    return try FfiConverterTypeVoiceStage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeVoiceStage_lower(_ value: VoiceStage) -> RustBuffer {
+    return FfiConverterTypeVoiceStage.lower(value)
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
     typealias SwiftType = UInt32?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12040,7 +17288,7 @@ fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
     typealias SwiftType = Int64?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12064,7 +17312,55 @@ fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionBool: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionFloat: FfiConverterRustBuffer {
+    typealias SwiftType = Float?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterFloat.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterFloat.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionDouble: FfiConverterRustBuffer {
+    typealias SwiftType = Double?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterDouble.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterDouble.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionBool: FfiConverterRustBuffer {
     typealias SwiftType = Bool?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12088,7 +17384,7 @@ fileprivate struct FfiConverterOptionBool: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
     typealias SwiftType = String?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12112,7 +17408,55 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeClipAnimations: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeAiRemoveState: FfiConverterRustBuffer {
+    typealias SwiftType = AiRemoveState?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAiRemoveState.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAiRemoveState.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeCanvasRect: FfiConverterRustBuffer {
+    typealias SwiftType = CanvasRect?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCanvasRect.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCanvasRect.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeClipAnimations: FfiConverterRustBuffer {
     typealias SwiftType = ClipAnimations?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12136,7 +17480,7 @@ fileprivate struct FfiConverterOptionTypeClipAnimations: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeClipBlend: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeClipBlend: FfiConverterRustBuffer {
     typealias SwiftType = ClipBlend?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12160,7 +17504,7 @@ fileprivate struct FfiConverterOptionTypeClipBlend: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeClipChroma: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeClipChroma: FfiConverterRustBuffer {
     typealias SwiftType = ClipChroma?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12184,7 +17528,7 @@ fileprivate struct FfiConverterOptionTypeClipChroma: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeClipFilter: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeClipFilter: FfiConverterRustBuffer {
     typealias SwiftType = ClipFilter?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12208,7 +17552,31 @@ fileprivate struct FfiConverterOptionTypeClipFilter: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeClipGrade: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeClipFlicker: FfiConverterRustBuffer {
+    typealias SwiftType = ClipFlicker?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipFlicker.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipFlicker.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeClipGrade: FfiConverterRustBuffer {
     typealias SwiftType = ClipGrade?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12232,7 +17600,7 @@ fileprivate struct FfiConverterOptionTypeClipGrade: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeClipPlace: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeClipPlace: FfiConverterRustBuffer {
     typealias SwiftType = ClipPlace?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12256,7 +17624,79 @@ fileprivate struct FfiConverterOptionTypeClipPlace: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeClipSpeed: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeClipReframe: FfiConverterRustBuffer {
+    typealias SwiftType = ClipReframe?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipReframe.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipReframe.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeClipRetouch: FfiConverterRustBuffer {
+    typealias SwiftType = ClipRetouch?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipRetouch.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipRetouch.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeClipSoundSettings: FfiConverterRustBuffer {
+    typealias SwiftType = ClipSoundSettings?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipSoundSettings.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipSoundSettings.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeClipSpeed: FfiConverterRustBuffer {
     typealias SwiftType = ClipSpeed?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12280,7 +17720,7 @@ fileprivate struct FfiConverterOptionTypeClipSpeed: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeClipState: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeClipState: FfiConverterRustBuffer {
     typealias SwiftType = ClipState?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12304,7 +17744,31 @@ fileprivate struct FfiConverterOptionTypeClipState: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeCurveEdit: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeClipVoiceTools: FfiConverterRustBuffer {
+    typealias SwiftType = ClipVoiceTools?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipVoiceTools.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipVoiceTools.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeCurveEdit: FfiConverterRustBuffer {
     typealias SwiftType = CurveEdit?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12328,7 +17792,31 @@ fileprivate struct FfiConverterOptionTypeCurveEdit: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeFrame: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeFollowState: FfiConverterRustBuffer {
+    typealias SwiftType = FollowState?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFollowState.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFollowState.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeFrame: FfiConverterRustBuffer {
     typealias SwiftType = Frame?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12352,7 +17840,7 @@ fileprivate struct FfiConverterOptionTypeFrame: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeKeyframes: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeKeyframes: FfiConverterRustBuffer {
     typealias SwiftType = Keyframes?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12376,7 +17864,7 @@ fileprivate struct FfiConverterOptionTypeKeyframes: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeMaskHandles: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeMaskHandles: FfiConverterRustBuffer {
     typealias SwiftType = MaskHandles?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12400,7 +17888,31 @@ fileprivate struct FfiConverterOptionTypeMaskHandles: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeShapeStyle: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeRemoveBgState: FfiConverterRustBuffer {
+    typealias SwiftType = RemoveBgState?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRemoveBgState.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRemoveBgState.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeShapeStyle: FfiConverterRustBuffer {
     typealias SwiftType = ShapeStyle?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12424,7 +17936,31 @@ fileprivate struct FfiConverterOptionTypeShapeStyle: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeStage: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeShown: FfiConverterRustBuffer {
+    typealias SwiftType = Shown?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeShown.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeShown.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeStage: FfiConverterRustBuffer {
     typealias SwiftType = Stage?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12448,7 +17984,7 @@ fileprivate struct FfiConverterOptionTypeStage: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeTemplateView: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeTemplateView: FfiConverterRustBuffer {
     typealias SwiftType = TemplateView?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12472,7 +18008,7 @@ fileprivate struct FfiConverterOptionTypeTemplateView: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeTextInfo: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeTextInfo: FfiConverterRustBuffer {
     typealias SwiftType = TextInfo?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12496,7 +18032,7 @@ fileprivate struct FfiConverterOptionTypeTextInfo: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeTextPattern: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeTextPattern: FfiConverterRustBuffer {
     typealias SwiftType = TextPattern?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12520,7 +18056,31 @@ fileprivate struct FfiConverterOptionTypeTextPattern: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeProjectCover: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeFillSide: FfiConverterRustBuffer {
+    typealias SwiftType = FillSide?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFillSide.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFillSide.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeProjectCover: FfiConverterRustBuffer {
     typealias SwiftType = ProjectCover?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12544,7 +18104,7 @@ fileprivate struct FfiConverterOptionTypeProjectCover: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeToolBar: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionTypeToolBar: FfiConverterRustBuffer {
     typealias SwiftType = ToolBar?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12568,7 +18128,7 @@ fileprivate struct FfiConverterOptionTypeToolBar: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionSequenceTypeAdjustSlider: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionSequenceTypeAdjustSlider: FfiConverterRustBuffer {
     typealias SwiftType = [AdjustSlider]?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12592,7 +18152,7 @@ fileprivate struct FfiConverterOptionSequenceTypeAdjustSlider: FfiConverterRustB
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionSequenceTypeCurvePoint: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionSequenceTypeCurvePoint: FfiConverterRustBuffer {
     typealias SwiftType = [CurvePoint]?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12616,7 +18176,7 @@ fileprivate struct FfiConverterOptionSequenceTypeCurvePoint: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionSequenceTypeEffectControl: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterOptionSequenceTypeEffectControl: FfiConverterRustBuffer {
     typealias SwiftType = [EffectControl]?
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
@@ -12640,7 +18200,7 @@ fileprivate struct FfiConverterOptionSequenceTypeEffectControl: FfiConverterRust
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
     typealias SwiftType = [UInt32]
 
     public static func write(_ value: [UInt32], into buf: inout [UInt8]) {
@@ -12665,7 +18225,7 @@ fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceInt64: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceInt64: FfiConverterRustBuffer {
     typealias SwiftType = [Int64]
 
     public static func write(_ value: [Int64], into buf: inout [UInt8]) {
@@ -12690,7 +18250,7 @@ fileprivate struct FfiConverterSequenceInt64: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceFloat: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceFloat: FfiConverterRustBuffer {
     typealias SwiftType = [Float]
 
     public static func write(_ value: [Float], into buf: inout [UInt8]) {
@@ -12715,7 +18275,7 @@ fileprivate struct FfiConverterSequenceFloat: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceDouble: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceDouble: FfiConverterRustBuffer {
     typealias SwiftType = [Double]
 
     public static func write(_ value: [Double], into buf: inout [UInt8]) {
@@ -12740,7 +18300,7 @@ fileprivate struct FfiConverterSequenceDouble: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
     typealias SwiftType = [String]
 
     public static func write(_ value: [String], into buf: inout [UInt8]) {
@@ -12765,7 +18325,32 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeAdjustSlider: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceData: FfiConverterRustBuffer {
+    typealias SwiftType = [Data]
+
+    public static func write(_ value: [Data], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterData.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Data] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Data]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterData.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeAdjustSlider: FfiConverterRustBuffer {
     typealias SwiftType = [AdjustSlider]
 
     public static func write(_ value: [AdjustSlider], into buf: inout [UInt8]) {
@@ -12790,7 +18375,7 @@ fileprivate struct FfiConverterSequenceTypeAdjustSlider: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeAnimationPreset: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeAnimationPreset: FfiConverterRustBuffer {
     typealias SwiftType = [AnimationPreset]
 
     public static func write(_ value: [AnimationPreset], into buf: inout [UInt8]) {
@@ -12815,7 +18400,7 @@ fileprivate struct FfiConverterSequenceTypeAnimationPreset: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeCanvasPoint: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeCanvasPoint: FfiConverterRustBuffer {
     typealias SwiftType = [CanvasPoint]
 
     public static func write(_ value: [CanvasPoint], into buf: inout [UInt8]) {
@@ -12840,7 +18425,7 @@ fileprivate struct FfiConverterSequenceTypeCanvasPoint: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeCanvasRatio: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeCanvasRatio: FfiConverterRustBuffer {
     typealias SwiftType = [CanvasRatio]
 
     public static func write(_ value: [CanvasRatio], into buf: inout [UInt8]) {
@@ -12865,7 +18450,7 @@ fileprivate struct FfiConverterSequenceTypeCanvasRatio: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeCaptionLine: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeCaptionLine: FfiConverterRustBuffer {
     typealias SwiftType = [CaptionLine]
 
     public static func write(_ value: [CaptionLine], into buf: inout [UInt8]) {
@@ -12890,7 +18475,7 @@ fileprivate struct FfiConverterSequenceTypeCaptionLine: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeCaptionPresetCard: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeCaptionPresetCard: FfiConverterRustBuffer {
     typealias SwiftType = [CaptionPresetCard]
 
     public static func write(_ value: [CaptionPresetCard], into buf: inout [UInt8]) {
@@ -12915,7 +18500,7 @@ fileprivate struct FfiConverterSequenceTypeCaptionPresetCard: FfiConverterRustBu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeCatalogItem: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeCatalogItem: FfiConverterRustBuffer {
     typealias SwiftType = [CatalogItem]
 
     public static func write(_ value: [CatalogItem], into buf: inout [UInt8]) {
@@ -12940,7 +18525,7 @@ fileprivate struct FfiConverterSequenceTypeCatalogItem: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeClip: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeClip: FfiConverterRustBuffer {
     typealias SwiftType = [Clip]
 
     public static func write(_ value: [Clip], into buf: inout [UInt8]) {
@@ -12965,7 +18550,7 @@ fileprivate struct FfiConverterSequenceTypeClip: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeClipMask: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeClipMask: FfiConverterRustBuffer {
     typealias SwiftType = [ClipMask]
 
     public static func write(_ value: [ClipMask], into buf: inout [UInt8]) {
@@ -12990,7 +18575,7 @@ fileprivate struct FfiConverterSequenceTypeClipMask: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeCompoundWords: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeCompoundWords: FfiConverterRustBuffer {
     typealias SwiftType = [CompoundWords]
 
     public static func write(_ value: [CompoundWords], into buf: inout [UInt8]) {
@@ -13015,7 +18600,7 @@ fileprivate struct FfiConverterSequenceTypeCompoundWords: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeCurvePoint: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeCurvePoint: FfiConverterRustBuffer {
     typealias SwiftType = [CurvePoint]
 
     public static func write(_ value: [CurvePoint], into buf: inout [UInt8]) {
@@ -13040,7 +18625,7 @@ fileprivate struct FfiConverterSequenceTypeCurvePoint: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeCut: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeCut: FfiConverterRustBuffer {
     typealias SwiftType = [Cut]
 
     public static func write(_ value: [Cut], into buf: inout [UInt8]) {
@@ -13065,7 +18650,7 @@ fileprivate struct FfiConverterSequenceTypeCut: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeEffectChoice: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeEffectChoice: FfiConverterRustBuffer {
     typealias SwiftType = [EffectChoice]
 
     public static func write(_ value: [EffectChoice], into buf: inout [UInt8]) {
@@ -13090,7 +18675,7 @@ fileprivate struct FfiConverterSequenceTypeEffectChoice: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeEffectControl: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeEffectControl: FfiConverterRustBuffer {
     typealias SwiftType = [EffectControl]
 
     public static func write(_ value: [EffectControl], into buf: inout [UInt8]) {
@@ -13115,7 +18700,7 @@ fileprivate struct FfiConverterSequenceTypeEffectControl: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeFilm: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeFilm: FfiConverterRustBuffer {
     typealias SwiftType = [Film]
 
     public static func write(_ value: [Film], into buf: inout [UInt8]) {
@@ -13140,7 +18725,7 @@ fileprivate struct FfiConverterSequenceTypeFilm: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeFilterChoice: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeFilterChoice: FfiConverterRustBuffer {
     typealias SwiftType = [FilterChoice]
 
     public static func write(_ value: [FilterChoice], into buf: inout [UInt8]) {
@@ -13165,7 +18750,7 @@ fileprivate struct FfiConverterSequenceTypeFilterChoice: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeFont: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeFont: FfiConverterRustBuffer {
     typealias SwiftType = [Font]
 
     public static func write(_ value: [Font], into buf: inout [UInt8]) {
@@ -13190,7 +18775,7 @@ fileprivate struct FfiConverterSequenceTypeFont: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeFontAxis: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeFontAxis: FfiConverterRustBuffer {
     typealias SwiftType = [FontAxis]
 
     public static func write(_ value: [FontAxis], into buf: inout [UInt8]) {
@@ -13215,7 +18800,7 @@ fileprivate struct FfiConverterSequenceTypeFontAxis: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeGradeCurve: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeGradeCurve: FfiConverterRustBuffer {
     typealias SwiftType = [GradeCurve]
 
     public static func write(_ value: [GradeCurve], into buf: inout [UInt8]) {
@@ -13240,7 +18825,7 @@ fileprivate struct FfiConverterSequenceTypeGradeCurve: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeGradePoint: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeGradePoint: FfiConverterRustBuffer {
     typealias SwiftType = [GradePoint]
 
     public static func write(_ value: [GradePoint], into buf: inout [UInt8]) {
@@ -13265,7 +18850,7 @@ fileprivate struct FfiConverterSequenceTypeGradePoint: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeGradeWheel: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeGradeWheel: FfiConverterRustBuffer {
     typealias SwiftType = [GradeWheel]
 
     public static func write(_ value: [GradeWheel], into buf: inout [UInt8]) {
@@ -13290,7 +18875,7 @@ fileprivate struct FfiConverterSequenceTypeGradeWheel: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeGraphCurve: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeGraphCurve: FfiConverterRustBuffer {
     typealias SwiftType = [GraphCurve]
 
     public static func write(_ value: [GraphCurve], into buf: inout [UInt8]) {
@@ -13315,7 +18900,7 @@ fileprivate struct FfiConverterSequenceTypeGraphCurve: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeHslColor: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeHslColor: FfiConverterRustBuffer {
     typealias SwiftType = [HslColor]
 
     public static func write(_ value: [HslColor], into buf: inout [UInt8]) {
@@ -13340,7 +18925,7 @@ fileprivate struct FfiConverterSequenceTypeHslColor: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeLane: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeLane: FfiConverterRustBuffer {
     typealias SwiftType = [Lane]
 
     public static func write(_ value: [Lane], into buf: inout [UInt8]) {
@@ -13365,7 +18950,7 @@ fileprivate struct FfiConverterSequenceTypeLane: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeMaskShapeChoice: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeMaskShapeChoice: FfiConverterRustBuffer {
     typealias SwiftType = [MaskShapeChoice]
 
     public static func write(_ value: [MaskShapeChoice], into buf: inout [UInt8]) {
@@ -13390,7 +18975,32 @@ fileprivate struct FfiConverterSequenceTypeMaskShapeChoice: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeNotice: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeNamedFrame: FfiConverterRustBuffer {
+    typealias SwiftType = [NamedFrame]
+
+    public static func write(_ value: [NamedFrame], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeNamedFrame.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [NamedFrame] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [NamedFrame]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeNamedFrame.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeNotice: FfiConverterRustBuffer {
     typealias SwiftType = [Notice]
 
     public static func write(_ value: [Notice], into buf: inout [UInt8]) {
@@ -13415,7 +19025,7 @@ fileprivate struct FfiConverterSequenceTypeNotice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeOwnStickerChoice: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeOwnStickerChoice: FfiConverterRustBuffer {
     typealias SwiftType = [OwnStickerChoice]
 
     public static func write(_ value: [OwnStickerChoice], into buf: inout [UInt8]) {
@@ -13440,7 +19050,82 @@ fileprivate struct FfiConverterSequenceTypeOwnStickerChoice: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeProjectSummary: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypePickRowInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [PickRowInfo]
+
+    public static func write(_ value: [PickRowInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickRowInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickRowInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickRowInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickRowInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypePickStroke: FfiConverterRustBuffer {
+    typealias SwiftType = [PickStroke]
+
+    public static func write(_ value: [PickStroke], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickStroke.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickStroke] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickStroke]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickStroke.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypePickTap: FfiConverterRustBuffer {
+    typealias SwiftType = [PickTap]
+
+    public static func write(_ value: [PickTap], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickTap.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickTap] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickTap]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickTap.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeProjectSummary: FfiConverterRustBuffer {
     typealias SwiftType = [ProjectSummary]
 
     public static func write(_ value: [ProjectSummary], into buf: inout [UInt8]) {
@@ -13465,7 +19150,7 @@ fileprivate struct FfiConverterSequenceTypeProjectSummary: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeShapeChoice: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeShapeChoice: FfiConverterRustBuffer {
     typealias SwiftType = [ShapeChoice]
 
     public static func write(_ value: [ShapeChoice], into buf: inout [UInt8]) {
@@ -13490,7 +19175,82 @@ fileprivate struct FfiConverterSequenceTypeShapeChoice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeSpeedCurvePreset: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeSkinSliderInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [SkinSliderInfo]
+
+    public static func write(_ value: [SkinSliderInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSkinSliderInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SkinSliderInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SkinSliderInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSkinSliderInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeSpeechLanguage: FfiConverterRustBuffer {
+    typealias SwiftType = [SpeechLanguage]
+
+    public static func write(_ value: [SpeechLanguage], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSpeechLanguage.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SpeechLanguage] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SpeechLanguage]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSpeechLanguage.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeSpeechModelCard: FfiConverterRustBuffer {
+    typealias SwiftType = [SpeechModelCard]
+
+    public static func write(_ value: [SpeechModelCard], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSpeechModelCard.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SpeechModelCard] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SpeechModelCard]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSpeechModelCard.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeSpeedCurvePreset: FfiConverterRustBuffer {
     typealias SwiftType = [SpeedCurvePreset]
 
     public static func write(_ value: [SpeedCurvePreset], into buf: inout [UInt8]) {
@@ -13515,7 +19275,7 @@ fileprivate struct FfiConverterSequenceTypeSpeedCurvePreset: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeStickerChoice: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeStickerChoice: FfiConverterRustBuffer {
     typealias SwiftType = [StickerChoice]
 
     public static func write(_ value: [StickerChoice], into buf: inout [UInt8]) {
@@ -13540,7 +19300,32 @@ fileprivate struct FfiConverterSequenceTypeStickerChoice: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeTemplatePlace: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeStickerSetCard: FfiConverterRustBuffer {
+    typealias SwiftType = [StickerSetCard]
+
+    public static func write(_ value: [StickerSetCard], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStickerSetCard.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StickerSetCard] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StickerSetCard]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStickerSetCard.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeTemplatePlace: FfiConverterRustBuffer {
     typealias SwiftType = [TemplatePlace]
 
     public static func write(_ value: [TemplatePlace], into buf: inout [UInt8]) {
@@ -13565,7 +19350,7 @@ fileprivate struct FfiConverterSequenceTypeTemplatePlace: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeTemplateSummary: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeTemplateSummary: FfiConverterRustBuffer {
     typealias SwiftType = [TemplateSummary]
 
     public static func write(_ value: [TemplateSummary], into buf: inout [UInt8]) {
@@ -13590,7 +19375,7 @@ fileprivate struct FfiConverterSequenceTypeTemplateSummary: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeTemplateWords: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeTemplateWords: FfiConverterRustBuffer {
     typealias SwiftType = [TemplateWords]
 
     public static func write(_ value: [TemplateWords], into buf: inout [UInt8]) {
@@ -13615,7 +19400,7 @@ fileprivate struct FfiConverterSequenceTypeTemplateWords: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeTextPresetLook: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeTextPresetLook: FfiConverterRustBuffer {
     typealias SwiftType = [TextPresetLook]
 
     public static func write(_ value: [TextPresetLook], into buf: inout [UInt8]) {
@@ -13640,7 +19425,7 @@ fileprivate struct FfiConverterSequenceTypeTextPresetLook: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeTick: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeTick: FfiConverterRustBuffer {
     typealias SwiftType = [Tick]
 
     public static func write(_ value: [Tick], into buf: inout [UInt8]) {
@@ -13665,7 +19450,7 @@ fileprivate struct FfiConverterSequenceTypeTick: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeTile: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeTile: FfiConverterRustBuffer {
     typealias SwiftType = [Tile]
 
     public static func write(_ value: [Tile], into buf: inout [UInt8]) {
@@ -13690,7 +19475,7 @@ fileprivate struct FfiConverterSequenceTypeTile: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeToolItem: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeToolItem: FfiConverterRustBuffer {
     typealias SwiftType = [ToolItem]
 
     public static func write(_ value: [ToolItem], into buf: inout [UInt8]) {
@@ -13715,7 +19500,7 @@ fileprivate struct FfiConverterSequenceTypeToolItem: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeTransitionChoice: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeTransitionChoice: FfiConverterRustBuffer {
     typealias SwiftType = [TransitionChoice]
 
     public static func write(_ value: [TransitionChoice], into buf: inout [UInt8]) {
@@ -13740,7 +19525,57 @@ fileprivate struct FfiConverterSequenceTypeTransitionChoice: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeWave: FfiConverterRustBuffer {
+nonisolated fileprivate struct FfiConverterSequenceTypeVoiceCard: FfiConverterRustBuffer {
+    typealias SwiftType = [VoiceCard]
+
+    public static func write(_ value: [VoiceCard], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeVoiceCard.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [VoiceCard] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [VoiceCard]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeVoiceCard.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeVoiceEffect: FfiConverterRustBuffer {
+    typealias SwiftType = [VoiceEffect]
+
+    public static func write(_ value: [VoiceEffect], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeVoiceEffect.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [VoiceEffect] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [VoiceEffect]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeVoiceEffect.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeWave: FfiConverterRustBuffer {
     typealias SwiftType = [Wave]
 
     public static func write(_ value: [Wave], into buf: inout [UInt8]) {
@@ -13765,7 +19600,7 @@ fileprivate struct FfiConverterSequenceTypeWave: FfiConverterRustBuffer {
  * What `side` offers a clip, in order after None; a `title` also takes
  * the animations that move its letters, and alone takes a loop.
  */
-public func animationChoices(side: AnimationSide, title: Bool) -> [AnimationPreset]  {
+nonisolated public func animationChoices(side: AnimationSide, title: Bool) -> [AnimationPreset]  {
     return try!  FfiConverterSequenceTypeAnimationPreset.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_animation_choices(
@@ -13777,7 +19612,7 @@ public func animationChoices(side: AnimationSide, title: Bool) -> [AnimationPres
 /**
  * The Animations panel's presets, in its order after None.
  */
-public func animationPresets() -> [AnimationPreset]  {
+nonisolated public func animationPresets() -> [AnimationPreset]  {
     return try!  FfiConverterSequenceTypeAnimationPreset.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_animation_presets(uniffiCallStatus
@@ -13787,7 +19622,7 @@ public func animationPresets() -> [AnimationPreset]  {
 /**
  * The background blur strengths, weakest first.
  */
-public func backgroundBlurs() -> [Double]  {
+nonisolated public func backgroundBlurs() -> [Double]  {
     return try!  FfiConverterSequenceDouble.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_background_blurs(uniffiCallStatus
@@ -13797,7 +19632,7 @@ public func backgroundBlurs() -> [Double]  {
 /**
  * The background swatches, as `#RRGGBB`.
  */
-public func backgroundColors() -> [String]  {
+nonisolated public func backgroundColors() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_background_colors(uniffiCallStatus
@@ -13805,10 +19640,23 @@ public func backgroundColors() -> [String]  {
 })
 }
 /**
+ * Draw every bundled effect's card live on this device's GPU, and play
+ * grids of them at the preview rate, and say what it cost, one
+ * `PREVIEWBENCH` line each. It waits for the GPU: call it off the main
+ * thread.
+ */
+nonisolated public func benchLivePreviews() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_bench_live_previews(uniffiCallStatus
+    )
+})
+}
+/**
  * The transport clock at `time_us`: whole seconds as `MM:SS`, or
  * `HH:MM:SS` from an hour.
  */
-public func clock(timeUs: Int64) -> String  {
+nonisolated public func clock(timeUs: Int64) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_clock(
@@ -13820,7 +19668,7 @@ public func clock(timeUs: Int64) -> String  {
  * Write a new empty project in the Cutlass folder at `root`, named like the
  * desktop's, and return its folder.
  */
-public func createProject(root: String)throws  -> String  {
+nonisolated public func createProject(root: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_create_project(
@@ -13831,7 +19679,7 @@ public func createProject(root: String)throws  -> String  {
 /**
  * The ratios the Crop panel offers after the whole frame, as `w:h`.
  */
-public func cropRatios() -> [String]  {
+nonisolated public func cropRatios() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_crop_ratios(uniffiCallStatus
@@ -13841,7 +19689,7 @@ public func cropRatios() -> [String]  {
 /**
  * Cutlass's own license, as an SPDX expression.
  */
-public func cutlassLicense() -> String  {
+nonisolated public func cutlassLicense() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_cutlass_license(uniffiCallStatus
@@ -13852,7 +19700,7 @@ public func cutlassLicense() -> String  {
  * Delete project `project` in the Cutlass folder at `root` and every file
  * in it. A folder that holds no project is refused.
  */
-public func deleteProject(root: String, project: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated public func deleteProject(root: String, project: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_delete_project(
         FfiConverterString.lower(root),
@@ -13864,7 +19712,7 @@ public func deleteProject(root: String, project: String)throws   {try rustCallWi
  * Delete template `template` in the Cutlass folder at `root`. A folder
  * that holds no template is refused.
  */
-public func deleteTemplate(root: String, template: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated public func deleteTemplate(root: String, template: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_delete_template(
         FfiConverterString.lower(root),
@@ -13877,7 +19725,7 @@ public func deleteTemplate(root: String, template: String)throws   {try rustCall
  * it. Slow: 2.5 GB, then packing it into the smaller bytes file; call it off
  * the main thread. Stopped, it keeps what came in for the next try.
  */
-public func downloadSpeechModel(root: String, progress: SpeechProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated public func downloadSpeechModel(root: String, progress: SpeechProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_download_speech_model(
         FfiConverterString.lower(root),
@@ -13886,10 +19734,26 @@ public func downloadSpeechModel(root: String, progress: SpeechProgress)throws   
 }
 }
 /**
+ * Each picker tile of `ids` (effect ids from the effects picker, card ids
+ * from the transitions picker) as it shows after playing for
+ * `elapsed_us`: opaque RGBA, [`tile_side`] square, top row first; empty
+ * for one with no picture. It waits for the GPU: call it off the main
+ * thread.
+ */
+nonisolated public func drawTiles(ids: [String], elapsedUs: Int64) -> [Data]  {
+    return try!  FfiConverterSequenceData.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_draw_tiles(
+        FfiConverterSequenceString.lower(ids),
+        FfiConverterInt64.lower(elapsedUs),uniffiCallStatus
+    )
+})
+}
+/**
  * Copy project `project` in the Cutlass folder at `root`, media and all,
  * as "… copy", and return the copy's folder.
  */
-public func duplicateProject(root: String, project: String)throws  -> String  {
+nonisolated public func duplicateProject(root: String, project: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_duplicate_project(
@@ -13902,7 +19766,7 @@ public func duplicateProject(root: String, project: String)throws  -> String  {
  * Every effect the app can run, in picker order: the ones it ships, then
  * your own.
  */
-public func effectChoices() -> [EffectChoice]  {
+nonisolated public func effectChoices() -> [EffectChoice]  {
     return try!  FfiConverterSequenceTypeEffectChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_effect_choices(uniffiCallStatus
@@ -13912,7 +19776,7 @@ public func effectChoices() -> [EffectChoice]  {
 /**
  * The frame rates an export may be, beside 0 for the project's own.
  */
-public func exportRates() -> [UInt32]  {
+nonisolated public func exportRates() -> [UInt32]  {
     return try!  FfiConverterSequenceUInt32.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_export_rates(uniffiCallStatus
@@ -13922,7 +19786,7 @@ public func exportRates() -> [UInt32]  {
 /**
  * The short sides, in pixels, an export may be, smallest first.
  */
-public func exportSides() -> [UInt32]  {
+nonisolated public func exportSides() -> [UInt32]  {
     return try!  FfiConverterSequenceUInt32.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_export_sides(uniffiCallStatus
@@ -13932,7 +19796,7 @@ public func exportSides() -> [UInt32]  {
 /**
  * The filters that ship in the app, in picker order.
  */
-public func filterChoices() -> [FilterChoice]  {
+nonisolated public func filterChoices() -> [FilterChoice]  {
     return try!  FfiConverterSequenceTypeFilterChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_filter_choices(uniffiCallStatus
@@ -13943,7 +19807,7 @@ public func filterChoices() -> [FilterChoice]  {
  * The filter `filter_id` over its own preview scene, `width` by `height`,
  * for its picker tile. `None` for a filter the app does not ship.
  */
-public func filterPoster(filterId: String, width: UInt32, height: UInt32) -> Frame?  {
+nonisolated public func filterPoster(filterId: String, width: UInt32, height: UInt32) -> Frame?  {
     return try!  FfiConverterOptionTypeFrame.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_filter_poster(
@@ -13957,7 +19821,7 @@ public func filterPoster(filterId: String, width: UInt32, height: UInt32) -> Fra
  * The speed, in points a second, a timeline let go at `velocity` coasts
  * from: zero for a slow swipe.
  */
-public func flingStart(velocity: Double) -> Double  {
+nonisolated public func flingStart(velocity: Double) -> Double  {
     return try!  FfiConverterDouble.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_fling_start(
@@ -13969,7 +19833,7 @@ public func flingStart(velocity: Double) -> Double  {
  * A coast at `velocity` points a second moved on by `elapsed` seconds.
  * The speed is zero once at rest.
  */
-public func flingStep(velocity: Double, elapsed: Double) -> Fling  {
+nonisolated public func flingStep(velocity: Double, elapsed: Double) -> Fling  {
     return try!  FfiConverterTypeFling_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_fling_step(
@@ -13981,7 +19845,7 @@ public func flingStep(velocity: Double, elapsed: Double) -> Fling  {
 /**
  * The Graphs panel's curves, in its order after None.
  */
-public func graphCurves() -> [GraphCurve]  {
+nonisolated public func graphCurves() -> [GraphCurve]  {
     return try!  FfiConverterSequenceTypeGraphCurve.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_graph_curves(uniffiCallStatus
@@ -13992,7 +19856,7 @@ public func graphCurves() -> [GraphCurve]  {
  * The projects in the Cutlass folder at `root`, newest first. A missing
  * root lists nothing.
  */
-public func listProjects(root: String) -> [ProjectSummary]  {
+nonisolated public func listProjects(root: String) -> [ProjectSummary]  {
     return try!  FfiConverterSequenceTypeProjectSummary.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_list_projects(
@@ -14004,7 +19868,7 @@ public func listProjects(root: String) -> [ProjectSummary]  {
  * The templates the user saved in the Cutlass folder at `root`, newest
  * first. A missing root lists nothing.
  */
-public func listTemplates(root: String) -> [TemplateSummary]  {
+nonisolated public func listTemplates(root: String) -> [TemplateSummary]  {
     return try!  FfiConverterSequenceTypeTemplateSummary.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_list_templates(
@@ -14015,7 +19879,7 @@ public func listTemplates(root: String) -> [TemplateSummary]  {
 /**
  * Every mask shape in the order the Mask panel shows them.
  */
-public func maskShapes() -> [MaskShapeChoice]  {
+nonisolated public func maskShapes() -> [MaskShapeChoice]  {
     return try!  FfiConverterSequenceTypeMaskShapeChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(uniffiCallStatus
@@ -14025,7 +19889,7 @@ public func maskShapes() -> [MaskShapeChoice]  {
 /**
  * The license text of notice `index`, word for word.
  */
-public func noticeText(index: UInt32) -> String  {
+nonisolated public func noticeText(index: UInt32) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_notice_text(
@@ -14036,7 +19900,7 @@ public func noticeText(index: UInt32) -> String  {
 /**
  * Every notice on the About page, sticker sets first.
  */
-public func notices() -> [Notice]  {
+nonisolated public func notices() -> [Notice]  {
     return try!  FfiConverterSequenceTypeNotice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_notices(uniffiCallStatus
@@ -14044,10 +19908,26 @@ public func notices() -> [Notice]  {
 })
 }
 /**
+ * The picture on the card of the project at `project`: its first frame,
+ * the same file the desktop's list shows. It is drawn first when it is
+ * missing or older than the project's last save, with text set in the
+ * faces in `font_folders`, so call it off the main thread. `None` when the
+ * folder holds no project or the picture did not draw.
+ */
+nonisolated public func projectCard(project: String, fontFolders: [String]) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_project_card(
+        FfiConverterString.lower(project),
+        FfiConverterSequenceString.lower(fontFolders),uniffiCallStatus
+    )
+})
+}
+/**
  * Give project `project` in the Cutlass folder at `root` the name
  * `name`. Its folder keeps its own name. An empty name is refused.
  */
-public func renameProject(root: String, project: String, name: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated public func renameProject(root: String, project: String, name: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_rename_project(
         FfiConverterString.lower(root),
@@ -14061,7 +19941,7 @@ public func renameProject(root: String, project: String, name: String)throws   {
  * named `name` under `category`, and return the template's folder. A
  * project with no clip marked as a slot is refused.
  */
-public func saveAsTemplate(root: String, project: String, name: String, category: String)throws  -> String  {
+nonisolated public func saveAsTemplate(root: String, project: String, name: String, category: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_save_as_template(
@@ -14075,7 +19955,7 @@ public func saveAsTemplate(root: String, project: String, name: String, category
 /**
  * Every shape, in shelf order.
  */
-public func shapeChoices() -> [ShapeChoice]  {
+nonisolated public func shapeChoices() -> [ShapeChoice]  {
     return try!  FfiConverterSequenceTypeShapeChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_shape_choices(uniffiCallStatus
@@ -14085,7 +19965,7 @@ public func shapeChoices() -> [ShapeChoice]  {
 /**
  * See [`ShapeStyleRanges`].
  */
-public func shapeStyleRanges() -> ShapeStyleRanges  {
+nonisolated public func shapeStyleRanges() -> ShapeStyleRanges  {
     return try!  FfiConverterTypeShapeStyleRanges_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_shape_style_ranges(uniffiCallStatus
@@ -14095,7 +19975,7 @@ public func shapeStyleRanges() -> ShapeStyleRanges  {
 /**
  * What to ask before the speech model downloads.
  */
-public func speechModelQuestion() -> String  {
+nonisolated public func speechModelQuestion() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_speech_model_question(uniffiCallStatus
@@ -14105,7 +19985,7 @@ public func speechModelQuestion() -> String  {
 /**
  * The speech model is in the Cutlass folder at `root`.
  */
-public func speechModelReady(root: String) -> Bool  {
+nonisolated public func speechModelReady(root: String) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_speech_model_ready(
@@ -14117,7 +19997,7 @@ public func speechModelReady(root: String) -> Bool  {
  * The speed at scale `position`, 0 to 1. The marks 0.1, 1, 2, 5, 10 and
  * 100 sit the same distance apart.
  */
-public func speedAt(position: Double) -> Double  {
+nonisolated public func speedAt(position: Double) -> Double  {
     return try!  FfiConverterDouble.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_speed_at(
@@ -14128,7 +20008,7 @@ public func speedAt(position: Double) -> Double  {
 /**
  * Where `speed` sits on the speed scale, 0 to 1.
  */
-public func speedPosition(speed: Double) -> Double  {
+nonisolated public func speedPosition(speed: Double) -> Double  {
     return try!  FfiConverterDouble.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_speed_position(
@@ -14145,9 +20025,11 @@ public func speedPosition(speed: Double) -> Double  {
  * Calling it again with the same root changes nothing.
  *
  * It also starts opening the GPU on a thread of its own, which takes
- * seconds on a phone, so a project's first picture waits less for it.
+ * seconds on a phone, so a project's first picture waits less for it,
+ * and reads the downloaded sticker sets onto the sticker shelf and the
+ * About page on another.
  */
-public func start(root: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated public func start(root: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_start(
         FfiConverterString.lower(root),uniffiCallStatus
@@ -14155,9 +20037,10 @@ public func start(root: String)throws   {try rustCallWithError(FfiConverterTypeE
 }
 }
 /**
- * Every sticker the app ships, in shelf order.
+ * Every sticker on the shelf, in shelf order: the drawn ones, then
+ * those of each downloaded set.
  */
-public func stickerChoices() -> [StickerChoice]  {
+nonisolated public func stickerChoices() -> [StickerChoice]  {
     return try!  FfiConverterSequenceTypeStickerChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_sticker_choices(uniffiCallStatus
@@ -14165,10 +20048,10 @@ public func stickerChoices() -> [StickerChoice]  {
 })
 }
 /**
- * The shipped stickers of set `set` (every set, when empty) whose name or
+ * The stickers of set `set` (every set, when empty) whose name or
  * tags hold `query`, in shelf order.
  */
-public func stickerChoicesIn(query: String, set: String) -> [StickerChoice]  {
+nonisolated public func stickerChoicesIn(query: String, set: String) -> [StickerChoice]  {
     return try!  FfiConverterSequenceTypeStickerChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_sticker_choices_in(
@@ -14181,7 +20064,7 @@ public func stickerChoicesIn(query: String, set: String) -> [StickerChoice]  {
  * Sticker `sticker_id` `side` pixels square for its shelf tile; an
  * animation shows its middle frame. `None` for a sticker not shipped.
  */
-public func stickerPoster(stickerId: String, side: UInt32) -> Frame?  {
+nonisolated public func stickerPoster(stickerId: String, side: UInt32) -> Frame?  {
     return try!  FfiConverterOptionTypeFrame.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_sticker_poster(
@@ -14191,9 +20074,9 @@ public func stickerPoster(stickerId: String, side: UInt32) -> Frame?  {
 })
 }
 /**
- * The shipped sticker sets, in shelf order: the shelf's categories.
+ * The sets on the shelf (drawn, then downloaded), in shelf order: the shelf's categories.
  */
-public func stickerSets() -> [String]  {
+nonisolated public func stickerSets() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_sticker_sets(uniffiCallStatus
@@ -14203,7 +20086,7 @@ public func stickerSets() -> [String]  {
 /**
  * The Styles tab's colors, as `#RRGGBB`.
  */
-public func textColors() -> [String]  {
+nonisolated public func textColors() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_text_colors(uniffiCallStatus
@@ -14213,7 +20096,7 @@ public func textColors() -> [String]  {
 /**
  * See [`TextStyleRanges`].
  */
-public func textStyleRanges() -> TextStyleRanges  {
+nonisolated public func textStyleRanges() -> TextStyleRanges  {
     return try!  FfiConverterTypeTextStyleRanges_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_text_style_ranges(uniffiCallStatus
@@ -14221,9 +20104,19 @@ public func textStyleRanges() -> TextStyleRanges  {
 })
 }
 /**
+ * The pixels on a side of a picker tile [`draw_tiles`] draws.
+ */
+nonisolated public func tileSide() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_tile_side(uniffiCallStatus
+    )
+})
+}
+/**
  * The tools on `bar`, in order.
  */
-public func toolBar(bar: ToolBar) -> [ToolItem]  {
+nonisolated public func toolBar(bar: ToolBar) -> [ToolItem]  {
     return try!  FfiConverterSequenceTypeToolItem.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_tool_bar(
@@ -14234,7 +20127,7 @@ public func toolBar(bar: ToolBar) -> [ToolItem]  {
 /**
  * The transition shelf's tabs, in order.
  */
-public func transitionCategories() -> [String]  {
+nonisolated public func transitionCategories() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_transition_categories(uniffiCallStatus
@@ -14244,7 +20137,7 @@ public func transitionCategories() -> [String]  {
 /**
  * Every transition the app ships, in shelf order.
  */
-public func transitionChoices() -> [TransitionChoice]  {
+nonisolated public func transitionChoices() -> [TransitionChoice]  {
     return try!  FfiConverterSequenceTypeTransitionChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_transition_choices(uniffiCallStatus
@@ -14257,7 +20150,7 @@ public func transitionChoices() -> [TransitionChoice]  {
  * thing: the template as a single closed clip, which is never opened or
  * ungrouped. The template is not changed.
  */
-public func useTemplate(root: String, template: String)throws  -> String  {
+nonisolated public func useTemplate(root: String, template: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_use_template(
@@ -14270,7 +20163,7 @@ public func useTemplate(root: String, template: String)throws  -> String  {
  * The gain at volume slider `position`, 0 to 1. Unity is the middle and
  * the right end is ten times.
  */
-public func volumeAt(position: Double) -> Double  {
+nonisolated public func volumeAt(position: Double) -> Double  {
     return try!  FfiConverterDouble.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_volume_at(
@@ -14281,7 +20174,7 @@ public func volumeAt(position: Double) -> Double  {
 /**
  * Where `volume` sits on the volume slider, 0 to 1.
  */
-public func volumePosition(volume: Double) -> Double  {
+nonisolated public func volumePosition(volume: Double) -> Double  {
     return try!  FfiConverterDouble.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_volume_position(
@@ -14290,9 +20183,96 @@ public func volumePosition(volume: Double) -> Double  {
 })
 }
 /**
+ * Time `model` in the Cutlass folder at `root` on this phone's GPU or CPU,
+ * on a `width` by `height` frame, `runs` times: one line for a bench.
+ * Slow: call it off the main thread.
+ */
+nonisolated public func aiBench(root: String, model: AiModelKind, gpu: Bool, width: UInt32, height: UInt32, runs: UInt32)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_ai_bench(
+        FfiConverterString.lower(root),
+        FfiConverterTypeAiModelKind_lower(model),
+        FfiConverterBool.lower(gpu),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),
+        FfiConverterUInt32.lower(runs),uniffiCallStatus
+    )
+})
+}
+/**
+ * What to ask before `model` downloads.
+ */
+nonisolated public func aiModelQuestion(model: AiModelKind) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_ai_model_question(
+        FfiConverterTypeAiModelKind_lower(model),uniffiCallStatus
+    )
+})
+}
+/**
+ * The model `model` is in the Cutlass folder at `root`.
+ */
+nonisolated public func aiModelReady(root: String, model: AiModelKind) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_ai_model_ready(
+        FfiConverterString.lower(root),
+        FfiConverterTypeAiModelKind_lower(model),uniffiCallStatus
+    )
+})
+}
+/**
+ * Where the AI models run on this phone, "GPU" or "CPU", checking the GPU
+ * the first time on a device (a few seconds): call it off the main thread.
+ */
+nonisolated public func aiProcessor(root: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_ai_processor(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
+ * Download `model` into the Cutlass folder at `root`. Slow: call it off
+ * the main thread. Stopped, it keeps what came in for the next try.
+ */
+nonisolated public func downloadAiModel(root: String, model: AiModelKind, progress: AiProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_download_ai_model(
+        FfiConverterString.lower(root),
+        FfiConverterTypeAiModelKind_lower(model),
+        FfiConverterTypeAiProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+/**
+ * The shapes Auto reframe offers, the project's own first.
+ */
+nonisolated public func reframeRatios() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_reframe_ratios(uniffiCallStatus
+    )
+})
+}
+/**
+ * Name this phone and its system version, once at launch: the GPU check
+ * runs again on a new one.
+ */
+nonisolated public func setAiDevice(device: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_set_ai_device(
+        FfiConverterString.lower(device),uniffiCallStatus
+    )
+}
+}
+/**
  * The blend modes' names in picker order, Normal first.
  */
-public func blendModes() -> [String]  {
+nonisolated public func blendModes() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_blend_modes(uniffiCallStatus
@@ -14302,7 +20282,7 @@ public func blendModes() -> [String]  {
 /**
  * The groups the Presets page offers, in its order.
  */
-public func captionPresetCategories() -> [String]  {
+nonisolated public func captionPresetCategories() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_caption_preset_categories(uniffiCallStatus
@@ -14312,7 +20292,7 @@ public func captionPresetCategories() -> [String]  {
 /**
  * The caption presets in the order the Presets page shows them.
  */
-public func captionPresets() -> [CaptionPresetCard]  {
+nonisolated public func captionPresets() -> [CaptionPresetCard]  {
     return try!  FfiConverterSequenceTypeCaptionPresetCard.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_caption_presets(uniffiCallStatus
@@ -14322,7 +20302,7 @@ public func captionPresets() -> [CaptionPresetCard]  {
 /**
  * The effect shelf's categories that hold an effect, in shelf order.
  */
-public func effectCategories() -> [String]  {
+nonisolated public func effectCategories() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_effect_categories(uniffiCallStatus
@@ -14333,7 +20313,7 @@ public func effectCategories() -> [String]  {
  * The effects in `category` (any, when empty) whose name or category every
  * word of `query` starts, in picker order.
  */
-public func effectChoicesIn(query: String, category: String) -> [EffectChoice]  {
+nonisolated public func effectChoicesIn(query: String, category: String) -> [EffectChoice]  {
     return try!  FfiConverterSequenceTypeEffectChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_effect_choices_in(
@@ -14346,7 +20326,7 @@ public func effectChoicesIn(query: String, category: String) -> [EffectChoice]  
  * The shape `points` draw at even steps from 0 to 1, as `GradeCurve`'s:
  * for drawing a curve while a point is dragged.
  */
-public func curveShape(points: [GradePoint]) -> [Double]  {
+nonisolated public func curveShape(points: [GradePoint]) -> [Double]  {
     return try!  FfiConverterSequenceDouble.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_curve_shape(
@@ -14358,7 +20338,7 @@ public func curveShape(points: [GradePoint]) -> [Double]  {
  * `points` with a point at `x`, `y` added in x order, and where it went;
  * nil when the curve is full.
  */
-public func gradeAddPoint(points: [GradePoint], x: Double, y: Double) -> CurveEdit?  {
+nonisolated public func gradeAddPoint(points: [GradePoint], x: Double, y: Double) -> CurveEdit?  {
     return try!  FfiConverterOptionTypeCurveEdit.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_grade_add_point(
@@ -14372,7 +20352,7 @@ public func gradeAddPoint(points: [GradePoint], x: Double, y: Double) -> CurveEd
  * A stored curve's points as the editor shows them: the straight line's
  * ends when it has fewer than two.
  */
-public func gradeCurvePoints(points: [GradePoint]) -> [GradePoint]  {
+nonisolated public func gradeCurvePoints(points: [GradePoint]) -> [GradePoint]  {
     return try!  FfiConverterSequenceTypeGradePoint.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_grade_curve_points(
@@ -14384,7 +20364,7 @@ public func gradeCurvePoints(points: [GradePoint]) -> [GradePoint]  {
  * `points` with point `index` moved to `x`, `y`, kept between its
  * neighbours.
  */
-public func gradeMovePoint(points: [GradePoint], index: UInt32, x: Double, y: Double) -> [GradePoint]  {
+nonisolated public func gradeMovePoint(points: [GradePoint], index: UInt32, x: Double, y: Double) -> [GradePoint]  {
     return try!  FfiConverterSequenceTypeGradePoint.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_grade_move_point(
@@ -14398,7 +20378,7 @@ public func gradeMovePoint(points: [GradePoint], index: UInt32, x: Double, y: Do
 /**
  * `points` without point `index`, keeping at least two.
  */
-public func gradeRemovePoint(points: [GradePoint], index: UInt32) -> [GradePoint]  {
+nonisolated public func gradeRemovePoint(points: [GradePoint], index: UInt32) -> [GradePoint]  {
     return try!  FfiConverterSequenceTypeGradePoint.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_grade_remove_point(
@@ -14410,7 +20390,7 @@ public func gradeRemovePoint(points: [GradePoint], index: UInt32) -> [GradePoint
 /**
  * The HSL colours, red first.
  */
-public func hslColorNames() -> [String]  {
+nonisolated public func hslColorNames() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(uniffiCallStatus
@@ -14418,9 +20398,123 @@ public func hslColorNames() -> [String]  {
 })
 }
 /**
+ * The limiter ceilings offered, in dBTP.
+ */
+nonisolated public func limiterCeilings() -> [Float]  {
+    return try!  FfiConverterSequenceFloat.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_limiter_ceilings(uniffiCallStatus
+    )
+})
+}
+/**
+ * The loudness targets offered, in LUFS.
+ */
+nonisolated public func loudnessTargets() -> [Float]  {
+    return try!  FfiConverterSequenceFloat.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_loudness_targets(uniffiCallStatus
+    )
+})
+}
+/**
+ * Download the models `feature` lacks into the Cutlass folder at `root`,
+ * each from its pinned source and checked. Call it off the main thread;
+ * stopped, it keeps what came in.
+ */
+nonisolated public func downloadPickModels(root: String, feature: PickFeature, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_download_pick_models(
+        FfiConverterString.lower(root),
+        FfiConverterTypePickFeature_lower(feature),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+/**
+ * Time `model` in the Cutlass folder at `root` on this phone's GPU or
+ * CPU, on a `width` by `height` frame, `runs` times: one line for a
+ * bench. Slow: call it off the main thread.
+ */
+nonisolated public func pickBench(root: String, model: PickBenchModel, gpu: Bool, width: UInt32, height: UInt32, runs: UInt32)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_bench(
+        FfiConverterString.lower(root),
+        FfiConverterTypePickBenchModel_lower(model),
+        FfiConverterBool.lower(gpu),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),
+        FfiConverterUInt32.lower(runs),uniffiCallStatus
+    )
+})
+}
+/**
+ * Where the picking models run now in the Cutlass folder at `root`: "gpu"
+ * or "cpu". The first call on a device checks its GPU (a few seconds):
+ * call it off the main thread.
+ */
+nonisolated public func pickComputeName(root: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_compute_name(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
+ * How long this phone takes to follow a frame of a video for Custom
+ * removal, in ms, measuring it (a few seconds, off the interface's
+ * thread) the first time the follower is here; nil while it is not.
+ */
+nonisolated public func pickFollowMs(root: String) -> Double?  {
+    return try!  FfiConverterOptionDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_follow_ms(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
+ * What to ask before `feature`'s models download; nil when they are in.
+ */
+nonisolated public func pickModelsQuestion(root: String, feature: PickFeature) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_models_question(
+        FfiConverterString.lower(root),
+        FfiConverterTypePickFeature_lower(feature),uniffiCallStatus
+    )
+})
+}
+/**
+ * Every model `feature` needs is in the Cutlass folder at `root`.
+ */
+nonisolated public func pickModelsReady(root: String, feature: PickFeature) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_models_ready(
+        FfiConverterString.lower(root),
+        FfiConverterTypePickFeature_lower(feature),uniffiCallStatus
+    )
+})
+}
+/**
+ * Hold the picking models to the CPU, or let them run where this phone
+ * allows: on its GPU once that passed the check. A selection model
+ * already loaded is loaded again.
+ */
+nonisolated public func setPicksOnCpu(cpu: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_set_picks_on_cpu(
+        FfiConverterBool.lower(cpu),uniffiCallStatus
+    )
+}
+}
+/**
  * The smallest and largest scale the Basic page sets.
  */
-public func placeScaleRange() -> [Double]  {
+nonisolated public func placeScaleRange() -> [Double]  {
     return try!  FfiConverterSequenceDouble.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(uniffiCallStatus
@@ -14428,10 +20522,130 @@ public func placeScaleRange() -> [Double]  {
 })
 }
 /**
+ * Said in place of the sliders when a clip has no face.
+ */
+nonisolated public func noFaceMessage() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_no_face_message(uniffiCallStatus
+    )
+})
+}
+/**
+ * The most move blur a clip takes, in frames of its own travel.
+ */
+nonisolated public func maxMoveBlur() -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_max_move_blur(uniffiCallStatus
+    )
+})
+}
+/**
+ * Enhance voice's intensity when it is first turned on, 0 to 100.
+ */
+nonisolated public func enhanceVoiceDefault() -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_enhance_voice_default(uniffiCallStatus
+    )
+})
+}
+/**
+ * The loudness targets Normalize offers, in LUFS, the default first.
+ */
+nonisolated public func normalizeTargets() -> [Double]  {
+    return try!  FfiConverterSequenceDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_normalize_targets(uniffiCallStatus
+    )
+})
+}
+/**
+ * The voice characters, the voice made into someone else's, in the
+ * desktop's order.
+ */
+nonisolated public func voiceCharacters() -> [VoiceEffect]  {
+    return try!  FfiConverterSequenceTypeVoiceEffect.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_voice_characters(uniffiCallStatus
+    )
+})
+}
+/**
+ * The voice filters, a sound put over the voice, in the desktop's order.
+ */
+nonisolated public func voiceFilters() -> [VoiceEffect]  {
+    return try!  FfiConverterSequenceTypeVoiceEffect.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_voice_filters(uniffiCallStatus
+    )
+})
+}
+/**
+ * The user said Not now to speech model `model`'s faster encoder in the
+ * Cutlass folder at `root`: it is not offered again.
+ */
+nonisolated public func declineSpeechSpeedup(root: String, model: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_decline_speech_speedup(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(model),uniffiCallStatus
+    )
+}
+}
+/**
+ * Download speech model `model` into the Cutlass folder at `root`, and
+ * prepare it when it is Parakeet. Slow; call it off the main thread.
+ * Stopped, it keeps what came in for the next try.
+ */
+nonisolated public func downloadSpeechModelOf(root: String, model: String, progress: SpeechProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_download_speech_model_of(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(model),
+        FfiConverterTypeSpeechProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+/**
+ * Keep `choice` in the settings in `root`.
+ */
+nonisolated public func setSpeechChoice(root: String, choice: SpeechChoice)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_set_speech_choice(
+        FfiConverterString.lower(root),
+        FfiConverterTypeSpeechChoice_lower(choice),uniffiCallStatus
+    )
+}
+}
+/**
+ * The speech model and language the settings in `root` choose.
+ */
+nonisolated public func speechChoice(root: String) -> SpeechChoice  {
+    return try!  FfiConverterTypeSpeechChoice_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_speech_choice(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
+ * Every speech model in the Cutlass folder at `root`, the default first.
+ */
+nonisolated public func speechModels(root: String) -> [SpeechModelCard]  {
+    return try!  FfiConverterSequenceTypeSpeechModelCard.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_speech_models(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
  * The curve with a point added at `x` on its line. `None` at an end, on a
  * point, or when the curve is full.
  */
-public func addCurvePoint(points: [CurvePoint], x: Double) -> [CurvePoint]?  {
+nonisolated public func addCurvePoint(points: [CurvePoint], x: Double) -> [CurvePoint]?  {
     return try!  FfiConverterOptionSequenceTypeCurvePoint.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_add_curve_point(
@@ -14443,7 +20657,7 @@ public func addCurvePoint(points: [CurvePoint], x: Double) -> [CurvePoint]?  {
 /**
  * Where `speed` sits up the curve graph, 0 to 1, 1× in the middle.
  */
-public func curveHeight(speed: Double) -> Double  {
+nonisolated public func curveHeight(speed: Double) -> Double  {
     return try!  FfiConverterDouble.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_curve_height(
@@ -14452,9 +20666,22 @@ public func curveHeight(speed: Double) -> Double  {
 })
 }
 /**
+ * The line the curve graph draws: `x` along, and `y` the height up the
+ * graph, 0 to 1. It passes every point and eases between them, level at
+ * each.
+ */
+nonisolated public func curveLine(points: [CurvePoint]) -> [CurvePoint]  {
+    return try!  FfiConverterSequenceTypeCurvePoint.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_curve_line(
+        FfiConverterSequenceTypeCurvePoint.lower(points),uniffiCallStatus
+    )
+})
+}
+/**
  * The point within `reach` of `x`, a share of the clip.
  */
-public func curvePointNear(points: [CurvePoint], x: Double, reach: Double) -> UInt32?  {
+nonisolated public func curvePointNear(points: [CurvePoint], x: Double, reach: Double) -> UInt32?  {
     return try!  FfiConverterOptionUInt32.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_curve_point_near(
@@ -14467,7 +20694,7 @@ public func curvePointNear(points: [CurvePoint], x: Double, reach: Double) -> UI
 /**
  * The speed at `height` up the curve graph, rounded to a tenth.
  */
-public func curveSpeedOfHeight(height: Double) -> Double  {
+nonisolated public func curveSpeedOfHeight(height: Double) -> Double  {
     return try!  FfiConverterDouble.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_curve_speed_of_height(
@@ -14480,7 +20707,7 @@ public func curveSpeedOfHeight(height: Double) -> Double  {
  * place, a middle point stays between its neighbours. `None` for no such
  * point.
  */
-public func dragCurvePoint(points: [CurvePoint], index: UInt32, x: Double, y: Double) -> [CurvePoint]?  {
+nonisolated public func dragCurvePoint(points: [CurvePoint], index: UInt32, x: Double, y: Double) -> [CurvePoint]?  {
     return try!  FfiConverterOptionSequenceTypeCurvePoint.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_drag_curve_point(
@@ -14494,7 +20721,7 @@ public func dragCurvePoint(points: [CurvePoint], index: UInt32, x: Double, y: Do
 /**
  * What Custom starts from.
  */
-public func evenSpeedCurve() -> [CurvePoint]  {
+nonisolated public func evenSpeedCurve() -> [CurvePoint]  {
     return try!  FfiConverterSequenceTypeCurvePoint.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_even_speed_curve(uniffiCallStatus
@@ -14505,7 +20732,7 @@ public func evenSpeedCurve() -> [CurvePoint]  {
  * The curve without point `index`. `None` for an end or a curve that
  * would keep fewer than two points.
  */
-public func removeCurvePoint(points: [CurvePoint], index: UInt32) -> [CurvePoint]?  {
+nonisolated public func removeCurvePoint(points: [CurvePoint], index: UInt32) -> [CurvePoint]?  {
     return try!  FfiConverterOptionSequenceTypeCurvePoint.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_remove_curve_point(
@@ -14517,7 +20744,7 @@ public func removeCurvePoint(points: [CurvePoint], index: UInt32) -> [CurvePoint
 /**
  * The Curve tab's presets, in order.
  */
-public func speedCurvePresets() -> [SpeedCurvePreset]  {
+nonisolated public func speedCurvePresets() -> [SpeedCurvePreset]  {
     return try!  FfiConverterSequenceTypeSpeedCurvePreset.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_speed_curve_presets(uniffiCallStatus
@@ -14525,10 +20752,64 @@ public func speedCurvePresets() -> [SpeedCurvePreset]  {
 })
 }
 /**
+ * Download sticker set `id` (or its update) into the Cutlass folder at
+ * `root`, every file checked, and put its stickers on the shelf. Slow:
+ * call it off the main thread. `progress` hears 0 to 1 and stops it by
+ * answering false. True when it landed, false when it was stopped
+ * (nothing of it is left then).
+ */
+nonisolated public func downloadStickerSet(root: String, id: String, progress: JobProgress)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_download_sticker_set(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(id),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+})
+}
+/**
+ * Fetch a fresh list of sticker sets from `assets.cutlass.sh`, check its
+ * signature and keep it in the Cutlass folder at `root`. Network: call it
+ * off the main thread. When it fails (offline) the kept list stays, and
+ * [`sticker_set_cards`] still answers from it.
+ */
+nonisolated public func refreshStickerSetList(root: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_refresh_sticker_set_list(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+}
+}
+/**
+ * Take sticker set `id` off this phone and off the shelf. Projects keep
+ * the stickers they placed.
+ */
+nonisolated public func removeStickerSet(root: String, id: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_remove_sticker_set(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+}
+}
+/**
+ * Every sticker set the last list that came offers, then any on this
+ * phone it no longer names. Reads only the Cutlass folder at `root`.
+ */
+nonisolated public func stickerSetCards(root: String) -> [StickerSetCard]  {
+    return try!  FfiConverterSequenceTypeStickerSetCard.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_sticker_set_cards(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
  * `catalog`'s tiles in order after None, those in `category` (any, when
  * empty) whose name or category every word of `query` starts.
  */
-public func textCatalog(catalog: TextCatalog, query: String, category: String) -> [CatalogItem]  {
+nonisolated public func textCatalog(catalog: TextCatalog, query: String, category: String) -> [CatalogItem]  {
     return try!  FfiConverterSequenceTypeCatalogItem.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_text_catalog(
@@ -14541,7 +20822,7 @@ public func textCatalog(catalog: TextCatalog, query: String, category: String) -
 /**
  * `catalog`'s categories, in its order.
  */
-public func textCatalogCategories(catalog: TextCatalog) -> [String]  {
+nonisolated public func textCatalogCategories(catalog: TextCatalog) -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_text_catalog_categories(
@@ -14553,22 +20834,134 @@ public func textCatalogCategories(catalog: TextCatalog) -> [String]  {
  * The preset looks, in order; the first, None, is white letters with
  * every part off.
  */
-public func textPresetLooks() -> [TextPresetLook]  {
+nonisolated public func textPresetLooks() -> [TextPresetLook]  {
     return try!  FfiConverterSequenceTypeTextPresetLook.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_text_preset_looks(uniffiCallStatus
     )
 })
 }
+/**
+ * What to ask before Clear undo history forgets every step.
+ */
+nonisolated public func clearUndoQuestion() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_clear_undo_question(uniffiCallStatus
+    )
+})
+}
+/**
+ * Download the voice model with every voice into the Cutlass folder at
+ * `root`, each file checked against its pinned checksum. `memory` is as
+ * [`voice_model`]'s; a phone with too little is refused. Slow; call it
+ * off the main thread, after the user said yes to
+ * [`VoiceModel::question`]. Stopped, it keeps what came in.
+ */
+nonisolated public func downloadVoiceModel(root: String, memory: UInt64, progress: VoiceProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_download_voice_model(
+        FfiConverterString.lower(root),
+        FfiConverterUInt64.lower(memory),
+        FfiConverterTypeVoiceProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+/**
+ * Let the voice model go, giving its memory back: when the picker
+ * closes, and when the system asks for memory. A job that is speaking
+ * keeps it until it is done.
+ */
+nonisolated public func releaseVoice()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_release_voice(uniffiCallStatus
+    )
+}
+}
+/**
+ * Keep `choice` in the settings in `root`.
+ */
+nonisolated public func setVoiceChoice(root: String, choice: VoiceChoice)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_set_voice_choice(
+        FfiConverterString.lower(root),
+        FfiConverterTypeVoiceChoice_lower(choice),uniffiCallStatus
+    )
+}
+}
+/**
+ * The speeds speech can be made at.
+ */
+nonisolated public func speechSpeeds() -> SpeechSpeeds  {
+    return try!  FfiConverterTypeSpeechSpeeds_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_speech_speeds(uniffiCallStatus
+    )
+})
+}
+/**
+ * The voice and speed the settings in `root` keep: the first voice at
+ * its own pace until one is picked.
+ */
+nonisolated public func voiceChoice(root: String) -> VoiceChoice  {
+    return try!  FfiConverterTypeVoiceChoice_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_voice_choice(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
+ * How Text to speech stands on this phone, whose system reports
+ * `memory` bytes of memory in all, with the Cutlass folder at `root`.
+ */
+nonisolated public func voiceModel(root: String, memory: UInt64) -> VoiceModel  {
+    return try!  FfiConverterTypeVoiceModel_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_voice_model(
+        FfiConverterString.lower(root),
+        FfiConverterUInt64.lower(memory),uniffiCallStatus
+    )
+})
+}
+/**
+ * Say a few words in `voice` at `speed` and answer the sound file, a WAV
+ * in the cache of the Cutlass folder at `root`, for the picker to play.
+ * `memory` is as [`voice_model`]'s.
+ * Slow the first time; call it off the main thread. The model stays
+ * loaded for the next call until [`release_voice`].
+ */
+nonisolated public func voiceSample(root: String, memory: UInt64, voice: String, speed: Float, progress: VoiceProgress)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_voice_sample(
+        FfiConverterString.lower(root),
+        FfiConverterUInt64.lower(memory),
+        FfiConverterString.lower(voice),
+        FfiConverterFloat.lower(speed),
+        FfiConverterTypeVoiceProgress_lower(progress),uniffiCallStatus
+    )
+})
+}
+/**
+ * Every voice, the default first.
+ */
+nonisolated public func voices() -> [VoiceCard]  {
+    return try!  FfiConverterSequenceTypeVoiceCard.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_voices(uniffiCallStatus
+    )
+})
+}
 
-private enum InitializationResult {
+nonisolated private enum InitializationResult {
     case ok
     case contractVersionMismatch
     case apiChecksumMismatch
 }
 // Use a global variable to perform the versioning checks. Swift ensures that
 // the code inside is only computed once.
-private let initializationResult: InitializationResult = {
+nonisolated private let initializationResult: InitializationResult = {
     // Get the bindings contract version from our ComponentInterface
     let bindings_contract_version = 30
     // Get the scaffolding contract version by calling the into the dylib
@@ -14586,6 +20979,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_background_colors() != 63200) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews() != 24905) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_clock() != 41822) {
@@ -14607,6 +21003,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model() != 59676) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_draw_tiles() != 24264) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_duplicate_project() != 36546) {
@@ -14651,6 +21050,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_notices() != 20508) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_project_card() != 26975) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_rename_project() != 53408) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -14675,25 +21077,28 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_speed_position() != 63073) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_start() != 48585) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_start() != 36900) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices() != 17553) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices() != 6065) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices_in() != 58752) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices_in() != 34538) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_poster() != 59649) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_sets() != 28372) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_sets() != 39890) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_text_colors() != 11524) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges() != 50735) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_tile_side() != 59523) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() != 18374) {
@@ -14712,6 +21117,27 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_volume_position() != 27181) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_ai_bench() != 55693) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_ai_model_question() != 28249) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_ai_model_ready() != 26011) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_ai_processor() != 36602) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_download_ai_model() != 17674) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_reframe_ratios() != 44945) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_set_ai_device() != 18823) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_blend_modes() != 59731) {
@@ -14747,13 +21173,76 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() != 4597) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_limiter_ceilings() != 29192) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_loudness_targets() != 37126) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_download_pick_models() != 31372) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_bench() != 35662) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name() != 41499) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_follow_ms() != 39616) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_models_question() != 1037) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready() != 54100) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu() != 28395) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range() != 28328) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_no_face_message() != 25085) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur() != 51672) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_enhance_voice_default() != 62535) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_normalize_targets() != 43269) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_characters() != 34395) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_filters() != 42793) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_decline_speech_speedup() != 19858) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model_of() != 20731) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_set_speech_choice() != 24939) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_speech_choice() != 45629) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_speech_models() != 35268) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_add_curve_point() != 15719) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_curve_height() != 44343) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_curve_line() != 4580) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_curve_point_near() != 3656) {
@@ -14774,6 +21263,18 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_speed_curve_presets() != 47976) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_download_sticker_set() != 12120) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_refresh_sticker_set_list() != 60098) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_remove_sticker_set() != 37420) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_set_cards() != 28118) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_text_catalog() != 12606) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -14781,6 +21282,33 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_text_preset_looks() != 25231) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question() != 21848) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_download_voice_model() != 53489) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_release_voice() != 2308) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_set_voice_choice() != 32166) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_speech_speeds() != 32112) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_choice() != 57183) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_model() != 50223) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voice_sample() != 56562) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_voices() != 4900) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_adjustment() != 38275) {
@@ -14822,6 +21350,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_append() != 14214) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_attach_preview() != 50312) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_background() != 32988) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -14835,6 +21366,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_cuts() != 46999) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_detach_preview() != 901) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_draw_mask_outline() != 15175) {
@@ -14945,6 +21479,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_play_step() != 48222) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_present_frame() != 16630) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_present_step() != 29613) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ratios() != 56006) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -14952,6 +21492,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_redo() != 49063) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview() != 30291) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove() != 65039) {
@@ -14973,6 +21516,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file() != 25348) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_resize_preview() != 21703) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler() != 61631) {
@@ -15012,6 +21558,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_mask_text() != 63790) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_moving() != 23606) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_opacity() != 19016) {
@@ -15056,6 +21605,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_show_preview_at() != 60770) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_snapshot() != 34682) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_split() != 36702) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15095,6 +21647,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_thumb() != 28776) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_thumbs() != 30702) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_tick() != 60373) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15113,13 +21668,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_reverse() != 56429) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe() != 63531) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe() != 20856) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_transition_everywhere() != 8533) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_trim() != 7512) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_trim_film() != 26996) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_turn() != 38996) {
@@ -15135,6 +21693,24 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_zoom() != 36237) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_auto_beats() != 34288) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_can_auto_beats() != 31345) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_flicker_of() != 27745) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe() != 9987) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe_of() != 48999) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_deflicker() != 49229) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_blend() != 8787) {
@@ -15203,6 +21779,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_create_compound() != 10749) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_frameless() != 30166) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_is_compound() != 36236) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15213,6 +21792,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_compound_text() != 49464) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_frameless() != 50065) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ungroup() != 22249) {
@@ -15260,6 +21842,69 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_wheel() != 2656) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_mastering() != 29811) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_measure_mix() != 56614) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_mastering() != 43350) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_pick() != 47870) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ai_remove_state() != 3571) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_ai_remove() != 3241) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_pick_selection() != 39477) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_remove_bg() != 63584) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_find_track_part() != 57418) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_following() != 35283) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked() != 16434) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state() != 65386) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_pick() != 19186) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_select_by_taps() != 28810) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_ai_remove_grow() != 48256) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_auto_removal() != 62167) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_remove_bg_edge() != 15908) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following() != 19851) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_tap_track_box() != 41214) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_track_item() != 46744) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_track_start() != 63083) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange() != 45982) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15267,6 +21912,69 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_place() != 60262) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_find_faces() != 32912) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_reset_skin() != 53819) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_retouch() != 43640) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_skin() != 23715) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_skin_key() != 23048) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_can_slip() != 53051) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_blur() != 46739) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_move_blur() != 37733) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_slip() != 52528) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look() != 64310) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clean_voice() != 40947) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_normalize() != 28905) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clip_sound() != 1109) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_isolate_voice() != 59939) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_normalize() != 48158) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_fill_channel() != 13816) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_voice() != 40530) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_voices() != 59406) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_voice_sweep_due() != 12645) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_voice_tools_of() != 27582) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe_with() != 22624) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_change_pitch() != 5180) {
@@ -15347,6 +22055,18 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_worn_text_catalog() != 32420) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_undo_history() != 59241) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_undo_state() != 21538) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_speak() != 38381) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_speech_line_count() != 15091) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_exportprogress_progress() != 11274) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15356,22 +22076,39 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_speechprogress_fraction() != 41652) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_stage() != 32121) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction() != 8011) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() != 50612) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stage() != 46596) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_fraction() != 51802) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stopped() != 26479) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open() != 960) {
         return InitializationResult.apiChecksumMismatch
     }
 
+    uniffiCallbackInitAiProgress()
     uniffiCallbackInitExportProgress()
     uniffiCallbackInitJobProgress()
     uniffiCallbackInitSpeechProgress()
+    uniffiCallbackInitVoiceProgress()
     return InitializationResult.ok
 }()
 
 // Make the ensure init function public so that other modules which have external type references to
 // our types can call it.
-public func uniffiEnsureCutlassFfiBindingsInitialized() {
+nonisolated public func uniffiEnsureCutlassFfiBindingsInitialized() {
     switch initializationResult {
     case .ok:
         break

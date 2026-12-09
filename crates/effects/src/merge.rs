@@ -19,9 +19,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::recipe::{
-    Block, Control, ControlUnit, Curve, LEFT, MAX_CONTROLS, MAX_JITTER_RATE, MAX_PASSES, MAX_SAVED,
-    ORIGINAL, Param, Pass, RECIPE_VERSION, Recipe, RecipeError, Target, check_curve,
+    Block, Control, ControlUnit, Curve, LEFT, MAX_JITTER_RATE, MAX_PASSES, MAX_SAVED, ORIGINAL,
+    Param, Pass, RECIPE_VERSION, Recipe, RecipeError, Target, check_curve,
 };
+
+/// The most controls a preset made from a clip's effects shows; the rest
+/// are baked in at the values set. Fewer than a recipe may have
+/// ([`crate::MAX_CONTROLS`]), so a stack of effects keeps a short panel.
+pub const MERGED_CONTROLS: usize = 6;
 
 /// The shelf category of the user's own effects.
 pub const MINE_CATEGORY: &str = "Yours";
@@ -118,7 +123,7 @@ pub fn merge_stack(
     let any_speed = parts
         .iter()
         .any(|(recipe, _)| recipe.controls.iter().any(|control| control.speed));
-    let mut room = MAX_CONTROLS - usize::from(any_speed);
+    let mut room = MERGED_CONTROLS - usize::from(any_speed);
     let mut merged: Vec<Pass> = Vec::new();
     let mut controls: Vec<Control> = Vec::new();
     if any_speed {
@@ -618,10 +623,10 @@ mod tests {
                 .iter()
                 .map(|(r, _)| r.controls.iter().filter(|c| !c.speed).count())
                 .sum::<usize>()
-                > crate::MAX_CONTROLS
+                > super::MERGED_CONTROLS
         );
         let merged = merge_stack("Many", &parts).expect("merges");
-        assert!(merged.controls.len() <= crate::MAX_CONTROLS);
+        assert!(merged.controls.len() <= super::MERGED_CONTROLS);
         let ids: std::collections::BTreeSet<_> = merged.controls.iter().map(|c| &c.id).collect();
         assert_eq!(ids.len(), merged.controls.len(), "ids stay apart");
         for seconds in [0.2, 1.1] {

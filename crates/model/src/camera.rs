@@ -9,6 +9,13 @@
 //! clockwise), in degrees. Its lens is its material's, and can be keyed.
 //! Where camera clips overlap, the one on the top row wins. With none, the
 //! default camera sees the canvas plane pixel for pixel.
+//!
+//! A camera turns about its eye, so a pan slides the whole scene across.
+//! Its clip's pivot depth (`space.pivot_z`, in half canvas widths along z
+//! from the camera before it turns; negative is ahead of it) moves the
+//! point it turns about: at minus [`CAMERA_REACH`] (where the canvas plane
+//! is from the default camera) it orbits the canvas middle, keeping it in
+//! the middle of the picture while it tilts and pans round it.
 
 use crate::camera_preset::camera_preset;
 use crate::keyframe::{clip_at, sample};
@@ -206,6 +213,7 @@ pub fn camera_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<Camer
         };
         camera = preset.moved(camera, share, aspect);
     }
+    let camera = orbited(camera, segment.clip.space.pivot_z, aspect_of(draft));
     let values = [
         camera.x,
         camera.y,
@@ -220,6 +228,40 @@ pub fn camera_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<Camer
 
 /// The pose camera `segment` is given at `time`, its keys read there,
 /// without its preset's move: what the inspector shows and sets.
+/// The canvas's width over its height; 1 when it has no size.
+fn aspect_of(draft: &Draft) -> f64 {
+    let (wide, high) = (draft.canvas_config.width, draft.canvas_config.height);
+    if wide > 0 && high > 0 {
+        f64::from(wide) / f64::from(high)
+    } else {
+        1.0
+    }
+}
+
+/// `camera` turned about a point `pivot` half canvas widths along z from
+/// it before it turns (negative is ahead of it) instead of about its eye:
+/// where it stands once its tilt and pan have swung it round that point,
+/// which it keeps looking at. Its roll turns it about its line of sight,
+/// which goes through the point, so it does not move it. `aspect` is the
+/// canvas's width over its height, as a camera's y is in half heights.
+#[must_use]
+pub fn orbited(mut camera: CameraAt, pivot: f64, aspect: f64) -> CameraAt {
+    if pivot == 0.0 || !pivot.is_finite() {
+        return camera;
+    }
+    let (sin_t, cos_t) = camera.tilt.to_radians().sin_cos();
+    let (sin_p, cos_p) = camera.pan.to_radians().sin_cos();
+    // The way the camera's back faces once turned: its pan looks right,
+    // its tilt up, so its back turns the other way.
+    let back = [-sin_p * cos_t, -sin_t, cos_p * cos_t];
+    // It stands `-pivot` back along that way from the point, which is
+    // `pivot` along z from where it stands unturned.
+    camera.x -= pivot * back[0];
+    camera.y -= pivot * back[1] * aspect;
+    camera.z += pivot - pivot * back[2];
+    camera
+}
+
 #[must_use]
 pub fn camera_pose(draft: &Draft, segment: &Segment, time: Micros) -> Option<CameraAt> {
     let Some(MaterialRef::Camera(material)) = draft.materials.get(segment.material_id.as_str())
@@ -370,6 +412,51 @@ mod tests {
     }
 
     const ROTATION_PAN: &str = crate::keyframe::ROTATION_Y_KEY;
+
+    #[test]
+    fn a_camera_with_a_pivot_ahead_orbits_it_and_keeps_it_in_the_middle() {
+        let mut draft = cameras(&[("a", 0, 50.0)]);
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        let aspect = 1920.0 / 1080.0;
+        let segment = &mut draft.tracks[0].segments[0];
+        segment.clip.space.rotation_y = 30.0;
+        segment.clip.space.rotation_x = -12.0;
+        segment.clip.rotation = 20.0;
+        // Turned about its eye it stays where it stands.
+        let eye = camera_at(&draft, Micros(0)).expect("camera");
+        assert_eq!((eye.x, eye.y, eye.z), (0.0, 0.0, 0.0));
+        // About the canvas middle it swings round it.
+        draft.tracks[0].segments[0].clip.space.pivot_z = -CAMERA_REACH;
+        let round = camera_at(&draft, Micros(0)).expect("camera");
+        assert_eq!(
+            (round.tilt, round.pan, round.roll, round.lens),
+            (-12.0, 30.0, 20.0, 50.0)
+        );
+        // Where it stands, in half widths, and the way it looks.
+        let at = [round.x, round.y / aspect, CAMERA_REACH + round.z];
+        let (st, ct) = round.tilt.to_radians().sin_cos();
+        let (sp, cp) = round.pan.to_radians().sin_cos();
+        let ahead = [sp * ct, st, -cp * ct];
+        // The canvas middle is straight ahead of it, as far as before.
+        let to = [-at[0], -at[1], -at[2]];
+        let reach = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+        assert!((reach - CAMERA_REACH).abs() < 1e-12, "{reach}");
+        for k in 0..3 {
+            assert!((to[k] / reach - ahead[k]).abs() < 1e-12, "{to:?} {ahead:?}");
+        }
+        // Looking right it has gone round to the left of the middle.
+        assert!(round.x < 0.0 && round.z < 0.0, "{round:?}");
+        // Unturned, a pivot moves nothing.
+        let segment = &mut draft.tracks[0].segments[0];
+        segment.clip.space.rotation_y = 0.0;
+        segment.clip.space.rotation_x = 0.0;
+        let still = camera_at(&draft, Micros(0)).expect("camera");
+        assert!(still.x.abs() < 1e-12 && still.y.abs() < 1e-12 && still.z.abs() < 1e-12);
+        // A pivot that does not read leaves the camera turning about its
+        // eye.
+        assert_eq!(orbited(eye, f64::NAN, aspect), eye);
+    }
 
     #[test]
     fn the_seeing_camera_keeps_its_keyed_focus_sharp() {

@@ -250,6 +250,10 @@ pub struct MaterialVideoEffect {
     /// project so it renders where that preset was never saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cutlass_recipe: Option<Value>,
+    /// Run a recipe's keyed animation over the effect clip's whole length
+    /// instead of on its own clock. Off, as every older draft is.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub cutlass_fit: bool,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -362,6 +366,11 @@ pub struct MaterialPluginEffect {
     pub rest: Map<String, Value>,
 }
 
+// What a written effect leaves out: fit to clip when it is off.
+fn is_off(value: &bool) -> bool {
+    !*value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,6 +408,24 @@ mod tests {
         let mut broken = MaterialEffect::new("b");
         broken.bloom_params = Some(serde_json::json!({"strength":"high"}));
         assert!(broken.bloom().is_none());
+    }
+
+    #[test]
+    fn an_effects_fit_reads_off_when_missing_and_round_trips_when_on() {
+        let old: MaterialVideoEffect =
+            serde_json::from_str(r#"{"id":"fx","effect_id":"recipe/blur-in","later":{"a":1}}"#)
+                .unwrap();
+        assert!(!old.cutlass_fit, "an older effect is not fitted");
+        let written = serde_json::to_value(&old).unwrap();
+        assert!(written.get("cutlass_fit").is_none(), "off is left out");
+        assert_eq!(written["later"], serde_json::json!({"a": 1}));
+        let fitted = MaterialVideoEffect {
+            cutlass_fit: true,
+            ..old
+        };
+        let read: MaterialVideoEffect =
+            serde_json::from_str(&serde_json::to_string(&fitted).unwrap()).unwrap();
+        assert_eq!(read, fitted);
     }
 
     #[test]

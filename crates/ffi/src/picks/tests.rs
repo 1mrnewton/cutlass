@@ -1,0 +1,387 @@
+use std::path::Path;
+
+use cutlass_effects::MattingMode;
+use cutlass_storage::Home;
+
+use super::*;
+use crate::tests::{Roots, Temp, fixture, still};
+
+fn home(temp: &Temp) -> Home {
+    Home::at(temp.path.join("home")).unwrap()
+}
+
+#[test]
+fn a_photo_takes_remove_bg_and_a_text_does_not() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = home(&temp);
+    let id = host
+        .import_probed(&fixture("pattern.png"), still(2_000_000))
+        .unwrap();
+    let photo = host.append(&id).unwrap();
+    let state = host.matting_of(&photo).unwrap();
+    assert_eq!(state.mode, None);
+    assert!(!state.made);
+    // On a phone AI remove is for photos.
+    let removal = host.removal_of(&photo).unwrap();
+    assert!(!removal.on && !removal.made);
+    assert!(host.matting_of(&SegmentId::new("gone")).is_none());
+
+    // No model on this phone: Auto removal is refused and nothing changes.
+    let before = host.revision();
+    assert!(host.set_auto_removal(&home, &photo, true).is_err());
+    assert_eq!(host.revision(), before);
+    // An edge needs Remove BG first.
+    assert!(host.set_matting_edge(&photo, 0.5, 0.5).is_err());
+    // Turning off what is off changes nothing.
+    assert!(
+        host.set_auto_removal(&home, &photo, false)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(host.revision(), before);
+}
+
+#[test]
+fn with_its_model_here_auto_removal_lands_in_one_step_and_asks_for_its_matte() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = home(&temp);
+    // A stand-in file: the job is only made here, not run.
+    let id = host
+        .import_probed(&fixture("pattern.png"), still(2_000_000))
+        .unwrap();
+    let photo = host.append(&id).unwrap();
+    // A photo is cut by the desktop's model, not the video's portrait one.
+    let dir = home.models().join(PHONE_AUTO.folder());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(cutlass_vision::PORTRAIT_WEIGHTS), b"x").unwrap();
+    assert!(host.set_auto_removal(&home, &photo, true).is_err());
+    assert!(host.matting_of(&photo).unwrap().mode.is_none());
+    assert!(!pick_models_ready(
+        &home,
+        PhonePickFeature::AutoRemovalPhoto
+    ));
+    let dir = home.models().join(PHONE_AUTO_PHOTO.folder());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(cutlass_vision::MATTING_WEIGHTS), b"x").unwrap();
+    assert!(pick_models_ready(&home, PhonePickFeature::AutoRemovalPhoto));
+    let job = host.set_auto_removal(&home, &photo, true).unwrap();
+    assert!(job.is_some_and(|job| !job.removes()));
+    let state = host.matting_of(&photo).unwrap();
+    assert_eq!(state.mode, Some(MattingMode::Auto));
+    assert!(!state.made);
+    host.set_matting_edge(&photo, 2.0, 0.25).unwrap();
+    let state = host.matting_of(&photo).unwrap();
+    assert_eq!((state.feather, state.clean_up), (1.0, 0.25));
+    // A model that does not load fails with a reason and makes nothing.
+    let job = host.matte_job(&home, &photo).unwrap().unwrap();
+    let error = job
+        .run(Compute::Cpu, &mut || {}, &mut |_| true)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("background could not be removed"),
+        "{error}"
+    );
+    host.undo().unwrap();
+    host.undo().unwrap();
+    assert_eq!(host.matting_of(&photo).unwrap().mode, None);
+}
+
+#[test]
+fn taps_and_strokes_become_one_pick_and_take_the_selection_off() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = home(&temp);
+    let models = home.models();
+    for model in [PickModel::Follow, PickModel::Inpaint] {
+        let dir = models.join(model.folder());
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in model.loads() {
+            std::fs::write(dir.join(file), b"x").unwrap();
+        }
+    }
+    let id = host
+        .import_probed(&fixture("pattern.png"), still(2_000_000))
+        .unwrap();
+    let photo = host.append(&id).unwrap();
+    let canvas = cutlass_editor::canvas_size(host.draft());
+    let middle = PhoneTap {
+        x: canvas.0 / 2.0,
+        y: canvas.1 / 2.0,
+        keep: true,
+    };
+    // A tap off the clip is refused.
+    let off = PhoneTap {
+        x: -10_000.0,
+        y: 0.0,
+        keep: true,
+    };
+    assert!(
+        host.add_pick(&home, &photo, Micros(0), PhonePickFor::Keep, &[off], &[])
+            .is_err()
+    );
+    assert!(
+        host.add_pick(&home, &photo, Micros(0), PhonePickFor::Keep, &[], &[])
+            .is_err()
+    );
+    let stroke = PhoneStroke {
+        points: vec![
+            (canvas.0 / 4.0, canvas.1 / 4.0),
+            (canvas.0 / 2.0, canvas.1 / 2.0),
+        ],
+        size: 0.5,
+        keep: true,
+        smart: false,
+    };
+    let job = host
+        .add_pick(
+            &home,
+            &photo,
+            Micros(0),
+            PhonePickFor::Keep,
+            &[middle],
+            std::slice::from_ref(&stroke),
+        )
+        .unwrap();
+    assert!(job.is_some());
+    let state = host.matting_of(&photo).unwrap();
+    assert_eq!(state.mode, Some(MattingMode::Custom));
+    assert_eq!(state.picks.len(), 1);
+    assert_eq!((state.picks[0].taps, state.picks[0].strokes), (1, 1));
+
+    // AI remove on the photo lands its pick and asks for the fill.
+    let job = host
+        .add_pick(
+            &home,
+            &photo,
+            Micros(0),
+            PhonePickFor::Remove,
+            &[middle],
+            &[],
+        )
+        .unwrap();
+    assert!(job.is_some_and(|job| job.removes()));
+    let removal = host.removal_of(&photo).unwrap();
+    assert!(removal.on && !removal.made);
+    assert_eq!(removal.picks.len(), 1);
+    // The pick comes off, and Custom removal with it.
+    let frame = state.picks[0].frame;
+    assert!(
+        host.remove_pick(&home, &photo, PhonePickFor::Keep, Micros(999))
+            .is_err()
+    );
+    assert!(
+        host.remove_pick(&home, &photo, PhonePickFor::Keep, frame)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(host.matting_of(&photo).unwrap().mode, None);
+    host.undo().unwrap();
+    host.clear_matting(&home, &photo).unwrap();
+    assert_eq!(host.matting_of(&photo).unwrap().mode, None);
+}
+
+#[test]
+fn a_fresh_mask_material_never_takes_an_id_one_already_has() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let photo = host
+        .import_probed(&fixture("pattern.png"), still(2_000_000))
+        .unwrap();
+    let photo = host.append(&photo).unwrap();
+    let removal = Removal::default();
+    host.apply(
+        host.revision(),
+        &[Request::SetRemoval {
+            segment_id: photo,
+            material_id: MaterialId::new("removal-1"),
+            removal: Some(removal),
+        }],
+    )
+    .unwrap();
+    assert!(host.draft().materials.get("removal-1").is_some());
+    assert_eq!(host.fresh_material("removal").as_str(), "removal-2");
+}
+
+#[test]
+fn on_a_phone_ai_remove_takes_a_photo_and_not_a_video() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = home(&temp);
+    let photo = host
+        .import_probed(&fixture("pattern.png"), still(2_000_000))
+        .unwrap();
+    let photo = host.append(&photo).unwrap();
+    let movie = host
+        .import_probed(
+            &fixture("pattern.png"),
+            crate::Probed::Video {
+                meta: cutlass_model::MetaType::Video,
+                width: 16,
+                height: 16,
+                duration: 2_000_000,
+                has_audio: false,
+            },
+        )
+        .unwrap();
+    let movie = host.append(&movie).unwrap();
+    let can = |clip: &SegmentId| {
+        clip::clip_state(host.draft(), clip, Micros(0))
+            .unwrap()
+            .can_ai_remove
+    };
+    assert!(can(&photo));
+    assert!(!can(&movie));
+    assert!(host.removal_of(&movie).is_none());
+    let canvas = cutlass_editor::canvas_size(host.draft());
+    let middle = PhoneTap {
+        x: canvas.0 / 2.0,
+        y: canvas.1 / 2.0,
+        keep: true,
+    };
+    let before = host.revision();
+    let Err(FfiError::Refused { reason }) = host.add_pick(
+        &home,
+        &movie,
+        Micros(2_500_000),
+        PhonePickFor::Remove,
+        &[middle],
+        &[],
+    ) else {
+        panic!("AI remove took a video");
+    };
+    assert!(reason.contains("photos"), "{reason}");
+    assert_eq!(host.revision(), before);
+}
+
+#[test]
+fn a_feature_lists_its_missing_models_and_is_ready_once_they_are_in() {
+    let temp = Temp::new();
+    let home = home(&temp);
+    assert!(!pick_models_ready(&home, PhonePickFeature::Tracking));
+    let asked = pick_models_question(&home, PhonePickFeature::AiRemove).unwrap();
+    assert!(asked.starts_with("AI remove needs MobileSAM"), "{asked}");
+    let models = home.models();
+    for model in PhonePickFeature::Tracking.models() {
+        let dir = models.join(model.folder());
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in model.loads() {
+            std::fs::write(dir.join(file), b"x").unwrap();
+        }
+    }
+    assert!(pick_models_ready(&home, PhonePickFeature::Tracking));
+    assert_eq!(
+        pick_models_question(&home, PhonePickFeature::Tracking),
+        None
+    );
+    assert!(
+        load_select_model(&home, Compute::Cpu).is_err(),
+        "a stand-in file does not load"
+    );
+}
+
+/// Tap-to-select on a real frame, with MobileSAM from `local-files`: the
+/// first tap reads the frame and later taps only decode.
+#[test]
+#[ignore = "loads MobileSAM and reads a real movie"]
+fn a_tap_selects_the_object_under_it_on_a_real_frame() {
+    let movie = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../local-files/16929689_1920_1080_30fps.mp4");
+    let weights = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../local-files/models/vision");
+    if !movie.is_file() || !weights.join(cutlass_vision::MOBILE_SAM_WEIGHTS).is_file() {
+        return;
+    }
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let material = host.import(&movie).unwrap();
+    let clip = host.append(&material).unwrap();
+    let canvas = cutlass_editor::canvas_size(host.draft());
+    let tap = PhoneTap {
+        x: canvas.0 / 2.0,
+        y: canvas.1 / 2.0,
+        keep: true,
+    };
+    let selecting = host.selecting(&clip, Micros(500_000), &[tap]).unwrap();
+    let mut model = SelectModel::load(&weights, Compute::Cpu).unwrap();
+    let first = std::time::Instant::now();
+    let selection = selecting.select(&mut model).unwrap();
+    let first = first.elapsed();
+    let again = std::time::Instant::now();
+    selecting.select(&mut model).unwrap();
+    let again = again.elapsed();
+    assert!(
+        again < first,
+        "a second tap on the frame only decodes: {again:?} {first:?}"
+    );
+    host.land_selection(&selecting, selection).unwrap();
+    assert!(cutlass_effects::segment_has_selection(
+        host.draft(),
+        cutlass_picks::placed(host.draft(), &clip).unwrap().0
+    ));
+}
+
+/// Custom removal on a video is offered until this phone's follower is
+/// timed, then only if it follows a frame within the limit; a photo is
+/// always offered it.
+#[test]
+fn custom_removal_on_a_video_waits_on_how_fast_this_phone_follows() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = home(&temp);
+    let dir = home.models().join(PickModel::Follow.folder());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(cutlass_vision::FOLLOW_WEIGHTS), b"x").unwrap();
+    let photo = host
+        .import_probed(&fixture("pattern.png"), still(2_000_000))
+        .unwrap();
+    let photo = host.append(&photo).unwrap();
+    let movie = host
+        .import_probed(
+            &fixture("pattern.png"),
+            crate::Probed::Video {
+                meta: cutlass_model::MetaType::Video,
+                width: 16,
+                height: 16,
+                duration: 2_000_000,
+                has_audio: false,
+            },
+        )
+        .unwrap();
+    let movie = host.append(&movie).unwrap();
+    assert!(host.matting_of(&photo).unwrap().photo);
+    assert!(!host.matting_of(&movie).unwrap().photo);
+    assert_eq!(follow_ms(&home), None);
+    assert!(custom_on_video(&home));
+    let canvas = cutlass_editor::canvas_size(host.draft());
+    let middle = PhoneTap {
+        x: canvas.0 / 2.0,
+        y: canvas.1 / 2.0,
+        keep: true,
+    };
+    let pick = |host: &mut PhoneHost, clip: &SegmentId, at: i64| {
+        host.add_pick(&home, clip, Micros(at), PhonePickFor::Keep, &[middle], &[])
+    };
+    // Too slow: refused on the video, not on the photo.
+    std::fs::create_dir_all(home.gpu_checks()).unwrap();
+    std::fs::write(follow_record(&home.gpu_checks()), "1436.1").unwrap();
+    assert_eq!(follow_ms(&home), Some(1436.1));
+    assert!(!custom_on_video(&home));
+    let before = host.revision();
+    assert!(pick(&mut host, &movie, 2_500_000).is_err());
+    assert_eq!(host.revision(), before);
+    assert!(pick(&mut host, &photo, 0).unwrap().is_some());
+    // Quick enough: the video takes it too.
+    std::fs::write(follow_record(&home.gpu_checks()), "280.0").unwrap();
+    assert!(custom_on_video(&home));
+    assert!(pick(&mut host, &movie, 2_500_000).unwrap().is_some());
+}

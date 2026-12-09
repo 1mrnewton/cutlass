@@ -140,11 +140,30 @@ multiSelect    CheckmarkSquare02Icon
 deselectAll    CancelSquareIcon
 chromaKey      DropperIcon
 stabilize      CameraTripodIcon
+removeBg       UserSquareIcon
+aiRemove       EraserAutoIcon
+retouch        SmileIcon
+tracking       FocusPointIcon
+deflicker      FlashOffIcon
+autoReframe    CenterFocusIcon
+autoBeats      MusicNoteSquare01Icon
 compound       GroupItemsIcon
 openCompound   Login03Icon
 ungroup        ArrowExpandIcon
+slip           ArrowLeftRightIcon
+frameless      SquareDashedIcon
 leaveCompound  Logout03Icon
 
 captionPresets TextFontIcon
+textToSpeech   AiVoiceGeneratorIcon
+# The phones' sound tools; Normalize, Enhance voice and Reduce noise use
+# the desktop's marks above. Sound opens them from a clip's bar.
+sound          SpeakerIcon
+fillChannel    HeadphonesIcon
+voiceChanger   Mic02Icon
+isolateVoice   VoiceIcon
+# The stage box's corner handle, which scales and turns: arrows to two
+# corners. Phones draw it mirrored so they point up-left and down-right.
+scaleCorner    ArrowExpand01Icon
 # Custom marks.
 blade          custom

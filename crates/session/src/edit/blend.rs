@@ -34,7 +34,7 @@ pub fn set_blend(
     if mode != BlendMode::SourceOver
         && (material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some())
     {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     let old: Vec<MaterialId> = draft.tracks[track_index].segments[segment_index]
         .extra_material_refs
@@ -172,7 +172,7 @@ mod tests {
         set_blend(&mut draft, &a, &MaterialId::new("mix"), "blend-multiply").unwrap();
         assert_eq!(
             set_blend(&mut draft, &a, &MaterialId::new("mix"), "blend-screen"),
-            Err(EditError::DuplicateMaterial)
+            Err(EditError::duplicate_material("mix"))
         );
         assert_eq!(
             set_blend(&mut draft, &SegmentId::new("z"), &MaterialId::new("x"), ""),

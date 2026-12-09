@@ -8,6 +8,9 @@ description = "The calls the phone shells make."
 
 [features]
 public-release = ["cutlass-logger/public-release"]
+# A call that stands in for a computer setting levels a phone does not
+# (`PhoneHost::denoising_as_a_computer`), for the phones' test builds only.
+ai-test-levels = []
 
 [dependencies]
 cutlass-session = { path = "../session", version = "0.8.0" }
@@ -17,13 +20,21 @@ cutlass-playback = { path = "../playback", version = "0.8.0" }
 cutlass-logger = { path = "../logger", version = "0.8.0" }
 cutlass-model = { path = "../model", version = "0.8.0" }
 cutlass-speech = { path = "../speech", version = "0.8.0" }
+cutlass-settings = { path = "../settings", version = "0.8.0" }
 cutlass-transcription = { path = "../transcription", version = "0.8.0" }
 cutlass-editor = { path = "../editor", version = "0.8.0" }
 cutlass-fonts = { path = "../fonts", version = "0.8.0" }
 cutlass-stickers = { path = "../stickers", version = "0.8.0" }
+cutlass-content = { path = "../content", version = "0.8.0" }
 cutlass-licenses = { path = "../licenses", version = "0.8.0" }
 cutlass-effects = { path = "../effects", version = "0.8.0" }
 cutlass-eval = { path = "../eval", version = "0.8.0" }
+cutlass-picks = { path = "../picks", version = "0.8.0" }
+cutlass-voice = { path = "../voice", version = "0.8.0" }
+cutlass-vision = { path = "../vision", version = "0.8.0" }
+cutlass-download = { path = "../download", version = "0.8.0", features = ["http"] }
+cutlass-ai = { path = "../ai", version = "0.8.0" }
+cutlass-audio = { path = "../audio", version = "0.8.0" }
 cutlass-engine = { path = "../engine", version = "0.8.0" }
 cutlass-render = { path = "../render", version = "0.8.0" }
 cutlass-renderer-software = { path = "../renderer-software", version = "0.8.0" }
@@ -71,6 +82,12 @@ cutlass-platform-apple = { path = "../platform-apple", version = "0.8.0" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 cutlass-platform-android = { path = "../platform-android", version = "0.8.0" }
+
+[dev-dependencies]
+# Signs a test index; already in the tree under rustls and the content crate.
+ring = "0.17.14"
+# Builds the faces a search keeps, for the Retouch tests.
+cutlass-motion = { path = "../motion", version = "0.8.0" }
 
 [lints]
 workspace = true

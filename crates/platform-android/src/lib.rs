@@ -11,6 +11,9 @@
 //! [`OutputQueue`] is a shared-mode AAudio stream. Playback calls that safe
 //! queue, and a mixer thread streams into it through a [`StreamSink`]. This
 //! crate does not mix samples.
+//!
+//! On Android, [`NativeWindow`] holds the window behind the shell's preview
+//! `Surface` and makes the wgpu surface the preview is drawn on.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
@@ -22,11 +25,15 @@ mod preview;
 mod aaudio;
 #[cfg(not(target_os = "android"))]
 mod off;
+#[cfg(target_os = "android")]
+mod window;
 
 #[cfg(target_os = "android")]
 pub use aaudio::{OutputQueue, StreamSink};
 #[cfg(not(target_os = "android"))]
 pub use off::{OutputQueue, StreamSink};
+#[cfg(target_os = "android")]
+pub use window::NativeWindow;
 
 pub use preview::QueueError;
 

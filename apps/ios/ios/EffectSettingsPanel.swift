@@ -4,38 +4,42 @@ extension EditorModel {
     /// The effect clip's own controls at the playhead; nil when it is not
     /// an effect.
     func effectControls(_ clip: String) -> [EffectControl]? {
-        (try? editor?.effectControls(clipId: clip, atUs: playheadUs)) ?? nil
+        let at = playheadUs
+        return reading("effectControls:" + clip, atPlayhead: true, or: nil) {
+            try $0.effectControls(clipId: clip, atUs: at)
+        }
     }
 
     func setEffectControl(_ clip: String, _ control: String, _ value: Double) {
         pause()
-        edit { try $0.setEffectControl(clipId: clip, atUs: self.playheadUs, controlId: control, value: value) }
+        let at = playheadUs
+        edit { try $0.setEffectControl(clipId: clip, atUs: at, controlId: control, value: value) }
     }
 
     /// How many effects Save as preset keeps together.
     func effectPresetSize(_ clip: String) -> Int {
-        Int((try? editor?.effectPresetSize(clipId: clip, atUs: playheadUs)) ?? 0)
+        let at = playheadUs
+        return Int(reading("effectPresetSize:" + clip, atPlayhead: true, or: 0) {
+            try $0.effectPresetSize(clipId: clip, atUs: at)
+        })
     }
 
-    func saveEffectPreset(_ clip: String, _ name: String) -> Bool {
-        guard let editor else { return false }
-        do {
-            let saved = try editor.saveEffectPreset(clipId: clip, atUs: playheadUs, name: name)
-            say("Saved \(saved) to Yours in Effects")
-            return true
-        } catch {
-            show(error)
-            return false
+    /// Keep the effect as a preset; `saved` hears when it was kept.
+    func saveEffectPreset(_ clip: String, _ name: String, saved: @escaping () -> Void) {
+        let at = playheadUs
+        ask({ try $0.saveEffectPreset(clipId: clip, atUs: at, name: name) }) { [weak self] result in
+            switch result {
+            case let .success(kept):
+                self?.say("Saved \(kept) to Yours in Effects")
+                saved()
+            case let .failure(error):
+                self?.show(error)
+            }
         }
     }
 
     func forgetEffectPreset(_ id: String) {
-        guard let editor else { return }
-        do {
-            try editor.forgetEffectPreset(effectId: id)
-        } catch {
-            show(error)
-        }
+        tell { try $0.forgetEffectPreset(effectId: id) }
     }
 }
 
@@ -124,7 +128,7 @@ struct EffectSettingsPanel: View {
                     .background(Color(white: 0.18), in: RoundedRectangle(cornerRadius: 8))
                 Button("Save as preset") {
                     naming = false
-                    if model.saveEffectPreset(clip, name) { name = "" }
+                    model.saveEffectPreset(clip, name) { name = "" }
                 }
                 .font(.footnote.weight(.semibold))
                 .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || size == 0)

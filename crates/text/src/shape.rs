@@ -147,18 +147,20 @@ pub fn shape_text(bytes: &[u8], text: &str) -> Result<Shaped, TextError> {
 
 /// Shape `text` with a face that has already been read.
 pub fn shape(font: &Font<'_>, text: &str) -> Result<Shaped, TextError> {
-    shape_faces(std::slice::from_ref(font), text, &|_| 0, true)
+    shape_faces(std::slice::from_ref(font), text, &|_| 0, true, &[])
 }
 
 /// Shape `text`, each character in the face `pick` names for its byte
 /// index; a face that is not in `fonts` is the first. `ligatures` makes
 /// the ligatures a reader can do without; text that is letter-spaced
-/// leaves them out.
+/// leaves them out. `features` turns OpenType features on or off over the
+/// faces' defaults.
 pub(crate) fn shape_faces(
     fonts: &[Font<'_>],
     text: &str,
     pick: &dyn Fn(usize) -> usize,
     ligatures: bool,
+    features: &[([u8; 4], bool)],
 ) -> Result<Shaped, TextError> {
     if text.chars().count() > MAX_CHARS {
         return Err(TextError::Limit);
@@ -171,6 +173,7 @@ pub(crate) fn shape_faces(
         fonts,
         pick,
         ligatures,
+        features,
     };
     let mut start = 0;
     let mut characters = text.char_indices().peekable();
@@ -193,6 +196,7 @@ struct Faces<'f, 'a> {
     fonts: &'f [Font<'a>],
     pick: &'f dyn Fn(usize) -> usize,
     ligatures: bool,
+    features: &'f [([u8; 4], bool)],
 }
 
 /// Shape bytes `start..end` of `text`, which hold no break: cut them into
@@ -241,6 +245,7 @@ fn paragraph(
             script,
             backward: level % 2 == 1,
             ligatures: faces.ligatures,
+            features: faces.features,
         };
         let mut before = None;
         for glyph in shape_run(font, &run)? {

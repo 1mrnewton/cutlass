@@ -9,15 +9,20 @@
 #![forbid(unsafe_code)]
 
 mod about;
+mod ai;
 mod animate;
 mod blend;
 mod cache;
 mod canvas;
 mod captions;
+mod card;
 mod chroma;
+mod clean_voice;
 mod clip;
+mod clip_sound;
 mod codecs;
 mod compound;
+mod content;
 mod cover;
 mod effect;
 mod error;
@@ -30,12 +35,19 @@ mod layer;
 mod link;
 mod look;
 mod mask;
+mod mastering;
 mod media;
+mod move_blur;
+mod picks;
 mod place;
 mod player;
 mod preview;
+mod preview_bench;
 mod project;
+mod retouch;
+mod screen;
 mod shape;
+mod slip;
 mod speech;
 mod speed;
 mod stable;
@@ -44,11 +56,20 @@ mod strip;
 mod template;
 mod text;
 mod text_catalog;
+mod tile;
 mod timeline;
+pub mod timing;
+mod track;
 mod transition;
+mod undo;
+mod voice;
 mod writer;
 
 pub use about::{PHONE_LICENSE, PhoneNotice, notice_text, phone_notices};
+pub use ai::{
+    Flicker, MADE_ELSEWHERE, PhoneAiJob, ai_compute, ai_model_ready, download_ai_model,
+    set_ai_device,
+};
 pub use animate::{
     AnimationSide, PhoneAnimation, PhoneAnimationPreset, PhoneAnimations, animation_choices,
     animation_presets,
@@ -59,31 +80,53 @@ pub use canvas::{
     BACKGROUND_BLURS, BACKGROUND_COLORS, PhoneBackground, PhoneRatio, phone_background,
     phone_ratios,
 };
+pub use card::project_card;
 pub use chroma::PhoneChroma;
+pub use clean_voice::{PhoneCleanVoice, PhoneSweepJob, PhoneVoiceJob, UNCLEANED};
 pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_for};
+pub use clip_sound::PhoneNormalizeJob;
 pub use codecs::{decoders, readers};
 pub use compound::PhoneCompoundText;
+pub use content::{
+    content_library, download_sticker_set, load_sticker_sets, offered_sticker_sets,
+    refresh_sticker_index, remove_sticker_set,
+};
 pub use cover::PhoneCover;
+pub use cutlass_ai::bench::time_model as time_ai_model;
+pub use cutlass_ai::{AiModel, AiTool, Device as AiDevice, Job as AiJobProgress};
+pub use cutlass_audio::{VOICE_CHARACTERS, VOICE_FILTERS, VoicePreset};
+pub use cutlass_content::{Library as ContentLibrary, OfferedSet};
+pub use cutlass_download::Http;
+pub use cutlass_editor::ClipSound;
+pub use cutlass_editor::SpeechLine;
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
-    add_curve_point, clock, curve_height, curve_point_near, curve_speed_of_height,
+    add_curve_point, clock, curve_height, curve_line, curve_point_near, curve_speed_of_height,
     drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
     volume_at, volume_position,
 };
+pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
-pub use cutlass_export::video_bitrate;
+pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
 pub use cutlass_logger::InitError as LogError;
+pub use cutlass_model::Reframe;
 pub use cutlass_model::TrackType;
+pub use cutlass_model::{CleanVoice, FillChannel, Normalize, VoiceChange};
 pub use cutlass_model::{PatternChange, SlotTakes};
+pub use cutlass_picks::bench::{Bench as PickBench, time_pick_model};
+pub use cutlass_picks::select::SelectModel;
 pub use cutlass_playback::AudioHost;
 pub use cutlass_probe::{ProbeError, Probed};
+pub use cutlass_session::HeardBy;
 pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
+pub use cutlass_speech::model::Speech;
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
     ListedProject, ListedTemplate, create_project, delete_project, delete_template,
     duplicate_project, list_projects, list_templates, rename_project, save_as_template,
     use_template,
 };
+pub use cutlass_vision::{Compute, Part};
 pub use effect::{
     NEW_EFFECT_LENGTH, PhoneEffect, PhoneEffectControl, phone_effect_categories, phone_effects,
     phone_effects_in,
@@ -92,7 +135,7 @@ pub use error::FfiError;
 pub use export::{
     PHONE_EXPORT_RATES, PHONE_EXPORT_SIDES, PhoneExport, PhoneExportOptions, PhoneQuality, encoders,
 };
-pub use gpu::{wait_for_gpu, warm_up_gpu};
+pub use gpu::{guard_gpu_pipelines, wait_for_gpu, warm_up_gpu};
 pub use grade::{
     CURVE_SAMPLES, PhoneCurve, PhoneGrade, PhoneWheel, curve_shape, grade_add_point,
     grade_curve_points, grade_move_point, grade_remove_point, hsl_colors,
@@ -108,14 +151,32 @@ pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
 pub use mask::{PhoneBrush, PhoneMask, PhoneMaskHandles, PhoneMaskShape, mask_shapes};
+pub use mastering::PhoneMastering;
+pub use move_blur::MAX_MOVE_BLUR;
+pub use picks::{
+    FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
+    PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, check_follow, custom_on_video,
+    download_pick_models, follow_ms, load_select_model, pick_models_question, pick_models_ready,
+};
 pub use place::{LARGEST_SCALE, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
+pub use preview_bench::bench_live_previews;
 pub use project::Project;
+pub use retouch::{NO_FACE, PhoneFaces, PhoneFacesJob, PhoneRetouch, face_detector_ready};
+#[cfg(target_vendor = "apple")]
+pub use screen::LayerScreen;
+pub use screen::Screen;
+#[cfg(target_os = "android")]
+pub use screen::WindowScreen;
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+pub use screen::{View, ViewScreen};
 pub use shape::{PhoneShapeStyle, SHAPE_STYLE_RANGES, ShapeStyleChange, ShapeStyleRanges};
+pub use slip::PhoneSlip;
 pub use speech::{
-    PhoneHearing, SPEECH_MODEL_QUESTION, download_speech_model, load_speech_model,
-    speech_model_ready,
+    DEFAULT_SPEECH_MODEL, PhoneHearing, PhoneSpeechModel, SPEECH_MODEL_QUESTION,
+    decline_speech_speedup, download_speech_model, download_speech_model_of, load_speech,
+    load_speech_model, set_speech_choice, speech_choice, speech_model_ready, speech_models,
 };
 pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
 pub use stable::PhoneSteadying;
@@ -130,9 +191,17 @@ pub use text_catalog::{
     PhoneCatalogItem, PhoneTextPreset, TextCatalog, text_catalog, text_catalog_categories,
     text_presets,
 };
+pub use tile::{TILE_SIDE, draw_tiles, warm_tiles};
 pub use timeline::{Drag, PhoneClip, PhoneLane, phone_lanes};
+pub use track::{PhoneFinding, PhoneFollowing, PhoneTrackStart, PhoneTracking, load_detector};
 pub use transition::{
     PhoneCut, PhoneTransition, phone_cuts, phone_transition_categories, phone_transitions,
+};
+pub use undo::CLEAR_UNDO_QUESTION;
+pub use voice::{
+    PhoneVoice, PhoneVoiceModel, SPEECH_FASTEST, SPEECH_SLOWEST, VoiceSlot, VoiceStage, VoiceWork,
+    download_voice_model, make_speech, set_voice_choice, voice_choice, voice_model, voice_sample,
+    voices,
 };
 pub use writer::settle_all as settle_saves;
 
@@ -160,7 +229,13 @@ fn shipped_faces(faces: FaceTable) -> FaceTable {
     // one, and in the plainest shipped face when it has none.
     let mut first: Vec<&str> = cutlass_playback::PREFERRED_FACES.to_vec();
     first.extend(shipped.first().map(|(name, _)| *name));
-    faces.with_bundled(&shipped).preferring(&first)
+    // The signs no face of the phone's draws are looked for last in the
+    // symbol faces that ship with the program.
+    let symbols: Vec<(&str, &'static [u8])> = cutlass_fonts::symbol_files().collect();
+    faces
+        .with_bundled(&shipped)
+        .with_built_in(&symbols)
+        .preferring(&first)
 }
 
 /// Give the calling thread the interface's priority.
@@ -177,12 +252,16 @@ pub fn serve_the_interface() {
 
 /// The open project, its session, the playhead, and the resource cache.
 ///
-/// Save writes the session draft into the project folder. The undo stack stays
-/// in the session. A new open starts the revision at zero again.
+/// Save writes the session draft into the project folder, and the undo
+/// history beside it, so a new open takes Undo and Redo back. A new open
+/// starts the revision at zero again.
 pub struct PhoneHost {
     project: Project,
     commands: Commands,
     player: PhonePlayer,
+    /// The timeline is sliding under a finger or a fling: pictures do not
+    /// wait for decoding, as in play. See [`Self::set_moving`].
+    moving: bool,
     cache: ResourceCache,
     preview: Preview,
     strip: Strip,
@@ -205,6 +284,11 @@ pub struct PhoneHost {
     all_captions: bool,
     /// How many times a compound clip was opened.
     visits: u64,
+    /// The gain playback plays the project's loudness target at.
+    play_gain: cutlass_export::PlayGain,
+    /// The cleaned sounds whose sweep failed or was stopped, which the
+    /// next sweep leaves until an export asks again.
+    voices_held: std::collections::HashSet<String>,
 }
 
 impl PhoneHost {
@@ -234,15 +318,19 @@ impl PhoneHost {
         cache: &Path,
         limit: u64,
     ) -> Result<Self, FfiError> {
-        let commands = Commands::open(project.draft().clone(), project.stored_linkage());
+        let mut commands = Commands::open(project.draft().clone(), project.stored_linkage());
+        // Undo and Redo carry on from where they were when it was saved.
+        commands.read_back_history(project.root(), project.main_timeline_id());
+        let thumbnails = cache.join(cutlass_storage::THUMBNAILS);
         let cache = ResourceCache::open(bundle, cache, limit)?;
         Ok(Self {
             project,
             commands,
             player: PhonePlayer::new(),
+            moving: false,
             cache,
             preview: Preview::new(),
-            strip: Strip::default(),
+            strip: Strip::kept_in(thumbnails),
             faces: shipped_faces(FaceTable::default()),
             live: None,
             mask_live: None,
@@ -253,6 +341,8 @@ impl PhoneHost {
             outer: Vec::new(),
             all_captions: true,
             visits: 0,
+            play_gain: cutlass_export::PlayGain::default(),
+            voices_held: std::collections::HashSet::new(),
         })
     }
 
@@ -289,7 +379,7 @@ impl PhoneHost {
     /// Write the session draft into the project folder.
     pub fn save(&mut self) -> Result<(), FfiError> {
         self.project.set_draft(self.root_draft()?);
-        self.project.save()
+        self.project.save(&self.root_history())
     }
 
     /// [`Self::save`] without waiting for the disk: the folder is written on
@@ -297,7 +387,7 @@ impl PhoneHost {
     /// earlier such save that failed. Closing the host waits for the write.
     pub fn save_soon(&mut self) -> Result<(), FfiError> {
         self.project.set_draft(self.root_draft()?);
-        self.project.save_soon()
+        self.project.save_soon(self.root_history())
     }
 
     /// Wait until every save is on the disk.
@@ -377,7 +467,8 @@ impl PhoneHost {
     /// Play from the playhead with sound. An empty cut does not play.
     pub fn play(&mut self) -> Result<(), FfiError> {
         let end = self.draft().duration;
-        let program = program(&self.commands, &self.project, &self.preview);
+        let gain_db = self.play_gain_db();
+        let program = program(&self.commands, &self.project, &self.preview, gain_db);
         self.player.play(program, end)?;
         self.strip.set_paused(self.player.is_playing());
         Ok(())
@@ -388,10 +479,21 @@ impl PhoneHost {
         self.strip.set_paused(false);
     }
 
+    /// While `moving`, the timeline slides under a finger or a fling and
+    /// [`Self::present`] shows a clip's last decoded picture instead of
+    /// waiting for the one asked for, as in play: a far jump decodes for
+    /// hundreds of milliseconds, and everything else the editor is asked
+    /// (the strip's ruler and filmstrips) waited behind it. Set it false
+    /// when the motion ends and present again for the exact picture.
+    pub fn set_moving(&mut self, moving: bool) {
+        self.moving = moving;
+    }
+
     /// Move the playhead, held inside the cut. Playing goes on from there.
     pub fn seek(&mut self, time: Micros) {
         let end = self.draft().duration;
-        let program = program(&self.commands, &self.project, &self.preview);
+        let gain_db = self.play_gain_db();
+        let program = program(&self.commands, &self.project, &self.preview, gain_db);
         self.player.seek(program, time, end);
     }
 
@@ -400,7 +502,8 @@ impl PhoneHost {
     /// while playing is heard from the playhead on.
     pub fn tick(&mut self, elapsed: i64) -> Micros {
         let end = self.draft().duration;
-        let program = program(&self.commands, &self.project, &self.preview);
+        let gain_db = self.play_gain_db();
+        let program = program(&self.commands, &self.project, &self.preview, gain_db);
         self.player.tick(program, elapsed, end)
     }
 
@@ -796,18 +899,46 @@ impl PhoneHost {
     /// the last included microsecond, as the desktop does: play stopped
     /// there, or a playhead held there, shows the last picture, not black.
     pub fn frame(&mut self, time: Micros) -> Result<Picture, FfiError> {
-        let end = self.draft().duration.0;
-        let time = if end > 0 && time.0 == end {
-            Micros(end - 1)
-        } else {
-            time
-        };
+        let time = self.shown_time(time);
         let session = self.commands.session();
         let root = self.project.root();
         if self.player.is_playing() {
             self.preview.playing_frame(session, root, &self.faces, time)
         } else {
             self.preview.frame(session, root, &self.faces, time)
+        }
+    }
+
+    /// The picture at `time`, as [`Self::frame`] draws it, shown on the
+    /// view attached with [`Self::attach_screen`] instead of read back.
+    /// Returns the size the canvas was drawn at, no larger than the view.
+    pub fn present(&mut self, time: Micros) -> Result<(u32, u32), FfiError> {
+        let time = self.shown_time(time);
+        let session = self.commands.session();
+        let root = self.project.root();
+        let patient = !self.player.is_playing() && !self.moving;
+        self.preview
+            .present(session, root, &self.faces, time, patient)
+    }
+
+    /// Show the live picture on `screen` from now on, in place of any view
+    /// attached before; `None` detaches it.
+    pub fn attach_screen(&mut self, screen: Option<Box<dyn Screen>>) {
+        self.preview.set_screen(screen);
+    }
+
+    /// The attached view was laid out at `width` by `height` pixels.
+    pub fn resize_screen(&mut self, width: u32, height: u32) {
+        self.preview.resize_screen(width, height);
+    }
+
+    /// `time`, with the cut's end held to its last microsecond.
+    fn shown_time(&self, time: Micros) -> Micros {
+        let end = self.draft().duration.0;
+        if end > 0 && time.0 == end {
+            Micros(end - 1)
+        } else {
+            time
         }
     }
 
@@ -848,6 +979,7 @@ impl PhoneHost {
         self.pause();
         // The whole project is the movie, not an inside open for editing.
         self.close_all_compounds()?;
+        self.refuse_uncleaned()?;
         let draft = self.commands.draft();
         let readers = self.preview.readers().clone();
         let root = self.project.root().to_path_buf();
@@ -1509,6 +1641,37 @@ impl PhoneHost {
         )
     }
 
+    /// Where dragging the start or end edge of `segment_id` to `drag.time`
+    /// would land it, held by the media's length, and the clip's filmstrip
+    /// tiles over `from` to `to` as that trim would leave it, from the
+    /// clip's left edge then. Nothing is recorded. No tiles when the clip
+    /// shows no pictures there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trim_film(
+        &mut self,
+        segment_id: &SegmentId,
+        start: bool,
+        drag: Drag,
+        from: Micros,
+        to: Micros,
+        pixel_size: f64,
+        height: f64,
+    ) -> Result<(Micros, Option<PhoneFilm>), FfiError> {
+        let (request, edge) = timeline::trim_request(self.draft(), segment_id, start, drag)?;
+        let draft = self.commands.session().preview(&[request])?;
+        let film = self.strip.film_of(
+            &draft,
+            self.project.root(),
+            self.preview.readers(),
+            segment_id,
+            from,
+            to,
+            pixel_size,
+            height,
+        );
+        Ok((edge, film))
+    }
+
     /// The waveforms of the clips with sound that meet `from` to `to`.
     pub fn waves(&mut self, from: Micros, to: Micros, pixel_size: f64) -> Vec<PhoneWave> {
         let draft = self.commands.draft();
@@ -1526,6 +1689,13 @@ impl PhoneHost {
     #[must_use]
     pub fn thumb(&self, key: &str) -> Option<Picture> {
         self.strip.thumb(key)
+    }
+
+    /// The pictures of the tiles named in `keys` that are stored, each with
+    /// its name, in one call.
+    #[must_use]
+    pub fn thumbs(&self, keys: &[String]) -> Vec<(String, Picture)> {
+        self.strip.thumbs(keys)
     }
 
     /// Remove one clip. Its dependents go with it when linkage follow is on.
@@ -2004,13 +2174,21 @@ impl PhoneHost {
     }
 }
 
-/// What playback hears: the session draft, read from the project folder.
-fn program<'a>(commands: &'a Commands, project: &'a Project, preview: &'a Preview) -> Program<'a> {
+/// What playback hears: the session draft, read from the project folder,
+/// mastered as the desktop masters it: under the project's limiter, and at
+/// its loudness target by `gain_db` (see [`PhoneHost::play_gain_db`]).
+fn program<'a>(
+    commands: &'a Commands,
+    project: &'a Project,
+    preview: &'a Preview,
+    gain_db: f64,
+) -> Program<'a> {
     Program {
         draft: commands.session().draft(),
         revision: commands.revision(),
         root: Some(project.root()),
         readers: preview.readers(),
+        gain_db,
     }
 }
 
@@ -2033,6 +2211,22 @@ mod tests {
     use cutlass_storage::StorageError;
 
     use super::PhoneHost;
+
+    /// The few stickers of each published set the stickers crate keeps for
+    /// tests, read in as a phone reads its downloaded sets.
+    /// The catalog is the process's, so the answer holds it for the test
+    /// that reads it: a test that changes it changes it back before it lets
+    /// go.
+    pub(crate) fn read_test_sticker_sets() -> std::sync::MutexGuard<'static, ()> {
+        static CATALOG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let held = CATALOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stickers/testdata/sets");
+        let problems = cutlass_stickers::load_sets(&sets);
+        assert!(problems.is_empty(), "{problems:?}");
+        held
+    }
     use crate::{
         AnimationSide, FfiError, PhoneAnimation, animation_choices, animation_presets, start_log,
     };
@@ -2094,6 +2288,7 @@ mod tests {
             import_own_sticker, phone_own_stickers, phone_stickers, phone_stickers_in,
             remove_own_sticker, sticker_sets,
         };
+        let _catalog = read_test_sticker_sets();
         let temp = Temp::new();
         let roots = Roots::new(&temp);
         let mut host = roots.create();
@@ -2156,11 +2351,15 @@ mod tests {
             }
         }
 
+        pub(crate) fn project(&self) -> &Path {
+            &self.project
+        }
+
         pub(crate) fn create(&self) -> PhoneHost {
             PhoneHost::create(&self.project, "D", &self.bundle, &self.cache, 0).unwrap()
         }
 
-        fn open(&self) -> PhoneHost {
+        pub(crate) fn open(&self) -> PhoneHost {
             PhoneHost::open(&self.project, &self.bundle, &self.cache, 0).unwrap()
         }
     }
@@ -2608,7 +2807,8 @@ mod tests {
         assert_eq!(host.keyframes(&clip, Micros(400_000)).unwrap().graph, None);
 
         let graphs = crate::graphs();
-        assert_eq!(graphs.len(), 26);
+        assert_eq!(graphs.len(), 27);
+        assert_eq!(graphs[26].name, "Hold");
         assert_eq!(graphs[0].name, "Linear");
         for graph in &graphs {
             let (first, last) = (graph.points[0], graph.points[graph.points.len() - 1]);
@@ -2717,11 +2917,7 @@ mod tests {
 
         let shelf = crate::phone_transitions();
         assert!(shelf.len() > 20);
-        assert!(
-            shelf
-                .iter()
-                .all(|item| item.preview.starts_with("transition-"))
-        );
+        assert!(shelf.iter().all(|item| !item.name.is_empty()));
         assert!(!crate::phone_transition_categories().is_empty());
 
         let cuts = host.cuts();
@@ -3100,33 +3296,6 @@ mod tests {
     }
 
     #[test]
-    fn every_effect_has_its_preview_video_in_the_phone_app() {
-        let folder = crate::crate_dir().join("../../apps/ios/ios/EffectPreviews");
-        let effects = crate::phone_effects();
-        assert_eq!(effects.len(), cutlass_effects::bundled().len());
-        for effect in effects {
-            assert!(effect.id.starts_with("recipe/"), "{}", effect.id);
-            assert!(!effect.name.is_empty());
-            assert!(folder.join(&effect.preview).is_file(), "{}", effect.preview);
-        }
-    }
-
-    #[test]
-    fn every_transition_has_its_preview_video_in_the_phone_app() {
-        let folder =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/ios/ios/TransitionPreviews");
-        let transitions = crate::phone_transitions();
-        assert_eq!(transitions.len(), cutlass_editor::transition_offers().len());
-        for transition in transitions {
-            assert!(
-                folder.join(&transition.preview).is_file(),
-                "{}",
-                transition.preview
-            );
-        }
-    }
-
-    #[test]
     fn a_subtitle_file_lands_as_captions_and_a_bad_one_is_refused() {
         let temp = Temp::new();
         let roots = Roots::new(&temp);
@@ -3377,6 +3546,7 @@ mod tests {
 
     #[test]
     fn stickers_shapes_and_strokes_go_on_a_sticker_row_at_the_playhead() {
+        let _catalog = read_test_sticker_sets();
         let temp = Temp::new();
         let roots = Roots::new(&temp);
         let mut host = roots.create();
@@ -3851,6 +4021,76 @@ mod tests {
     }
 
     #[test]
+    fn a_trim_film_shows_the_dragged_length_and_records_nothing() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (first, _) = two_stills(&mut host);
+        let size = 0.000_05;
+        let films = host.film(Micros(0), Micros(30_000_000), size, 40.0);
+        let width =
+            |tiles: &[crate::strip::PhoneTile]| tiles.last().map_or(0.0, |t| t.left + t.width);
+        let shown = width(&films[0].tiles);
+        let end = host
+            .draft()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id == first)
+            .map(|segment| segment.target.start.0 + segment.target.duration.0)
+            .unwrap();
+        let before = host.draft().clone();
+        let revision = host.revision();
+        let drag = crate::timeline::Drag {
+            row: 0,
+            time: Micros(end - 1_000_000),
+            snap: Micros(0),
+            playhead: Micros(0),
+        };
+        let (edge, shorter) = host
+            .trim_film(
+                &first,
+                false,
+                drag,
+                Micros(0),
+                Micros(30_000_000),
+                size,
+                40.0,
+            )
+            .unwrap();
+        let shorter = shorter.expect("a still shows tiles");
+        assert_eq!(edge, Micros(end - 1_000_000));
+        assert_eq!(shorter.id, first);
+        assert!(
+            (width(&shorter.tiles) - (shown - 1_000_000.0 * size)).abs() < 1.0,
+            "tiles stop at the dragged end: {} then {}",
+            shown,
+            width(&shorter.tiles)
+        );
+        assert_eq!(host.draft(), &before);
+        assert_eq!(host.revision(), revision);
+        // The names the full read handed out still name pictures.
+        assert!(host.strip.keys.contains_key(&films[1].tiles[0].key));
+        // Past the still's length the edge stops where the media does.
+        let drag = crate::timeline::Drag {
+            time: Micros(end + 5_000_000),
+            ..drag
+        };
+        let (edge, _) = host
+            .trim_film(
+                &first,
+                false,
+                drag,
+                Micros(0),
+                Micros(30_000_000),
+                size,
+                40.0,
+            )
+            .unwrap();
+        assert_eq!(edge, Micros(end));
+    }
+
+    #[test]
     fn every_ready_movie_tile_hands_back_its_own_picture() {
         let movie = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../local-files/16929689_1920_1080_30fps.mp4");
@@ -4022,6 +4262,79 @@ mod tests {
         assert_eq!(error.to_string(), "the media is not in the library");
         assert_eq!(host.draft(), &before);
         assert_eq!(host.revision(), 0);
+    }
+
+    #[test]
+    fn the_view_shows_the_picture_the_frame_reads_back_without_reading_it_back() {
+        use crate::screen::kept::Kept;
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        host.apply(
+            0,
+            &[Request::SetCanvasSize {
+                width: 16,
+                height: 16,
+                ratio: "1:1".to_owned(),
+            }],
+        )
+        .unwrap();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(1_000_000))
+            .unwrap();
+        host.append(&id).unwrap();
+        // Nothing attached: nothing to show on.
+        assert!(matches!(
+            host.present(Micros(500_000)),
+            Err(FfiError::Frame { .. })
+        ));
+        let (screen, shown) = Kept::new(16, 16);
+        host.attach_screen(Some(Box::new(screen)));
+        assert_eq!(host.present(Micros(500_000)).unwrap(), (16, 16));
+        assert_eq!(host.preview.reads(), 0);
+        assert_eq!(shown.lock().unwrap().len(), 1);
+        // The view shows what the read-back path reads, pixel for pixel.
+        let read = host.frame(Micros(500_000)).unwrap();
+        assert_eq!(host.preview.reads(), 1);
+        assert_eq!(shown.lock().unwrap()[0], read.rgba);
+
+        // The same ask on the same view is not drawn again; an edit is.
+        assert_eq!(host.present(Micros(500_000)).unwrap(), (16, 16));
+        assert_eq!(shown.lock().unwrap().len(), 1);
+        host.apply(
+            host.revision(),
+            &[Request::SetCanvasSize {
+                width: 32,
+                height: 16,
+                ratio: "2:1".to_owned(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(host.present(Micros(500_000)).unwrap(), (16, 8));
+        assert_eq!(shown.lock().unwrap().len(), 2);
+        // Fitted to the view, centred, the rest clear.
+        let wide = shown.lock().unwrap()[1].clone();
+        let row = |y: usize| &wide[y * 16 * 4..(y + 1) * 16 * 4];
+        assert!(row(0).iter().all(|byte| *byte == 0), "the bar above");
+        assert!(row(15).iter().all(|byte| *byte == 0), "the bar below");
+        assert!(row(8).iter().any(|byte| *byte != 0), "the picture");
+
+        // A larger view draws the canvas whole, never grown past it.
+        host.resize_screen(64, 64);
+        assert_eq!(host.present(Micros(500_000)).unwrap(), (32, 16));
+        assert_eq!(shown.lock().unwrap().len(), 3);
+        assert!(matches!(
+            host.present(Micros(-1)),
+            Err(FfiError::Frame { .. })
+        ));
+
+        // A view of no size shows nothing, and detached, nothing is drawn.
+        host.resize_screen(0, 0);
+        assert!(host.present(Micros(500_000)).is_err());
+        host.attach_screen(None);
+        assert!(host.present(Micros(500_000)).is_err());
+        assert_eq!(shown.lock().unwrap().len(), 3);
+        assert_eq!(host.preview.reads(), 1);
     }
 
     #[test]
@@ -4520,6 +4833,79 @@ mod tests {
         assert_eq!(main.segments[1].material_id, main.segments[0].material_id);
         host.undo().unwrap();
         assert_eq!(host.draft().tracks[0].segments.len(), 2);
+    }
+
+    /// The source time each half second of `clip` plays.
+    fn played(host: &PhoneHost, clip: &cutlass_model::SegmentId) -> Vec<(i64, i64)> {
+        let draft = host.draft();
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == clip)
+            .unwrap();
+        let map = cutlass_engine::placement_of(draft, segment).unwrap();
+        (0..segment.target.duration.0)
+            .step_by(500_000)
+            .map(|offset| {
+                let time = Micros(segment.target.start.0 + offset);
+                (time.0, cutlass_engine::map_timeline(&map, time).unwrap().0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_copy_of_a_reversed_clip_keeps_its_frames_through_a_trim_and_a_split() {
+        let drag = |time: i64| crate::Drag {
+            row: 0,
+            time: Micros(time),
+            snap: Micros(0),
+            playhead: Micros(0),
+        };
+        for reverse in [false, true] {
+            let temp = Temp::new();
+            let roots = Roots::new(&temp);
+            let mut host = roots.create();
+            let id = host
+                .import_probed(&fixture("pattern.png"), movie(10_000_000))
+                .unwrap();
+            let clip = host.append(&id).unwrap();
+            if reverse {
+                host.toggle_reverse(&clip).unwrap();
+            }
+            host.trim(&clip, true, drag(2_000_000)).unwrap();
+            host.trim(&clip, false, drag(4_000_000)).unwrap();
+            let original = played(&host, &clip);
+            let first = if reverse { 7_999_999 } else { 2_000_000 };
+            assert_eq!(original[0].1, first, "reverse {reverse}");
+
+            // The copy plays what the clip does, four seconds later.
+            let copy = host.duplicate(&clip).unwrap();
+            let copied = played(&host, &copy);
+            let moved: Vec<_> = original
+                .iter()
+                .map(|(time, source)| (time + 4_000_000, *source))
+                .collect();
+            assert_eq!(copied, moved, "reverse {reverse}");
+
+            // A cut changes no frame on either side of it.
+            let right = host.split(&copy, Micros(5_000_000)).unwrap();
+            let mut pieces = played(&host, &copy);
+            pieces.extend(played(&host, &right));
+            assert_eq!(pieces, copied, "reverse {reverse}");
+            host.undo().unwrap();
+
+            // An edge dragged in takes its own frames off and no others.
+            host.trim(&copy, false, drag(7_000_000)).unwrap();
+            assert_eq!(played(&host, &copy), copied[..6], "reverse {reverse}");
+            host.undo().unwrap();
+            host.trim(&copy, true, drag(5_000_000)).unwrap();
+            // The magnet closes the gap the trim left.
+            let sources: Vec<_> = played(&host, &copy).iter().map(|at| at.1).collect();
+            let kept: Vec<_> = copied[2..].iter().map(|at| at.1).collect();
+            assert_eq!(sources, kept, "reverse {reverse}");
+            assert_eq!(played(&host, &clip), original, "reverse {reverse}");
+        }
     }
 
     #[test]

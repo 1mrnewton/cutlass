@@ -36,6 +36,7 @@ pub mod preview;
 pub mod recipe;
 pub mod relight;
 pub mod removal;
+pub mod retouch;
 pub mod selection;
 pub mod source;
 pub mod transitions;
@@ -104,11 +105,12 @@ pub use preview::{
     SUBJECT_SCENES, preview_scene, preview_scenes, preview_subject, preview_time,
 };
 pub use recipe::{
-    BLEND_PLAIN_MODES, BODY_CATEGORY, Block, CLOCK_VERSION, Clock, Control, ControlUnit, Curve,
-    EASE_VERSION, EFFECT_CATEGORIES, Ease, Jitter, LEFT, MAX_CONTROLS, MAX_JITTER_RATE, MAX_KEYS,
-    MAX_PASSES, MAX_RECIPE_BYTES, MAX_SAVED, MAX_VALUES, NOISE_VERSION, ORIGINAL, PICTURE_VERSION,
-    Param, Pass, RECIPE_PREFIX, RECIPE_VERSION, Recipe, RecipeError, SUBJECT_FRAME, Step, Target,
-    Wave, bundled, bundled_recipe, gap_ease, steps_read_subject,
+    BLEND_PLAIN_MODES, BODY_CATEGORY, Block, CLOCK_VERSION, COPIES_VERSION, Clock, Control,
+    ControlUnit, Curve, EASE_VERSION, EFFECT_CATEGORIES, Ease, Jitter, LEFT, MAX_CONTROLS,
+    MAX_JITTER_RATE, MAX_KEYS, MAX_PASSES, MAX_RECIPE_BYTES, MAX_SAVED, MAX_VALUES, NOISE_VERSION,
+    ORIGINAL, PACKED_WHITE, PICTURE_VERSION, Param, Pass, RECIPE_PREFIX, RECIPE_VERSION, Recipe,
+    RecipeError, SUBJECT_FRAME, Step, Target, Wave, bundled, bundled_recipe, gap_ease,
+    steps_read_subject,
 };
 pub use relight::{
     CUSTOM_COLOR, Light, Lighting, MAX_LIGHTS, RELIGHT_PRESETS, RELIGHT_UNIFORM_BYTES,
@@ -116,6 +118,10 @@ pub use relight::{
     relight_tile, relight_uniform, stretch_axis,
 };
 pub use removal::{DEFAULT_GROW, GROW_REACH, REMOVAL, Removal, grow_hole, segment_removal};
+pub use retouch::{
+    MAX_RETOUCH_FACES, RETOUCH_UNIFORM_BYTES, RETOUCH_VALUES, RETOUCH_WGSL, Retouch, RetouchFace,
+    Skin, SkinKey, keyed_skin, segment_skin, segment_skin_at,
+};
 pub use selection::{
     MAX_SELECTION_SIDE, SELECTION, Selection, segment_has_selection, segment_selection,
 };

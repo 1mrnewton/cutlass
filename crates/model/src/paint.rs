@@ -37,6 +37,77 @@ pub fn is_free_picture(kind: &TrackType) -> bool {
     )
 }
 
+/// A clip in 3D as the drawing order sees it, in the camera's own frame
+/// (the camera at the origin, looking down -z), in canvas pixels: how far
+/// ahead of the camera its middle is, that middle, and a line square to
+/// its card, either way out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DepthCard {
+    pub far: f64,
+    pub middle: [f64; 3],
+    pub normal: [f64; 3],
+}
+
+impl DepthCard {
+    /// A card `far` ahead of the camera, facing it square on.
+    #[must_use]
+    pub const fn facing(far: f64) -> Self {
+        Self {
+            far,
+            middle: [0.0, 0.0, -far],
+            normal: [0.0, 0.0, 1.0],
+        }
+    }
+
+    /// Which side of this card's plane `point` is: 1 the camera's side, -1
+    /// the far side, 0 on it, within [`PLANE_SLACK`] canvas pixels. 0 for
+    /// a card seen edge on, whose plane passes the camera.
+    fn side(&self, point: [f64; 3]) -> i8 {
+        let n = self.normal;
+        let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if !(length.is_finite() && length > 0.0) {
+            return 0;
+        }
+        let along = |p: [f64; 3]| {
+            ((p[0] - self.middle[0]) * n[0]
+                + (p[1] - self.middle[1]) * n[1]
+                + (p[2] - self.middle[2]) * n[2])
+                / length
+        };
+        let (camera, point) = (along([0.0; 3]), along(point));
+        if !(camera.is_finite() && point.is_finite())
+            || camera.abs() <= PLANE_SLACK
+            || point.abs() <= PLANE_SLACK
+        {
+            return 0;
+        }
+        if (camera > 0.0) == (point > 0.0) {
+            1
+        } else {
+            -1
+        }
+    }
+}
+
+/// How far off a card's plane, in canvas pixels, a point still counts as
+/// on it.
+pub const PLANE_SLACK: f64 = 1e-3;
+
+/// Whether the card `lower` on the lower row is drawn before `upper` (in
+/// the first place), after it, or either: drawn first is the card behind
+/// the other's plane while the other is not behind its own; cards on one
+/// plane keep their rows' order; cards that cross or face each other say
+/// nothing.
+fn plane_order(lower: &DepthCard, upper: &DepthCard) -> Option<bool> {
+    let (upper_side, lower_side) = (lower.side(upper.middle), upper.side(lower.middle));
+    match (upper_side, lower_side) {
+        (0, 0) => Some(true),
+        (1.., ..=0) | (0, -1) => Some(true),
+        (..=0, 1..) | (-1, 0) => Some(false),
+        _ => None,
+    }
+}
+
 /// The layer each clip of a draft is drawn at, the first part of its
 /// [`paint_order`].
 #[derive(Clone, Debug, Default)]
@@ -97,16 +168,28 @@ impl PaintLayers {
 
     /// The places at `time`, with clips in 3D drawn back to front.
     ///
-    /// `depth` gives a clip in 3D its distance ahead of the camera, and
+    /// `depth` gives a clip in 3D its card as the camera sees it, and
     /// nothing for a flat clip. Walking the drawing order bottom first,
     /// over the clips drawn at `time` (a camera, a sound, a hidden row or
     /// clip and a clip not at `time` are not drawn), each run of clips in
-    /// 3D with no flat clip between them trades places so the farthest
-    /// is drawn first; equal depths keep their order. A flat clip stays
+    /// 3D with no flat clip between them trades places so what is behind
+    /// is drawn first. Of two cards, the one whose middle is behind the
+    /// other's plane, the other's middle not behind its own, is drawn
+    /// first, so a card lying on a larger one just in front of it is drawn
+    /// over it wherever on it it lies and however the two are tipped;
+    /// cards on one plane keep their rows' order; cards that cross or face
+    /// each other go by how far ahead of the camera their middles are, the
+    /// farthest first. Among cards free to go next, the farthest goes
+    /// first, equal ones in their rows' order; where the planes go round
+    /// in a ring, the farthest of the rest breaks it. A flat clip stays
     /// where its row puts it, above or below the run. With nothing to
     /// trade, these are [`PaintLayers::of`].
     #[must_use]
-    pub fn in_depth(draft: &Draft, time: Micros, depth: impl Fn(&Segment) -> Option<f64>) -> Self {
+    pub fn in_depth(
+        draft: &Draft,
+        time: Micros,
+        depth: impl Fn(&Segment) -> Option<DepthCard>,
+    ) -> Self {
         let base = Self::of(draft);
         let mut slots: Vec<(usize, usize)> = draft
             .tracks
@@ -115,9 +198,9 @@ impl PaintLayers {
             .flat_map(|(track, row)| (0..row.segments.len()).map(move |at| (track, at)))
             .collect();
         slots.sort_by_key(|&(track, segment)| base.order(track, segment));
-        // Each run: its clips' slots in the order, and their depths.
-        let mut runs: Vec<Vec<(usize, f64)>> = Vec::new();
-        let mut run: Vec<(usize, f64)> = Vec::new();
+        // Each run: its clips' slots in the order, and their cards.
+        let mut runs: Vec<Vec<(usize, DepthCard)>> = Vec::new();
+        let mut run: Vec<(usize, DepthCard)> = Vec::new();
         for (at, &(track, index)) in slots.iter().enumerate() {
             let row = &draft.tracks[track];
             let segment = &row.segments[index];
@@ -131,7 +214,7 @@ impl PaintLayers {
                 continue;
             }
             match depth(segment) {
-                Some(far) if far.is_finite() => run.push((at, far)),
+                Some(card) if card.far.is_finite() => run.push((at, card)),
                 _ => runs.push(std::mem::take(&mut run)),
             }
         }
@@ -139,10 +222,8 @@ impl PaintLayers {
         let mut places: Vec<(usize, usize)> = (0..slots.len()).map(|at| (at, at)).collect();
         let mut traded = false;
         for run in runs.into_iter().filter(|run| run.len() > 1) {
-            let mut sorted = run.clone();
-            // Farthest first; a stable sort keeps equal depths in order.
-            sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
-            for (&(place, _), &(slot, _)) in run.iter().zip(&sorted) {
+            let sorted = back_to_front(&run);
+            for (&(place, _), &slot) in run.iter().zip(&sorted) {
                 traded |= place != slot;
                 places[slot].1 = place;
             }
@@ -183,6 +264,43 @@ impl PaintLayers {
     }
 }
 
+/// The slots of a run of cards, given bottom first, in the order to draw
+/// them: see [`PaintLayers::in_depth`].
+fn back_to_front(run: &[(usize, DepthCard)]) -> Vec<usize> {
+    let count = run.len();
+    // before[i][j]: card i is drawn before card j.
+    let mut before = vec![vec![false; count]; count];
+    for lower in 0..count {
+        for upper in lower + 1..count {
+            match plane_order(&run[lower].1, &run[upper].1) {
+                Some(true) => before[lower][upper] = true,
+                Some(false) => before[upper][lower] = true,
+                None => {}
+            }
+        }
+    }
+    let mut placed = vec![false; count];
+    let mut order = Vec::with_capacity(count);
+    // The farthest of `pick`, the lowest row first among equals.
+    let farthest = |pick: &dyn Fn(usize) -> bool, placed: &[bool]| {
+        (0..count)
+            .filter(|&at| !placed[at] && pick(at))
+            .fold(None, |best: Option<usize>, at| match best {
+                Some(best) if run[best].1.far.total_cmp(&run[at].1.far).is_ge() => Some(best),
+                _ => Some(at),
+            })
+    };
+    while order.len() < count {
+        let free = |at: usize| (0..count).all(|other| placed[other] || !before[other][at]);
+        let Some(next) = farthest(&free, &placed).or_else(|| farthest(&|_| true, &placed)) else {
+            break;
+        };
+        placed[next] = true;
+        order.push(run[next].0);
+    }
+    order
+}
+
 fn covers(segment: &Segment, time: Micros) -> bool {
     let start = segment.target.start.0;
     time.0 >= start && time.0 - start < segment.target.duration.0
@@ -190,7 +308,7 @@ fn covers(segment: &Segment, time: Micros) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{PaintLayers, paint_order};
+    use super::{DepthCard, PaintLayers, paint_order};
     use crate::{Draft, Micros, Segment, TimeRange, Track, TrackAttribute, TrackType};
 
     #[test]
@@ -291,7 +409,7 @@ mod tests {
         let layers = PaintLayers::in_depth(draft, Micros(0), |segment| {
             far.iter()
                 .find(|(id, _)| *id == segment.id.as_str())
-                .map(|(_, far)| *far)
+                .map(|(_, far)| DepthCard::facing(*far))
         });
         let mut keys: Vec<_> = (0..draft.tracks.len())
             .flat_map(|t| (0..draft.tracks[t].segments.len()).map(move |s| (t, s)))
@@ -344,6 +462,103 @@ mod tests {
         // Equal depths keep the rows' order.
         let tied = [("near", 5.0), ("far", 5.0), ("middle", 5.0)];
         assert_eq!(deep(&draft, &tied), drawn(&draft));
+    }
+
+    /// As [`deep`], with each clip's own card.
+    fn carded(draft: &Draft, cards: &[(&str, DepthCard)]) -> Vec<String> {
+        let layers = PaintLayers::in_depth(draft, Micros(0), |segment| {
+            cards
+                .iter()
+                .find(|(id, _)| *id == segment.id.as_str())
+                .map(|(_, card)| *card)
+        });
+        let mut keys: Vec<_> = (0..draft.tracks.len())
+            .flat_map(|t| (0..draft.tracks[t].segments.len()).map(move |s| (t, s)))
+            .map(|(t, s)| {
+                (
+                    layers.order(t, s),
+                    draft.tracks[t].segments[s].id.to_string(),
+                )
+            })
+            .collect();
+        keys.sort();
+        keys.into_iter().map(|(_, id)| id).collect()
+    }
+
+    #[test]
+    fn a_card_just_in_front_of_a_larger_one_is_drawn_over_it_wherever_it_lies() {
+        // A large picture tipped back 60 degrees, its middle 1000 ahead;
+        // a small card a pixel in front of it near its far edge, so its
+        // middle is farther from the camera than the picture's.
+        let (sin, cos) = 60_f64.to_radians().sin_cos();
+        let normal = [0.0, cos, sin];
+        let picture = DepthCard {
+            far: 1000.0,
+            middle: [0.0, 0.0, -1000.0],
+            normal,
+        };
+        let on = |along: f64, off: f64| {
+            let middle = [
+                0.0,
+                along * sin + off * normal[1],
+                -1000.0 - along * cos + off * normal[2],
+            ];
+            DepthCard {
+                far: -middle[2],
+                middle,
+                normal,
+            }
+        };
+        let overlay = on(300.0, 1.0);
+        assert!(overlay.far > picture.far);
+        let draft = rows(
+            false,
+            &[
+                ("overlay", TrackType::Sticker, 0),
+                ("picture", TrackType::Video, 0),
+            ],
+        );
+        let cards = [("overlay", overlay), ("picture", picture)];
+        assert_eq!(carded(&draft, &cards), ["picture", "overlay"]);
+        // On the picture's own plane, the rows decide: on its row above,
+        // it is drawn over; below, under.
+        let flush = [("overlay", on(300.0, 0.0)), ("picture", picture)];
+        assert_eq!(carded(&draft, &flush), ["picture", "overlay"]);
+        let under = rows(
+            false,
+            &[
+                ("picture", TrackType::Video, 0),
+                ("overlay", TrackType::Sticker, 0),
+            ],
+        );
+        assert_eq!(carded(&under, &flush), ["overlay", "picture"]);
+        // Just behind it, it is drawn under, though its middle is nearer.
+        let behind = on(-300.0, -1.0);
+        assert!(behind.far < picture.far);
+        assert_eq!(
+            carded(&draft, &[("overlay", behind), ("picture", picture)]),
+            ["overlay", "picture"]
+        );
+        // Two cards opening toward the camera like a book, each in front of
+        // the other's plane, go by their middles, farthest first.
+        let left = DepthCard {
+            far: 1000.0,
+            middle: [-100.0, 0.0, -1000.0],
+            normal: [1.0, 0.0, 1.0],
+        };
+        let right = DepthCard {
+            far: 1010.0,
+            middle: [100.0, 0.0, -1010.0],
+            normal: [-1.0, 0.0, 1.0],
+        };
+        assert_eq!(
+            carded(&draft, &[("overlay", right), ("picture", left)]),
+            ["overlay", "picture"]
+        );
+        assert_eq!(
+            carded(&draft, &[("overlay", left), ("picture", right)]),
+            ["picture", "overlay"]
+        );
     }
 
     #[test]

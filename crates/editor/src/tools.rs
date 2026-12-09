@@ -42,6 +42,9 @@ pub enum Bar {
     Text,
     Effects,
     Overlay,
+    /// The tools that shape the sound of the clip picked: one tool on its
+    /// bar opens them, so six do not crowd it.
+    Sound,
 }
 
 /// One tool.
@@ -99,6 +102,20 @@ pub enum ToolId {
     ChromaKey,
     /// Steady a shaky video.
     Stabilize,
+    /// Take the background off: automatically, or what taps and strokes keep.
+    RemoveBg,
+    /// Take an object out of a video and fill where it was.
+    AiRemove,
+    /// Touch up the skin of the faces in a video or a photo.
+    Retouch,
+    /// Follow a face, body, hand or picked region of the video underneath.
+    Tracking,
+    /// Remove flicker from a video.
+    Deflicker,
+    /// Cut a video to another shape around its subject.
+    AutoReframe,
+    /// Mark a sound's beats.
+    AutoBeats,
     Template,
     TemplateMark,
     Compound,
@@ -108,6 +125,27 @@ pub enum ToolId {
     CaptionList,
     /// Looks that style a caption, or every main caption, at once.
     CaptionPresets,
+    /// Say a text clip's words, or every caption on a caption's list, in
+    /// a voice made on the device, as sound under them.
+    TextToSpeech,
+    /// Slide a clip's media under it: same place, same length.
+    Slip,
+    /// Draw a compound clip's clips straight onto the canvas.
+    Frameless,
+    /// Open the tools that shape a clip's sound.
+    Sound,
+    /// Bring a clip's sound to one loudness.
+    Normalize,
+    /// Play one side of a clip's sound in both ears.
+    FillChannel,
+    /// Make a clip's sound another voice.
+    VoiceChanger,
+    /// Take hum, hiss and the room out of a clip's sound.
+    ReduceNoise,
+    /// Make the voice in a clip's sound fuller and clearer.
+    EnhanceVoice,
+    /// Put the voice in a clip's sound on a clip of its own.
+    IsolateVoice,
 }
 
 /// A tool as a bar shows it.
@@ -159,19 +197,27 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Volume, "Volume"),
     ready(T::Speed, "Speed"),
+    ready(T::Slip, "Slip"),
     ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
     ready(T::Effects, "Effects"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
     ready(T::Crop, "Crop"),
     ready(T::Mask, "Mask"),
     ready(T::ChromaKey, "Chroma key"),
+    ready(T::RemoveBg, "Remove BG"),
+    ready(T::AiRemove, "AI remove"),
+    ready(T::Retouch, "Retouch"),
     ready(T::Mirror, "Mirror"),
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),
     ready(T::Fade, "Fade"),
+    opens(T::Sound, "Sound", Bar::Sound),
     ready(T::Reverse, "Reverse"),
     ready(T::Stabilize, "Stabilize"),
+    ready(T::Deflicker, "Remove flicker"),
+    ready(T::AutoReframe, "Auto reframe"),
     ready(T::Freeze, "Freeze"),
     ready(T::ExtractAudio, "Extract audio"),
     ready(T::Filters, "Filters"),
@@ -186,22 +232,30 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Volume, "Volume"),
     ready(T::Speed, "Speed"),
+    ready(T::Slip, "Slip"),
     ready(T::Splice, "To main"),
     ready(T::Animations, "Animations"),
     ready(T::Basic, "Basic"),
     ready(T::Layers, "Layers"),
+    ready(T::Tracking, "Tracking"),
     ready(T::Effects, "Effects"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
     ready(T::Crop, "Crop"),
     ready(T::Mask, "Mask"),
     ready(T::ChromaKey, "Chroma key"),
+    ready(T::RemoveBg, "Remove BG"),
+    ready(T::AiRemove, "AI remove"),
+    ready(T::Retouch, "Retouch"),
     ready(T::Mirror, "Mirror"),
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),
     ready(T::Fade, "Fade"),
+    opens(T::Sound, "Sound", Bar::Sound),
     ready(T::Reverse, "Reverse"),
     ready(T::Stabilize, "Stabilize"),
+    ready(T::Deflicker, "Remove flicker"),
+    ready(T::AutoReframe, "Auto reframe"),
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),
     ready(T::Replace, "Replace"),
@@ -214,10 +268,13 @@ const AUDIO_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Volume, "Volume"),
     ready(T::Speed, "Speed"),
+    ready(T::Slip, "Slip"),
     ready(T::Fade, "Fade"),
+    opens(T::Sound, "Sound", Bar::Sound),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
     ready(T::Beats, "Beats"),
+    ready(T::AutoBeats, "Auto beats"),
     ready(T::Reverse, "Reverse"),
     ready(T::Replace, "Replace"),
     ready(T::Unlink, "Link"),
@@ -228,9 +285,11 @@ const AUDIO_CLIP: &[Tool] = &[
 const TEXT_CLIP: &[Tool] = &[
     ready(T::EditText, "Edit"),
     ready(T::Split, "Split"),
+    ready(T::TextToSpeech, "Text to speech"),
     ready(T::Animations, "Animations"),
     ready(T::Basic, "Basic"),
     ready(T::Layers, "Layers"),
+    ready(T::Tracking, "Tracking"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
     ready(T::Unlink, "Link"),
@@ -242,6 +301,7 @@ const CAPTION_CLIP: &[Tool] = &[
     ready(T::EditText, "Edit"),
     ready(T::CaptionList, "Captions"),
     ready(T::CaptionPresets, "Presets"),
+    ready(T::TextToSpeech, "Text to speech"),
     ready(T::Split, "Split"),
     ready(T::Animations, "Animations"),
     ready(T::Basic, "Basic"),
@@ -280,6 +340,7 @@ const STICKER_CLIP: &[Tool] = &[
     ready(T::Animations, "Animations"),
     ready(T::Basic, "Basic"),
     ready(T::Layers, "Layers"),
+    ready(T::Tracking, "Tracking"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
     ready(T::Unlink, "Link"),
@@ -305,10 +366,12 @@ const TEMPLATE_CLIP: &[Tool] = &[
 const COMPOUND_CLIP: &[Tool] = &[
     ready(T::OpenCompound, "Edit inside"),
     ready(T::Ungroup, "Ungroup"),
+    ready(T::Frameless, "Frameless"),
     ready(T::Split, "Split"),
     ready(T::Volume, "Volume"),
     ready(T::Speed, "Speed"),
     ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
     ready(T::Effects, "Effects"),
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),
@@ -324,6 +387,7 @@ const SHAPE_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Basic, "Basic"),
     ready(T::Layers, "Layers"),
+    ready(T::Tracking, "Tracking"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
     ready(T::MultiSelect, "Multi-select"),
@@ -352,6 +416,15 @@ const EFFECTS: &[Tool] = &[ready(T::VideoEffects, "Video effects")];
 
 const OVERLAY: &[Tool] = &[ready(T::AddOverlay, "Add overlay")];
 
+const SOUND: &[Tool] = &[
+    ready(T::Normalize, "Normalize"),
+    ready(T::VoiceChanger, "Voice changer"),
+    ready(T::EnhanceVoice, "Enhance voice"),
+    ready(T::ReduceNoise, "Reduce noise"),
+    ready(T::IsolateVoice, "Isolate voice"),
+    ready(T::FillChannel, "Fill channel"),
+];
+
 /// The tools on `bar`, in order.
 #[must_use]
 pub fn tools(bar: Bar) -> &'static [Tool] {
@@ -374,6 +447,7 @@ pub fn tools(bar: Bar) -> &'static [Tool] {
         Bar::Text => TEXT,
         Bar::Effects => EFFECTS,
         Bar::Overlay => OVERLAY,
+        Bar::Sound => SOUND,
     }
 }
 
@@ -399,7 +473,7 @@ mod tests {
 
     use super::*;
 
-    const BARS: [Bar; 18] = [
+    const BARS: [Bar; 19] = [
         Bar::Root,
         Bar::MainClip,
         Bar::OverlayClip,
@@ -418,7 +492,19 @@ mod tests {
         Bar::Text,
         Bar::Effects,
         Bar::Overlay,
+        Bar::Sound,
     ];
+
+    #[test]
+    fn text_and_caption_clips_offer_text_to_speech_and_sound_clips_do_not() {
+        let has = |bar| tools(bar).iter().any(|tool| tool.id == T::TextToSpeech);
+        assert!(has(Bar::TextClip) && has(Bar::CaptionClip));
+        for bar in BARS {
+            if !matches!(bar, Bar::TextClip | Bar::CaptionClip) {
+                assert!(!has(bar), "{bar:?}");
+            }
+        }
+    }
 
     #[test]
     fn every_bar_has_tools_once_each_with_a_label() {
@@ -465,6 +551,75 @@ mod tests {
                     "{bar:?} lacks {id:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn clips_with_media_slip_and_compounds_go_frameless() {
+        let has = |bar: Bar, id: ToolId| tools(bar).iter().any(|tool| tool.id == id && tool.ready);
+        for bar in [Bar::MainClip, Bar::OverlayClip, Bar::AudioClip] {
+            assert!(has(bar, ToolId::Slip), "{bar:?} lacks Slip");
+        }
+        for bar in [
+            Bar::TextClip,
+            Bar::StickerClip,
+            Bar::CompoundClip,
+            Bar::TemplateClip,
+        ] {
+            assert!(!has(bar, ToolId::Slip), "{bar:?} has no media to slip");
+        }
+        assert!(has(Bar::CompoundClip, ToolId::Frameless));
+        assert!(!has(Bar::MainClip, ToolId::Frameless));
+        // Retouch is for a video or a photo, on the main row or over it.
+        for bar in [Bar::MainClip, Bar::OverlayClip] {
+            assert!(has(bar, ToolId::Retouch), "{bar:?} lacks Retouch");
+        }
+        for bar in [
+            Bar::AudioClip,
+            Bar::TextClip,
+            Bar::StickerClip,
+            Bar::AdjustClip,
+        ] {
+            assert!(!has(bar, ToolId::Retouch), "{bar:?} has no face");
+        }
+        // The Basic page holds Move blur, so every picture bar opens it.
+        for bar in [
+            Bar::MainClip,
+            Bar::OverlayClip,
+            Bar::CompoundClip,
+            Bar::TextClip,
+        ] {
+            assert!(has(bar, ToolId::Basic), "{bar:?} lacks Basic");
+        }
+    }
+
+    #[test]
+    fn a_clip_with_a_sound_of_its_own_opens_the_sound_tools_from_one_tool() {
+        let sound = [
+            ToolId::Normalize,
+            ToolId::VoiceChanger,
+            ToolId::EnhanceVoice,
+            ToolId::ReduceNoise,
+            ToolId::IsolateVoice,
+            ToolId::FillChannel,
+        ];
+        let ids = |bar: Bar| tools(bar).iter().map(|tool| tool.id).collect::<Vec<_>>();
+        assert_eq!(ids(Bar::Sound), sound);
+        assert!(tools(Bar::Sound).iter().all(|tool| tool.ready));
+        for bar in [Bar::MainClip, Bar::OverlayClip, Bar::AudioClip] {
+            let list = tools(bar);
+            // One tool, next to Fade, and none of the six beside it.
+            let at = list.iter().position(|tool| tool.id == ToolId::Sound);
+            let fade = list.iter().position(|tool| tool.id == ToolId::Fade);
+            assert!(at.is_some(), "{bar:?} lacks Sound");
+            assert_eq!(at, fade.map(|fade| fade + 1), "{bar:?}");
+            assert_eq!(at.and_then(|at| list[at].opens), Some(Bar::Sound));
+            assert!(list.iter().all(|tool| !sound.contains(&tool.id)), "{bar:?}");
+        }
+        // A compound's sound is changed on the clips inside it, and text
+        // has none.
+        for bar in [Bar::CompoundClip, Bar::TextClip, Bar::StickerClip] {
+            assert!(!ids(bar).contains(&ToolId::Sound), "{bar:?} has Sound");
         }
     }
 

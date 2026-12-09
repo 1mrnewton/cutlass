@@ -64,6 +64,8 @@ pub enum ApprovalAction {
         /// The rounds it would be allowed.
         to: u32,
     },
+    /// Forget every undo and redo step of the project, saved ones too.
+    ClearUndoHistory,
 }
 
 impl ApprovalAction {
@@ -117,6 +119,10 @@ impl ApprovalAction {
                 "Let the assistant run up to {to} rounds a turn, up from {from}? Each round \
                  is a request to the model, and a cloud model charges for each."
             ),
+            Self::ClearUndoHistory => "Clear the undo history? Undo and Redo forget every \
+                 step, the assistant's too, and what was deleted from the project leaves its \
+                 folder. This cannot be undone."
+                .to_owned(),
         }
     }
 
@@ -133,6 +139,7 @@ impl ApprovalAction {
             Self::RunLocalMcp { .. } => "adding a program to run as a local MCP server",
             Self::ChangeCloudAddress { .. } => "changing where the cloud model's requests go",
             Self::RaiseStepCap { .. } => "letting a turn run more rounds",
+            Self::ClearUndoHistory => "clearing the undo history",
         }
     }
 
@@ -140,6 +147,7 @@ impl ApprovalAction {
     fn instead(&self) -> &'static str {
         match self {
             Self::ExportReplace { .. } => "; export to a new file name instead",
+            Self::ClearUndoHistory => "; the user can clear it from the Edit menu",
             _ => "",
         }
     }

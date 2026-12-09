@@ -435,3 +435,27 @@ fn zeros_are_zeros() {
     assert!(gpu.read(&zeros).unwrap().iter().all(|value| *value == 0.0));
     assert_eq!(gpu.read(&gpu.zeros(0).unwrap()).unwrap(), Vec::<f32>::new());
 }
+
+#[test]
+fn marks_tell_which_parts_ran_to_their_end() {
+    let Some(gpu) = gpu() else { return };
+    let marks = gpu.marks(3).unwrap();
+    assert!(
+        !gpu.marked(&marks).unwrap(),
+        "a mark set before any part ran"
+    );
+    for at in 0..3 {
+        gpu.submit_marked(gpu.record(), &marks, at).unwrap();
+    }
+    assert!(gpu.marked(&marks).unwrap());
+    gpu.clear_marks(&marks);
+    gpu.submit_marked(gpu.record(), &marks, 0).unwrap();
+    // A part ended before its end sets no mark: here, one never marked.
+    gpu.submit(gpu.record());
+    gpu.submit_marked(gpu.record(), &marks, 2).unwrap();
+    assert!(!gpu.marked(&marks).unwrap());
+    assert_eq!(
+        gpu.submit_marked(gpu.record(), &marks, 3).err(),
+        Some(GpuError::Shape)
+    );
+}

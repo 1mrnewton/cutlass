@@ -579,3 +579,82 @@ fn time_a_song_on_the_cpu() {
 fn time_a_song_on_the_gpu() {
     time_a_song(Compute::Gpu);
 }
+
+/// Where one stretch's time goes on the GPU, by kind of operation, each
+/// waited for; and the stretch unwaited, with its dispatches.
+#[test]
+#[ignore = "a profile on made-up weights; run with --release --ignored --nocapture"]
+fn beats_profile_on_the_gpu() {
+    use crate::timed::Timed;
+    if !gpu_or_skip() {
+        return;
+    }
+    let gpu = Gpu::shared().unwrap();
+    let weights = untrained();
+    let bands: Vec<f32> = (0..STRETCH * BANDS)
+        .map(|at| ((at * 7919) % 1000) as f32 / 500.0 - 1.0)
+        .collect();
+    let mut plain = GpuGraph::new(Arc::clone(&gpu));
+    let net = BeatThis::new(&mut plain, &weights).unwrap();
+    for _ in 0..4 {
+        let before = plain.dispatches();
+        let started = Instant::now();
+        net.forward(&mut plain, &bands, STRETCH).unwrap();
+        eprintln!(
+            "{} on {}: {} dispatches, {:?}",
+            STRETCH,
+            gpu.name(),
+            plain.dispatches() - before,
+            started.elapsed()
+        );
+    }
+    let mut graph = GpuGraph::new(Arc::clone(&gpu));
+    let sync = graph.tensor(&[0.0], Shape::image(1, 1, 1)).unwrap();
+    let mut b = Timed {
+        b: &mut graph,
+        sync,
+        spent: Default::default(),
+        double: None,
+    };
+    let net = BeatThis::new(&mut b, &weights).unwrap();
+    // BEATS_DOUBLED=1: each kind run twice without waiting, so its share
+    // is what the run takes more.
+    if std::env::var_os("BEATS_DOUBLED").is_some() {
+        let mut plain = std::time::Duration::ZERO;
+        for kind in [
+            "nothing", "permute", "channels", "rotary", "l2", "softmax", "matmul", "conv",
+            "binary", "crop", "concat",
+        ] {
+            b.double = Some(kind);
+            let mut fastest = std::time::Duration::MAX;
+            for _ in 0..5 {
+                let started = Instant::now();
+                net.forward(&mut b, &bands, STRETCH).unwrap();
+                fastest = fastest.min(started.elapsed());
+            }
+            if kind == "nothing" {
+                plain = fastest;
+            }
+            eprintln!(
+                "{kind}: {:?} more than {plain:?}",
+                fastest.saturating_sub(plain)
+            );
+        }
+        return;
+    }
+    for run in 0..3 {
+        b.spent.clear();
+        let started = Instant::now();
+        net.forward(&mut b, &bands, STRETCH).unwrap();
+        let total = started.elapsed();
+        if run < 2 {
+            continue;
+        }
+        let mut rows: Vec<_> = b.spent.iter().collect();
+        rows.sort_by_key(|a| std::cmp::Reverse(a.1.1));
+        for (kind, (count, spent)) in rows.into_iter().take(30) {
+            eprintln!("{spent:>12.3?} {count:>4} {kind}");
+        }
+        eprintln!("total, each waited for: {total:?}");
+    }
+}

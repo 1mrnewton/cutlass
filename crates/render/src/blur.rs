@@ -15,6 +15,10 @@ const SUMS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 const SHADER: &str = include_str!("../shaders/blur.wgsl");
 const DEFOCUS: &str = include_str!("../shaders/defocus.wgsl");
 const DEFOCUS_SUMS: &str = include_str!("../shaders/defocus_sums.wgsl");
+const MOVE_BLUR: &str = include_str!("../shaders/move_blur.wgsl");
+/// The move blur pass's uniform: each step's map, three rows of sixteen
+/// bytes, then the size and the most taps.
+const MOVE_BLUR_PARAMS: u64 = 16 * (3 * (cutlass_eval::MOVE_BLUR_STEPS as u64 + 1) + 1);
 /// The defocus pass's uniform: the field, the size, the iris and its nine
 /// edges, sixteen bytes each.
 const DEFOCUS_PARAMS: u64 = 16 * (3 + 9);
@@ -28,6 +32,9 @@ pub(crate) struct Blurs {
     defocus_layout: wgpu::BindGroupLayout,
     defocus_sums: wgpu::ComputePipeline,
     defocus_sums_layout: wgpu::BindGroupLayout,
+    /// The smear of a clip's move blur along each point's path.
+    move_blur: wgpu::ComputePipeline,
+    move_blur_layout: wgpu::BindGroupLayout,
     pool: std::sync::Arc<crate::pool::Pool>,
 }
 
@@ -57,6 +64,14 @@ impl Blurs {
             SUMS_FORMAT,
             false,
         );
+        let (move_blur, move_blur_layout) = compute(
+            device,
+            "cutlass-render move blur",
+            MOVE_BLUR,
+            MOVE_BLUR_PARAMS,
+            CANVAS_FORMAT,
+            false,
+        );
         Self {
             pipeline,
             layout,
@@ -64,6 +79,8 @@ impl Blurs {
             defocus_layout,
             defocus_sums,
             defocus_sums_layout,
+            move_blur,
+            move_blur_layout,
             pool,
         }
     }
@@ -210,6 +227,58 @@ impl Blurs {
             compute.set_bind_group(0, &group, &[]);
             compute.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
+    }
+}
+
+impl Blurs {
+    /// Draw the first of `views` into the second smeared by a clip's move
+    /// blur: each pixel the mean of the taps along its path through
+    /// `field`'s steps, as the CPU path draws it. Both are `size` storage
+    /// textures; `field` is for that size.
+    pub(crate) fn move_blur(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        views: (&wgpu::TextureView, &wgpu::TextureView),
+        size: (u32, u32),
+        field: &cutlass_eval::MoveBlurField,
+    ) {
+        let mut bytes = Vec::with_capacity(MOVE_BLUR_PARAMS as usize);
+        for map in &field.maps {
+            for row in map.chunks(3) {
+                for value in row.iter().chain(&[0.0]) {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+        for value in [size.0, size.1, cutlass_eval::MOVE_BLUR_TAPS, 0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let buffer = self.pool.uniform(
+            device,
+            queue,
+            "cutlass-render move blur params",
+            MOVE_BLUR_PARAMS,
+            &bytes,
+        );
+        let group = self.pool.group(
+            device,
+            "cutlass-render move blur",
+            &self.move_blur_layout,
+            &[
+                (0, Bind::View(views.0)),
+                (1, Bind::View(views.1)),
+                (2, Bind::Buffer(&buffer)),
+            ],
+        );
+        let mut compute = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("cutlass-render move blur"),
+            timestamp_writes: None,
+        });
+        compute.set_pipeline(&self.move_blur);
+        compute.set_bind_group(0, &group, &[]);
+        compute.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
     }
 }
 

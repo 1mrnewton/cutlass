@@ -2,7 +2,8 @@
 //! keyframes, as it stores them in `keyframe_graph_list`: a chain of cubic
 //! Béziers over the span, x the share of time and y the share of the change.
 //! Points run anchor, handle, handle, anchor, and so on; `type` is 0 for an
-//! anchor and 1 for a handle. Read from the reference editor's drafts.
+//! anchor and 1 for a handle. Read from the reference editor's drafts,
+//! but for [`HOLD`], which is Cutlass's own.
 
 /// One curve the Graphs panel offers.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,7 +14,12 @@ pub struct GraphPreset {
     pub points: &'static [(f64, f64, u8)],
 }
 
-/// The curves in the panel's order, after None.
+/// The name of the hold curve: the value stays at the earlier key's
+/// until the later key's time, then jumps to it, as a caret or a cut
+/// between states does. Cutlass's own; the reference editor has no step.
+pub const HOLD: &str = "Hold";
+
+/// The curves in the panel's order, after None, and then Cutlass's own.
 pub const GRAPH_PRESETS: &[GraphPreset] = &[
     GraphPreset {
         name: "Linear",
@@ -434,6 +440,21 @@ pub const GRAPH_PRESETS: &[GraphPreset] = &[
             (0.94, 0.89, 0),
             (0.98, 0.89, 1),
             (0.99, 0.97, 1),
+            (1.0, 1.0, 0),
+        ],
+    },
+    // Flat at the earlier value across the span, then a piece with no
+    // width that rises at its end: the value holds, then jumps on the key.
+    GraphPreset {
+        name: HOLD,
+        resource_id: "cutlass-graph-hold",
+        points: &[
+            (0.0, 0.0, 0),
+            (0.33, 0.0, 1),
+            (0.67, 0.0, 1),
+            (1.0, 0.0, 0),
+            (1.0, 0.33, 1),
+            (1.0, 0.67, 1),
             (1.0, 1.0, 0),
         ],
     },

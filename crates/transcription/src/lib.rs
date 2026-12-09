@@ -53,8 +53,8 @@ pub fn weights_missing(what: &str) {
 mod words;
 
 pub use captions::{
-    HeardClip, HeardMiss, caption_requests, caption_row, caption_source, heard_clip,
-    rerun_requests, words_on_timeline,
+    HeardClip, HeardMiss, caption_requests, caption_row, caption_source, heard_clip, lines_on_clip,
+    recaption_requests, rerun_requests, words_on_timeline,
 };
 pub use cutlass_ml::Precision;
 pub use file::FileSource;
@@ -66,7 +66,9 @@ pub use model::{AcousticModel, AcousticWeights, LocalRecognizer, ModelError};
 pub use parakeet::Parakeet;
 pub use prepare::{Pcm, PcmSource, PrepareError, fit};
 pub use unified::{ParakeetUnified, Stages};
-pub use whisper::{Whisper, WhisperStages};
+pub use whisper::{
+    ENCODED_WINDOW, EncoderDifference, FastEncoder, MEL_WINDOW, Whisper, WhisperStages,
+};
 pub use words::{RecognizedWord, Utterance, WordError, columns};
 
 /// The speech setting. Remote recognition stays unwired.

@@ -369,7 +369,7 @@ fn a_bad_path_anchor_or_picture_leaves_the_draft_alone() {
     let before = draft.clone();
     assert_eq!(
         run(&mut draft, &slide, 0, (1.0, 1.0)),
-        Err(EditError::DuplicateMaterial)
+        Err(EditError::duplicate_material("lock-1"))
     );
     assert_eq!(draft, before);
 }

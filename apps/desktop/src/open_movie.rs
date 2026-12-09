@@ -763,15 +763,18 @@ fn decodes_on_gpu(frame: &cutlass_eval::FrameLayers) -> bool {
         cutlass_eval::GpuSource::Yuv { .. } => true,
         cutlass_eval::GpuSource::Nested(child)
         | cutlass_eval::GpuSource::Blend { layers: child, .. }
-        | cutlass_eval::GpuSource::Erase(child) => decodes_on_gpu(child),
+        | cutlass_eval::GpuSource::Erase(child)
+        | cutlass_eval::GpuSource::Matte { layers: child, .. } => decodes_on_gpu(child),
         cutlass_eval::GpuSource::BodyEffect { subject, .. } => decodes_on_gpu(subject),
         cutlass_eval::GpuSource::Rgba(_)
         | cutlass_eval::GpuSource::Effect(..)
         | cutlass_eval::GpuSource::Colour { .. }
         | cutlass_eval::GpuSource::Cut(_)
         | cutlass_eval::GpuSource::Defocus(_)
+        | cutlass_eval::GpuSource::MoveBlur(_)
         | cutlass_eval::GpuSource::Select(_)
         | cutlass_eval::GpuSource::Relight { .. }
+        | cutlass_eval::GpuSource::Retouch(_)
         | cutlass_eval::GpuSource::Package(_)
         | cutlass_eval::GpuSource::Vector(_)
         | cutlass_eval::GpuSource::Transition { .. } => false,
@@ -787,15 +790,18 @@ fn decodes_in_place(frame: &cutlass_eval::FrameLayers) -> bool {
         }
         cutlass_eval::GpuSource::Nested(child)
         | cutlass_eval::GpuSource::Blend { layers: child, .. }
-        | cutlass_eval::GpuSource::Erase(child) => decodes_in_place(child),
+        | cutlass_eval::GpuSource::Erase(child)
+        | cutlass_eval::GpuSource::Matte { layers: child, .. } => decodes_in_place(child),
         cutlass_eval::GpuSource::BodyEffect { subject, .. } => decodes_in_place(subject),
         cutlass_eval::GpuSource::Rgba(_)
         | cutlass_eval::GpuSource::Effect(..)
         | cutlass_eval::GpuSource::Colour { .. }
         | cutlass_eval::GpuSource::Cut(_)
         | cutlass_eval::GpuSource::Defocus(_)
+        | cutlass_eval::GpuSource::MoveBlur(_)
         | cutlass_eval::GpuSource::Select(_)
         | cutlass_eval::GpuSource::Relight { .. }
+        | cutlass_eval::GpuSource::Retouch(_)
         | cutlass_eval::GpuSource::Package(_)
         | cutlass_eval::GpuSource::Vector(_)
         | cutlass_eval::GpuSource::Transition { .. } => false,
@@ -1097,6 +1103,118 @@ fn a_relit_movie_lights_on_the_gpu_like_the_cpu() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The movie touched up by every Retouch skin slider inside faces kept in
+/// the project, placed over its warm gradient, which reads as skin: the
+/// GPU touches up its upright picture as the CPU does, moved and turned or
+/// not, and the frame changes.
+#[test]
+fn a_retouched_movie_touches_up_on_the_gpu_like_the_cpu() {
+    let movies = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+    let path = movies.join("IMG_8143.MP4");
+    if !path.is_file() {
+        eprintln!("skipped: ../local-files/IMG_8143.MP4 is missing");
+        return;
+    }
+    let Some(renderer) = importing_renderer() else {
+        eprintln!("skipped: no GPU");
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("cutlass-retouch-gpu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut draft = movie_draft(&path, 848, 608, true).unwrap();
+    retouched(&mut draft);
+    let ask = cutlass_eval::faces_ask(&draft, Some(&root), &"movie".into()).unwrap();
+    let samples = (ask.range.duration.0 as f64 * ask.rate / 1e6).ceil() as usize;
+    let seen = cutlass_motion::Seen {
+        x0: 0.36,
+        y0: 0.28,
+        x1: 0.9,
+        y1: 0.72,
+        score: 0.9,
+        points: [
+            (0.5, 0.42),
+            (0.72, 0.42),
+            (0.6, 0.52),
+            (0.52, 0.62),
+            (0.68, 0.62),
+        ],
+    };
+    let faces = cutlass_store::ClipFaces {
+        width: 848,
+        height: 608,
+        track: cutlass_motion::link_faces(&vec![vec![seen]; samples]),
+    };
+    cutlass_store::save_faces(&root, &ask.key(), &faces).unwrap();
+    let fonts = crate::face::installed();
+    let readers = crate::readers::installed_readers();
+    let frame = |draft: &Draft| {
+        cutlass_eval::frame_in(
+            &Snapshot::with_fonts(draft, &*fonts),
+            Micros(500_000),
+            &mut SoftwareDevice::new(),
+            &readers,
+            &mut OpenClips::new(),
+            0,
+            Some(&root),
+        )
+        .unwrap()
+        .rgba
+    };
+    let plain = frame(&movie_draft(&path, 848, 608, true).unwrap());
+    let touched = frame(&draft);
+    let changed = plain
+        .chunks(4)
+        .zip(touched.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!("retouched: {changed} pixels changed");
+    assert!(changed > 1_000, "the touch-up changed {changed} pixels");
+    let cases: [(&str, (u32, u32), Edit); 2] = [
+        ("retouched", (848, 608), retouched),
+        ("retouched, moved and turned", (848, 608), |draft| {
+            retouched(draft);
+            let clip = &mut draft.tracks[0].segments[1].clip;
+            clip.scale.x = 0.6;
+            clip.scale.y = 0.5;
+            clip.rotation = 25.0;
+            clip.alpha = 0.8;
+        }),
+    ];
+    for (name, size, edit) in cases {
+        gpu_matches_cpu_in(
+            &renderer,
+            &fonts,
+            &readers,
+            &path,
+            name,
+            size,
+            edit,
+            Some(&root),
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Every skin slider at full on the movie.
+fn retouched(draft: &mut Draft) {
+    let movie = draft
+        .tracks
+        .iter_mut()
+        .flat_map(|track| track.segments.iter_mut())
+        .find(|segment| segment.id.as_str() == "movie")
+        .unwrap();
+    for key in cutlass_effects::SkinKey::ALL {
+        let id = format!("skin-{}", key.kind());
+        movie.extra_material_refs.push(id.as_str().into());
+        draft.materials.effects.push(cutlass_model::MaterialEffect {
+            kind: key.kind().to_owned(),
+            value: Some(1.0),
+            ..cutlass_model::MaterialEffect::new(id.as_str())
+        });
+    }
+}
+
 /// The movie lit by preset `PRESET` of a few: a warm key, a rim from
 /// behind, and coloured moving spots.
 /// The movie cut out by a matte the job kept in the project: the GPU
@@ -1343,6 +1461,18 @@ fn gpu_matches_cpu_in(
         assert!(
             layers.layers.iter().any(|layer| cut_on_gpu(&layer.source)),
             "{name}: the movie was not cut on the GPU"
+        );
+    }
+    if name.starts_with("retouched") {
+        assert!(
+            layers.layers.iter().any(|layer| matches!(
+                &layer.source,
+                cutlass_eval::GpuSource::Nested(child) if child.layers.iter().any(|inner| matches!(
+                    inner.source,
+                    cutlass_eval::GpuSource::Retouch(_)
+                ))
+            )),
+            "{name}: the movie was not touched up on the GPU"
         );
     }
     if name.starts_with("relit") {

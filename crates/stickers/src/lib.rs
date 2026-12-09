@@ -1,28 +1,29 @@
 //! The sticker catalog: where each sticker comes from and its license.
 //!
-//! Cutlass's own pack is drawn here from signed distance shapes, as a
-//! die-cut sticker: the colored shape, a white edge round it, and a soft
-//! shadow under both. Open sets ship as their own files inside the app:
-//! Noto Emoji pictures (PNG) and Noto Animated Emoji (Lottie). Cutlass's
-//! own animated pictures ship as animated WebP files. Any app
-//! writes a sticker's file into the project and places it like a picture,
-//! so a sticker moves, keys and animates like any other clip, and an
-//! animated one plays round for as long as its clip lasts. [`CREDITS`]
-//! names each open set for the app's licenses screen.
+//! Cutlass's drawn stickers ([`DRAWN`]) are made here from signed distance
+//! shapes, as a die-cut sticker: the colored shape, a white edge round it,
+//! and a soft shadow under both. Every other sticker comes from a set the
+//! user downloaded into the Cutlass folder ([`load_sets`]): Cutlass's own
+//! animated pictures (animated WebP), Noto Emoji pictures (PNG) and Noto
+//! Animated Emoji (Lottie). None ships inside the app. Any app writes a
+//! sticker's file into the project and places it like a picture, so a
+//! sticker moves, keys and animates like any other clip, an animated one
+//! plays round for as long as its clip lasts, and a project keeps working
+//! when its set is removed. [`credits`] names each open set read, for the
+//! app's licenses screen.
 
 #![forbid(unsafe_code)]
 
 mod bundled;
 mod draw;
 mod own;
+mod sets;
 
 pub use own::{
     MAX_OWN_BYTES, OWN_EXTENSIONS, OwnSticker, import_own, own_name_of_stored, own_sticker,
     own_stickers, remove_own,
 };
-
-use std::collections::HashMap;
-use std::sync::OnceLock;
+pub use sets::load_sets;
 
 /// The edge of a drawn sticker, in pixels.
 pub const STICKER_SIDE: u32 = 512;
@@ -32,11 +33,11 @@ pub const STICKER_SIDE: u32 = 512;
 pub enum Kind {
     /// Drawn here, written as a PNG.
     Drawn,
-    /// A bundled PNG picture.
+    /// A PNG picture from a set.
     Picture,
-    /// A bundled Lottie animation, written as `.json`.
+    /// A Lottie animation from a set, written as `.json`.
     Animation,
-    /// A bundled animated picture, written as an animated `.webp`.
+    /// An animated picture from a set, written as an animated `.webp`.
     AnimatedPicture,
 }
 
@@ -57,7 +58,7 @@ pub struct Sticker {
     pub name: &'static str,
     /// Words the shelf's search also matches.
     pub tags: &'static str,
-    /// The set it belongs to; an open set has its line in [`CREDITS`].
+    /// The set it belongs to; an open set has its line in [`credits`].
     pub set: &'static str,
     /// Where the sticker comes from: for an open set, the file's address.
     pub source: &'static str,
@@ -81,29 +82,13 @@ pub struct Credit {
 
 const OWN: &str = "Cutlass";
 const OWN_LICENSE: &str = "Drawn by Cutlass; free to use in anything you make";
-const OWN_ANIMATED_LICENSE: &str = "Made for Cutlass; free to use in anything you make";
-const NOTO: &str = "Noto Emoji";
-const NOTO_LICENSE: &str = "Apache-2.0";
-const NOTO_ANIMATED: &str = "Noto Animated Emoji";
-const NOTO_ANIMATED_LICENSE: &str = "CC-BY-4.0";
 
-/// The open sets the catalog ships, with their credit.
-pub const CREDITS: &[Credit] = &[
-    Credit {
-        set: NOTO,
-        author: "Google",
-        license: NOTO_LICENSE,
-        link: "https://github.com/googlefonts/noto-emoji",
-        text: include_str!("../assets/noto-emoji/LICENSE"),
-    },
-    Credit {
-        set: NOTO_ANIMATED,
-        author: "Google",
-        license: NOTO_ANIMATED_LICENSE,
-        link: "https://googlefonts.github.io/noto-emoji-animation/",
-        text: include_str!("../assets/noto-emoji-animation/LICENSE"),
-    },
-];
+/// The open sets read from the Cutlass folder, with their credit, in shelf
+/// order.
+#[must_use]
+pub fn credits() -> Vec<&'static Credit> {
+    sets::loaded_credits()
+}
 
 const fn own(
     id: &'static str,
@@ -122,77 +107,8 @@ const fn own(
     }
 }
 
-/// One of Cutlass's own animated pictures, by its file name.
-macro_rules! own_animated {
-    ($file:literal, $name:literal, $tags:literal) => {
-        Sticker {
-            id: concat!("cutlass-anim-", $file),
-            name: $name,
-            tags: concat!($tags, " animated moving"),
-            set: OWN,
-            source: OWN,
-            license: OWN_ANIMATED_LICENSE,
-            art: Art::Webp(include_bytes!(concat!(
-                "../assets/cutlass/",
-                $file,
-                ".webp"
-            ))),
-        }
-    };
-}
-
-/// The Noto Emoji commit the pictures come from, when the repository's
-/// images were under Apache 2.0.
-macro_rules! noto_png_folder {
-    () => {
-        "https://raw.githubusercontent.com/googlefonts/noto-emoji/41e31b110b4eb929dffb410264694a06205b7ad7/png/512/"
-    };
-}
-
-/// A Noto Emoji picture by its upstream codepoint.
-macro_rules! noto {
-    ($code:literal, $name:literal, $tags:literal) => {
-        Sticker {
-            id: concat!("noto-", $code),
-            name: $name,
-            tags: concat!($tags, " emoji"),
-            set: NOTO,
-            source: concat!(noto_png_folder!(), "emoji_u", $code, ".png"),
-            license: NOTO_LICENSE,
-            art: Art::Png(include_bytes!(concat!(
-                "../assets/noto-emoji/emoji_u",
-                $code,
-                ".png"
-            ))),
-        }
-    };
-}
-
-/// A Noto Animated Emoji by its upstream codepoint.
-macro_rules! noto_animated {
-    ($code:literal, $name:literal, $tags:literal) => {
-        Sticker {
-            id: concat!("noto-anim-", $code),
-            name: $name,
-            tags: concat!($tags, " emoji animated moving"),
-            set: NOTO_ANIMATED,
-            source: concat!(
-                "https://fonts.gstatic.com/s/e/notoemoji/latest/",
-                $code,
-                "/lottie.json"
-            ),
-            license: NOTO_ANIMATED_LICENSE,
-            art: Art::Lottie(include_bytes!(concat!(
-                "../assets/noto-emoji-animation/emoji_u",
-                $code,
-                ".json"
-            ))),
-        }
-    };
-}
-
-/// Every sticker the shelf offers, in shelf order.
-pub const STICKERS: &[Sticker] = &[
+/// The drawn stickers, in shelf order; they need no download.
+pub const DRAWN: &[Sticker] = &[
     own("heart", "Heart", "love like", draw::Shape::Heart),
     own("star", "Star", "favourite gold", draw::Shape::Star),
     own(
@@ -206,84 +122,27 @@ pub const STICKERS: &[Sticker] = &[
     own("check", "Check", "tick yes done", draw::Shape::Check),
     own("smile", "Smile", "happy face emoji", draw::Shape::Smile),
     own("bolt", "Bolt", "lightning flash energy", draw::Shape::Bolt),
-    own_animated!("fire", "Flickering fire", "lit hot flame"),
-    own_animated!("heart-pulse", "Beating heart", "love like red pulse"),
-    own_animated!(
-        "star-sparkle",
-        "Twinkling star",
-        "favourite gold shine sparkle"
-    ),
-    own_animated!("thumbs-up", "Bouncing thumbs up", "like yes good ok"),
-    own_animated!("laughing-face", "Laughing face", "laugh lol funny joy"),
-    own_animated!(
-        "party-popper",
-        "Party popper burst",
-        "celebrate congrats tada"
-    ),
-    own_animated!("lightning", "Lightning strike", "bolt flash energy"),
-    own_animated!("arrow-down", "Bouncing arrow", "point look here down"),
-    own_animated!("rainbow-cloud", "Rainbow cloud", "weather happy colors"),
-    own_animated!("wow-text", "Wow", "amazed word text pop"),
-    noto_animated!("1f525", "Animated fire", "lit hot flame"),
-    noto_animated!("2764_fe0f", "Animated heart", "love like red"),
-    noto_animated!("2728", "Animated sparkles", "shine magic new"),
-    noto_animated!("1f4af", "Animated 100", "hundred points perfect score"),
-    noto_animated!("1f44d", "Animated thumbs up", "like yes good ok"),
-    noto_animated!("1f44f", "Animated clap", "applause bravo hands"),
-    noto_animated!("1f389", "Animated party popper", "celebrate congrats tada"),
-    noto_animated!("1f602", "Animated tears of joy", "laugh lol funny face"),
-    noto_animated!("1f60d", "Animated heart eyes", "love crush adore face"),
-    noto_animated!("1f440", "Animated eyes", "look see watch"),
-    noto_animated!("1f914", "Animated thinking", "hmm think wonder face"),
-    noto_animated!("1f680", "Animated rocket", "launch fast space"),
-    noto_animated!("1f973", "Animated party face", "celebrate birthday"),
-    noto_animated!("1f4a5", "Animated boom", "collision bang pop"),
-    noto_animated!("1f44b", "Animated wave", "hello hi bye hand"),
-    noto_animated!("1f929", "Animated star struck", "wow amazed face"),
-    noto!("2764", "Red heart", "love like"),
-    noto!("1f525", "Fire", "lit hot flame"),
-    noto!("2b50", "Gold star", "favourite"),
-    noto!("2728", "Sparkles", "shine magic new"),
-    noto!("1f4af", "100", "hundred points perfect score"),
-    noto!("1f44d", "Thumbs up", "like yes good ok"),
-    noto!("1f44f", "Clap", "applause bravo hands"),
-    noto!("1f389", "Party popper", "celebrate congrats tada"),
-    noto!("1f602", "Tears of joy", "laugh lol funny face"),
-    noto!("1f60d", "Heart eyes", "love crush adore face"),
-    noto!("1f440", "Eyes", "look see watch"),
-    noto!("1f914", "Thinking", "hmm think wonder face"),
-    noto!("2705", "Check mark", "tick yes done"),
-    noto!("274c", "Cross mark", "no wrong x"),
-    noto!("27a1", "Right arrow", "point next"),
-    noto!("2b05", "Left arrow", "point back"),
-    noto!("2b06", "Up arrow", "point"),
-    noto!("2b07", "Down arrow", "point"),
-    noto!("26a0", "Warning", "caution alert sign"),
-    noto!("1f4a1", "Light bulb", "idea tip"),
-    noto!("1f680", "Rocket", "launch fast space"),
-    noto!("1f4b0", "Money bag", "cash rich dollar"),
-    noto!("1f381", "Gift", "present giveaway"),
-    noto!("1f3b5", "Music note", "song sound"),
-    noto!("1f4f7", "Camera", "photo picture"),
-    noto!("1f451", "Crown", "king queen royal"),
-    noto!("1f3c6", "Trophy", "win winner award"),
-    noto!("1f60e", "Sunglasses", "cool face"),
-    noto!("1f4a5", "Boom", "collision bang pop"),
-    noto!("1f44b", "Wave", "hello hi bye hand"),
 ];
+
+/// Every sticker the shelf offers, in shelf order: the drawn ones, then
+/// each set read from the Cutlass folder.
+#[must_use]
+pub fn stickers() -> Vec<&'static Sticker> {
+    DRAWN.iter().chain(sets::loaded_stickers()).collect()
+}
 
 /// The sticker with `id`.
 #[must_use]
 pub fn sticker(id: &str) -> Option<&'static Sticker> {
-    STICKERS.iter().find(|sticker| sticker.id == id)
+    stickers().into_iter().find(|sticker| sticker.id == id)
 }
 
 /// The sticker a project keeps under `file_name`, as
 /// [`Sticker::file_name`] names it.
 #[must_use]
 pub fn sticker_of_file(file_name: &str) -> Option<&'static Sticker> {
-    STICKERS
-        .iter()
+    stickers()
+        .into_iter()
         .find(|sticker| sticker.file_name() == file_name)
 }
 
@@ -292,8 +151,8 @@ pub fn sticker_of_file(file_name: &str) -> Option<&'static Sticker> {
 #[must_use]
 pub fn search(query: &str) -> Vec<&'static Sticker> {
     let query = query.trim().to_lowercase();
-    STICKERS
-        .iter()
+    stickers()
+        .into_iter()
         .filter(|sticker| {
             query.is_empty()
                 || sticker.name.to_lowercase().contains(&query)
@@ -306,7 +165,7 @@ pub fn search(query: &str) -> Vec<&'static Sticker> {
 #[must_use]
 pub fn sets() -> Vec<&'static str> {
     let mut sets: Vec<&'static str> = Vec::new();
-    for sticker in STICKERS {
+    for sticker in stickers() {
         if !sets.contains(&sticker.set) {
             sets.push(sticker.set);
         }
@@ -356,7 +215,7 @@ impl Sticker {
     }
 
     /// The file a project keeps: a drawn sticker as a PNG [`STICKER_SIDE`]
-    /// pixels square, a bundled one as shipped.
+    /// pixels square, one from a set as published.
     pub fn bytes(&self) -> Result<Vec<u8>, String> {
         match self.art {
             Art::Drawn(shape) => drawn_png(shape),
@@ -396,30 +255,18 @@ impl Sticker {
 
     /// One play-through of an animation, in seconds. `None` for a still
     /// or an animation that does not read. Each file is read once, the
-    /// first time any is asked for, so the shelf can ask every frame.
+    /// first time it is asked for, so the shelf can ask every frame.
     #[must_use]
     pub fn seconds(&self) -> Option<f64> {
-        static SECONDS: OnceLock<HashMap<&'static str, f64>> = OnceLock::new();
-        if let Art::Webp(webp) = self.art {
-            return bundled::webp_seconds(webp).ok();
+        match self.art {
+            Art::Drawn(_) | Art::Png(_) => None,
+            Art::Webp(webp) => sets::seconds_of(self.id, || bundled::webp_seconds(webp).ok()),
+            Art::Lottie(json) => sets::seconds_of(self.id, || {
+                bundled::animation(json)
+                    .ok()
+                    .map(|animation| animation.duration())
+            }),
         }
-        if !matches!(self.art, Art::Lottie(_)) {
-            return None;
-        }
-        SECONDS
-            .get_or_init(|| {
-                STICKERS
-                    .iter()
-                    .filter_map(|sticker| match sticker.art {
-                        Art::Lottie(json) => bundled::animation(json)
-                            .ok()
-                            .map(|animation| (sticker.id, animation.duration())),
-                        Art::Drawn(_) | Art::Png(_) | Art::Webp(_) => None,
-                    })
-                    .collect()
-            })
-            .get(self.id)
-            .copied()
     }
 
     /// The sticker `side` pixels square for the shelf, straight RGBA: a
@@ -473,11 +320,36 @@ fn drawn_png(shape: draw::Shape) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Once;
+
     use super::*;
+
+    /// The sets the tests read: `CUTLASS_STICKER_SETS` when it names a
+    /// folder (the website's `content/stickers`, to check every published
+    /// sticker), else the few in `testdata/sets`.
+    fn folder() -> PathBuf {
+        std::env::var_os("CUTLASS_STICKER_SETS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/sets"))
+    }
+
+    fn whole() -> bool {
+        std::env::var_os("CUTLASS_STICKER_SETS").is_some()
+    }
+
+    fn ready() {
+        static READ: Once = Once::new();
+        READ.call_once(|| {
+            let problems = load_sets(&folder());
+            assert!(problems.is_empty(), "{problems:?}");
+        });
+    }
 
     #[test]
     fn a_kept_file_names_its_sticker_and_another_file_none() {
-        for item in STICKERS {
+        ready();
+        for item in stickers() {
             assert_eq!(sticker_of_file(&item.file_name()), Some(item));
         }
         assert_eq!(sticker_of_file("holiday.png"), None);
@@ -486,13 +358,16 @@ mod tests {
 
     #[test]
     fn every_sticker_has_an_id_a_source_and_a_license() {
-        let mut ids: Vec<_> = STICKERS.iter().map(|sticker| sticker.id).collect();
+        ready();
+        let all = stickers();
+        let mut ids: Vec<_> = all.iter().map(|sticker| sticker.id).collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), STICKERS.len());
-        for item in STICKERS {
+        assert_eq!(ids.len(), all.len());
+        let credits = credits();
+        for item in &all {
             assert!(!item.source.is_empty() && !item.license.is_empty());
-            assert_eq!(sticker(item.id), Some(item));
+            assert_eq!(sticker(item.id), Some(*item));
             let extension = match item.kind() {
                 Kind::Animation => ".json",
                 Kind::AnimatedPicture => ".webp",
@@ -500,7 +375,7 @@ mod tests {
             };
             assert!(item.file_name().ends_with(extension), "{}", item.id);
             assert!(
-                item.set == OWN || CREDITS.iter().any(|credit| credit.set == item.set),
+                item.set == OWN || credits.iter().any(|credit| credit.set == item.set),
                 "{} has no credit",
                 item.id
             );
@@ -509,15 +384,32 @@ mod tests {
     }
 
     #[test]
-    fn the_open_sets_are_all_there_with_their_source_and_license() {
-        let of = |kind| STICKERS.iter().filter(move |item| item.kind() == kind);
-        assert_eq!(of(Kind::Drawn).count(), 8);
-        assert_eq!(of(Kind::Picture).count(), 30);
-        assert_eq!(of(Kind::Animation).count(), 16);
-        assert_eq!(of(Kind::AnimatedPicture).count(), 10);
+    fn the_drawn_stickers_need_no_set() {
+        assert_eq!(DRAWN.len(), 8);
+        assert!(DRAWN.iter().all(|item| item.kind() == Kind::Drawn));
+        assert!(DRAWN.iter().all(|item| item.set == OWN));
+    }
+
+    #[test]
+    fn the_sets_read_keep_their_source_and_license() {
+        ready();
+        let all = stickers();
+        let of = |kind| all.iter().filter(move |item| item.kind() == kind);
+        if whole() {
+            assert_eq!(of(Kind::Picture).count(), 30);
+            assert_eq!(of(Kind::Animation).count(), 16);
+            assert_eq!(of(Kind::AnimatedPicture).count(), 10);
+        } else {
+            assert_eq!(of(Kind::Picture).count(), 1);
+            assert_eq!(of(Kind::Animation).count(), 2);
+            assert_eq!(of(Kind::AnimatedPicture).count(), 1);
+        }
         for item in of(Kind::AnimatedPicture) {
             assert_eq!(item.set, OWN);
-            assert_eq!(item.license, OWN_ANIMATED_LICENSE);
+            assert_eq!(
+                item.license,
+                "Made for Cutlass; free to use in anything you make"
+            );
             assert!(item.animated());
         }
         for item in of(Kind::Picture) {
@@ -547,13 +439,17 @@ mod tests {
 
     #[test]
     fn every_credit_carries_its_license_text() {
-        assert_eq!(CREDITS.len(), 2);
-        let apache = &CREDITS[0];
+        ready();
+        let credits = credits();
+        assert_eq!(credits.len(), 2);
+        let by = credits[0];
+        assert_eq!(by.set, "Noto Animated Emoji");
+        assert!(by.text.contains("Attribution 4.0 International"));
+        let apache = credits[1];
+        assert_eq!(apache.set, "Noto Emoji");
         assert!(apache.text.contains("Apache License"));
         assert!(apache.text.contains("Version 2.0"));
-        let by = &CREDITS[1];
-        assert!(by.text.contains("Attribution 4.0 International"));
-        for credit in CREDITS {
+        for credit in credits {
             assert!(credit.link.starts_with("https://"));
             assert!(!credit.author.is_empty());
         }
@@ -561,29 +457,36 @@ mod tests {
 
     #[test]
     fn search_matches_names_and_tags() {
-        assert_eq!(search("").len(), STICKERS.len());
+        ready();
+        assert_eq!(search("").len(), stickers().len());
         assert_eq!(search("HEART")[0].id, "heart");
         assert_eq!(search("wow")[0].id, "burst");
         assert!(search("nothing like this").is_empty());
         let fire: Vec<_> = search("fire").iter().map(|item| item.id).collect();
         assert_eq!(fire, ["cutlass-anim-fire", "noto-anim-1f525", "noto-1f525"]);
         assert!(search("animated").iter().all(|item| item.animated()));
-        assert_eq!(search("Animated").len(), 26);
-        assert_eq!(search("rocket").len(), 2);
+        if whole() {
+            assert_eq!(search("Animated").len(), 26);
+            assert_eq!(search("rocket").len(), 2);
+        }
     }
 
     #[test]
     fn the_png_is_a_square_picture() {
-        let png = STICKERS[0].bytes().unwrap();
+        let png = DRAWN[0].bytes().unwrap();
         assert_eq!(&png[1..4], b"PNG");
-        assert_eq!(STICKERS[0].size(), Ok((STICKER_SIDE, STICKER_SIDE)));
+        assert_eq!(DRAWN[0].size(), Ok((STICKER_SIDE, STICKER_SIDE)));
         assert_eq!(bundled::png_size(&png), Ok((STICKER_SIDE, STICKER_SIDE)));
-        assert_eq!(STICKERS[0].seconds(), None);
+        assert_eq!(DRAWN[0].seconds(), None);
     }
 
     #[test]
-    fn every_bundled_picture_is_a_square_png_that_draws() {
-        for item in STICKERS.iter().filter(|item| item.kind() == Kind::Picture) {
+    fn every_picture_is_a_square_png_that_draws() {
+        ready();
+        for item in stickers()
+            .into_iter()
+            .filter(|item| item.kind() == Kind::Picture)
+        {
             let bytes = item.bytes().unwrap();
             assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{}", item.id);
             assert_eq!(item.size(), Ok((512, 512)), "{}", item.id);
@@ -603,9 +506,10 @@ mod tests {
     }
 
     #[test]
-    fn every_bundled_animation_reads_draws_and_moves() {
-        for item in STICKERS
-            .iter()
+    fn every_animation_reads_draws_and_moves() {
+        ready();
+        for item in stickers()
+            .into_iter()
             .filter(|item| item.kind() == Kind::Animation)
         {
             let bytes = item.bytes().unwrap();
@@ -635,8 +539,9 @@ mod tests {
     fn every_animated_picture_reads_draws_and_moves() {
         use cutlass_decode::{CodecId, CodecParams, Decoder, Packet};
 
-        for item in STICKERS
-            .iter()
+        ready();
+        for item in stickers()
+            .into_iter()
             .filter(|item| item.kind() == Kind::AnimatedPicture)
         {
             let bytes = item.bytes().unwrap();
@@ -670,33 +575,65 @@ mod tests {
     }
 
     #[test]
-    fn the_bundled_files_stay_small() {
-        let total: usize = STICKERS
-            .iter()
-            .filter(|item| item.kind() != Kind::Drawn)
-            .map(|item| item.bytes().unwrap().len())
-            .sum();
-        // The open sets are about 1.6 MB and the animated pictures about
-        // 2.9 MB, each a 512 pixel loop of some 22 frames.
-        assert!(total < 6 * 1024 * 1024, "{total} bytes");
-    }
-
-    #[test]
     fn the_shelf_files_its_stickers_by_set_and_finds_them() {
+        ready();
         let sets = sets();
-        assert_eq!(sets[0], "Cutlass");
-        assert!(sets.len() >= 2);
+        assert_eq!(sets, ["Cutlass", "Noto Animated Emoji", "Noto Emoji"]);
         for set in &sets {
             let filed = search_in("", set);
             assert!(!filed.is_empty(), "{set}");
             assert!(filed.iter().all(|sticker| sticker.set == *set));
         }
-        assert_eq!(search_in("", "").len(), STICKERS.len());
+        assert_eq!(search_in("", "").len(), stickers().len());
         assert!(
             search_in("heart", "Cutlass")
                 .iter()
                 .any(|s| s.id == "heart")
         );
         assert!(search_in("zzzz", "").is_empty());
+    }
+
+    /// A scratch folder of sets, read apart from the shared catalog the
+    /// other tests read.
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!(
+            "cutlass-sticker-sets-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_set_that_does_not_read_is_left_out_and_said() {
+        let folder = scratch("bad");
+        std::fs::create_dir_all(folder.join("broken")).unwrap();
+        std::fs::write(folder.join("broken/set.json"), "{").unwrap();
+        // Named for another set than its folder.
+        std::fs::create_dir_all(folder.join("other")).unwrap();
+        std::fs::write(
+            folder.join("other/set.json"),
+            r#"{"format":1,"id":"else","name":"E","author":"A","license":"MIT","link":"https://e","stickers":[]}"#,
+        )
+        .unwrap();
+        // A sticker whose file leaves the folder, one of the wrong kind, and
+        // one whose id is a drawn sticker's.
+        std::fs::create_dir_all(folder.join("odd")).unwrap();
+        std::fs::write(folder.join("odd/a.png"), b"x").unwrap();
+        std::fs::write(
+            folder.join("odd/set.json"),
+            r#"{"format":1,"id":"odd","name":"Odd","author":"A","license":"MIT","link":"https://o","stickers":[
+                {"id":"odd-1","name":"One","kind":"picture","file":"../a.png"},
+                {"id":"odd-2","name":"Two","kind":"animation","file":"a.png"},
+                {"id":"heart","name":"Heart","kind":"picture","file":"a.png"}]}"#,
+        )
+        .unwrap();
+        // A half-installed set beside them is not read.
+        std::fs::create_dir_all(folder.join(".noto-1.partial")).unwrap();
+        let (read, problems) = sets::read_folder(&folder);
+        assert!(read.is_empty());
+        assert_eq!(problems.len(), 5, "{problems:?}");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

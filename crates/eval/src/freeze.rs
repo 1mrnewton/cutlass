@@ -264,6 +264,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reversed_clip_holds_the_frame_it_shows_under_the_playhead() {
+        let mut draft = draft(Some(video()));
+        draft.tracks[0].segments[0].reverse = true;
+        let id = SegmentId::new("a");
+        // Half a second in, a reversed two-second clip shows the frame half
+        // a second before its source's end, and the still is read from the
+        // forward file there.
+        let middle = freeze_point(&draft, &id, Micros(1_500_000)).unwrap();
+        assert_eq!(middle.freeze.timestamp, Micros(1_499_999));
+        let near_start = freeze_point(&draft, &id, Micros(1_020_000)).unwrap();
+        assert_eq!(near_start.freeze.timestamp, Micros(1_999_999));
+        let near_end = freeze_point(&draft, &id, Micros(2_990_000)).unwrap();
+        assert_eq!(near_end.freeze.timestamp, Micros(0));
+    }
+
+    #[test]
     fn a_held_clip_or_one_that_is_not_video_is_refused() {
         let mut frozen = video();
         frozen.freeze = Some(FreezeInfo::default());

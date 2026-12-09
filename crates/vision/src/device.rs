@@ -60,18 +60,28 @@ pub(crate) fn half_trusted() -> bool {
 }
 
 /// Whether this build has a GPU path, through cutlass-ml-gpu: Metal on the
-/// Mac, Vulkan or Direct3D 12 on Windows, Vulkan on Linux, as wgpu finds
-/// them. Phones run on the CPU:
-/// the GPU paths are not yet checked on a phone (burn's gave wrong masks on
-/// an iPhone and aborted on an Android phone, `tools/ml-bench/README.md`).
-/// Whether this machine's GPU works is [`gpu_trusted`].
+/// Mac and the iPhone, Vulkan or Direct3D 12 on Windows, Vulkan on Linux
+/// and Android, as wgpu finds them. Whether this device's GPU works is
+/// [`gpu_trusted`]: a phone, as Windows and Linux, starts on the CPU until
+/// [`crate::check_gpu`] has passed on it (burn's GPU path once gave wrong
+/// masks on an iPhone and aborted on an Android phone,
+/// `tools/ml-bench/README.md`).
 #[must_use]
 pub const fn gpu_available() -> bool {
     cfg!(any(
         target_os = "macos",
+        target_os = "ios",
         target_os = "windows",
-        target_os = "linux"
+        target_os = "linux",
+        target_os = "android"
     ))
+}
+
+/// Frees the GPU memory the models keep for their next maps: what a job
+/// calls when it is done, so a phone does not stop the app for memory the
+/// next model, or the CPU, needs. Returns the bytes freed.
+pub fn release_gpu_memory() -> u64 {
+    cutlass_ml_gpu::Gpu::release_shared()
 }
 
 #[cfg(test)]

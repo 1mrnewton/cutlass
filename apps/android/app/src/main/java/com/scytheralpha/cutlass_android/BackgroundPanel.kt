@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +70,11 @@ private val backgroundTileShape = RoundedCornerShape(8.dp)
 fun BackgroundPanel(model: EditorModel, done: () -> Unit) {
     var tab by remember {
         mutableStateOf(if (model.background is Background.Blur) BackgroundFillTab.BLUR else BackgroundFillTab.COLOR)
+    }
+    // The blur tiles show the picture at the playhead, read back while this is open.
+    DisposableEffect(model) {
+        model.holdStill()
+        onDispose { model.releaseStill() }
     }
 
     PanelFrame(title = "Background", close = done) {

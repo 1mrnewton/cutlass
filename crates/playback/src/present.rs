@@ -159,6 +159,14 @@ impl FrameCache {
         self.clips.clear();
     }
 
+    /// Drops every stored picture and the faces read for retouched clips,
+    /// keeping the open files: a face search landed, which changes no
+    /// revision.
+    pub fn forget_faces(&mut self) {
+        self.inner = Cache::new();
+        self.clips.forget_faces();
+    }
+
     /// The picture at `time`. A stored key is returned without evaluating again.
     pub fn frame<D: Device>(
         &mut self,

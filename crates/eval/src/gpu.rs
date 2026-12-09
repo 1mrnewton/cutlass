@@ -61,6 +61,9 @@ pub enum GpuSource {
     /// Every layer before it, softened as a clip off the camera's focus
     /// is: each pixel the mean of a disc as wide as the field says there.
     Defocus(DefocusField),
+    /// Every layer before it, smeared along the path each point of a clip
+    /// takes while the shutter is open, as its move blur.
+    MoveBlur(Box<MoveBlurField>),
     /// Every layer before it, painted by an effect package's stand-in; for
     /// a blend package, the clip's fade before [`GpuSource::Blend`] mixes.
     Package(cutlass_effects::PackagePass),
@@ -68,6 +71,9 @@ pub enum GpuSource {
     /// picture nearer when lighter, stretched to the canvas. Only on a
     /// relit clip's own upright canvas.
     Relight { depth: CpuBytes, lighting: Lighting },
+    /// Every layer before it, its faces' skin touched up. Only on a
+    /// retouched clip's own upright canvas.
+    Retouch(Box<cutlass_effects::Retouch>),
     /// A clip drawn on a canvas of its own, then mixed with every layer
     /// before it by `mode`.
     Blend {
@@ -77,6 +83,15 @@ pub enum GpuSource {
     /// Every layer before it with what these layers cover taken away, as a
     /// clip drawn over a person hides them from a body effect's subject.
     Erase(Box<FrameLayers>),
+    /// Every layer before it kept only as much as a track matte, these
+    /// layers drawn on a canvas of their own, keeps: by its coverage, or
+    /// by its brightness for [`cutlass_model::MatteMode::Luma`];
+    /// `invert` keeps the rest instead. No layers keep nothing.
+    Matte {
+        layers: Box<FrameLayers>,
+        mode: cutlass_model::MatteMode,
+        invert: bool,
+    },
     /// A Lottie frame as geometry, drawn on a canvas of the scene's size
     /// by the renderer's vector pass, then placed like a picture.
     Vector(Arc<cutlass_lottie::Scene>),
@@ -204,6 +219,124 @@ impl DefocusField {
             most: (f64::from(self.most) * narrower) as f32,
             blades: self.blades,
         }
+    }
+}
+
+/// How many even steps of time a move blur's shutter is cut into: each
+/// pixel's path is straight between them.
+pub const MOVE_BLUR_STEPS: usize = 8;
+
+/// The most taps one pixel of a move blur reads.
+pub const MOVE_BLUR_TAPS: u32 = 256;
+
+/// A clip's move blur: where each canvas point of the clip, as it is drawn
+/// at this frame, is while the shutter is open, which opens half its
+/// frames before this one and closes half after. `maps[k]` takes a canvas
+/// point to the canvas point that, at this frame, shows what that point
+/// shows `k` of [`MOVE_BLUR_STEPS`] steps through the shutter; the middle
+/// one leaves it where it is. So a point follows its own path, along a
+/// move, round a turn, out from a zoom's middle, and a still part stays
+/// sharp. Each pixel is the even mean of taps spaced evenly in time along
+/// the straight pieces between its points, a tap reading the clip
+/// bilinearly between pixel centres, nothing past the canvas's edge;
+/// enough taps that neighbours are under a pixel apart, at most
+/// [`MOVE_BLUR_TAPS`]. Both drawing paths work it alike, in `f32`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoveBlurField {
+    /// Row-major 3 by 3 maps, canvas pixels to canvas pixels, each with
+    /// its last entry 1 where it is positive.
+    pub maps: [[f32; 9]; MOVE_BLUR_STEPS + 1],
+}
+
+impl MoveBlurField {
+    /// Where canvas point `(x, y)` is at step `k`: the point itself for a
+    /// step past the last, or one that would put it behind the camera.
+    #[must_use]
+    pub fn point(&self, k: usize, x: f32, y: f32) -> [f32; 2] {
+        let Some(&[a, b, c, d, e, f, g, h, i]) = self.maps.get(k) else {
+            return [x, y];
+        };
+        let w = g * x + h * y + i;
+        if !(w.is_finite() && w > 1e-6) {
+            return [x, y];
+        }
+        let (u, v) = ((a * x + b * y + c) / w, (d * x + e * y + f) / w);
+        if u.is_finite() && v.is_finite() {
+            [u, v]
+        } else {
+            [x, y]
+        }
+    }
+
+    /// Pixel centre `(x, y)`'s points at each step and how many taps it
+    /// reads along them: 0 when it hardly moves and is drawn as it is,
+    /// else enough that taps on the longest step are under a pixel apart.
+    #[must_use]
+    pub fn path(&self, x: f32, y: f32) -> ([[f32; 2]; MOVE_BLUR_STEPS + 1], u32) {
+        let mut points = [[x, y]; MOVE_BLUR_STEPS + 1];
+        for (k, point) in points.iter_mut().enumerate() {
+            *point = self.point(k, x, y);
+        }
+        let mut longest = 0.0_f32;
+        for pair in points.windows(2) {
+            let step = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+            longest = longest.max(step);
+        }
+        let span = longest * MOVE_BLUR_STEPS as f32;
+        if span.is_nan() || span < 1.0 / 64.0 {
+            return (points, 0);
+        }
+        let most = MOVE_BLUR_TAPS as f32;
+        let taps = (span.ceil() + 1.0).clamp(2.0, most);
+        (points, taps as u32)
+    }
+
+    /// Where tap `tap` of `taps` lies on a path through `points`: at the
+    /// middle of its share of the shutter's time.
+    #[must_use]
+    pub fn tap(points: &[[f32; 2]; MOVE_BLUR_STEPS + 1], tap: u32, taps: u32) -> [f32; 2] {
+        let steps = MOVE_BLUR_STEPS as f32;
+        let along = (tap as f32 + 0.5) / taps.max(1) as f32 * steps;
+        let piece = (along.floor() as usize).min(MOVE_BLUR_STEPS - 1);
+        let part = along - piece as f32;
+        let (from, to) = (points[piece], points[piece + 1]);
+        [
+            from[0] + (to[0] - from[0]) * part,
+            from[1] + (to[1] - from[1]) * part,
+        ]
+    }
+
+    /// Whether `other` takes every point of a `width` by `height` canvas
+    /// along the same path, to well under a pixel: clips that move
+    /// together, smeared once as one.
+    #[must_use]
+    pub fn same_path(&self, other: &Self, width: u32, height: u32) -> bool {
+        let (w, h) = (width as f32, height as f32);
+        let corners = [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h], [w / 2.0, h / 2.0]];
+        (0..=MOVE_BLUR_STEPS).all(|k| {
+            corners.iter().all(|&[x, y]| {
+                let (a, b) = (self.point(k, x, y), other.point(k, x, y));
+                (a[0] - b[0]).hypot(a[1] - b[1]) < 1.0 / 64.0
+            })
+        })
+    }
+
+    /// The field for a canvas `scale` times this one's size each way:
+    /// each map read in the smaller canvas's pixels.
+    #[must_use]
+    pub fn scaled(self, scale: (f64, f64)) -> Self {
+        if scale == (1.0, 1.0) {
+            return self;
+        }
+        let side = [scale.0, scale.1, 1.0];
+        let mut maps = self.maps;
+        for map in &mut maps {
+            for (index, entry) in map.iter_mut().enumerate() {
+                let (row, column) = (index / 3, index % 3);
+                *entry = (f64::from(*entry) * side[row] / side[column]) as f32;
+            }
+        }
+        Self { maps }
     }
 }
 
@@ -376,6 +509,20 @@ impl GpuLayer {
         let placement = Placement::canvas(child.width, child.height);
         Self {
             source: GpuSource::Erase(Box::new(child)),
+            placement,
+            backdrop: None,
+        }
+    }
+
+    /// What is below kept as much as the matte `child` keeps.
+    pub(crate) fn matte(child: FrameLayers, mode: cutlass_model::MatteMode, invert: bool) -> Self {
+        let placement = Placement::canvas(child.width, child.height);
+        Self {
+            source: GpuSource::Matte {
+                layers: Box::new(child),
+                mode,
+                invert,
+            },
             placement,
             backdrop: None,
         }

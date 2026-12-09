@@ -17,8 +17,8 @@
 use cutlass_compositor::{ComposeError, Device, Extent, Frame, submit};
 use cutlass_effects::recipe as find_recipe;
 use cutlass_effects::{
-    ADJUSTMENT, Colour, EffectSource, PackageKind, PackageStore, Step, animation_package_id, entry,
-    package_id, plugin_package_id, segment_package_id, video_package_id,
+    ADJUSTMENT, Block, Colour, EffectSource, PackageKind, PackageStore, Step, animation_package_id,
+    entry, package_id, plugin_package_id, segment_package_id, video_package_id,
 };
 use cutlass_model::{
     Draft, DraftId, MaterialRef, Micros, Segment, SegmentId, TimeRange, TrackAttribute,
@@ -105,6 +105,8 @@ impl PictureSource for Held {
     }
 }
 
+/// `stack` composed on the CPU, each clip with its own work, under the
+/// effects over it. `sources` are the clips drawn only as track mattes.
 pub(crate) fn present<D: Device>(
     draft: &Draft,
     store: &dyn PackageStore,
@@ -112,10 +114,18 @@ pub(crate) fn present<D: Device>(
     device: &mut D,
     extent: Extent,
     stack: &[StackLayer<'_>],
+    sources: &[StackLayer<'_>],
 ) -> Result<Frame, EvalError<D::Error>> {
     let marks = global_marks(draft, time, extent, stack);
     let defocus = crate::media::Defocus::at(draft, time, (extent.width, extent.height));
     let filtered = defocus.is_some()
+        || stack.iter().any(|layer| {
+            segment(draft, layer.track_index, layer.segment_index)
+                .is_some_and(|segment| segment.move_blur > 0.0)
+        })
+        || stack.iter().any(|layer| {
+            cutlass_model::matte_of(draft, layer.track_index, layer.segment_index).is_some()
+        })
         || stack.iter().any(|layer| {
             !matches!(
                 clip_filter(draft, layer.track_index, layer.segment_index),
@@ -147,6 +157,8 @@ pub(crate) fn present<D: Device>(
         device,
         extent,
         defocus,
+        moving: None,
+        sources,
     };
     let mut base = canvas;
     let mut batch = Vec::new();
@@ -175,6 +187,7 @@ pub(crate) fn present<D: Device>(
                 break;
             };
             mark_at += 1;
+            land(&mut pass, &mut batch);
             let frame = paint(pass.device, pass.extent, pass.time, base.take(), &batch)?;
             batch.clear();
             let bytes = cpu_of(frame, pass.extent)?;
@@ -191,6 +204,7 @@ pub(crate) fn present<D: Device>(
             });
         }
     }
+    land(&mut pass, &mut batch);
     paint(pass.device, pass.extent, pass.time, base, &batch)
 }
 
@@ -201,6 +215,19 @@ struct Pass<'a, D: Device> {
     device: &'a mut D,
     extent: Extent,
     defocus: Option<crate::media::Defocus>,
+    /// The clips drawn only as track mattes.
+    sources: &'a [StackLayer<'a>],
+    /// Clips one after another that move together, each with nothing on
+    /// it but its move blur: drawn on one canvas and smeared once when the
+    /// next thing lands, so where they meet they leave no seam.
+    moving: Option<(crate::gpu::MoveBlurField, CpuBytes)>,
+}
+
+/// The clips held to be smeared together, smeared and put in `batch`.
+fn land<'a, D: Device>(pass: &mut Pass<'_, D>, batch: &mut Vec<Slot<'a>>) {
+    if let Some((field, held)) = pass.moving.take() {
+        batch.push(Slot::Owned(crate::canvas::move_blurred(held, field)));
+    }
 }
 
 fn push_visual<'a, D: Device>(
@@ -211,78 +238,72 @@ fn push_visual<'a, D: Device>(
 ) -> Result<(), EvalError<D::Error>> {
     let filter = clip_filter(pass.draft, layer.track_index, layer.segment_index);
     let Some(segment) = segment(pass.draft, layer.track_index, layer.segment_index) else {
+        land(pass, batch);
         batch.push(Slot::Borrowed(layer.source));
         return Ok(());
     };
-    let adjust = clip_adjust(
-        pass.draft,
-        layer.track_index,
-        layer.segment_index,
-        pass.time,
+    // A track matte cuts the clip and all its own work, before it lands
+    // or mixes. A source not drawn now keeps nothing.
+    let matte = cutlass_model::matte_of(pass.draft, layer.track_index, layer.segment_index).map(
+        |(track, place, matte)| {
+            let picture = pass
+                .sources
+                .iter()
+                .find(|source| (source.track_index, source.segment_index) == (track, place))
+                .and_then(|source| worked(pass, source, false));
+            (picture, matte.mode, matte.invert)
+        },
     );
-    let masks = if layer.mixed {
-        Vec::new()
-    } else {
-        clip_masks(pass.draft, layer.track_index, layer.segment_index)
-    };
-    // Decoded once for this frame, not once per sample.
-    let selection = cutlass_effects::segment_selection(pass.draft, segment);
-    let soft = pass
-        .defocus
-        .and_then(|defocus| defocus.field(pass.draft, segment, pass.time, layer.depth));
-    let draft = pass.draft;
-    let sample = |time| {
-        let input = sample_cpu(layer.source, time)?;
-        let input = match adjust.as_ref() {
-            Some(adjust) => adjusted_in(adjust, input, time, draft, segment),
-            None => input,
-        };
-        let input = if masks.is_empty() {
-            input
-        } else {
-            let drawn = drawn_masks(draft, segment, cutlass_effects::MASK, time);
-            masked(&drawn, draft, segment, input, time)
-        };
-        let input = match selection.as_ref() {
-            Some(selection) => selected(selection, draft, segment, input, time),
-            None => input,
-        };
-        Some(input)
-    };
-    // Off the camera's focus, the clip and its own work are softened
-    // together, before it lands or mixes.
-    let soften = |input: CpuBytes| match soft {
-        Some(field) => crate::canvas::defocused(input, field),
+    let matted = |input: CpuBytes| match &matte {
+        Some((picture, mode, invert)) => matted(input, picture.as_ref(), *mode, *invert),
         None => input,
     };
-    match filter {
-        ClipFilter::None
-            if adjust.is_none() && masks.is_empty() && selection.is_none() && soft.is_none() =>
-        {
+    if matches!(filter, ClipFilter::None) && matte.is_none() && plain(pass, layer, segment) {
+        let smear = crate::media::move_blur_field(
+            pass.draft,
+            segment,
+            pass.time,
+            (pass.extent.width, pass.extent.height),
+        );
+        let Some(field) = smear else {
+            land(pass, batch);
             batch.push(Slot::Borrowed(layer.source));
-        }
-        ClipFilter::None => {
-            if let Some(input) = sample(pass.time) {
-                batch.push(Slot::Owned(soften(input)));
+            return Ok(());
+        };
+        // Moving with nothing else on it: held with the clips before it
+        // when they move together, else held on its own.
+        let Some(input) = sample_cpu(layer.source, pass.time) else {
+            land(pass, batch);
+            return Ok(());
+        };
+        match pass.moving.as_mut() {
+            Some((held, below))
+                if held.same_path(&field, pass.extent.width, pass.extent.height) =>
+            {
+                let mut under = below.rgba().to_vec();
+                crate::canvas::over_into(&mut under, input.rgba());
+                *below = CpuBytes::new(below.width(), below.height(), under).unwrap_or(input);
+            }
+            _ => {
+                land(pass, batch);
+                pass.moving = Some((field, input));
             }
         }
-        ClipFilter::Unary => {
-            if let Some(input) = sample(pass.time) {
-                batch.push(Slot::Owned(soften(apply_unary(
-                    pass.store,
-                    pass.draft,
-                    segment,
-                    input,
-                    pass.extent,
-                    pass.time,
-                ))));
+        return Ok(());
+    }
+    land(pass, batch);
+    match filter {
+        ClipFilter::None | ClipFilter::Unary => {
+            let unary = matches!(filter, ClipFilter::Unary);
+            if let Some(input) = worked(pass, layer, unary) {
+                batch.push(Slot::Owned(matted(input)));
             }
         }
         ClipFilter::Blend => {
             let frame = paint(pass.device, pass.extent, pass.time, base.take(), batch)?;
             batch.clear();
             let backdrop = cpu_of(frame, pass.extent)?;
-            let Some(input) = sample(pass.time).map(soften) else {
+            let Some(input) = worked(pass, layer, false).map(matted) else {
                 *base = Some(backdrop);
                 return Ok(());
             };
@@ -306,6 +327,108 @@ fn push_visual<'a, D: Device>(
         }
     }
     Ok(())
+}
+
+/// Whether `layer` lands as it is sampled: no colour work, mask,
+/// selection or defocus of its own.
+fn plain<D: Device>(pass: &Pass<'_, D>, layer: &StackLayer<'_>, segment: &Segment) -> bool {
+    clip_adjust(
+        pass.draft,
+        layer.track_index,
+        layer.segment_index,
+        pass.time,
+    )
+    .is_none()
+        && (layer.mixed
+            || clip_masks(pass.draft, layer.track_index, layer.segment_index).is_empty())
+        && !cutlass_effects::segment_has_selection(pass.draft, segment)
+        && pass
+            .defocus
+            .and_then(|defocus| defocus.field(pass.draft, segment, pass.time, layer.depth))
+            .is_none()
+}
+
+/// `layer`'s picture with its own work, before it lands or mixes: its
+/// colour work, masks and selection, its distortion package with
+/// `unary`, its move blur, then its defocus. Not its blend.
+fn worked<D: Device>(pass: &Pass<'_, D>, layer: &StackLayer<'_>, unary: bool) -> Option<CpuBytes> {
+    let draft = pass.draft;
+    let segment = segment(draft, layer.track_index, layer.segment_index)?;
+    let time = pass.time;
+    let input = sample_cpu(layer.source, time)?;
+    let input = match clip_adjust(draft, layer.track_index, layer.segment_index, time) {
+        Some(adjust) => adjusted_in(&adjust, input, time, draft, segment),
+        None => input,
+    };
+    let input =
+        if layer.mixed || clip_masks(draft, layer.track_index, layer.segment_index).is_empty() {
+            input
+        } else {
+            let drawn = drawn_masks(draft, segment, cutlass_effects::MASK, time);
+            masked(&drawn, draft, segment, input, time)
+        };
+    // Decoded once for this frame, not once per sample.
+    let input = match cutlass_effects::segment_selection(draft, segment) {
+        Some(selection) => selected(&selection, draft, segment, input, time),
+        None => input,
+    };
+    let input = if unary {
+        apply_unary(pass.store, draft, segment, input, pass.extent, time)
+    } else {
+        input
+    };
+    // Moving, the clip and its own work are smeared along its path; off
+    // the camera's focus, softened; both before it lands or mixes.
+    let canvas = (pass.extent.width, pass.extent.height);
+    let input = match crate::media::move_blur_field(draft, segment, time, canvas) {
+        Some(field) => crate::canvas::move_blurred(input, field),
+        None => input,
+    };
+    Some(
+        match pass
+            .defocus
+            .and_then(|defocus| defocus.field(draft, segment, time, layer.depth))
+        {
+            Some(field) => crate::canvas::defocused(input, field),
+            None => input,
+        },
+    )
+}
+
+/// `input`, a canvas-sized premultiplied picture, kept as much as the
+/// track matte `matte` keeps, the same size: by its coverage, or its
+/// Rec. 709 brightness over the premultiplied colour for luma; `invert`
+/// keeps the rest. No matte keeps nothing, or everything inverted. As the
+/// GPU's mix pass does, in the same arithmetic.
+pub(crate) fn matted(
+    input: CpuBytes,
+    matte: Option<&CpuBytes>,
+    mode: cutlass_model::MatteMode,
+    invert: bool,
+) -> CpuBytes {
+    let (width, height) = (input.width(), input.height());
+    let matte = matte.filter(|matte| (matte.width(), matte.height()) == (width, height));
+    let mut rgba = input.rgba().to_vec();
+    let sources = matte.map(|matte| matte.rgba().as_chunks::<4>().0);
+    for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let keep = match sources.and_then(|sources| sources.get(index)) {
+            Some(source) => {
+                let [r, g, b, a] = source.map(f32::from);
+                match mode {
+                    cutlass_model::MatteMode::Alpha => a / 255.0,
+                    cutlass_model::MatteMode::Luma => {
+                        (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                    }
+                }
+            }
+            None => 0.0,
+        };
+        let keep = if invert { 1.0 - keep } else { keep }.clamp(0.0, 1.0);
+        for channel in pixel {
+            *channel = (f32::from(*channel) * keep).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    CpuBytes::new(width, height, rgba).unwrap_or(input)
 }
 
 fn paint<D: Device>(
@@ -567,6 +690,153 @@ pub(crate) struct RecipeMark {
     /// the places of its passes that read the one left before it.
     pub(crate) leaves: Option<u8>,
     pub(crate) reads_left: Vec<usize>,
+    /// Run just under the clip at `key`, over what is drawn before it,
+    /// not over the clip: a shape's frost.
+    pub(crate) under: bool,
+}
+
+/// What a frosted shape does to the picture behind it: a blur, and a
+/// little grain so the blur does not band. The shape's own fill tints it.
+const FROST: &str = r#"{
+  "version": 1,
+  "id": "shape-frost",
+  "name": "Frost",
+  "category": "Blur",
+  "controls": [
+    {"id": "blur", "name": "Blur", "default": 1, "min": 0, "max": 3, "unit": "percent", "scale": [[0, "radius"]]},
+    {"id": "grain", "name": "Grain", "default": 1, "min": 0, "max": 1, "unit": "percent", "scale": [[1, "amount"]]}
+  ],
+  "passes": [
+    {"block": "blur", "params": {"radius": 0.012}},
+    {"block": "noise", "params": {"amount": 0.05, "seed": 3}}
+  ]
+}"#;
+
+pub(crate) fn frost_recipe() -> Option<&'static cutlass_effects::Recipe> {
+    static RECIPE: std::sync::OnceLock<Option<cutlass_effects::Recipe>> =
+        std::sync::OnceLock::new();
+    RECIPE
+        .get_or_init(|| cutlass_effects::Recipe::read(FROST.as_bytes()).ok())
+        .as_ref()
+}
+
+/// The frost of each shape drawn at `time` that has some: a blur of what
+/// is drawn under the shape, kept to its outline where the shape sits, so
+/// it moves, turns and resizes with it. The blur is the shape's frost
+/// times the clip's opacity, so a tile that fades in frosts as it comes.
+fn frost_marks(
+    draft: &Draft,
+    time: Micros,
+    extent: Extent,
+    painted: &cutlass_model::PaintLayers,
+) -> Vec<RecipeMark> {
+    let Some(recipe) = frost_recipe() else {
+        return Vec::new();
+    };
+    let mut marks = Vec::new();
+    for (track_index, track) in draft.tracks.iter().enumerate() {
+        if track.attribute.contains(TrackAttribute::HIDE) {
+            continue;
+        }
+        for (segment_index, segment) in track.segments.iter().enumerate() {
+            if !segment.visible
+                || !covers(segment.target.start.0, segment.target.duration.0, time.0)
+            {
+                continue;
+            }
+            let Some(MaterialRef::Shape(stored)) =
+                draft.materials.get(segment.material_id.as_str())
+            else {
+                continue;
+            };
+            let keyed =
+                cutlass_model::shape_style_at(stored, segment, &draft.keyframe_graph_list, time);
+            let shape = keyed.as_ref().unwrap_or(stored);
+            let opacity = cutlass_model::animated_at(draft, segment, time)
+                .map_or(1.0, |(clip, _)| clip.alpha.clamp(0.0, 1.0));
+            let frost = shape.frost.clamp(0.0, cutlass_model::MAX_SHAPE_FROST) * opacity;
+            if frost.is_nan() || frost <= 0.0 {
+                continue;
+            }
+            let Some(mask) = frost_mask(draft, segment, shape, time, extent) else {
+                continue;
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let controls = [
+                ("blur".to_owned(), frost as f32),
+                ("grain".to_owned(), opacity as f32),
+            ]
+            .into_iter()
+            .collect();
+            marks.push(RecipeMark {
+                key: (
+                    painted.at(track_index, segment_index),
+                    track_index,
+                    segment_index,
+                ),
+                steps: recipe.steps_with(Micros(0), &controls),
+                bound: None,
+                mask: Some(mask),
+                leaves: None,
+                reads_left: Vec::new(),
+                under: true,
+            });
+        }
+    }
+    marks
+}
+
+/// `shape`'s outline as a mask in its clip's own frame at `time`: a drawn
+/// outline that fills the frame, which runs -1 to 1 across the shape.
+/// `None` for a line, or a shape that is not drawn then.
+fn frost_mask(
+    draft: &Draft,
+    segment: &Segment,
+    shape: &cutlass_model::MaterialShape,
+    time: Micros,
+    extent: Extent,
+) -> Option<cutlass_effects::CanvasMasks> {
+    let cubics = cutlass_generated::shape_outline(shape);
+    let (width, height) = shape.size();
+    let (half_w, half_h) = (width.abs() / 2.0, height.abs() / 2.0);
+    if cubics.is_empty() || !(half_w > 0.0 && half_h > 0.0) {
+        return None;
+    }
+    let part = |[x, y]: [f64; 2]| [x / half_w, y / half_h];
+    let offset = |from: [f64; 2], to: [f64; 2]| part([to[0] - from[0], to[1] - from[1]]);
+    let points = (0..cubics.len())
+        .map(|index| {
+            let leaving = &cubics[index];
+            let arriving = &cubics[(index + cubics.len() - 1) % cubics.len()];
+            cutlass_model::ShapePoint {
+                at: part(leaving[0]),
+                handle_in: offset(arriving[3], arriving[2]),
+                handle_out: offset(leaving[0], leaving[1]),
+                round: 0.0,
+            }
+        })
+        .collect();
+    let mut mask = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Pen);
+    mask.width = 1.0;
+    mask.height = 1.0;
+    // Drawn about as large as the shape itself, not as the canvas.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let drawn = |side: f64| side.abs().ceil().clamp(1.0, f64::from(u16::MAX)) as u32;
+    let art = crate::mask_art::art_picture(
+        &cutlass_effects::MaskArt::Pen { points },
+        &mask,
+        (drawn(width), drawn(height)),
+    )?;
+    let frame = clip_frame(draft, segment, time, (extent.width, extent.height))?;
+    #[allow(clippy::cast_possible_truncation)]
+    let frame = frame.0.map(|value| value as f32);
+    Some(cutlass_effects::CanvasMasks {
+        masks: vec![cutlass_effects::DrawnMask {
+            mask,
+            art: Some(art),
+        }],
+        frame,
+    })
 }
 
 /// The recipe effects covering `time`, back to front. Their steps
@@ -587,9 +857,11 @@ pub(crate) fn recipe_marks(
                 None => None,
             };
             let offset = Micros(time.0.saturating_sub(segment.target.start.0));
-            let stored = match draft.materials.get(segment.material_id.as_str()) {
-                Some(MaterialRef::VideoEffect(effect)) => cutlass_effects::stored_controls(effect),
-                _ => std::collections::BTreeMap::new(),
+            let (stored, fit) = match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::VideoEffect(effect)) => {
+                    (cutlass_effects::stored_controls(effect), effect.cutlass_fit)
+                }
+                _ => (std::collections::BTreeMap::new(), false),
             };
             let controls = cutlass_effects::keyed_controls(
                 recipe,
@@ -598,22 +870,143 @@ pub(crate) fn recipe_marks(
                 &draft.keyframe_graph_list,
                 time,
             );
+            let mut steps = if fit {
+                recipe.steps_fitted(offset, segment.target.duration, &controls)
+            } else {
+                recipe.steps_with(offset, &controls)
+            };
+            if bound.is_some() {
+                keep_clip_alpha(&mut steps);
+            }
             Some(RecipeMark {
                 key: (
                     painted.at(track_index, segment_index),
                     track_index,
                     segment_index,
                 ),
-                steps: recipe.steps_with(offset, &controls),
+                steps,
                 bound,
                 mask: effect_mask(draft, segment, time, extent),
                 leaves: recipe.leaves_slot(),
                 reads_left: recipe.reads_left(),
+                under: false,
             })
         })
         .collect();
+    marks.extend(frost_marks(draft, time, extent, &painted));
     marks.sort_by_key(|mark| drawn_at(mark.key));
     marks
+}
+
+/// The place of a flash's `cover` among its values.
+const FLASH_COVER: usize = 4;
+
+/// `steps` as they run over one clip's own canvas: a flash colours only
+/// what the clip draws and keeps its see-through parts see-through, so a
+/// colour effect bound to a round picture does not tint the canvas round
+/// it.
+pub(crate) fn keep_clip_alpha(steps: &mut [Step]) {
+    for step in steps.iter_mut().filter(|step| step.block == Block::Flash) {
+        step.values[FLASH_COVER] = 0.0;
+    }
+}
+
+/// The box a clip's `drawn` layers cover on a `width` by `height` canvas,
+/// in canvas pixels (left, top, right, bottom), kept to the canvas. The
+/// whole canvas when a layer fills it (a colour, a backdrop, a compound's
+/// canvas) or cannot be traced back to it, such as a card seen edge on.
+pub(crate) fn drawn_box(drawn: &[GpuLayer], width: u32, height: u32) -> [f64; 4] {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let whole = [0.0, 0.0, w, h];
+    let mut found: Option<[f64; 4]> = None;
+    for layer in drawn {
+        let placed = matches!(
+            layer.source,
+            GpuSource::Rgba(_) | GpuSource::Yuv { .. } | GpuSource::Vector(_)
+        );
+        if !placed || layer.backdrop.is_some() {
+            return whole;
+        }
+        let Some(back) = layer.placement.to_picture.inverse() else {
+            return whole;
+        };
+        let (pw, ph) = (
+            f64::from(layer.placement.picture.0),
+            f64::from(layer.placement.picture.1),
+        );
+        for (u, v) in [(0.0, 0.0), (pw, 0.0), (0.0, ph), (pw, ph)] {
+            let Some((x, y)) = back.apply(u, v) else {
+                return whole;
+            };
+            let next = found.map_or([x, y, x, y], |[left, top, right, bottom]| {
+                [left.min(x), top.min(y), right.max(x), bottom.max(y)]
+            });
+            found = Some(next);
+        }
+    }
+    match found {
+        Some([left, top, right, bottom]) => {
+            let kept = [left.max(0.0), top.max(0.0), right.min(w), bottom.min(h)];
+            if kept[0] < kept[2] && kept[1] < kept[3] {
+                kept
+            } else {
+                whole
+            }
+        }
+        None => whole,
+    }
+}
+
+/// The places of a dissolve's `size`, `x`, `y`, `stretch` and `angle`
+/// among its values.
+const DISSOLVE_SIZE: usize = 3;
+const DISSOLVE_X: usize = 7;
+const DISSOLVE_Y: usize = 8;
+const DISSOLVE_STRETCH: usize = 9;
+const DISSOLVE_ANGLE: usize = 10;
+
+/// The smallest share of the frame a clip's box counts as, so the noise
+/// of a clip a few pixels across is not stretched without end.
+const LEAST_BOX_SHARE: f64 = 0.02;
+
+/// `steps` with each dissolve's noise laid over `clip`, the box a bound
+/// clip covers on a `width` by `height` canvas, as it is laid over the
+/// whole frame: a small title then sees the same spread of noise as a
+/// full-frame picture, so it reveals over the same run instead of all at
+/// once. A box that fills the frame leaves them as they are.
+pub(crate) fn over_box(steps: &[Step], clip: [f64; 4], width: u32, height: u32) -> Vec<Step> {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let short = w.min(h);
+    let share = ((clip[2] - clip[0]) / w).max((clip[3] - clip[1]) / h);
+    let mut steps = steps.to_vec();
+    if !(share.is_finite() && short > 0.0 && share < 1.0) {
+        return steps;
+    }
+    let share = share.max(LEAST_BOX_SHARE);
+    // The box's middle from the frame's, in shorter sides, y down, as the
+    // noise places a pixel.
+    let middle = (
+        ((clip[0] + clip[2]) / 2.0 - w / 2.0) / short,
+        ((clip[1] + clip[3]) / 2.0 - h / 2.0) / short,
+    );
+    for step in steps
+        .iter_mut()
+        .filter(|step| step.block == Block::Dissolve)
+    {
+        let values = &mut step.values;
+        // The noise turns and stretches a pixel's place before it is
+        // moved and sized; the box's middle goes the same way.
+        let (sin, cos) = (-f64::from(values[DISSOLVE_ANGLE]).to_radians()).sin_cos();
+        let stretch = f64::from(values[DISSOLVE_STRETCH]).max(0.01);
+        let turned = (
+            (cos * middle.0 - sin * middle.1) / stretch,
+            sin * middle.0 + cos * middle.1,
+        );
+        values[DISSOLVE_SIZE] = (f64::from(values[DISSOLVE_SIZE]) * share) as f32;
+        values[DISSOLVE_X] = (f64::from(values[DISSOLVE_X]) * share - turned.0) as f32;
+        values[DISSOLVE_Y] = (f64::from(values[DISSOLVE_Y]) * share - turned.1) as f32;
+    }
+    steps
 }
 
 /// The recipe effects that run as one chain with the effect clip `effect`
@@ -1166,6 +1559,107 @@ fn covers(start: i64, duration: i64, time: i64) -> bool {
         return false;
     };
     time >= start && time < end
+}
+
+#[cfg(test)]
+mod box_tests {
+    use cutlass_effects::{Block, Step};
+    use cutlass_gpu::{Affine, Placement};
+    use cutlass_picture::CpuBytes;
+
+    use super::{drawn_box, over_box};
+    use crate::gpu::{GpuLayer, GpuSource};
+
+    const W: u32 = 200;
+    const H: u32 = 100;
+
+    fn dissolve(size: f32, x: f32, y: f32, stretch: f32, angle: f32) -> Step {
+        let mut values = [0.0; cutlass_effects::MAX_VALUES];
+        for (slot, param) in values.iter_mut().zip(Block::Dissolve.params()) {
+            *slot = param.default;
+        }
+        values[3] = size;
+        values[7] = x;
+        values[8] = y;
+        values[9] = stretch;
+        values[10] = angle;
+        Step::new(Block::Dissolve, values)
+    }
+
+    /// Where the noise reads canvas pixel `(px, py)`, as the dissolve's
+    /// shader places it.
+    fn noise_at(step: &Step, px: f64, py: f64) -> (f64, f64) {
+        let short = f64::from(W.min(H));
+        let m = (
+            (px - f64::from(W) / 2.0) / short,
+            (py - f64::from(H) / 2.0) / short,
+        );
+        let v = |i: usize| f64::from(step.values[i]);
+        let (sin, cos) = (-v(10).to_radians()).sin_cos();
+        let p = ((cos * m.0 - sin * m.1) / v(9), sin * m.0 + cos * m.1);
+        ((p.0 + v(7)) / v(3), (p.1 + v(8)) / v(3))
+    }
+
+    #[test]
+    fn a_dissolve_on_a_small_box_reads_the_noise_the_frame_would() {
+        let step = dissolve(0.5, 0.1, -0.2, 1.4, 30.0);
+        // A box a quarter of the frame wide, off to the right and down.
+        let clip = [130.0, 55.0, 180.0, 80.0];
+        let laid = over_box(&[step], clip, W, H);
+        let share = 0.25;
+        for (u, v) in [(0.5, 0.5), (0.0, 0.0), (1.0, 1.0), (0.2, 0.9)] {
+            // The same place across the box and across the frame.
+            let inside = (130.0 + 50.0 * u, 55.0 + 25.0 * v);
+            let across = (
+                f64::from(W) / 2.0 + (inside.0 - 155.0) / share,
+                f64::from(H) / 2.0 + (inside.1 - 67.5) / share,
+            );
+            let (a, b) = (
+                noise_at(&laid[0], inside.0, inside.1),
+                noise_at(&step, across.0, across.1),
+            );
+            assert!(
+                (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3,
+                "{a:?} {b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_box_that_fills_the_frame_and_other_blocks_are_left_alone() {
+        let steps = [
+            dissolve(0.5, 0.0, 0.0, 1.0, 0.0),
+            Step::new(Block::Blur, [0.02; cutlass_effects::MAX_VALUES]),
+        ];
+        let whole = [0.0, 0.0, f64::from(W), f64::from(H)];
+        assert_eq!(over_box(&steps, whole, W, H), steps.to_vec());
+        let small = over_box(&steps, [10.0, 10.0, 30.0, 30.0], W, H);
+        assert_eq!(small[1], steps[1], "a blur is not a noise reveal");
+        assert!(small[0].values[3] < steps[0].values[3]);
+    }
+
+    #[test]
+    fn a_placed_picture_gives_its_box_and_a_fill_the_whole_canvas() {
+        let picture = CpuBytes::new(10, 20, vec![255; 10 * 20 * 4]).expect("picture");
+        // Canvas to picture: the picture's 10 by 20 pixels drawn at 2x
+        // from canvas pixel (40, 30).
+        let placed = GpuLayer {
+            source: GpuSource::Rgba(picture),
+            placement: Placement {
+                to_picture: Affine([0.5, 0.0, -20.0, 0.0, 0.5, -15.0]).into(),
+                ..Placement::canvas(10, 20)
+            },
+            backdrop: None,
+        };
+        let found = drawn_box(std::slice::from_ref(&placed), W, H);
+        for (got, wanted) in found.iter().zip([40.0, 30.0, 60.0, 70.0]) {
+            assert!((got - wanted).abs() < 1e-9, "{found:?}");
+        }
+        let pixel = CpuBytes::new(1, 1, vec![0, 0, 0, 255]).expect("pixel");
+        let whole = [0.0, 0.0, f64::from(W), f64::from(H)];
+        assert_eq!(drawn_box(&[placed, GpuLayer::fill(pixel)], W, H), whole);
+        assert_eq!(drawn_box(&[], W, H), whole);
+    }
 }
 
 #[cfg(test)]

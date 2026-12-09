@@ -102,6 +102,33 @@ pub fn effect_control_request(
     })
 }
 
+/// Whether the recipe effect `segment_id` runs over its whole clip (Fit
+/// to clip), when its recipe has a keyed run that can fit. `None` when the
+/// clip is not a recipe effect, or its recipe only holds, waves or drifts.
+#[must_use]
+pub fn effect_fit(draft: &Draft, segment_id: &SegmentId) -> Option<bool> {
+    let (recipe, effect) = recipe_of(draft, segment(draft, segment_id)?)?;
+    recipe.run().map(|_| effect.cutlass_fit)
+}
+
+/// The request that turns Fit to clip on or off for the recipe effect
+/// `segment_id`, which a split clip's halves take apart under
+/// `material_id`. `None` when the effect has no run to fit.
+#[must_use]
+pub fn effect_fit_request(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    fit: bool,
+    material_id: MaterialId,
+) -> Option<Request> {
+    effect_fit(draft, segment_id)?;
+    Some(Request::SetEffectFit {
+        segment_id: segment_id.clone(),
+        material_id,
+        fit,
+    })
+}
+
 /// `value` of `control`, in the recipe's own terms, as a slider shows it:
 /// a part as a percent, a rate with an x, an angle in degrees.
 #[must_use]
@@ -113,7 +140,30 @@ pub fn control_label(control: &Control, value: f32) -> String {
         ControlUnit::Percent => format!("{:.0}%", value * 100.0),
         ControlUnit::Degrees => format!("{value:.0}°"),
         ControlUnit::Plain => format!("{value:.2}"),
+        ControlUnit::Colour => colour_hex(value),
     }
+}
+
+/// A colour control's value, `0xRRGGBB` as a whole number, as `#RRGGBB`.
+#[must_use]
+pub fn colour_hex(value: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let packed = value
+        .round()
+        .clamp(0.0, f64::from(cutlass_effects::PACKED_WHITE)) as u32;
+    format!("#{packed:06X}")
+}
+
+/// `#RRGGBB` (or `RRGGBB`) as a colour control's value; `None` when it is
+/// not six hex digits.
+#[must_use]
+pub fn colour_value(hex: &str) -> Option<f64> {
+    let digits = hex.trim();
+    let digits = digits.strip_prefix('#').unwrap_or(digits);
+    if digits.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok().map(f64::from)
 }
 
 /// The moment "Save as preset" reads clip `segment_id`'s effects at: `time`
@@ -133,7 +183,42 @@ mod tests {
     use cutlass_model::{Draft, MaterialId, Micros, SegmentId, TrackId};
     use cutlass_session::{Request, Session};
 
-    use crate::{effect_control_request, effect_controls, effect_preset_time};
+    use crate::{
+        effect_control_request, effect_controls, effect_fit, effect_fit_request, effect_preset_time,
+    };
+
+    #[test]
+    fn a_colour_control_reads_as_hex_is_set_whole_and_is_never_keyed() {
+        let (session, segment_id) = with_effect("recipe/fireworks");
+        let draft = session.draft();
+        let controls = effect_controls(draft, &segment_id, Micros(1_500_000)).unwrap();
+        let (colour, value) = controls
+            .iter()
+            .find(|(control, _)| control.id == "from")
+            .unwrap();
+        assert_eq!(colour.unit, cutlass_effects::ControlUnit::Colour);
+        assert_eq!(crate::control_label(colour, *value), "#FFD966");
+        assert_eq!(crate::colour_value("#ff8000"), Some(f64::from(0xFF8000)));
+        assert_eq!(crate::colour_value("ff8000"), Some(f64::from(0xFF8000)));
+        assert_eq!(crate::colour_value("#ff80"), None);
+        assert_eq!(crate::colour_value("#gg8000"), None);
+        assert_eq!(crate::colour_hex(f64::from(0x00_20_40)), "#002040");
+        // Never keyed: setting it stores the value.
+        assert!(crate::effect_control_key(draft, &segment_id, "from").is_none());
+        let request = effect_control_request(
+            draft,
+            &segment_id,
+            Micros(1_500_000),
+            "from",
+            f64::from(0x00FF00),
+            MaterialId::new("m2"),
+        )
+        .unwrap();
+        assert!(
+            matches!(request, Request::SetEffectControl { ref control, value, .. } if control == "from" && value == f64::from(0x00FF00)),
+            "{request:?}"
+        );
+    }
 
     fn with_effect(effect_id: &str) -> (Session, SegmentId) {
         let mut session = Session::open(Draft::empty("D"));
@@ -192,6 +277,19 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn an_in_effect_offers_fit_to_clip_and_a_held_one_does_not() {
+        let (mut session, clip) = with_effect("recipe/blur-in");
+        assert_eq!(effect_fit(session.draft(), &clip), Some(false));
+        let request =
+            effect_fit_request(session.draft(), &clip, true, MaterialId::new("mat-fx-2")).unwrap();
+        session.apply(session.revision(), &[request]).unwrap();
+        assert_eq!(effect_fit(session.draft(), &clip), Some(true));
+        let (held, clip) = with_effect("recipe/golden-hour");
+        assert_eq!(effect_fit(held.draft(), &clip), None);
+        assert!(effect_fit_request(held.draft(), &clip, true, MaterialId::new("x")).is_none());
     }
 
     #[test]

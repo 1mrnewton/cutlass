@@ -38,7 +38,9 @@ use cutlass_playback::{
     AudioHost, FilmCell, FrameCache, PLAY_FRAMES, Program, Transport, film_cells, media_file,
 };
 use cutlass_renderer_software::SoftwareDevice;
-use cutlass_session::{EditError, HeardBy, ImportedMedium, Request, Session, TrimEdge};
+use cutlass_session::{
+    EditError, HeardBy, ImportedMedium, Request, SavedHistory, Session, TrimEdge,
+};
 use cutlass_settings::{SeekDuringPlayback, Settings};
 use cutlass_storage::Home;
 use cutlass_store::{Folder, Hold, StoreError};
@@ -48,7 +50,9 @@ mod assistant;
 mod beats;
 mod bundled;
 mod camera;
+mod clip_sound;
 mod compound;
+mod content;
 mod cover;
 mod effect_preview;
 mod follow;
@@ -73,12 +77,14 @@ mod transition;
 pub use cutlass_editor::{SlotView, TemplateClip, TemplateText};
 pub use template::{TemplateAsk, template_card_id};
 pub use transition::TransitionDrop;
+pub use translate::translation_languages;
 mod matting;
 mod precompile;
 mod reframe;
 mod relight;
 mod removal;
 mod render;
+mod retouch;
 mod scene;
 mod select;
 mod shape;
@@ -88,13 +94,17 @@ mod speech_model;
 mod stable;
 mod subject;
 pub use subject::install as find_subjects_live;
+mod clean_voice;
 mod sync;
 mod template;
 mod thumbnail;
+mod translate;
 mod update;
+mod voiceover;
+pub use voiceover::{FASTEST as SPEECH_FASTEST, SLOWEST as SPEECH_SLOWEST, SpeechLine};
 
 pub use assistant::AgentRun;
-pub(crate) use assistant::{log_tool_call, loudness_text};
+pub(crate) use assistant::log_tool_call;
 pub use update::RUNNING_VERSION;
 
 pub use camera::CameraSettings;
@@ -104,6 +114,7 @@ pub use matting::{
     Painting, PickRow, Trail, auto_model_here, follow_model_here, matte_model_question,
 };
 pub use removal::{PickFor, inpaint_model_here, remove_model_question, remove_models_here};
+pub use retouch::{face_detector_here, face_model_question};
 
 use crate::face::FaceTable;
 use crate::tokens;
@@ -149,8 +160,9 @@ impl std::fmt::Display for ShellError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoProject => formatter.write_str("no project is open"),
-            Self::Store(StoreError::Held { .. }) => formatter.write_str(
-                "this project is open in another Cutlass window, or another app is holding it",
+            Self::Store(StoreError::Held { holder, .. }) => write!(
+                formatter,
+                "this project is open in another Cutlass: it is held by {holder}"
             ),
             Self::Store(error) => write!(formatter, "{error}"),
             Self::Edit(EditError::EmptyUndo) => formatter.write_str("the undo stack is empty"),
@@ -159,7 +171,7 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::TransitionWindow) => {
                 formatter.write_str("a transition cannot be split")
             }
-            Self::Edit(EditError::Overlap) => formatter.write_str("the clips overlap"),
+            Self::Edit(EditError::Overlap { .. }) => formatter.write_str("the clips overlap"),
             Self::Edit(EditError::DuplicateMark) => {
                 formatter.write_str("a marker is already there")
             }
@@ -197,6 +209,15 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::Volume) => formatter.write_str("the volume must be zero or more"),
             Self::Edit(EditError::Opacity) => {
                 formatter.write_str("the opacity must be from zero to one")
+            }
+            Self::Edit(EditError::MoveBlur) => {
+                formatter.write_str("the move blur must be from zero to four frames")
+            }
+            Self::Edit(EditError::Matte) => {
+                formatter.write_str("a matte must be another picture clip on this timeline")
+            }
+            Self::Edit(EditError::Frameless) => {
+                formatter.write_str("only a compound clip can be drawn frameless")
             }
             Self::Edit(EditError::NotText) => formatter.write_str("a text style belongs on text"),
             Self::Edit(EditError::TextSize) => {
@@ -236,6 +257,11 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::TextFontAxes) => {
                 formatter.write_str("the face's axes are not written as tags and numbers")
             }
+            Self::Edit(EditError::TextFontFeatures) => {
+                formatter.write_str("the font features are not written as tags with 1 or 0")
+            }
+            Self::Edit(EditError::TextGradient) => formatter
+                .write_str("a gradient takes 2 to 8 stops, each #rrggbb at 0 to 1, and an angle"),
             Self::Edit(EditError::TextEmpty) => formatter.write_str("type something to add text"),
             Self::Edit(EditError::UnknownEffect) => {
                 formatter.write_str("that effect is not in this version")
@@ -278,6 +304,8 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::ColorSpace) => {
                 formatter.write_str("the color space is not a project color space")
             }
+            Self::Edit(EditError::Mastering) => formatter
+                .write_str("the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS"),
             Self::Edit(error) => write!(formatter, "the edit was refused ({error:?})"),
             Self::Probe(message) | Self::Unavailable(message) | Self::Eval(message) => {
                 formatter.write_str(message)
@@ -410,6 +438,8 @@ pub struct Inspection {
     /// The Blend switch: off, the clip is drawn solid and normal, its
     /// opacity and blend kept.
     pub blend_on: bool,
+    /// How many frames of its own travel the clip is blurred along.
+    pub move_blur: f64,
     pub rotation: f64,
     pub transform_x: f64,
     pub transform_y: f64,
@@ -461,6 +491,12 @@ pub struct Inspection {
     pub caption_keywords: Vec<usize>,
     /// Milliseconds each letter of a caption word starts after the last.
     pub caption_stagger_ms: i64,
+    /// The colour the caption's style marks words in, `#rrggbb`; empty is
+    /// the style's own.
+    pub caption_accent: String,
+    /// The style's own marking colour, `#RRGGBB`; empty for a style that
+    /// marks no word in a colour, which has no accent to choose.
+    pub caption_style_accent: String,
     pub locked: bool,
 }
 
@@ -521,13 +557,19 @@ impl Default for ExportRequest {
 /// M4A), ALAC (in an M4A), 16-bit PCM (in a movie or a WAV), 16-bit FLAC
 /// (alone, in a FLAC file), MP3 (alone, in an MP3 file), or Opus (alone, in
 /// an Ogg `.opus` file).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundFormat {
     pub codec: CodecId,
     pub sample_rate: u32,
     pub channels: u16,
     /// Bits a second; the lossless codecs (PCM, FLAC and ALAC) ignore it.
     pub bitrate: u32,
+    /// The true peak, in dBTP, the limiter holds the mix under; `None`
+    /// turns the limiter off.
+    pub ceiling: Option<f32>,
+    /// The integrated loudness, in LUFS, one gain brings the mix to before
+    /// the limiter; `None` keeps the mix's own.
+    pub loudness: Option<f32>,
 }
 
 impl Default for SoundFormat {
@@ -537,6 +579,8 @@ impl Default for SoundFormat {
             sample_rate: 48_000,
             channels: 2,
             bitrate: 192_000,
+            ceiling: Some(cutlass_export::DEFAULT_CEILING),
+            loudness: None,
         }
     }
 }
@@ -544,6 +588,11 @@ impl Default for SoundFormat {
 impl SoundFormat {
     pub const SAMPLE_RATES: [u32; 2] = [44_100, 48_000];
     pub const BITRATES: [u32; 3] = [128_000, 192_000, 320_000];
+    /// The limiter ceilings the export dialog offers, in dBTP.
+    pub const CEILINGS: [f32; 2] = cutlass_export::LIMITER_CEILINGS;
+    /// The loudness targets the export dialog offers, in LUFS: online
+    /// video, podcasts, and broadcast (EBU R128).
+    pub const LOUDNESS_TARGETS: [f32; 3] = cutlass_export::LOUDNESS_TARGETS;
 
     fn export(self) -> cutlass_export::AudioExport {
         cutlass_export::AudioExport {
@@ -556,7 +605,8 @@ impl SoundFormat {
                 self.sample_rate
             },
             channels: self.channels,
-            limiter: 0,
+            ceiling: self.ceiling,
+            loudness: self.loudness,
         }
     }
 
@@ -842,6 +892,8 @@ pub struct Shell {
     encoders: EncodeFactory,
     readers: ReaderFactory,
     transport: Transport,
+    /// The loudness gain playback plays the project's target at.
+    play_gain: cutlass_export::PlayGain,
     preview_cache: RefCell<FrameCache>,
     /// The mask the Mask page has in hand.
     mask_focus: MaskFocus,
@@ -989,13 +1041,17 @@ pub struct Shell {
     /// Whether picks and strokes on the preview go to Remove BG or to AI
     /// remove.
     pick_for: PickFor,
-    /// The draft revision mattes were last looked for at, so a trim or an
-    /// edit from the assistant that leaves a clip without its matte starts
-    /// one, once.
+    /// The draft revision mattes, filled videos, copies and depth were last
+    /// looked for at, so a trim or an edit from the assistant that leaves a
+    /// clip without one starts it, once.
     matte_swept: Option<u64>,
-    /// Mattes whose job failed, by what they would be made from, so they
-    /// are not tried again on every edit.
+    /// Mattes, filled videos, copies and depth whose job failed or could
+    /// not start, by what they would be made from, so they are not tried
+    /// again on every edit.
     matte_failed: std::collections::HashSet<String>,
+    /// The clip the Retouch page looked for faces on when it opened, so a
+    /// search the user stopped is not started again while the page stays.
+    retouch_opened: Option<SegmentId>,
     /// A track being set up on the selected clip.
     tracking: Option<follow::Tracking>,
     /// A shape being drawn with the pen, while the preview takes presses.
@@ -1010,8 +1066,11 @@ pub struct Shell {
     /// The speech model a transcript or hearing found missing; the window
     /// offers its download.
     wants_speech_model: Option<&'static cutlass_speech::model::SpeechModel>,
+    /// Text to speech: the voice model, loaded once, and the voice picked.
+    voice: voiceover::VoiceState,
     /// The update check, the offer, and the restart after an install.
     updates: update::Updates,
+    content: content::Content,
     /// The MCP servers the assistant has started, kept for its next calls.
     mcp_servers: crate::mcp_servers::McpServers,
     /// The assistant's speech jobs, carried from one tool call to the next.
@@ -1097,6 +1156,7 @@ impl Shell {
                 crate::register_codecs_with(&settings.hardware).0,
             ),
             transport: Transport::new(),
+            play_gain: cutlass_export::PlayGain::default(),
             preview_cache: RefCell::new(FrameCache::new()),
             mask_focus: MaskFocus::default(),
             mask_page_seen: false,
@@ -1178,6 +1238,7 @@ impl Shell {
             pick_for: PickFor::Matting,
             matte_swept: None,
             matte_failed: std::collections::HashSet::new(),
+            retouch_opened: None,
             tracking: None,
             pen: None,
             drawing: false,
@@ -1185,7 +1246,9 @@ impl Shell {
             heard: std::collections::HashMap::new(),
             hearings: 0,
             wants_speech_model: None,
+            voice: voiceover::VoiceState::default(),
             updates: update::Updates::default(),
+            content: content::Content::default(),
             mcp_servers: crate::mcp_servers::McpServers::default(),
             agent_speech_jobs: std::collections::BTreeMap::new(),
             agent_track_jobs: std::collections::BTreeMap::new(),
@@ -1233,7 +1296,7 @@ impl Shell {
     /// so a project opened again shows its filmstrips without decoding
     /// them; a test keeps none unless it names a folder.
     pub fn start_thumbnails(&mut self, ready: impl Fn() + Send + 'static) {
-        let kept = (!cfg!(test)).then(|| Self::home().cache().join(FILM_CACHE_FOLDER));
+        let kept = (!cfg!(test)).then(|| Self::home().thumbnails());
         self.start_thumbnails_in(kept, ready);
     }
 
@@ -1979,6 +2042,11 @@ impl Shell {
         }
         let mut session = Session::open_project(draft).starting_at(opening_revision());
         session.set_linkage(linkage);
+        cutlass_editor::read_back_history(
+            path,
+            &opened.folder.project.main_timeline_id,
+            &mut session,
+        );
         self.outer.clear();
         self.saved = Some((session.revision(), Instant::now()));
         self.session = Some(session);
@@ -2028,7 +2096,7 @@ impl Shell {
     pub fn save(&mut self) -> Result<(), ShellError> {
         // A write already under way finishes first, so two never overlap.
         self.finish_background_save();
-        let (path, folder, revision) = match self.save_snapshot() {
+        let (path, folder, revision, history) = match self.save_snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 cutlass_logger::error!("save: {error}");
@@ -2036,7 +2104,7 @@ impl Shell {
             }
         };
         let library = self.library_edits;
-        if let Err(error) = folder.save(&path) {
+        if let Err(error) = cutlass_editor::write_with_history(&folder, &path, &history) {
             cutlass_logger::error!("save {}: {error}", path.display());
             return Err(ShellError::Store(error));
         }
@@ -2047,8 +2115,9 @@ impl Shell {
     }
 
     /// Bring the folder up to the open draft, and hand back where to write
-    /// it, a copy to write, and the revision that copy holds.
-    fn save_snapshot(&mut self) -> Result<(PathBuf, Folder, u64), ShellError> {
+    /// it, a copy to write, the revision that copy holds, and the undo
+    /// history to write beside it.
+    fn save_snapshot(&mut self) -> Result<(PathBuf, Folder, u64, SavedHistory), ShellError> {
         let path = self.path.clone().ok_or(ShellError::NoProject)?;
         if !path.is_dir() {
             return Err(ShellError::MissingFolder(path));
@@ -2057,6 +2126,7 @@ impl Shell {
         let linkage = session.linkage();
         let revision = session.revision();
         let draft = self.root_draft().ok_or(ShellError::NoProject)?;
+        let history = self.root_history().ok_or(ShellError::NoProject)?;
         let folder = self.folder.as_mut().ok_or(ShellError::NoProject)?;
         let main = folder.project.main_timeline_id.clone();
         let name = draft.name.clone();
@@ -2080,7 +2150,7 @@ impl Shell {
             }
         }
         folder.set_linkage(linkage);
-        Ok((path, folder.clone(), revision))
+        Ok((path, folder.clone(), revision, history))
     }
 
     /// Wait for the background write, if one is under way, and record how
@@ -2146,7 +2216,7 @@ impl Shell {
         if !wait.is_zero() {
             return Some(wait);
         }
-        let (path, folder, revision) = match self.save_snapshot() {
+        let (path, folder, revision, history) = match self.save_snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 self.autosave_failed(&error);
@@ -2156,7 +2226,7 @@ impl Shell {
         let project = path.clone();
         let spawned = std::thread::Builder::new()
             .name("cutlass autosave".to_owned())
-            .spawn(move || folder.save(&path));
+            .spawn(move || cutlass_editor::write_with_history(&folder, &path, &history));
         match spawned {
             Ok(handle) => {
                 self.saving = Some(Saving {
@@ -2833,6 +2903,7 @@ impl Shell {
     /// one slice per tick instead.
     fn start_stream(&mut self) {
         let end = self.cut_duration();
+        let gain_db = self.play_gain_db();
         let Some(session) = self.session.as_ref() else {
             self.transport.silence();
             return;
@@ -2843,10 +2914,36 @@ impl Shell {
                 revision: session.revision(),
                 root: self.path.as_deref(),
                 readers: &self.readers,
+                gain_db,
             },
             self.playhead,
             end,
         );
+    }
+
+    /// The gain, in dB, playback plays the project's loudness target at:
+    /// 0 with none, else the last whole-mix measurement, a new one started
+    /// off the main thread when the draft changed since.
+    fn play_gain_db(&mut self) -> f64 {
+        let mut play_gain = std::mem::take(&mut self.play_gain);
+        let gain = match self.session.as_ref() {
+            Some(session) => play_gain.gain(
+                session.revision(),
+                session.draft().mastering.loudness.is_some(),
+                || {
+                    Some(cutlass_export::GainMeasure {
+                        revision: session.revision(),
+                        draft: session.draft().clone(),
+                        range: TimeRange::new(0, self.cut_duration().0),
+                        readers: self.readers.clone(),
+                        root: self.path.clone(),
+                    })
+                },
+            ),
+            None => 0.0,
+        };
+        self.play_gain = play_gain;
+        gain
     }
 
     pub fn toggle_play(&mut self) {
@@ -2917,6 +3014,7 @@ impl Shell {
             self.reveal_playhead();
             return;
         }
+        let gain_db = self.play_gain_db();
         let Some(session) = self.session.as_ref() else {
             self.playing = false;
             self.silence();
@@ -2928,6 +3026,7 @@ impl Shell {
                 revision: session.revision(),
                 root: self.path.as_deref(),
                 readers: &self.readers,
+                gain_db,
             },
             self.playhead,
             elapsed,
@@ -2953,6 +3052,7 @@ impl Shell {
     }
 
     fn queue_preview(&mut self, frames: u32) {
+        let gain_db = self.play_gain_db();
         let Some(session) = self.session.as_ref() else {
             self.transport.silence();
             return;
@@ -2963,6 +3063,7 @@ impl Shell {
                 revision: session.revision(),
                 root: self.path.as_deref(),
                 readers: &self.readers,
+                gain_db,
             },
             self.playhead,
             frames,
@@ -3160,6 +3261,18 @@ impl Shell {
                 Err(error)
             }
         }
+    }
+
+    /// Forget every undo and redo step of the project, at every level of
+    /// compound clips open, and write it at once: what was deleted from the
+    /// project leaves its folder with the saved steps. Refused while a drag
+    /// is open.
+    pub fn clear_undo_history(&mut self) -> Result<(), ShellError> {
+        let session = self.session.as_mut().ok_or(ShellError::NoProject)?;
+        session.clear_history().map_err(ShellError::Edit)?;
+        self.clear_outer_histories().map_err(ShellError::Edit)?;
+        cutlass_logger::info!("undo history cleared");
+        self.save()
     }
 
     /// Put the project back to `earlier`, a draft it held before, as one
@@ -5411,6 +5524,20 @@ impl Shell {
         })
     }
 
+    /// Store how the project's sound is mastered, as one undo step; the
+    /// same values are no step.
+    pub fn set_mastering(
+        &mut self,
+        ceiling: Option<f32>,
+        loudness: Option<f32>,
+    ) -> Result<(), ShellError> {
+        let stored = &self.session_draft()?.mastering;
+        if stored.ceiling == ceiling && stored.loudness == loudness {
+            return Ok(());
+        }
+        self.apply(Request::SetMastering { ceiling, loudness })
+    }
+
     /// Step to the next project color space. One undo restores the previous
     /// space. The preview is not retinted. The canvas and the frame rate stay.
     pub fn cycle_color_space(&mut self) -> Result<(), ShellError> {
@@ -5535,6 +5662,7 @@ impl Shell {
             scale_y,
             uniform_scale: segment.uniform_scale.on,
             blend_on: !segment.blend_off,
+            move_blur: segment.move_blur,
             rotation: keyed.map_or(segment.clip.rotation, |pose| pose.rotation),
             transform_x: keyed.map_or(segment.clip.transform.x, |pose| pose.x),
             transform_y: keyed.map_or(segment.clip.transform.y, |pose| pose.y),
@@ -5630,6 +5758,19 @@ impl Shell {
                 Some(MaterialRef::Text(text)) => text.caption_stagger_ms,
                 _ => 0,
             },
+            caption_accent: match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::Text(text)) => text.caption_accent.clone(),
+                _ => String::new(),
+            },
+            caption_style_accent: match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::Text(text)) => {
+                    cutlass_captions::caption_style(&text.caption_style)
+                        .and_then(|style| style.accent())
+                        .map(inspector::rgb_hex)
+                        .unwrap_or_default()
+                }
+                _ => String::new(),
+            },
             locked,
         })
     }
@@ -5672,6 +5813,7 @@ impl Shell {
             segment_id: segment_id.clone(),
             speed_id,
             points: points.to_vec(),
+            ease: false,
         })?;
         self.speed_changed(segment_id);
         Ok(())
@@ -6168,14 +6310,47 @@ impl Shell {
     /// caption the new words, keeping its look. One undo restores the old
     /// words. The local speech model runs as a job: the model and language
     /// the caption records, else the ones the settings choose.
+    ///
+    /// A caption on a lane of translated captions is heard again and the
+    /// new lines are translated into that lane's language with the
+    /// assistant's model, under the same checks as Translate; when no model
+    /// is set up or answers, nothing lands.
     pub fn rerun_caption(&mut self) -> Result<(), ShellError> {
         let (caption, clip) = self.rerun_target()?;
         let choice = self.rerun_choice(&caption);
-        self.hear_job(
+        let Some(language) = self.translated_lane(&caption) else {
+            return self.hear_job(
+                "Re-run captions",
+                clip,
+                choice,
+                move |shell, clip, words, heard| shell.write_rerun(&caption, clip, &words, &heard),
+            );
+        };
+        let settings = self.settings().clone();
+        crate::assistant::translator_note(&settings).map_err(ShellError::Unavailable)?;
+        self.hear_job_then(
             "Re-run captions",
             clip,
             choice,
-            move |shell, clip, words, heard| shell.write_rerun(&caption, clip, &words, &heard),
+            move |progress, clip, words, _heard| {
+                progress.stage(&format!("Translating into {language}"));
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "a count of caption lines is far below 2^24"
+                )]
+                let mut report = |done: usize, total: usize| {
+                    progress.fraction(done as f32 / total.max(1) as f32);
+                };
+                translate::translated_lines(
+                    &settings,
+                    clip,
+                    &words,
+                    &language,
+                    &|| progress.cancelled(),
+                    &mut report,
+                )
+            },
+            move |shell, clip, lines| shell.write_rerun_lines(&caption, clip, lines, None),
         )
     }
 
@@ -6219,6 +6394,27 @@ impl Shell {
         + Send
         + 'static,
     ) -> Result<(), ShellError> {
+        self.hear_job_then(
+            label,
+            clip,
+            choice,
+            |_, _, words, heard| Ok((words, heard)),
+            move |shell, clip, (words, heard)| land(shell, clip, words, heard),
+        )
+    }
+
+    /// [`Self::hear_job`] with `then` run on the job's thread after the
+    /// words are heard, such as translating them; what it makes is landed.
+    fn hear_job_then<T: Send + 'static>(
+        &mut self,
+        label: &str,
+        clip: HeardClip,
+        choice: (&'static cutlass_speech::model::SpeechModel, Option<String>),
+        then: impl FnOnce(&crate::jobs::Progress, &HeardClip, WordColumns, HeardBy) -> Result<T, String>
+        + Send
+        + 'static,
+        land: impl FnOnce(&mut Shell, &HeardClip, T) -> Result<(), ShellError> + Send + 'static,
+    ) -> Result<(), ShellError> {
         // The draft keeps a copied file's path inside the project folder.
         let file = self.sound_file(&clip.path)?;
         self.refuse_busy()?;
@@ -6235,18 +6431,21 @@ impl Shell {
                         &mut cutlass_speech::MediaSource::new(&readers, &file),
                         &clip,
                     )
-                    .map(|words| (words, heard_by(&recognizer)));
+                    .map(|words| (words, recognizer.heard_by()));
                     (Some(recognizer), words)
                 }
                 Err(error) => (None, Err(error)),
             };
+            let made = words.and_then(|(words, heard)| {
+                then(progress, &clip, words, heard).map_err(ShellError::Unavailable)
+            });
             Box::new(move |shell: &mut Shell| {
                 if recognizer.is_some() {
                     shell.speech.replace(recognizer);
                 }
-                let (words, heard) = words?;
+                let made = made?;
                 shell.still_heard(&clip)?;
-                land(shell, &clip, words, heard)
+                land(shell, &clip, made)
             })
         })
     }
@@ -6267,14 +6466,28 @@ impl Shell {
         words: &WordColumns,
         heard: &HeardBy,
     ) -> Result<(), ShellError> {
+        let lines = cutlass_transcription::lines_on_clip(clip, words).map_err(heard_error)?;
+        self.write_rerun_lines(caption, clip, lines, Some(heard))
+    }
+
+    /// Give the clip `caption` was heard from `lines` on `caption`'s lane,
+    /// in one step, and select the line now under `caption`'s start.
+    /// `heard` is what heard their words, `None` for a translation.
+    fn write_rerun_lines(
+        &mut self,
+        caption: &SegmentId,
+        clip: &HeardClip,
+        lines: Vec<(TimeRange, WordColumns)>,
+        heard: Option<&HeardBy>,
+    ) -> Result<(), ShellError> {
         let face = self.face.name().to_owned();
         let mut ids = FreshIds::new(self.session_draft()?, self.next_id);
         let mut fresh = |prefix: &str| ids.make(prefix);
-        let requests = cutlass_transcription::rerun_requests(
+        let requests = cutlass_transcription::recaption_requests(
             self.session_draft()?,
             caption,
-            clip,
-            words,
+            &clip.source_id,
+            lines,
             &face,
             heard,
             &mut fresh,
@@ -6494,7 +6707,20 @@ impl Shell {
     ) -> Result<(), ShellError> {
         let (caption, clip) = self.rerun_target()?;
         let words = heard_words(recognizer, source, &clip)?;
-        self.write_rerun(&caption, &clip, &words, &HeardBy::default())
+        let Some(language) = self.translated_lane(&caption) else {
+            return self.write_rerun(&caption, &clip, &words, &HeardBy::default());
+        };
+        crate::assistant::translator_note(self.settings()).map_err(ShellError::Unavailable)?;
+        let lines = translate::translated_lines(
+            self.settings(),
+            &clip,
+            &words,
+            &language,
+            &|| false,
+            &mut |_, _| {},
+        )
+        .map_err(ShellError::Unavailable)?;
+        self.write_rerun_lines(&caption, &clip, lines, None)
     }
 
     fn selected_speech(&self) -> Result<HeardClip, ShellError> {
@@ -7743,6 +7969,75 @@ impl Shell {
         })
     }
 
+    /// Blur the selected picture along its own movement, `frames` of
+    /// travel at each frame; 0 takes it off. One undo step.
+    pub fn set_move_blur(&mut self, frames: f64) -> Result<(), ShellError> {
+        let segment_id = self.picture_segment("a move blur belongs on a picture")?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetMoveBlur { segment_id, frames })
+    }
+
+    /// The selected picture's track matte: the clip it shows inside, how
+    /// that clip keeps it, and whether it is inverted. `None` without one,
+    /// or when its clip is gone.
+    #[must_use]
+    pub fn track_matte(&self) -> Option<(SegmentId, cutlass_model::MatteMode, bool)> {
+        let draft = self.draft()?;
+        let id = self.selected()?;
+        let (track, place) = draft.tracks.iter().enumerate().find_map(|(track, row)| {
+            row.segments
+                .iter()
+                .position(|segment| &segment.id == id)
+                .map(|place| (track, place))
+        })?;
+        let (_, _, matte) = cutlass_model::matte_of(draft, track, place)?;
+        Some((matte.source.clone(), matte.mode, matte.invert))
+    }
+
+    /// The clips the selected picture can show inside: every other picture
+    /// clip on this timeline, top row first, each with its name.
+    #[must_use]
+    pub fn matte_choices(&self) -> Vec<(SegmentId, String)> {
+        let (Some(draft), Some(id)) = (self.draft(), self.selected()) else {
+            return Vec::new();
+        };
+        draft
+            .tracks
+            .iter()
+            .filter(|track| {
+                matches!(
+                    track.kind,
+                    TrackType::Video
+                        | TrackType::Mixed
+                        | TrackType::Sticker
+                        | TrackType::Text
+                        | TrackType::Composition
+                )
+            })
+            .flat_map(|track| &track.segments)
+            .filter(|segment| &segment.id != id)
+            .map(|segment| (segment.id.clone(), clip_name(draft, segment)))
+            .collect()
+    }
+
+    /// Show the selected picture only inside `source`, kept by `mode`,
+    /// inverted with `invert`; `None` takes the matte off. One undo step.
+    pub fn set_matte(
+        &mut self,
+        source: Option<SegmentId>,
+        mode: cutlass_model::MatteMode,
+        invert: bool,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.picture_segment("a matte belongs on a picture")?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetMatte {
+            segment_id,
+            source_id: source,
+            mode,
+            invert,
+        })
+    }
+
     /// The selected clip is a picture or a sound, so its fade can change.
     #[must_use]
     pub fn fade_enabled(&self) -> bool {
@@ -8640,25 +8935,36 @@ impl Shell {
         self.run_export(plan)
     }
 
-    /// The loudness and peaks of the whole cut's mix, as a movie or sound
-    /// export in the default format (48 kHz stereo) carries it, read before
-    /// the file clips it at full scale. Nothing is written.
-    pub fn measure_mix(&mut self) -> Result<cutlass_export::Levels, ShellError> {
+    /// The loudness and peaks of the whole cut's mix in the default format
+    /// (48 kHz stereo), read before the file clips it at full scale: as it
+    /// sums, and as an export mastered with `ceiling` and `loudness` (see
+    /// [`SoundFormat`]) carries it, with the gain its target took. Nothing
+    /// is written.
+    pub fn measure_mix(
+        &mut self,
+        ceiling: Option<f32>,
+        loudness: Option<f32>,
+    ) -> Result<(cutlass_export::Levels, cutlass_export::SoundMeasure), ShellError> {
+        let raw = self.measure_mix_as(SoundFormat {
+            ceiling: None,
+            loudness: None,
+            ..SoundFormat::default()
+        })?;
+        let mastered = self.measure_mix_as(SoundFormat {
+            ceiling,
+            loudness,
+            ..SoundFormat::default()
+        })?;
+        Ok((raw.levels, mastered))
+    }
+
+    fn measure_mix_as(
+        &mut self,
+        sound: SoundFormat,
+    ) -> Result<cutlass_export::SoundMeasure, ShellError> {
         let draft = self.session_draft()?.clone();
         let range = self.export_range(&draft, ExportSpan::Whole)?;
-        let request = cutlass_export::ExportRequest {
-            range,
-            short_side: 0,
-            codec: CodecId::Aac,
-            bitrate: 0,
-            frame_rate: draft.frame_rate().unwrap_or(FrameRate::FPS_30),
-            container: cutlass_codec::ContainerId::Isobmff,
-            audio: Some(SoundFormat::default().export()),
-            sidecar: None,
-            late_by: 0,
-            constant_rate: false,
-            prores: ProresProfile::Standard,
-        };
+        let request = cutlass_export::mix_request(&draft, range, sound.export());
         let root = self.path.clone();
         let audio = cutlass_export::file_audio(&self.readers, &draft, root.as_deref());
         cutlass_export::measure_sound(&draft, &request, audio, None).map_err(export_failure)
@@ -10013,9 +10319,6 @@ struct RunningJob {
     stopping: bool,
 }
 
-/// The folder of the Cutlass cache that holds filmstrip thumbnails.
-const FILM_CACHE_FOLDER: &str = "Thumbnails";
-
 /// The requests that point every material stored at `missing` at the file
 /// stored at `stored`, which probed as `probed`. A movie takes a movie, a
 /// still a still, and a sound a sound; a material of another kind is left.
@@ -10072,6 +10375,11 @@ pub struct SelectionMix {
 /// What a finished job does on the window thread.
 pub(crate) type Landing = Box<dyn FnOnce(&mut Shell) -> Result<(), ShellError> + Send>;
 
+/// What a job shows while this machine readies the speech model for
+/// itself before its first use, 15 to 50 s, in its first launch only.
+pub(crate) const FIRST_SPEECH_LOAD: &str =
+    "Getting the speech model ready on this device, the first time only";
+
 /// Load `model` and tell it `language`; slow, so a job does it.
 fn load_speech(
     loaded: Option<cutlass_speech::model::Speech>,
@@ -10083,22 +10391,13 @@ fn load_speech(
         Some(speech) => speech,
         None => {
             progress.stage("Loading the speech model");
-            speech_model::load_speech_model(model).map_err(|_| {
-                ShellError::Unavailable("the speech model could not be loaded".to_owned())
-            })?
+            speech_model::load_speech_model(model, &|| progress.stage(FIRST_SPEECH_LOAD)).map_err(
+                |_| ShellError::Unavailable("the speech model could not be loaded".to_owned()),
+            )?
         }
     };
     speech.set_language(language);
     Ok(speech)
-}
-
-/// The model `speech` is and the language it last heard in, for a caption
-/// to record.
-fn heard_by(speech: &cutlass_speech::model::Speech) -> HeardBy {
-    HeardBy {
-        model: speech.model().id.to_owned(),
-        language: speech.heard_language().unwrap_or_default(),
-    }
 }
 
 /// The words of `clip`, heard through the shared speech crate.
@@ -10319,6 +10618,7 @@ fn clip_name(draft: &Draft, segment: &Segment) -> String {
     match draft.materials.get(segment.material_id.as_str()) {
         Some(MaterialRef::Video(video)) if video.freeze.is_some() => "Freeze".to_owned(),
         Some(MaterialRef::Video(video)) if !video.path.is_empty() => file_name(&video.path),
+        Some(MaterialRef::Audio(audio)) if let Some(name) = audio.name() => name.to_owned(),
         Some(MaterialRef::Audio(audio)) if !audio.path.is_empty() => file_name(&audio.path),
         Some(MaterialRef::Text(text)) if !text.content.is_empty() => text.content.clone(),
         Some(MaterialRef::Draft(compound)) if !compound.name.is_empty() => compound.name.clone(),
@@ -10707,6 +11007,7 @@ mod tests {
                             sample_rate,
                             channels,
                             bitrate,
+                            ..super::SoundFormat::default()
                         };
                         assert_eq!(sound.extension(), "m4a");
                         let export = sound.export();
@@ -12355,10 +12656,14 @@ mod tests {
         assert!(temp.path.join(".locked").is_file());
         let mut second = shell();
         let error = second.open_folder(&temp.path).unwrap_err();
+        // The refusal names the process that holds it and its lock file.
+        let said = error.to_string();
+        assert!(said.contains("open in another Cutlass"), "{said}");
         assert!(
-            error.to_string().contains("open in another Cutlass window"),
-            "{error}"
+            said.contains(&format!("process {}", std::process::id())),
+            "{said}"
         );
+        assert!(said.contains(".locked"), "{said}");
         assert!(second.draft().is_none());
     }
 
@@ -13035,6 +13340,133 @@ mod tests {
         let mut reopened = shell();
         reopened.open_folder(&temp.path).unwrap();
         assert_eq!(reopened.draft().unwrap().materials.videos.len(), 2);
+    }
+
+    /// A red clip on a row of its own at 0 for 2 s.
+    fn red(id: &str) -> cutlass_session::Request {
+        cutlass_session::Request::AddColor {
+            track_id: format!("{id}-row").into(),
+            segment_id: id.into(),
+            material_id: format!("{id}-colour").into(),
+            start: Micros(0),
+            duration: Micros(2_000_000),
+            color: "#FF0000".to_owned(),
+        }
+    }
+
+    fn opacity(id: &str, opacity: f64) -> cutlass_session::Request {
+        cutlass_session::Request::SetOpacity {
+            segment_id: id.into(),
+            opacity,
+        }
+    }
+
+    fn clip_ids(desktop: &Shell) -> Vec<String> {
+        desktop
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .map(|segment| segment.id.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn closing_and_opening_a_project_again_keeps_undo_and_redo() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.apply(red("one")).unwrap();
+        desktop.apply(opacity("one", 0.4)).unwrap();
+        desktop.apply(red("two")).unwrap();
+        desktop.undo().unwrap();
+        let dimmed = desktop.draft().unwrap().clone();
+        // The autosave writes it as a save does.
+        std::thread::sleep(super::AUTOSAVE_GAP);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while let Some(wait) = desktop.autosave() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the autosave never landed"
+            );
+            std::thread::sleep(wait);
+        }
+        assert!(!desktop.unsaved());
+        drop(desktop);
+
+        let mut reopened = shell();
+        reopened.open_folder(&temp.path).unwrap();
+        assert_eq!(reopened.draft().unwrap(), &dimmed);
+        assert!(reopened.can_undo());
+        reopened.redo().unwrap();
+        assert_eq!(clip_ids(&reopened), ["two", "one"]);
+        reopened.undo().unwrap();
+        reopened.undo().unwrap();
+        let one = reopened.draft().unwrap().tracks[0].segments[0].clip.alpha;
+        assert!((one - 1.0).abs() < 1e-9, "{one}");
+        reopened.undo().unwrap();
+        assert!(clip_ids(&reopened).is_empty());
+        assert!(matches!(
+            reopened.undo(),
+            Err(ShellError::Edit(EditError::EmptyUndo))
+        ));
+        // Opened again after those undos, it is where they left it, with
+        // all three ahead to redo.
+        reopened.save().unwrap();
+        drop(reopened);
+        let mut again = shell();
+        again.open_folder(&temp.path).unwrap();
+        assert!(clip_ids(&again).is_empty());
+        for _ in 0..3 {
+            again.redo().unwrap();
+        }
+        assert_eq!(clip_ids(&again), ["two", "one"]);
+    }
+
+    #[test]
+    fn clearing_the_undo_history_takes_the_saved_steps_out_of_the_folder() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.apply(red("kept")).unwrap();
+        desktop.apply(red("secret")).unwrap();
+        desktop.undo().unwrap();
+        desktop.save().unwrap();
+        let history = temp.path.join("Timelines/draft/cutlass_history.json");
+        let saved = std::fs::read_to_string(&history).unwrap();
+        assert!(saved.contains("secret"), "{saved}");
+        desktop.clear_undo_history().unwrap();
+        assert!(!desktop.can_undo() && !desktop.can_redo());
+        assert!(!desktop.unsaved());
+        let saved = std::fs::read_to_string(&history).unwrap();
+        assert!(!saved.contains("secret"), "{saved}");
+        drop(desktop);
+        let mut reopened = shell();
+        reopened.open_folder(&temp.path).unwrap();
+        assert_eq!(clip_ids(&reopened), ["kept"]);
+        assert!(!reopened.can_undo() && !reopened.can_redo());
+    }
+
+    #[test]
+    fn a_draft_changed_outside_starts_undo_fresh() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.apply(red("one")).unwrap();
+        desktop.save().unwrap();
+        drop(desktop);
+        // Another app writes the draft and not the history.
+        let mut folder = Folder::read(&temp.path).unwrap();
+        folder.draft.name = "Changed".to_owned();
+        folder.save(&temp.path).unwrap();
+        let mut reopened = shell();
+        reopened.open_folder(&temp.path).unwrap();
+        assert_eq!(clip_ids(&reopened), ["one"]);
+        assert!(!reopened.can_undo());
     }
 
     #[test]
@@ -14799,7 +15231,63 @@ mod tests {
     }
 
     /// A 64 by 64 project, open, with nothing on it.
+    /// The few stickers of each published set the stickers crate keeps for
+    /// tests, read into the shelf as downloaded sets are.
+    fn read_test_sticker_sets() {
+        let sets =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/stickers/testdata/sets");
+        let problems = cutlass_stickers::load_sets(&sets);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn the_sticker_sets_in_the_folder_are_listed_and_one_comes_off() {
+        let temp = Temp::new();
+        let sets = temp
+            .path
+            .join("Content")
+            .join(cutlass_content::STICKER_SETS);
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/stickers/testdata/sets");
+        for entry in std::fs::read_dir(&fixtures).unwrap() {
+            let from = entry.unwrap().path();
+            if !from.is_dir() {
+                continue;
+            }
+            let to = sets.join(from.file_name().unwrap());
+            std::fs::create_dir_all(&to).unwrap();
+            for file in std::fs::read_dir(&from).unwrap() {
+                let file = file.unwrap().path();
+                std::fs::copy(&file, to.join(file.file_name().unwrap())).unwrap();
+            }
+        }
+        let mut desktop = shell();
+        desktop.keep_content_folder(temp.path.join("Content"));
+        let listed: Vec<_> = desktop
+            .sticker_sets()
+            .into_iter()
+            .map(|set| (set.id, set.installed))
+            .collect();
+        let one = Some("1".to_owned());
+        assert_eq!(
+            listed,
+            [
+                ("cutlass".to_owned(), one.clone()),
+                ("noto-emoji".to_owned(), one.clone()),
+                ("noto-emoji-animation".to_owned(), one.clone()),
+            ]
+        );
+        // No index has come, so nothing can be downloaded.
+        assert!(desktop.download_sticker_set("noto-emoji").is_err());
+        desktop.remove_sticker_set("cutlass").unwrap();
+        assert!(!sets.join("cutlass").exists());
+        assert_eq!(desktop.sticker_sets().len(), 2);
+        // The other tests' sets are read back.
+        read_test_sticker_sets();
+    }
+
     fn sticker_project(temp: &Temp) -> Shell {
+        read_test_sticker_sets();
         let mut draft = Draft::empty("draft");
         draft.canvas_config.width = 64;
         draft.canvas_config.height = 64;
@@ -14824,7 +15312,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bundled_picture_sticker_is_written_as_shipped_and_placed() {
+    fn a_downloaded_picture_sticker_is_written_as_published_and_placed() {
         let temp = Temp::new();
         let mut desktop = sticker_project(&temp);
         let clear = digest(&desktop.preview_bytes().unwrap().rgba);
@@ -14868,7 +15356,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bundled_lottie_sticker_plays_whole_rounds_and_loops() {
+    fn a_downloaded_lottie_sticker_plays_whole_rounds_and_loops() {
         let temp = Temp::new();
         let mut desktop = sticker_project(&temp);
         let sticker = cutlass_stickers::sticker("noto-anim-1f525").unwrap();
@@ -14945,6 +15433,7 @@ mod tests {
     #[test]
     fn a_sticker_lasts_whole_rounds_of_its_animation() {
         use super::{STICKER_LENGTH, sticker_length};
+        read_test_sticker_sets();
         let fire = cutlass_stickers::sticker("noto-anim-1f525").unwrap();
         assert_eq!(sticker_length(fire), Micros(2_166_666));
         // 2.25 s: one round, the most that fits.
@@ -14952,10 +15441,7 @@ mod tests {
         assert_eq!(sticker_length(hundred), Micros(2_250_000));
         let still = cutlass_stickers::sticker("noto-1f525").unwrap();
         assert_eq!(sticker_length(still), STICKER_LENGTH);
-        assert_eq!(
-            sticker_length(&cutlass_stickers::STICKERS[0]),
-            STICKER_LENGTH
-        );
+        assert_eq!(sticker_length(&cutlass_stickers::DRAWN[0]), STICKER_LENGTH);
     }
 
     #[test]
@@ -16077,6 +16563,88 @@ mod tests {
         assert!(played[8..].iter().all(|sample| *sample == 0.0));
     }
 
+    /// One second of a full-scale 1 kHz sine, 48 kHz mono 16-bit.
+    fn write_sine(path: &Path) {
+        let rate = 48_000_u32;
+        let mut payload = Vec::new();
+        for frame in 0..rate {
+            let phase = std::f64::consts::TAU * 1_000.0 * f64::from(frame) / f64::from(rate);
+            let sample = (phase.sin() * 32_767.0).round() as i16;
+            payload.extend_from_slice(&sample.to_le_bytes());
+        }
+        let data_bytes = u32::try_from(payload.len()).expect("wav size");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_bytes.to_le_bytes());
+        bytes.extend_from_slice(&payload);
+        std::fs::write(path, bytes).expect("wav");
+    }
+
+    /// v24 and ten more of the film remakes: a hot mix played louder than
+    /// it exported. Playback masters it as the movie export does: under
+    /// the project's ceiling the lossy headroom lower, and at a loudness
+    /// target by the gain a whole-mix measurement off the main thread
+    /// found, the same gain the export takes.
+    #[test]
+    fn playback_masters_a_hot_mix_as_the_movie_export_does() {
+        let temp = Temp::new();
+        write_sine(&temp.path.join("hot.wav"));
+        tone_project(&temp.path, "hot.wav");
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        // The clip at twice full scale: 6 dB over.
+        let clip = desktop.draft().unwrap().tracks.last().unwrap().segments[0]
+            .id
+            .clone();
+        desktop
+            .apply(super::Request::SetVolume {
+                segment_id: clip,
+                volume: 2.0,
+            })
+            .unwrap();
+        let ceiling = 10_f32.powf((-1.0 - cutlass_export::LOSSY_HEADROOM_DB) / 20.0);
+        desktop.play();
+        let played = preview_samples(desktop.queued_preview());
+        assert!(!played.is_empty());
+        let peak = played.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        assert!(peak <= ceiling && peak > 0.5 * ceiling, "{peak}");
+        desktop.pause();
+
+        // A target: the gain is measured on its own thread, and plays once
+        // it lands.
+        desktop.set_mastering(Some(-1.0), Some(-20.0)).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let mut gain = desktop.play_gain_db();
+        while (desktop.play_gain.measuring() || gain == 0.0) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            gain = desktop.play_gain_db();
+        }
+        let (_, mastered) = desktop.measure_mix(Some(-1.0), Some(-20.0)).unwrap();
+        assert_eq!(gain, mastered.gain_db);
+        assert!(gain < -10.0, "{gain}");
+        desktop.seek(Micros(0));
+        desktop.play();
+        let played = preview_samples(desktop.queued_preview());
+        let peak = played.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        // Twice full scale turned down by the gain, under the ceiling.
+        let expected = 2.0 * 10_f32.powf(gain as f32 / 20.0);
+        assert!((peak / expected - 1.0).abs() < 0.02, "{peak} {expected}");
+        // With no target the measured gain is not played.
+        desktop.pause();
+        desktop.set_mastering(Some(-1.0), None).unwrap();
+        assert_eq!(desktop.play_gain_db(), 0.0);
+    }
+
     #[test]
     fn play_queues_the_mixed_tone_and_a_mute_or_a_host_with_no_device_stays_silent() {
         let temp = Temp::new();
@@ -16901,6 +17469,7 @@ mod tests {
             Key::StrokeWidth,
             Key::StrokeOpacity,
             Key::Corners,
+            Key::TrimEnd,
         ] {
             assert!(times(&desktop, other).is_empty(), "{other:?}");
         }
@@ -16911,6 +17480,29 @@ mod tests {
         assert!((shape.global_alpha - 0.6).abs() < 1e-6);
         assert!((shape.border_width - 10.0).abs() < 1e-6);
         assert_eq!(shape.color, "#ff0000");
+
+        // The stroke draws on: its trim end keyed 0 here and 1 a second on,
+        // the start stored.
+        desktop.set_shape_trim(0.2, 0.0, 0.0).unwrap();
+        desktop
+            .toggle_setting_key(KeyedSetting::ShapeStyle(Key::TrimEnd))
+            .unwrap();
+        desktop.seek(Micros(2_000_000));
+        desktop.set_shape_trim(0.2, 1.0, 0.0).unwrap();
+        assert_eq!(times(&desktop, Key::TrimEnd).len(), 2);
+        assert!(times(&desktop, Key::TrimStart).is_empty());
+        desktop.seek(Micros(1_500_000));
+        let trim = desktop.shape().unwrap().stroke_trim();
+        assert!((trim.end - 0.5).abs() < 1e-6, "{trim:?}");
+        assert!((trim.start - 0.2).abs() < 1e-9);
+
+        // Frost is stored, and one undo takes it off again.
+        desktop.set_shape_frost(1.5).unwrap();
+        assert!((desktop.shape().unwrap().frost - 1.5).abs() < 1e-9);
+        assert!(times(&desktop, Key::Frost).is_empty());
+        assert!(desktop.set_shape_frost(9.0).is_err());
+        desktop.undo().unwrap();
+        assert!(desktop.shape().unwrap().frost.abs() < 1e-9);
     }
 
     #[test]
@@ -16950,6 +17542,48 @@ mod tests {
                 .ease_setting_keys(KeyedSetting::Rotation, None)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn the_hold_curve_from_the_graphs_row_steps_a_part_on_its_key() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        let mut video = MaterialVideo::new("picture");
+        video.path = "clip.mp4".to_owned();
+        video.width = 640;
+        video.height = 360;
+        draft.materials.videos.push(video);
+        let mut picture = Segment::new("picture", "picture", TimeRange::new(0, 2_000_000));
+        picture.source_range = Some(TimeRange::new(0, 2_000_000));
+        draft.tracks[0].segments.push(picture);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some(SegmentId::new("picture")));
+        use super::KeyedSetting;
+        desktop.toggle_setting_key(KeyedSetting::Scale).unwrap();
+        desktop.seek(Micros(1_500_000));
+        desktop.set_scale(2.0).unwrap();
+        desktop.seek(Micros(1_000_000));
+        // The Graphs row offers Hold among its curves.
+        let hold = cutlass_editor::key_graphs()
+            .into_iter()
+            .find(|graph| graph.name == cutlass_model::HOLD)
+            .unwrap();
+        desktop
+            .ease_setting_keys(KeyedSetting::Scale, Some(hold.name.clone()))
+            .unwrap();
+        assert_eq!(
+            desktop.setting_keys(KeyedSetting::Scale).unwrap().graph,
+            Some(hold.name)
+        );
+        // Halfway it still holds the first key's size, and on the key it
+        // has jumped.
+        assert!((desktop.inspection().unwrap().scale_x - 1.0).abs() < 1e-9);
+        desktop.seek(Micros(1_499_999));
+        assert!((desktop.inspection().unwrap().scale_x - 1.0).abs() < 1e-9);
+        desktop.seek(Micros(1_500_000));
+        assert!((desktop.inspection().unwrap().scale_x - 2.0).abs() < 1e-9);
     }
 
     #[test]
@@ -17691,6 +18325,40 @@ mod tests {
         desktop.undo().unwrap();
         assert!((desktop.clip_space().unwrap().tilt - 50.0).abs() < 1e-6);
         assert_eq!(stored(&desktop).pivot_z, -0.5);
+        // A body: thick with dark sides, then bent and waved, each one
+        // undo step; a refused thickness leaves it.
+        desktop.set_clip_thickness(0.04, "#202020").unwrap();
+        assert_eq!(
+            (stored(&desktop).thickness, stored(&desktop).edge.as_str()),
+            (0.04, "#202020")
+        );
+        assert_eq!(desktop.clip_space().unwrap().edge, Some([32, 32, 32]));
+        assert!(desktop.set_clip_thickness(-1.0, "").is_err());
+        assert_eq!(stored(&desktop).thickness, 0.04);
+        desktop.set_clip_bend(45.0).unwrap();
+        desktop.set_clip_wave(0.1).unwrap();
+        desktop.set_clip_wave_length(0.5).unwrap();
+        desktop.set_clip_wave_phase(90.0).unwrap();
+        let space = stored(&desktop);
+        assert_eq!(
+            [space.bend, space.wave, space.wave_length, space.wave_phase],
+            [45.0, 0.1, 0.5, 90.0]
+        );
+        desktop.undo().unwrap();
+        assert_eq!(stored(&desktop).wave_phase, 0.0);
+        desktop.redo().unwrap();
+        // Keyed bend: a key here, another later; between them, halfway,
+        // the stored bend untouched.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::Bend)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_clip_bend(85.0).unwrap();
+        desktop.seek(Micros(2_500_000));
+        let bend = desktop.clip_space().unwrap().bend;
+        assert!(bend > 45.0 && bend < 85.0, "{bend}");
+        assert_eq!(stored(&desktop).bend, 45.0);
+        assert!(desktop.set_clip_bend(f64::NAN).is_err());
         // A camera has its own panel, not this one.
         desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
         assert_eq!(desktop.clip_space(), None);
@@ -17783,6 +18451,41 @@ mod tests {
         desktop.set_camera_pan(8.0).unwrap();
         let turned = backdrop_scale(&desktop);
         assert!(turned > aside * 1.01, "{aside} {turned}");
+    }
+
+    #[test]
+    fn the_camera_panel_orbits_a_point_ahead_and_turns_about_its_eye_again() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        assert_eq!(desktop.camera().unwrap().orbit, 0.0);
+        let reach = cutlass_model::CAMERA_REACH;
+        desktop.set_camera_orbit(reach).unwrap();
+        assert_eq!(desktop.camera().unwrap().orbit, reach);
+        let camera = desktop.selected().cloned().unwrap();
+        let stored = |desktop: &Shell| {
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| segment.id == camera)
+                .unwrap()
+                .clip
+                .space
+                .pivot_z
+        };
+        assert_eq!(stored(&desktop), -reach);
+        // A distance behind the camera is refused and changes nothing.
+        assert!(desktop.set_camera_orbit(-1.0).is_err());
+        assert!(desktop.set_camera_orbit(f64::NAN).is_err());
+        assert_eq!(stored(&desktop), -reach);
+        // One undo step each way.
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().orbit, 0.0);
+        desktop.redo().unwrap();
+        desktop.set_camera_orbit(0.0).unwrap();
+        assert_eq!(stored(&desktop), 0.0);
     }
 
     #[test]
@@ -18402,6 +19105,66 @@ mod tests {
             "the opacity must be from zero to one"
         );
         assert_eq!(desktop.inspection().unwrap().opacity, 0.0);
+
+        // A move blur is the picture's too, in frames of its travel.
+        assert_eq!(desktop.inspection().unwrap().move_blur, 0.0);
+        desktop.set_move_blur(1.5).unwrap();
+        assert_eq!(desktop.inspection().unwrap().move_blur, 1.5);
+        assert_eq!(
+            desktop.set_move_blur(4.5).unwrap_err().to_string(),
+            "the move blur must be from zero to four frames"
+        );
+        desktop.undo().unwrap();
+        assert_eq!(desktop.inspection().unwrap().move_blur, 0.0);
+        desktop.select(Some(SegmentId::new("tone")));
+        assert_eq!(
+            desktop.set_move_blur(1.0).unwrap_err().to_string(),
+            "a move blur belongs on a picture"
+        );
+        desktop.select(Some(SegmentId::new("picture")));
+
+        // A track matte names another picture clip, not a sound.
+        let choices: Vec<SegmentId> = desktop
+            .matte_choices()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(choices, [SegmentId::new("caption")]);
+        assert_eq!(desktop.track_matte(), None);
+        desktop
+            .set_matte(
+                Some(SegmentId::new("caption")),
+                cutlass_model::MatteMode::Luma,
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            desktop.track_matte(),
+            Some((
+                SegmentId::new("caption"),
+                cutlass_model::MatteMode::Luma,
+                true
+            ))
+        );
+        assert_eq!(
+            desktop
+                .set_matte(
+                    Some(SegmentId::new("tone")),
+                    cutlass_model::MatteMode::Alpha,
+                    false
+                )
+                .unwrap_err()
+                .to_string(),
+            "a matte must be another picture clip on this timeline"
+        );
+        desktop
+            .set_matte(None, cutlass_model::MatteMode::Alpha, false)
+            .unwrap();
+        assert_eq!(desktop.track_matte(), None);
+        desktop.undo().unwrap();
+        assert!(desktop.track_matte().is_some());
+        desktop.undo().unwrap();
+        assert_eq!(desktop.track_matte(), None);
 
         let main = desktop.draft().unwrap().tracks[0].id.clone();
         desktop
@@ -19912,6 +20675,59 @@ mod tests {
         assert!(rest.is_empty() && pixels.iter().all(near));
     }
 
+    /// With the platform encoder off, HEVC export runs the Rust encoder,
+    /// and the movie it writes plays back through the Rust decoder.
+    #[test]
+    fn an_hevc_export_without_the_platform_plays_back() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        let (mut desktop, readers) = rust_only_shell();
+        desktop.open_folder(&temp.path).unwrap();
+        assert!(desktop.encodes(CodecId::Hevc));
+        let destination = temp.path.join("hevc.mp4");
+        desktop
+            .export(ExportRequest {
+                path: destination.clone(),
+                short_side: 480,
+                codec: CodecId::Hevc,
+                sound: false,
+                ..ExportRequest::default()
+            })
+            .unwrap();
+        land_job(&mut desktop);
+        assert_eq!(desktop.notice(), "Exported hevc.mp4");
+        let bytes = std::fs::read(&destination).unwrap();
+        assert!(bytes.windows(4).any(|w| w == b"hvcC"));
+
+        // The clip is one flat blue-grey: one luma level, blue above grey
+        // and red below it, everywhere.
+        let mut media = readers.open(&destination).unwrap();
+        let held = media
+            .decode_at(Micros(1_500_000), &TimeRange::new(0, 10_000_000))
+            .unwrap();
+        let cutlass_engine::DecodedFrame::Coded {
+            width,
+            height,
+            pixel,
+            bytes,
+            ..
+        } = held.frame
+        else {
+            panic!("a coded picture");
+        };
+        assert_eq!((width, height, pixel), (960, 480, PixelFormat::Yuv420p));
+        let luma = (width * height) as usize;
+        let (y, chroma) = bytes.split_at(luma);
+        let (u, v) = chroma.split_at(luma / 4);
+        assert_eq!(v.len(), luma / 4);
+        let flat = |plane: &[u8]| {
+            let first = plane[0];
+            plane.iter().all(|&s| s.abs_diff(first) <= 2)
+        };
+        assert!(flat(y) && flat(u) && flat(v));
+        assert!(u[0] > 140 && v[0] < 116, "{} {}", u[0], v[0]);
+    }
+
     #[test]
     fn motion_jpeg_is_given_five_times_the_h264_rate() {
         use super::ExportQuality;
@@ -20655,6 +21471,7 @@ mod tests {
                     sample_rate: 44_100,
                     channels: 1,
                     bitrate: 0,
+                    ..super::SoundFormat::default()
                 },
                 ..ExportRequest::default()
             },
@@ -20706,6 +21523,7 @@ mod tests {
                     sample_rate: 44_100,
                     channels: 1,
                     bitrate: 128_000,
+                    ..super::SoundFormat::default()
                 },
                 ..ExportRequest::default()
             },
@@ -22778,13 +23596,16 @@ mod tests {
         assert_eq!(lane.segments[0].target, TimeRange::new(0, 1_000_000));
         assert_eq!(lane.segments[0].speed, 2.0);
         assert_eq!(draft.materials.audios.len(), 2);
+        // The clip's own copy of the library's card says its sound is apart.
+        let (picture, _) = super::placed(draft, &SegmentId::new("picture")).expect("picture");
+        assert_ne!(picture.material_id.as_str(), "picture");
         assert!(
             draft
                 .materials
                 .audios
                 .iter()
                 .any(|audio| audio.kind == "video_original_sound"
-                    && audio.video_id.as_str() == "picture")
+                    && audio.video_id == picture.material_id)
         );
         assert_eq!(
             desktop.extract_sound().unwrap_err().to_string(),
@@ -23736,10 +24557,14 @@ mod tests {
         assert!(!desktop.reversed());
         desktop.toggle_reverse().unwrap();
         assert!(desktop.reversed());
-        assert_eq!(
-            desktop.draft().unwrap().materials.videos[0].reverse_path,
-            ""
-        );
+        let draft = desktop.draft().unwrap();
+        let (picture, _) = super::placed(draft, &SegmentId::new("picture")).expect("picture");
+        let Some(cutlass_model::MaterialRef::Video(own)) =
+            draft.materials.get(picture.material_id.as_str())
+        else {
+            panic!("the clip plays no picture");
+        };
+        assert_eq!(own.reverse_path, "");
         assert_eq!(
             desktop.draft().unwrap().tracks[0].segments[0].target,
             TimeRange::new(0, 2_000_000)
@@ -23763,9 +24588,10 @@ mod tests {
         desktop.select(Some(SegmentId::new("tone")));
         assert!(desktop.reverse_enabled());
         assert!(!desktop.freeze_enabled());
+        let pictures = desktop.draft().unwrap().materials.videos.len();
         desktop.toggle_reverse().unwrap();
         assert!(desktop.reversed());
-        assert_eq!(desktop.draft().unwrap().materials.videos.len(), 1);
+        assert_eq!(desktop.draft().unwrap().materials.videos.len(), pictures);
         assert_eq!(source_at_start(&desktop, "tone"), 1_999_999);
         desktop.toggle_reverse().unwrap();
         assert_eq!(source_at_start(&desktop, "tone"), 0);

@@ -50,12 +50,23 @@ extension EditorModel {
             return
         }
         pause()
-        if !speechModelReady(root: Places.root) {
+        let chosen = chosenSpeechModel
+        if !chosen.ready || !chosen.speedup.isEmpty {
+            // Missing, or here without its faster encoder: ask first.
             speechClip = clip.id
             askSpeechModel = true
             return
         }
         transcribe(clip.id)
+    }
+
+    /// The speech model the settings choose, and whether it is on the
+    /// phone: Parakeet until another is picked.
+    var chosenSpeechModel: SpeechModelCard {
+        let root = Places.root
+        let models = speechModels(root: root)
+        let choice = speechChoice(root: root)
+        return models.first { $0.id == choice.model } ?? models[0]
     }
 
     /// The selected video or sound, else the main clip under the playhead,
@@ -68,12 +79,34 @@ extension EditorModel {
         return clipUnderPlayhead ?? lanes.first(where: \.main)?.clips.first
     }
 
-    /// Rust's question before the download, with its size.
-    var speechQuestion: String { speechModelQuestion() }
+    /// Rust's question before the chosen model's download, with its size
+    /// and license: the faster encoder's when only that is missing.
+    var speechQuestion: String {
+        let chosen = chosenSpeechModel
+        return chosen.ready ? chosen.speedup : chosen.question
+    }
 
+    /// The title over `speechQuestion`.
+    var speechTitle: String {
+        chosenSpeechModel.ready ? "Download the faster speech encoder?" : "Download the speech model?"
+    }
+
+    /// Not now. For the faster encoder the no is kept and the clip is
+    /// heard on the encoder the phone has.
     func declineSpeechModel() {
         askSpeechModel = false
+        let chosen = chosenSpeechModel
+        guard chosen.ready, let clip = speechClip else {
+            speechClip = nil
+            return
+        }
         speechClip = nil
+        do {
+            try declineSpeechSpeedup(root: Places.root, model: chosen.id)
+        } catch {
+            show(error)
+        }
+        transcribe(clip)
     }
 
     /// Download the model, then hear the clip that waited for it.
@@ -85,8 +118,11 @@ extension EditorModel {
         let listener = makeSpeechListener()
         speechListener = listener
         let root = Places.root
+        let wanted = chosenSpeechModel.id
         Task.detached(priority: .userInitiated) {
-            let result = Result { try downloadSpeechModel(root: root, progress: listener) }
+            let result = Result {
+                try downloadSpeechModelOf(root: root, model: wanted, progress: listener)
+            }
             await MainActor.run {
                 switch result {
                 case .success: self.transcribe(clip)
@@ -119,7 +155,7 @@ extension EditorModel {
                 try editor.save()
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = false
+                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
                 self.speech = nil
                 self.speechListener = nil
                 switch result {
@@ -181,6 +217,7 @@ struct SpeechBanner: View {
         case .downloading: "Downloading the speech model"
         case .preparing: "Preparing the speech model"
         case .loading: "Loading the speech model"
+        case .readyingOnDevice: "Getting the speech model ready on this device, the first time only"
         case .listening: "Listening for speech"
         }
     }

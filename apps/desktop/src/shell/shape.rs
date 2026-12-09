@@ -274,6 +274,37 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// Glow round the outside of the selected shape; a radius or an opacity
+    /// of 0 takes the glow off.
+    pub fn set_shape_glow(
+        &mut self,
+        color: &str,
+        radius: f64,
+        opacity: f64,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        self.apply(Request::SetShapeGlow {
+            segment_id,
+            color: color.to_owned(),
+            radius,
+            opacity,
+        })
+    }
+
+    /// Draw the selected shape's stroke with `cap` ends and `join` corners.
+    pub fn set_shape_stroke_ends(
+        &mut self,
+        cap: cutlass_model::StrokeCap,
+        join: cutlass_model::StrokeJoin,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        self.apply(Request::SetShapeStrokeEnds {
+            segment_id,
+            cap,
+            join,
+        })
+    }
+
     /// Switch the stroke on at its starting weight, or off.
     pub fn toggle_shape_stroke(&mut self) -> Result<(), ShellError> {
         let shape = self.shape().ok_or_else(not_shape)?;
@@ -297,6 +328,37 @@ impl Shell {
         let most = radius.iter().copied().fold(0.0_f64, f64::max);
         let corners = Request::SetShapeCorners { segment_id, radius };
         let requests = self.with_shape_keys(corners, &[(Key::Corners, vec![most])]);
+        self.apply_requests(&requests)
+    }
+
+    /// Blur what is drawn behind the selected shape, inside its outline;
+    /// 0 takes the frost off.
+    pub fn set_shape_frost(&mut self, frost: f64) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        let request = Request::SetShapeFrost { segment_id, frost };
+        let requests = self.with_shape_keys(request, &[(Key::Frost, vec![frost])]);
+        self.apply_requests(&requests)
+    }
+
+    /// Draw only the part of the selected shape's stroke from `start` to
+    /// `end` of its outline, each 0 to 1, moved along by `offset` outline
+    /// lengths. 0 to 1 draws all of it.
+    pub fn set_shape_trim(&mut self, start: f64, end: f64, offset: f64) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        let trim = Request::SetShapeTrim {
+            segment_id,
+            start,
+            end,
+            offset,
+        };
+        let requests = self.with_shape_keys(
+            trim,
+            &[
+                (Key::TrimStart, vec![start]),
+                (Key::TrimEnd, vec![end]),
+                (Key::TrimOffset, vec![offset]),
+            ],
+        );
         self.apply_requests(&requests)
     }
 

@@ -31,6 +31,8 @@ pub struct LatmMuxer {
     params: Option<CodecParams>,
     bytes: Vec<u8>,
     sent_config: bool,
+    /// The configuration's own bits, without its byte padding.
+    config_bits: usize,
     done: bool,
     samples: u64,
 }
@@ -200,6 +202,7 @@ impl LatmMuxer {
             params: None,
             bytes: Vec::new(),
             sent_config: false,
+            config_bits: 0,
             done: false,
             samples: 0,
         }
@@ -231,6 +234,7 @@ impl Muxer for LatmMuxer {
                 what: "audio specific config",
             });
         }
+        self.config_bits = asc_bits(&params.extra)?;
         self.params = Some(params);
         Ok(0)
     }
@@ -252,7 +256,7 @@ impl Muxer for LatmMuxer {
             body.write(1, 1);
         } else {
             body.write(0, 1);
-            write_mux_config(&mut body, &params.extra);
+            write_mux_config(&mut body, &params.extra, self.config_bits);
             self.sent_config = true;
         }
         write_length(&mut body, packet.data.len());
@@ -283,14 +287,24 @@ impl Muxer for LatmMuxer {
     }
 }
 
-fn write_mux_config(out: &mut BitOut, asc: &[u8]) {
+/// How many bits of a padded `AudioSpecificConfig` are its own: LATM
+/// carries it unpadded, so a 25-bit explicit SBR configuration must not
+/// bring its seven padding bits.
+fn asc_bits(asc: &[u8]) -> Result<usize, CodecError> {
+    let mut bits = Bits::new(asc);
+    let _ = read_asc(&mut bits)?;
+    Ok(bits.pos)
+}
+
+fn write_mux_config(out: &mut BitOut, asc: &[u8], count: usize) {
     out.write(0, 1);
     out.write(1, 1);
     out.write(0, 6);
     out.write(0, 4);
     out.write(0, 3);
-    for byte in asc {
-        out.write(u32::from(*byte), 8);
+    for at in 0..count {
+        let bit = asc.get(at / 8).map_or(0, |byte| (byte >> (7 - at % 8)) & 1);
+        out.write(u32::from(bit), 1);
     }
     out.write(0, 3);
     out.write(0xFF, 8);
@@ -350,10 +364,14 @@ fn read_mux_config(bits: &mut Bits<'_>) -> Result<ParsedAsc, CodecError> {
 fn read_asc(bits: &mut Bits<'_>) -> Result<ParsedAsc, CodecError> {
     let start = bits.pos;
     let aot = read_aot(bits)?;
-    let rate = read_rate(bits)?;
+    let mut rate = read_rate(bits)?;
     let channels = bits.read(4)?;
+    // Explicit SBR (object type 5, or 29 with parametric stereo) decodes
+    // at the extension rate, two output samples per core sample.
+    let mut upsample = 1;
     if aot == 5 || aot == 29 {
-        let _ext = read_rate(bits)?;
+        rate = read_rate(bits)?;
+        upsample = 2;
         let core = read_aot(bits)?;
         if core != 2 {
             return Err(CodecError::Unsupported {
@@ -366,7 +384,7 @@ fn read_asc(bits: &mut Bits<'_>) -> Result<ParsedAsc, CodecError> {
         });
     }
     let layout = layout_for(channels)?;
-    let frame = if bits.read(1)? == 0 { 1024 } else { 960 };
+    let frame = if bits.read(1)? == 0 { 1024 } else { 960 } * upsample;
     if bits.read(1)? != 0 {
         return Err(CodecError::Unsupported { what: "core coder" });
     }
@@ -504,20 +522,24 @@ impl<'a> Bits<'a> {
     }
 
     fn bytes_from(&self, start: usize) -> Result<Vec<u8>, CodecError> {
-        if self.pos < start || !(self.pos - start).is_multiple_of(8) {
+        if self.pos < start {
             return Err(CodecError::Malformed {
                 at_bit: self.pos as u64,
                 what: "audio specific config",
             });
         }
+        // A configuration that is not a whole number of bytes, such as
+        // explicit SBR's 25 bits, is zero-padded as in an `esds`.
         let mut out = Vec::new();
         let mut at = start;
         while at < self.pos {
             let mut byte = 0u8;
             for shift in (0..8).rev() {
-                let src = self.data[at / 8];
-                let bit = (src >> (7 - (at % 8))) & 1;
-                byte |= bit << shift;
+                if at < self.pos {
+                    let src = self.data[at / 8];
+                    let bit = (src >> (7 - (at % 8))) & 1;
+                    byte |= bit << shift;
+                }
                 at += 1;
             }
             out.push(byte);
@@ -686,6 +708,76 @@ mod tests {
         command.args(["-f", "s16le", "-ac", "1", "-ar", "48000"]);
         let status = command.arg(output).output().unwrap();
         assert!(status.status.success(), "{status:?}");
+    }
+
+    /// An `AudioMuxElement` with its own `StreamMuxConfig` around `asc`,
+    /// which is `asc_bits` long, and a one-byte payload.
+    fn element_with_config(asc: u32, asc_bits: u32) -> Vec<u8> {
+        let mut bits = super::BitOut::new();
+        bits.write(0, 1);
+        bits.write(0, 1);
+        bits.write(1, 1);
+        bits.write(0, 6);
+        bits.write(0, 4);
+        bits.write(0, 3);
+        bits.write(asc, asc_bits);
+        bits.write(0, 3);
+        bits.write(0xFF, 8);
+        bits.write(0, 1);
+        bits.write(0, 1);
+        bits.write(1, 8);
+        bits.write(0xAB, 8);
+        let element = bits.finish();
+        let mut frame = vec![0x56, 0xE0, u8::try_from(element.len()).unwrap_or(0)];
+        frame.extend(element);
+        frame
+    }
+
+    #[test]
+    fn explicit_sbr_reports_the_extension_rate_and_twice_the_frame() {
+        // Object type 5, core 22.05 kHz stereo, extension 44.1 kHz, then
+        // AAC-LC's GASpecificConfig: 25 bits.
+        let asc = 0x2B92_0800 >> 7;
+        let mut demux = LatmDemuxer::new();
+        demux.push_bytes(&element_with_config(asc, 25)).unwrap();
+        demux.finish_bytes().unwrap();
+        let packet = demux.next_packet().unwrap().unwrap();
+        assert_eq!(demux.streams()[0].params.sample_rate, 44_100);
+        assert_eq!(packet.timescale, 44_100);
+        assert_eq!(packet.duration, 2048);
+        assert_eq!(packet.data, vec![0xAB]);
+        assert_eq!(
+            demux.streams()[0].params.extra,
+            vec![0x2B, 0x92, 0x08, 0x00]
+        );
+        // Plain AAC-LC at 22.05 kHz keeps its rate and frame.
+        let mut demux = LatmDemuxer::new();
+        demux.push_bytes(&element_with_config(0x1390, 16)).unwrap();
+        demux.finish_bytes().unwrap();
+        let packet = demux.next_packet().unwrap().unwrap();
+        assert_eq!(packet.timescale, 22_050);
+        assert_eq!(packet.duration, 1024);
+    }
+
+    #[test]
+    fn explicit_sbr_configuration_round_trips_without_its_padding() {
+        let mut params = CodecParams::audio(CodecId::Aac, 44_100, ChannelLayout::stereo());
+        params.extra = vec![0x2B, 0x92, 0x08, 0x00];
+        let mut mux = LatmMuxer::new();
+        mux.add_stream(params).unwrap();
+        mux.write_packet(&Packet::audio(vec![7, 8], 0, 2048, 44_100))
+            .unwrap();
+        let bytes = mux.finish().unwrap();
+        let mut demux = LatmDemuxer::new();
+        demux.push_bytes(&bytes).unwrap();
+        demux.finish_bytes().unwrap();
+        let packet = demux.next_packet().unwrap().unwrap();
+        assert_eq!(packet.data, vec![7, 8]);
+        assert_eq!(packet.timescale, 44_100);
+        assert_eq!(
+            demux.streams()[0].params.extra,
+            vec![0x2B, 0x92, 0x08, 0x00]
+        );
     }
 
     #[test]

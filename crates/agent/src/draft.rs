@@ -414,6 +414,10 @@ pub enum DraftError {
         name: &'static str,
         /// The session error for that prefix.
         cause: EditError,
+        /// With "no clip has that id", the clip ids the request names that
+        /// no clip had when it ran: a clip a refused combo would have made
+        /// shows here, not as a fault in the request that asked for it.
+        missing: Box<[SegmentId]>,
     },
     /// Undo was asked for and the session has no undo step.
     EmptyUndo,
@@ -452,7 +456,22 @@ impl fmt::Display for DraftError {
                 formatter,
                 "revision {actual} does not match {expected}, so nothing was written"
             ),
-            Self::RequestFailed { index, name, cause } => write!(
+            Self::RequestFailed {
+                index,
+                name,
+                cause,
+                missing,
+            } if !missing.is_empty() => {
+                let ids: Vec<String> = missing.iter().map(|id| format!("\"{id}\"")).collect();
+                write!(
+                    formatter,
+                    "request {index} {name} failed: {cause} ({}). The draft is unchanged",
+                    ids.join(", ")
+                )
+            }
+            Self::RequestFailed {
+                index, name, cause, ..
+            } => write!(
                 formatter,
                 "request {index} {name} failed: {cause}. The draft is unchanged"
             ),
@@ -627,6 +646,12 @@ impl DraftTools {
         self.session.redo().map_err(map_redo)
     }
 
+    /// Forget every undo and redo step. The draft stays; the revision
+    /// advances.
+    pub fn clear_history(&mut self) -> Result<u64, EditError> {
+        self.session.clear_history()
+    }
+
     fn apply_fresh(
         &mut self,
         expected: u64,
@@ -686,6 +711,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::RecaptionClip { .. } => "recaption_clip",
         Request::AddSubtitles { .. } => "add_subtitles",
         Request::InsertCaption { .. } => "insert_caption",
+        Request::TranslateCaptions { .. } => "translate_captions",
         Request::SetCaptionTemplate { .. } => "set_caption_template",
         Request::ExtractAudio { .. } => "extract_audio",
         Request::RecoverAudio { .. } => "recover_audio",
@@ -713,9 +739,17 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetUniformScale { .. } => "set_uniform_scale",
         Request::SetScaleAxes { .. } => "set_scale_axes",
         Request::SetOpacity { .. } => "set_opacity",
+        Request::SetMoveBlur { .. } => "set_move_blur",
+        Request::SetMatte { .. } => "set_matte",
+        Request::SetFrameless { .. } => "set_frameless",
         Request::SetVolume { .. } => "set_volume",
+        Request::SetNormalize { .. } => "set_normalize",
+        Request::SetFillChannel { .. } => "set_fill_channel",
+        Request::SetVoice { .. } => "set_voice",
+        Request::SetCleanVoice { .. } => "set_clean_voice",
         Request::SetFade { .. } => "set_fade",
         Request::SetCrop { .. } => "set_crop",
+        Request::SetFit { .. } => "set_fit",
         Request::SetStable { .. } => "set_stable",
         Request::SetEnhance { .. } => "set_enhance",
         Request::SetDenoise { .. } => "set_denoise",
@@ -730,21 +764,27 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetTextAlign { .. } => "set_text_align",
         Request::SetTextPattern { .. } => "set_text_pattern",
         Request::SetTextRangePattern { .. } => "set_text_range_pattern",
+        Request::SetTextRangeColor { .. } => "set_text_range_color",
         Request::SetLetterSpacing { .. } => "set_letter_spacing",
         Request::SetLineSpacing { .. } => "set_line_spacing",
         Request::SetLineWidth { .. } => "set_line_width",
         Request::SetTextFont { .. } => "set_text_font",
         Request::SetTextFontAxes { .. } => "set_text_font_axes",
+        Request::SetTextFontFeatures { .. } => "set_text_font_features",
         Request::SetTextOutline { .. } => "set_text_outline",
         Request::SetTextShadow { .. } => "set_text_shadow",
         Request::SetTextShadowOpacity { .. } => "set_text_shadow_opacity",
         Request::SetTextCurve { .. } => "set_text_curve",
+        Request::SetTextCurveFit { .. } => "set_text_curve_fit",
+        Request::SetTextTyping { .. } => "set_text_typing",
+        Request::SetTextGradient { .. } => "set_text_gradient",
         Request::SetTextBackground { .. } => "set_text_background",
         Request::SetTextBackgroundBox { .. } => "set_text_background_box",
         Request::SetTextBubble { .. } => "set_text_bubble",
         Request::SetCaptionStyle { .. } => "set_caption_style",
         Request::SetCaptionKeyword { .. } => "set_caption_keyword",
         Request::SetCaptionStagger { .. } => "set_caption_stagger",
+        Request::SetCaptionAccent { .. } => "set_caption_accent",
         Request::SetTextGlow { .. } => "set_text_glow",
         Request::AddText { .. } => "add_text",
         Request::AddColor { .. } => "add_color",
@@ -754,6 +794,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetShapeFill { .. } => "set_shape_fill",
         Request::SetShapeGradient { .. } => "set_shape_gradient",
         Request::SetShapeStroke { .. } => "set_shape_stroke",
+        Request::SetShapeStrokeEnds { .. } => "set_shape_stroke_ends",
         Request::SetShapeCorners { .. } => "set_shape_corners",
         Request::ApplyGrade { .. } => "apply_grade",
         Request::SetGrade { .. } => "set_grade",
@@ -761,12 +802,16 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetColorCorrection { .. } => "set_color_correction",
         Request::SetShapeShadow { .. } => "set_shape_shadow",
         Request::SetShapeSoftness { .. } => "set_shape_softness",
+        Request::SetShapeTrim { .. } => "set_shape_trim",
+        Request::SetShapeFrost { .. } => "set_shape_frost",
+        Request::SetShapeGlow { .. } => "set_shape_glow",
         Request::AddEffect { .. } => "add_effect",
         Request::BindEffect { .. } => "bind_effect",
         Request::SetBlend { .. } => "set_blend",
         Request::SetBlendOn { .. } => "set_blend_on",
         Request::SetTemplateMark { .. } => "set_template_mark",
         Request::SetAdjust { .. } => "set_adjust",
+        Request::SetSkin { .. } => "set_skin",
         Request::AddAdjustment { .. } => "add_adjustment",
         Request::AddCamera { .. } => "add_camera",
         Request::SetCameraLens { .. } => "set_camera_lens",
@@ -776,6 +821,8 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetSpace { .. } => "set_space",
         Request::SetPivotDepth { .. } => "set_pivot_depth",
         Request::SetHideBack { .. } => "set_hide_back",
+        Request::SetThickness { .. } => "set_thickness",
+        Request::SetBend { .. } => "set_bend",
         Request::AddFilter { .. } => "add_filter",
         Request::SetHsl { .. } => "set_hsl",
         Request::SetCurve { .. } => "set_curve",
@@ -797,6 +844,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetColorMask { .. } => "set_color_mask",
         Request::SetEffectStrength { .. } => "set_effect_strength",
         Request::SetEffectControl { .. } => "set_effect_control",
+        Request::SetEffectFit { .. } => "set_effect_fit",
         Request::SetKeyframes { .. } => "set_keyframes",
         Request::AddKeyframe { .. } => "add_keyframe",
         Request::RemoveKeyframe { .. } => "remove_keyframe",
@@ -827,6 +875,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetFrameRate { .. } => "set_frame_rate",
         Request::SetDropFrame { .. } => "set_drop_frame",
         Request::SetColorSpace { .. } => "set_color_space",
+        Request::SetMastering { .. } => "set_mastering",
         Request::SetProjectName { .. } => "set_project_name",
         Request::SetCover { .. } => "set_cover",
         Request::SetFreeLayer { .. } => "set_free_layer",
@@ -1293,12 +1342,74 @@ fn name_failed_request(session: &Session, expected: u64, requests: &[Request]) -
     let mut probe = session.clone();
     match probe.apply(expected, &requests[..=index]) {
         Ok(_) | Err(EditError::RevisionMismatch { .. }) => DraftError::UnnamedFailure,
-        Err(cause) => DraftError::RequestFailed {
-            index,
-            name: request_name(request),
-            cause,
-        },
+        Err(cause) => {
+            let missing = if cause == EditError::MissingSegment {
+                let mut before = session.clone();
+                match before.apply(expected, &requests[..index]) {
+                    Ok(_) => missing_clips(before.draft(), request),
+                    Err(_) => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            let missing = missing.into_boxed_slice();
+            DraftError::RequestFailed {
+                index,
+                name: request_name(request),
+                cause,
+                missing,
+            }
+        }
     }
+}
+
+/// The fields a request names an existing clip by.
+const CLIP_FIELDS: [&str; 12] = [
+    "segment_id",
+    "segment_ids",
+    "source_id",
+    "clip",
+    "like",
+    "owner",
+    "dependent",
+    "target",
+    "followers",
+    "from",
+    "to",
+    "right_id",
+];
+
+/// The clip ids `request` names that no clip on `draft` has, in the order
+/// it names them.
+fn missing_clips(draft: &Draft, request: &Request) -> Vec<SegmentId> {
+    let Ok(Value::Object(fields)) = serde_json::to_value(request) else {
+        return Vec::new();
+    };
+    let mut named: Vec<&str> = Vec::new();
+    for (key, value) in &fields {
+        if !CLIP_FIELDS.contains(&key.as_str()) {
+            continue;
+        }
+        match value {
+            Value::String(id) => named.push(id),
+            Value::Array(items) => named.extend(items.iter().filter_map(Value::as_str)),
+            _ => {}
+        }
+    }
+    let placed = |id: &str| {
+        draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .any(|segment| segment.id.as_str() == id)
+    };
+    let mut missing: Vec<SegmentId> = Vec::new();
+    for id in named {
+        if !id.is_empty() && !placed(id) && !missing.iter().any(|seen| seen.as_str() == id) {
+            missing.push(SegmentId::new(id));
+        }
+    }
+    missing
 }
 
 /// How a prefix applied on a clone of the open session.
@@ -2176,7 +2287,8 @@ mod tests {
             DraftError::RequestFailed {
                 index: 1,
                 name: "place",
-                cause: EditError::DuplicateSegment,
+                cause: EditError::DuplicateSegment { id: "a".into() },
+                missing: Box::default(),
             }
         );
         assert!(error.to_string().contains("request 1 place failed"));
@@ -2184,7 +2296,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("clip id is empty or already used"),
+                .contains("request 1 place failed: clip id \"a\" is already used"),
             "{error}"
         );
         assert_eq!(tools.session().draft(), &original);
@@ -2208,7 +2320,8 @@ mod tests {
             DraftError::RequestFailed {
                 index: 1,
                 name: "place",
-                cause: EditError::DuplicateSegment,
+                cause: EditError::DuplicateSegment { id: "a".into() },
+                missing: Box::default(),
             }
         );
         // The refused dry run is not kept: a fixed combo under its id runs.
@@ -2224,6 +2337,49 @@ mod tests {
         assert_eq!(tools.session().draft().tracks[0].segments.len(), 1);
     }
 
+    /// "no clip has that id" names the ids: a clip a refused combo would
+    /// have placed shows as missing, not as a fault in the bind that asks
+    /// for it. The effect clip made earlier in the combo is not named.
+    #[test]
+    fn a_refusal_for_a_missing_clip_names_the_ids_no_clip_has() {
+        let (mut tools, track) = open_tools();
+        let request = |value: Value| -> Request { serde_json::from_value(value).expect("request") };
+        let requests = vec![
+            place(&track, "a", 0, 1_000_000),
+            request(
+                serde_json::json!({"op": "add_effect", "effect_id": "recipe/shake",
+                "start": 0, "duration": 500_000, "track_id": "fx",
+                "segment_id": "fx-1", "material_id": "fx-1-m"}),
+            ),
+            request(
+                serde_json::json!({"op": "bind_effect", "segment_id": "fx-1",
+                "clip": "b4"}),
+            ),
+        ];
+        let error = tools
+            .apply(apply_input(None, 0, requests, ApplyMode::Commit))
+            .unwrap_err();
+        let DraftError::RequestFailed { index, missing, .. } = &error else {
+            panic!("{error}");
+        };
+        assert_eq!(*index, 2);
+        assert_eq!(&**missing, [SegmentId::new("b4")]);
+        assert!(
+            error
+                .to_string()
+                .contains("request 2 bind_effect failed: no clip has that id (\"b4\")"),
+            "{error}"
+        );
+        // Another cause names no ids.
+        let requests = vec![
+            place(&track, "a", 0, 1_000_000),
+            place(&track, "a", 1_000_000, 1_000_000),
+        ];
+        let error = tools
+            .apply(apply_input(None, 0, requests, ApplyMode::Commit))
+            .unwrap_err();
+        assert!(!error.to_string().contains("(\""), "{error}");
+    }
     #[test]
     fn dry_run_returns_the_revision_it_would_write() {
         let (mut tools, track) = open_tools();

@@ -134,7 +134,7 @@ fn the_ask_is_the_stretch_the_clip_shows_with_its_removal() {
 }
 
 #[test]
-fn no_removal_no_pick_or_a_photo_is_refused() {
+fn no_removal_or_no_pick_is_refused_and_a_photo_is_filled_as_one_picture() {
     let (temp, draft) = project(None);
     let root = Some(temp.0.as_path());
     assert!(removal_ask(&draft, root, &"v".into()).is_err());
@@ -146,11 +146,9 @@ fn no_removal_no_pick_or_a_photo_is_refused() {
     assert!(reason.contains("nothing picked"), "{reason}");
     let mut photo = draft;
     photo.materials.videos[0].kind = "photo".into();
-    let Err(EnhanceError::Clip { reason }) = removal_ask_with(&photo, root, &"v".into(), picked())
-    else {
-        panic!("a photo was asked for");
-    };
-    assert!(reason.contains("video clips"), "{reason}");
+    let ask = removal_ask_with(&photo, root, &"v".into(), picked()).unwrap();
+    assert!(ask.still && ask.hole().still);
+    assert_eq!(ask.range.start, Micros(0));
 }
 
 #[test]
@@ -189,4 +187,34 @@ fn a_clip_draws_from_its_filled_video_once_there_is_one() {
     let (_, other) = project(Some(grown));
     assert_eq!(draw(&other), own);
     assert_eq!(removed_copy(&draft, None, &"v".into()), None);
+}
+
+#[test]
+fn a_photo_draws_from_its_filled_picture_all_through_the_clip() {
+    let (temp, mut draft) = project(Some(picked()));
+    draft.materials.videos[0].kind = "photo".into();
+    let draw = |draft: &Draft, at: i64| {
+        let mut clips = OpenClips::new();
+        frame_in(
+            &Snapshot::new(draft),
+            Micros(at),
+            &mut SoftwareDevice::new(),
+            &stills(),
+            &mut clips,
+            0,
+            Some(&temp.0),
+        )
+        .unwrap()
+        .rgba
+    };
+    let own = draw(&draft, 500_000);
+    let ask = removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert!(ask.still);
+    let file = removed_file(&temp.0, &ask.key(), &ask.range).unwrap();
+    fs::copy(fixture("pattern.jpg"), &file).unwrap();
+    for at in [0, 500_000, 900_000] {
+        let filled = draw(&draft, at);
+        assert_ne!(filled, own, "at {at}");
+        assert!(filled.iter().any(|v| *v != 0), "black at {at}");
+    }
 }

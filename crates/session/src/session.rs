@@ -1,7 +1,8 @@
 use cutlass_model::{Draft, LinkageSettings};
+use serde_json::Value;
 
 use crate::edit::{EditError, apply_all};
-use crate::history::History;
+use crate::history::{History, SavedHistory};
 use crate::request::Request;
 
 /// The open draft, the revision a write must name, and one undo stack.
@@ -93,11 +94,22 @@ impl Session {
         Ok(self.revision)
     }
 
+    /// The draft as `requests` would leave it, with nothing recorded: the
+    /// draft, revision and history stay as they are. A gesture shows its
+    /// outcome from it while the finger is down.
+    pub fn preview(&self, requests: &[Request]) -> Result<Draft, EditError> {
+        let mut next = self.draft.clone();
+        apply_all(&mut next, requests, &self.linkage)?;
+        Ok(next)
+    }
+
     /// Apply every request into the last undo step instead of a new one, so
     /// a gesture that changes the draft many times undoes in one go. Redo
     /// is cleared and the revision advances, as for [`Self::apply`]. With no
     /// undo step yet this is [`Self::apply`].
     pub fn fold(&mut self, expected: u64, requests: &[Request]) -> Result<u64, EditError> {
+        // A saved last step starts from the draft as it is now.
+        self.history.hold_top(&self.draft);
         if !self.history.can_undo() {
             return self.apply(expected, requests);
         }
@@ -136,7 +148,10 @@ impl Session {
         if self.history.is_open() {
             return Err(EditError::HistoryOpen);
         }
-        let previous = self.history.pop_undo().ok_or(EditError::EmptyUndo)?;
+        let previous = self
+            .history
+            .pop_undo(&self.draft)
+            .ok_or(EditError::EmptyUndo)?;
         let current = std::mem::replace(&mut self.draft, previous);
         self.history.push_redo(current);
         self.revision = self.revision.saturating_add(1);
@@ -149,7 +164,10 @@ impl Session {
         if self.history.is_open() {
             return Err(EditError::HistoryOpen);
         }
-        let next = self.history.pop_redo().ok_or(EditError::EmptyRedo)?;
+        let next = self
+            .history
+            .pop_redo(&self.draft)
+            .ok_or(EditError::EmptyRedo)?;
         let current = std::mem::replace(&mut self.draft, next);
         self.history.push_undo(current);
         self.revision = self.revision.saturating_add(1);
@@ -220,6 +238,32 @@ impl Session {
     #[must_use]
     pub fn recorded_steps(&self) -> usize {
         self.history.recorded_steps()
+    }
+
+    /// The history to write beside this session's draft, its steps shared
+    /// with this one; [`SavedHistory::to_value`] works out what is written.
+    #[must_use]
+    pub fn history_to_save(&self) -> SavedHistory {
+        self.history.to_save(&self.draft)
+    }
+
+    /// Take the history a save wrote beside this session's draft, read
+    /// back when the project opens again, in place of this one. Its steps
+    /// stay patches until they are undone or redone. The host checks that
+    /// the history ends at this draft first: a patch put on another draft
+    /// does not fit, and the undo it was for is refused as empty.
+    pub fn load_history(&mut self, saved: &Value) -> Result<(), serde_json::Error> {
+        self.history.load(saved)
+    }
+
+    /// Forget every undo and redo step. The draft stays; the revision
+    /// advances, so a host that saves on a new revision writes the empty
+    /// history, and a copy handed back is taken up. Refused while a
+    /// transaction is open.
+    pub fn clear_history(&mut self) -> Result<u64, EditError> {
+        self.history.clear()?;
+        self.revision = self.revision.saturating_add(1);
+        Ok(self.revision)
     }
 
     #[must_use]
@@ -318,6 +362,20 @@ mod tests {
         ));
         session.undo().unwrap();
         assert_eq!(session.draft().tracks[0].segments.len(), 1);
+    }
+
+    #[test]
+    fn a_preview_shows_the_outcome_and_records_nothing() {
+        let (mut session, track) = session();
+        session.apply(0, &[place(&track, "a", 0, 10)]).unwrap();
+        let before = session.draft().clone();
+        let seen = session.preview(&[place(&track, "b", 10, 10)]).unwrap();
+        assert_eq!(seen.tracks[0].segments.len(), 2);
+        assert_eq!(session.draft(), &before);
+        assert_eq!(session.revision(), 1);
+        session.undo().unwrap();
+        assert!(session.draft().tracks[0].segments.is_empty());
+        assert!(!session.can_undo());
     }
 
     #[test]
@@ -440,7 +498,13 @@ mod tests {
                 ],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::Overlap);
+        assert_eq!(
+            error,
+            EditError::Overlap {
+                clip: "a".into(),
+                by: Micros(500000),
+            }
+        );
         assert!(session.draft().tracks[0].segments.is_empty());
         assert_eq!(session.revision(), 0);
     }
@@ -634,7 +698,13 @@ mod tests {
                 ],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::Overlap);
+        assert_eq!(
+            error,
+            EditError::Overlap {
+                clip: "overlap-a".into(),
+                by: Micros(1000000),
+            }
+        );
         assert_eq!(session.draft().materials.texts[0].content, "hi");
         assert_eq!(session.revision(), 1);
         session.undo().unwrap();
@@ -761,6 +831,246 @@ mod tests {
     }
 
     #[test]
+    fn a_split_reversed_clip_gives_each_half_what_it_was_playing() {
+        for speed in [1.0, 2.0] {
+            let (mut session, track) = session();
+            let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));
+            segment.reverse = true;
+            segment.speed = speed;
+            let length = (4_000_000.0 * speed) as i64;
+            segment.source_range = Some(TimeRange::new(1_000_000, length));
+            session
+                .apply(
+                    0,
+                    &[
+                        Request::Place {
+                            track_id: track.clone(),
+                            segment: Box::new(segment),
+                        },
+                        Request::Split {
+                            segment_id: "a".into(),
+                            at: Micros(1_000_000),
+                            right_id: "b".into(),
+                        },
+                    ],
+                )
+                .unwrap();
+            // The first second played the last of the source.
+            let first = (1_000_000.0 * speed) as i64;
+            let clips = &session.draft().tracks[0].segments;
+            assert_eq!(
+                clips[0].source_range,
+                Some(TimeRange::new(1_000_000 + length - first, first))
+            );
+            assert_eq!(
+                clips[1].source_range,
+                Some(TimeRange::new(1_000_000, length - first))
+            );
+        }
+    }
+
+    #[test]
+    fn a_split_reversed_curve_clip_gives_the_left_half_the_end_of_its_source() {
+        let (mut session, track) = session();
+        let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));
+        segment.reverse = true;
+        segment.source_range = Some(TimeRange::new(500_000, 4_000_000));
+        session
+            .apply(
+                0,
+                &[
+                    Request::Place {
+                        track_id: track,
+                        segment: Box::new(segment),
+                    },
+                    Request::SetCurveSpeed {
+                        segment_id: "a".into(),
+                        speed_id: MaterialId::new("curve"),
+                        points: vec![speed_point(0.0, 0.5), speed_point(1.0, 4.0)],
+                        ease: false,
+                    },
+                ],
+            )
+            .unwrap();
+        let half = session.draft().tracks[0].segments[0].target.duration.0 / 2;
+        session
+            .apply(
+                1,
+                &[Request::Split {
+                    segment_id: "a".into(),
+                    at: Micros(half),
+                    right_id: "b".into(),
+                }],
+            )
+            .unwrap();
+        let clips = &session.draft().tracks[0].segments;
+        let left = clips[0].source_range.clone().unwrap();
+        let right = clips[1].source_range.clone().unwrap();
+        assert_eq!(right.start.0, 500_000);
+        assert_eq!(right.end(), left.start);
+        assert_eq!(left.end().0, 4_500_000);
+        // The curve starts slow, so the first half plays less of it.
+        assert!(left.duration < right.duration);
+    }
+
+    #[test]
+    fn a_new_curve_on_a_copy_leaves_the_clip_it_was_copied_from() {
+        let (mut session, track) = session();
+        let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));
+        segment.source_range = Some(TimeRange::new(0, 4_000_000));
+        let curve = |id: &str, from: f64, to: f64| Request::SetCurveSpeed {
+            segment_id: id.into(),
+            speed_id: MaterialId::new(format!("curve-{id}")),
+            points: vec![speed_point(0.0, from), speed_point(1.0, to)],
+            ease: false,
+        };
+        session
+            .apply(
+                0,
+                &[
+                    Request::Place {
+                        track_id: track.clone(),
+                        segment: Box::new(segment),
+                    },
+                    curve("a", 1.0, 3.0),
+                ],
+            )
+            .unwrap();
+        let mut copy = session.draft().tracks[0].segments[0].clone();
+        let original = copy.clone();
+        copy.id = "b".into();
+        copy.target.start = Micros(10_000_000);
+        session
+            .apply(
+                1,
+                &[
+                    Request::Place {
+                        track_id: track,
+                        segment: Box::new(copy),
+                    },
+                    curve("b", 2.0, 2.0),
+                ],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let clips = &draft.tracks[0].segments;
+        assert_eq!(clips[0], original);
+        let points = |clip: &Segment| {
+            cutlass_model::segment_speed_curve(&draft.materials.speeds, clip)
+                .unwrap()
+                .iter()
+                .map(|point| point.y)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(points(&clips[0]), [1.0, 3.0]);
+        assert_eq!(points(&clips[1]), [2.0, 2.0]);
+    }
+
+    #[test]
+    fn taking_a_curve_away_plays_the_clip_at_normal_speed_and_length() {
+        let (mut session, track) = session();
+        let mut segment = Segment::new("a", "media", TimeRange::new(0, 2_000_000));
+        segment.source_range = Some(TimeRange::new(0, 2_000_000));
+        session
+            .apply(
+                0,
+                &[Request::Place {
+                    track_id: track,
+                    segment: Box::new(segment),
+                }],
+            )
+            .unwrap();
+        let curve = |points: Vec<SpeedPoint>| Request::SetCurveSpeed {
+            segment_id: SegmentId::new("a"),
+            speed_id: MaterialId::new("curve"),
+            points,
+            ease: false,
+        };
+        session
+            .apply(
+                1,
+                &[curve(vec![
+                    SpeedPoint::new(0.0, 1.0),
+                    SpeedPoint::new(1.0, 3.0),
+                ])],
+            )
+            .unwrap();
+        assert_eq!(session.draft().tracks[0].segments[0].speed, 2.0);
+        session.apply(2, &[curve(Vec::new())]).unwrap();
+        let draft = session.draft();
+        let clip = &draft.tracks[0].segments[0];
+        assert_eq!(clip.speed, 1.0);
+        assert_eq!(clip.target.duration, Micros(2_000_000));
+        assert_eq!(draft.materials.speeds[0].speed, 1.0);
+    }
+
+    #[test]
+    fn an_eased_curve_stores_its_s_and_the_clip_takes_its_length() {
+        let (mut session, track) = session();
+        let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));
+        segment.source_range = Some(TimeRange::new(0, 4_000_000));
+        session
+            .apply(
+                0,
+                &[Request::Place {
+                    track_id: track,
+                    segment: Box::new(segment),
+                }],
+            )
+            .unwrap();
+        let before = session.draft().clone();
+        // Left out, as a request read from JSON leaves it, `ease` is off.
+        let read: Request = serde_json::from_str(
+            r#"{"op":"set_curve_speed","segment_id":"a","speed_id":"curve","points":[{"x":0.0,"y":1.0},{"x":1.0,"y":4.0}]}"#,
+        )
+        .unwrap();
+        let Request::SetCurveSpeed { ease, points, .. } = read.clone() else {
+            panic!("not a curve");
+        };
+        assert!(!ease);
+        let eased = cutlass_model::eased_curve(&points);
+        assert_eq!(eased.len(), cutlass_model::MOST_CURVE_POINTS);
+        let Request::SetCurveSpeed {
+            segment_id,
+            speed_id,
+            points,
+            ..
+        } = read
+        else {
+            panic!("not a curve");
+        };
+        session
+            .apply(
+                1,
+                &[Request::SetCurveSpeed {
+                    segment_id,
+                    speed_id,
+                    points: points.clone(),
+                    ease: true,
+                }],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let stored = draft.materials.speeds[0]
+            .curve_speed
+            .clone()
+            .unwrap()
+            .speed_points;
+        assert_eq!(stored, eased);
+        let length = |points: &[SpeedPoint]| {
+            cutlass_model::curve_target_duration(Micros(4_000_000), points).unwrap()
+        };
+        assert_eq!(draft.tracks[0].segments[0].target.duration, length(&eased));
+        assert_ne!(length(&eased), length(&points));
+        // Its mean speed is stored as the speed, on the clip and the curve.
+        let mean = cutlass_model::curve_mean_speed(&eased).unwrap();
+        assert_eq!(draft.tracks[0].segments[0].speed, mean);
+        assert_eq!(draft.materials.speeds[0].speed, mean);
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+    }
+
+    #[test]
     fn a_split_curve_clip_gives_each_half_its_stretch_of_the_curve() {
         let (mut session, track) = session();
         let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));
@@ -781,6 +1091,7 @@ mod tests {
                     segment_id: "a".into(),
                     speed_id: MaterialId::new("curve"),
                     points: vec![speed_point(0.0, 0.5), speed_point(1.0, 4.0)],
+                    ease: false,
                 }],
             )
             .unwrap();
@@ -855,6 +1166,7 @@ mod tests {
                         segment_id: "a".into(),
                         speed_id: MaterialId::new("curve"),
                         points: points.clone(),
+                        ease: false,
                     },
                 ],
             )
@@ -878,7 +1190,7 @@ mod tests {
     }
 
     #[test]
-    fn a_curve_speed_maps_duration_by_the_integral_and_trim_uses_that_factor() {
+    fn a_curve_speed_maps_duration_by_its_mean_and_trim_uses_that_factor() {
         let (mut session, track) = session();
         let mut segment = Segment::new("a", "media", TimeRange::new(0, 2_000_000));
         segment.source_range = Some(TimeRange::new(0, 2_000_000));
@@ -899,11 +1211,13 @@ mod tests {
                     segment_id: "a".into(),
                     speed_id: MaterialId::new("curve"),
                     points: vec![speed_point(0.0, 2.0), speed_point(1.0, 2.0)],
+                    ease: false,
                 }],
             )
             .unwrap();
         let segment = &session.draft().tracks[0].segments[0];
-        assert_eq!(segment.speed, 1.0);
+        // The curve's mean speed is the clip's speed, as the format stores it.
+        assert_eq!(segment.speed, 2.0);
         assert_eq!(segment.volume, 0.4);
         assert_eq!(segment.target, TimeRange::new(0, 1_000_000));
         assert_eq!(segment.source_range, Some(TimeRange::new(0, 2_000_000)));
@@ -959,6 +1273,7 @@ mod tests {
                     segment_id: "a".into(),
                     speed_id: MaterialId::new("curve"),
                     points: vec![speed_point(0.0, 0.0), speed_point(1.0, 1.0)],
+                    ease: false,
                 }],
             )
             .unwrap_err();
@@ -974,10 +1289,17 @@ mod tests {
                     segment_id: "a".into(),
                     speed_id: MaterialId::new("curve"),
                     points: vec![speed_point(0.0, 0.5), speed_point(1.0, 0.5)],
+                    ease: false,
                 }],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::Overlap);
+        assert_eq!(
+            error,
+            EditError::Overlap {
+                clip: "b".into(),
+                by: Micros(100_000),
+            }
+        );
         assert_eq!(session.draft(), &before);
     }
 
@@ -1008,7 +1330,13 @@ mod tests {
                 }],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::Overlap);
+        assert_eq!(
+            error,
+            EditError::Overlap {
+                clip: "b".into(),
+                by: Micros(100_000),
+            }
+        );
         assert_eq!(session.draft(), &before);
         let error = session
             .apply(
@@ -1415,7 +1743,13 @@ mod tests {
         let error = session
             .apply(1, &[place(&track, "b", 500_000, 500_000)])
             .unwrap_err();
-        assert_eq!(error, EditError::Overlap);
+        assert_eq!(
+            error,
+            EditError::Overlap {
+                clip: "a".into(),
+                by: Micros(500000),
+            }
+        );
         assert_eq!(session.draft().tracks[0].segments.len(), 1);
         session.rollback().unwrap();
         assert_eq!(session.draft().tracks[0].segments.len(), 1);

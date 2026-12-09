@@ -322,13 +322,13 @@ pub fn set_grade(
     let wanted = parts.len() * targets.len();
     let names = material_ids
         .get(..wanted)
-        .ok_or(EditError::DuplicateMaterial)?;
+        .ok_or_else(|| EditError::duplicate_material(""))?;
     for (index, name) in names.iter().enumerate() {
         if name.is_empty()
             || draft.materials.get(name.as_str()).is_some()
             || names[..index].contains(name)
         {
-            return Err(EditError::DuplicateMaterial);
+            return Err(EditError::duplicate_material(name.as_str()));
         }
     }
     let mut names = names.iter();
@@ -368,7 +368,7 @@ pub fn set_grade(
             .retain(|group| !grade_key(&group.property_type));
         for part in parts {
             let Some(name) = names.next() else {
-                return Err(EditError::DuplicateMaterial);
+                return Err(EditError::duplicate_material(""));
             };
             match part {
                 GradePart::Hsl(hsl) => draft.materials.hsl.push(MaterialHsl {
@@ -443,7 +443,7 @@ fn shared(draft: &Draft, id: &MaterialId) -> bool {
 
 fn fresh(draft: &Draft, material_id: &MaterialId) -> Result<(), EditError> {
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     Ok(())
 }
@@ -527,7 +527,7 @@ mod tests {
         let before = draft.clone();
         assert_eq!(
             super::apply_grade(&mut draft, &a, &to, &names[..5]),
-            Err(EditError::DuplicateMaterial)
+            Err(EditError::duplicate_material(""))
         );
         assert_eq!(draft, before);
         super::apply_grade(&mut draft, &a, &to, &names).unwrap();

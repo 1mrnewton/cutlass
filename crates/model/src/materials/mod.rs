@@ -46,17 +46,20 @@ pub use rich::{
     RichStyle, RichText,
 };
 pub use shape::{
-    MaterialShape, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL, SHAPE_LINE, SHAPE_LINE_WIDTH, SHAPE_PEN,
-    SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeGradient, ShapeKind, ShapePoint,
+    GradientStop, MAX_GRADIENT_STOPS, MaterialShape, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL,
+    SHAPE_LINE, SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH,
+    ShapeGlow, ShapeGradient, ShapeKind, ShapePoint, ShapeTrim, StrokeCap, StrokeJoin,
 };
 pub use speed::{
-    ConstantSpeedError, CurveSpeed, MaterialSpeed, SpeedPoint, SpeedPreset,
-    constant_target_duration, curve_speed_at, curve_speed_factor, curve_target_duration,
-    segment_speed_curve, split_curve,
+    ConstantSpeedError, CurveSpeed, MOST_CURVE_POINTS, MaterialSpeed, SpeedPoint, SpeedPreset,
+    constant_target_duration, curve_mean_speed, curve_source_share, curve_speed_at,
+    curve_speed_factor, curve_target_duration, eased_curve, segment_speed_curve, split_curve,
 };
 pub use text::{
-    Bubble, CAPTION_STYLE_KEYS, MAX_CURVE, MAX_FONT_AXES, MaterialText, TEXT_BOLD_WIDTH,
-    TEXT_ITALIC_DEGREE, read_font_axes, write_font_axes,
+    Bubble, CAPTION_STYLE_KEYS, CARET_WIDTH, MAX_CARET_BLINK, MAX_CARET_WIDTH, MAX_CURVE,
+    MAX_CURVE_RADIUS, MAX_FONT_AXES, MAX_FONT_FEATURES, MAX_TEXT_GRADIENT_STOPS, MAX_TYPING_RATE,
+    MaterialText, TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE, TextCaret, TextGradient, TextTyping,
+    read_font_axes, read_font_features, write_font_axes, write_font_features,
 };
 pub use transition::{MaterialTransition, blend_extents, blend_window};
 pub use video::{

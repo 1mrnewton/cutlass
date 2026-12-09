@@ -109,6 +109,7 @@ mod tests {
             revision: 0,
             root: None,
             readers,
+            gain_db: 0.0,
         }
     }
 

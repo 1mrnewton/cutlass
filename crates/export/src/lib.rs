@@ -10,9 +10,12 @@
 
 #![forbid(unsafe_code)]
 
+mod card;
+mod clip_loudness;
 mod config;
 mod cover;
 mod format;
+mod mastering;
 mod movie;
 mod pictures;
 mod prerender;
@@ -22,13 +25,25 @@ mod sidecars;
 mod sound;
 mod still;
 
+pub use card::{
+    CARD_ROWS, card_file, card_is_stale, on_black, shrink, template_preview, write_card,
+};
+pub use clip_loudness::{
+    ClipLoudnessError, ClipsLoudness, clip_loudness, clips_loudness, normalize_gain,
+};
 pub use config::{
-    AudioExport, ExportError, ExportRequest, GIF_SHORT_SIDES, MAX_EDGE, MAX_FRAMES, ProresProfile,
-    SidecarKind, SidecarRequest, VIDEO_SHORT_SIDES, coded_size, output_size, validate,
+    AudioExport, DEFAULT_CEILING, ExportError, ExportRequest, GIF_SHORT_SIDES, LOSSY_HEADROOM_DB,
+    MAX_EDGE, MAX_FRAMES, MAX_LOUDNESS, MAX_LOUDNESS_GAIN, MIN_LOUDNESS, ProresProfile,
+    SidecarKind, SidecarRequest, VIDEO_SHORT_SIDES, canvas_short_side, coded_size, output_size,
+    validate,
 };
 pub use cover::{COVER_ROWS, cover_image, picture_jpeg, write_cover};
-pub use cutlass_audio::Levels;
+pub use cutlass_audio::{Levels, MAX_CEILING_DB, MIN_CEILING_DB};
 pub use format::MovieFormat;
+pub use mastering::{
+    GainMeasure, LIMITER_CEILINGS, LOUDNESS_TARGETS, PlayGain, mastered_sound, measure_mix,
+    mix_request,
+};
 pub use movie::{
     MOVIE_SOUND, MovieLayout, MovieSources, part_path, video_bitrate, write_animation, write_movie,
     write_movie_with, write_sound,
@@ -42,8 +57,8 @@ pub use proxy::{
     proxy_side, wants_proxy,
 };
 pub use run::{
-    ExportResult, ExportRun, ExportedFrame, export, export_sound, frame_indexes, measure_sound,
-    same_software_pixels,
+    ExportResult, ExportRun, ExportedFrame, SoundMeasure, export, export_sound, frame_indexes,
+    measure_sound, same_software_pixels,
 };
 pub use sidecars::{sidecar_text, write_sidecar};
 pub use sound::file_audio;

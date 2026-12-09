@@ -20,6 +20,7 @@ cutlass-effects = { path = "../../crates/effects", version = "0.8.0" }
 cutlass-store = { path = "../../crates/store", version = "0.8.0" }
 cutlass-storage = { path = "../../crates/storage", version = "0.8.0" }
 cutlass-agent-cloud = { path = "../../crates/agent-cloud", version = "0.8.0" }
+cutlass-content = { path = "../../crates/content", version = "0.8.0" }
 cutlass-download = { path = "../../crates/download", version = "0.8.0", features = ["http"] }
 cutlass-session = { path = "../../crates/session", version = "0.8.0" }
 cutlass-eval = { path = "../../crates/eval", version = "0.8.0" }
@@ -27,8 +28,11 @@ cutlass-engine = { path = "../../crates/engine", version = "0.8.0" }
 cutlass-picture = { path = "../../crates/picture", version = "0.8.0" }
 cutlass-audio = { path = "../../crates/audio", version = "0.8.0" }
 cutlass-speech = { path = "../../crates/speech", version = "0.8.0" }
+cutlass-voice = { path = "../../crates/voice", version = "0.8.0" }
 cutlass-transcription = { path = "../../crates/transcription", version = "0.8.0" }
 cutlass-vision = { path = "../../crates/vision", version = "0.8.0" }
+cutlass-picks = { path = "../../crates/picks", version = "0.8.0" }
+cutlass-ai = { path = "../../crates/ai", version = "0.8.0" }
 cutlass-font = { path = "../../crates/font", version = "0.8.0" }
 cutlass-icons = { path = "../../crates/icons", version = "0.8.0" }
 cutlass-agent = { path = "../../crates/agent", version = "0.8.0", features = ["script"] }

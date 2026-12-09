@@ -47,6 +47,7 @@ class PlaybackTest {
                 val first = EditorModel(createProject(Places.root), scope)
                 until("the project opens") { !first.isOpening }
                 first.importFile(still.path)
+                first.settled()
                 val editor = first.beginExport()!!
                 val movie = File(scratch, "playback.mp4")
                 withContext(Dispatchers.Default) {
@@ -63,6 +64,7 @@ class PlaybackTest {
                 val model = EditorModel(createProject(Places.root), scope)
                 until("the second project opens") { !model.isOpening }
                 model.importFile(movie.path)
+                model.settled()
                 model.seek(0)
                 until("nothing plays before play") { !audio.isMusicActive }
 

@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,7 +86,13 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
         val rect = fitted(canvas, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
         val fit = StageFit(rect, (rect.width / canvas.first).toFloat())
         val current = rememberUpdatedState(fit)
-        val stage = shownStage(model)
+        // Read through a derived state: play moves the playhead every frame,
+        // and this box should change only when the box shown does.
+        val shownBox = remember(model) { derivedStateOf { shownStage(model) } }
+        val stage = shownBox.value
+        val area = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+        val controlHalf = with(density) { (CONTROL / 2).dp.toPx() }
+        val currentArea = rememberUpdatedState(area)
 
         // Both centre lines together, so a haptic marks each new snap.
         val snapped = live && stage != null && (stage.verticalGuide || stage.horizontalGuide)
@@ -105,10 +113,10 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
                             val box = boxSize(shown, at.scale)
                             val half = (CONTROL / 2).dp.toPx()
                             // The delete button has this finger.
-                            if (near(down.position, corner(center, box, shown.turn, -1f), half)) {
+                            if (near(down.position, inside(corner(center, box, shown.turn, -1f), currentArea.value, half), half)) {
                                 return@awaitEachGesture
                             }
-                            if (near(down.position, corner(center, box, shown.turn, 1f), half)) {
+                            if (near(down.position, inside(corner(center, box, shown.turn, 1f), currentArea.value, half), half)) {
                                 scaleAndTurn(model, down, center) { live = it }
                                 return@awaitEachGesture
                             }
@@ -153,18 +161,20 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
                 StageControl(
                     icon = "close",
                     label = "Delete clip",
-                    at = corner(boxCenter, box, stage.turn, -1f),
+                    at = inside(corner(boxCenter, box, stage.turn, -1f), area, controlHalf),
                     turn = stage.turn,
                     modifier = Modifier.clickable(interactionSource = null, indication = null) {
                         model.deleteClip()
                     },
                 )
                 StageControl(
-                    icon = "rotate",
+                    icon = "scaleCorner",
                     label = "Scale and turn",
-                    at = corner(boxCenter, box, stage.turn, 1f),
+                    at = inside(corner(boxCenter, box, stage.turn, 1f), area, controlHalf),
                     turn = stage.turn,
                     modifier = Modifier,
+                    // Mirrored, its arrows point up-left and down-right, along the drag, as on the iPhone.
+                    mirror = true,
                 )
             }
         }
@@ -176,7 +186,14 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
  * that stays upright. The corner handle's fingers are read by the overlay.
  */
 @Composable
-private fun StageControl(icon: String, label: String, at: Offset, turn: Double, modifier: Modifier) {
+private fun StageControl(
+    icon: String,
+    label: String,
+    at: Offset,
+    turn: Double,
+    modifier: Modifier,
+    mirror: Boolean = false,
+) {
     Box(
         Modifier
             .offset {
@@ -184,6 +201,8 @@ private fun StageControl(icon: String, label: String, at: Offset, turn: Double, 
                 IntOffset((at.x - half).roundToInt(), (at.y - half).roundToInt())
             }
             .size(CONTROL.dp)
+            // The phone's edge swipe (back) leaves a handle at the screen's side alone.
+            .systemGestureExclusion()
             .then(modifier)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
@@ -195,7 +214,12 @@ private fun StageControl(icon: String, label: String, at: Offset, turn: Double, 
                 .background(Color.White, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            HugeIcon(icon, size = 12.dp, tint = Color.Black)
+            HugeIcon(
+                icon,
+                size = 12.dp,
+                tint = Color.Black,
+                modifier = if (mirror) Modifier.graphicsLayer { scaleX = -1f } else Modifier,
+            )
         }
     }
 }
@@ -256,7 +280,11 @@ private suspend fun AwaitPointerEventScope.moveAndTwist(
                     twisting = true
                     val clip = model.selectedClip
                     if (!started && shownStage(model) != null && clip != null) {
-                        started = model.beginStage(clip)
+                        started = model.beginStage(clip) {
+                            // Rust would not move it: the gesture sends nothing more.
+                            started = false
+                            setLive(false)
+                        }
                         setLive(started)
                     }
                 }
@@ -275,7 +303,11 @@ private suspend fun AwaitPointerEventScope.moveAndTwist(
                 if (moved.getDistance() < slop) continue
                 dragging = true
                 if (!started) {
-                    started = start(model, fit(), down.position)
+                    started = start(model, fit(), down.position) {
+                        // Rust would not move it: the gesture sends nothing more.
+                        started = false
+                        setLive(false)
+                    }
                     setLive(started)
                 }
             }
@@ -300,7 +332,8 @@ private suspend fun AwaitPointerEventScope.scaleAndTurn(
 ) {
     val clip = model.selectedClip ?: return
     down.consume()
-    if (!model.beginStage(clip)) return
+    var held = true
+    if (!model.beginStage(clip) { held = false; setLive(false) }) return
     setLive(true)
     // Where the drag started, from the box centre, in view pixels.
     val from = down.position - center
@@ -313,7 +346,7 @@ private suspend fun AwaitPointerEventScope.scaleAndTurn(
             val to = change.position - center
             val pinch = (to.getDistance() / from.getDistance()).toDouble()
             val turn = (atan2(to.y, to.x) - atan2(from.y, from.x)) * 180.0 / PI
-            model.moveStage(0.0, 0.0, pinch, turn)
+            if (held) model.moveStage(0.0, 0.0, pinch, turn)
         }
     } finally {
         model.endStage()
@@ -323,18 +356,18 @@ private suspend fun AwaitPointerEventScope.scaleAndTurn(
 
 /**
  * Begin on the selected picture when the finger starts in its box, else
- * on the picture under the finger.
+ * on the picture under the finger. Rust answers off the main thread; the
+ * gesture goes on until `refused` hears it said no.
  */
-private fun Density.start(model: EditorModel, fit: StageFit, position: Offset): Boolean {
+private fun Density.start(model: EditorModel, fit: StageFit, position: Offset, refused: () -> Unit): Boolean {
     val point = fit.canvasPoint(position)
     val stage = shownStage(model)
-    val clip = if (stage != null && contains(stage, point, boxSize(stage, fit.scale) / fit.scale)) {
-        model.selectedClip
+    val clip = model.selectedClip
+    return if (stage != null && clip != null && contains(stage, point, boxSize(stage, fit.scale) / fit.scale)) {
+        model.beginStage(clip, refused)
     } else {
-        model.pick(point)
-        if (shownStage(model) == null) null else model.selectedClip
+        model.beginStage(point, refused)
     }
-    return clip != null && model.beginStage(clip)
 }
 
 // Geometry
@@ -372,6 +405,16 @@ private fun corner(center: Offset, box: Size, turn: Double, sign: Float): Offset
         center.y + (x * sin(radians) + y * cos(radians)).toFloat(),
     )
 }
+
+/**
+ * A control's centre kept far enough inside the overlay that its whole
+ * touch square shows: a clip as wide as the canvas would otherwise put the
+ * corner handle half off the screen's edge.
+ */
+private fun inside(at: Offset, area: Size, half: Float): Offset = Offset(
+    at.x.coerceIn(half, maxOf(half, area.width - half)),
+    at.y.coerceIn(half, maxOf(half, area.height - half)),
+)
 
 /** Whether `point` is in the upright square `half` pixels each side of `at`. */
 private fun near(point: Offset, at: Offset, half: Float): Boolean =

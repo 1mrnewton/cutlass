@@ -2,7 +2,6 @@ use std::time::{Duration, Instant};
 
 use cutlass_model::{COVER_FILE, Cover, Micros};
 
-use super::shrink;
 use crate::shell::tests::{Temp, land_job, movie_project, shell};
 
 /// The movie project's colour, 0x336699, give or take what JPEG and
@@ -190,18 +189,4 @@ fn the_dialog_frame_is_drawn_on_its_own_thread_and_the_playhead_stays() {
     assert!(desktop.cover_frame(Micros(60_000_000)).0.is_some());
     desktop.forget_cover_strip();
     assert_eq!(desktop.playhead(), Micros(250_000));
-}
-
-#[test]
-fn a_shrink_averages_and_keeps_the_shape() {
-    // 4 by 4: the left half 0, the right half 200.
-    let rgba: Vec<u8> = (0..4)
-        .flat_map(|_| (0..4).flat_map(|x| if x < 2 { [0; 4] } else { [200; 4] }))
-        .collect();
-    let small = shrink(4, 4, &rgba, 2).unwrap();
-    assert_eq!((small.width, small.height), (2, 2));
-    assert_eq!(&small.rgba[..8], &[0, 0, 0, 0, 200, 200, 200, 200]);
-    // No taller than asked: copied.
-    assert_eq!(shrink(4, 4, &rgba, 8).unwrap().rgba, rgba);
-    assert!(shrink(4, 4, &rgba[..8], 2).is_none());
 }

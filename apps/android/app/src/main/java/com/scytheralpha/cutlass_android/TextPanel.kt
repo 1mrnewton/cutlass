@@ -1,6 +1,5 @@
 package com.scytheralpha.cutlass_android
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,7 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -64,7 +63,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
@@ -73,8 +74,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.Locale
 import kotlin.math.roundToInt
+import uniffi.cutlass_ffi_bindings.TextCatalog
 import uniffi.cutlass_ffi_bindings.FontAxis
 import uniffi.cutlass_ffi_bindings.TextPattern
 import uniffi.cutlass_ffi_bindings.TextStyleChange
@@ -83,20 +84,22 @@ import uniffi.cutlass_ffi_bindings.textColors
 import uniffi.cutlass_ffi_bindings.textStyleRanges
 import uniffi.cutlass_ffi_bindings.TextStyle as TitleStyle
 
-/** The panel's two tabs. */
+/** The panel's tabs. */
 private enum class TextTab(val title: String) {
     Fonts("Fonts"),
     Styles("Styles"),
+    Effects("Effects"),
+    Bubble("Bubble"),
 }
 
 /**
  * Add text, or change a text clip: the words on top with a check that
- * closes, the two tabs beside bold, italic and underline for the letters
- * selected in the words, then the faces Rust found or the title's styles.
- * The words show on the preview as they are typed: the first letter adds
- * the clip at the playhead, and the whole typing is one undo step. Picking
- * a face or a color applies it at once, as an undo step of its own, and
- * each slider drag is one step.
+ * closes, then the faces Rust found or the title's styles. The words show
+ * on the preview as they are typed: the first letter adds the clip at the
+ * playhead, and the whole typing is one undo step. Picking a face or a
+ * color applies it at once, as an undo step of its own, and each slider
+ * drag is one step. Bold, italic and underline go on the letters selected
+ * in the words, or on the whole title when none are.
  *
  * `clip` is the clip being changed, or null to add one.
  */
@@ -104,7 +107,11 @@ private enum class TextTab(val title: String) {
 fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
     // The clip the words go into: `clip`, or the one the first letter added.
     var typed by remember { mutableStateOf(clip) }
-    val start = remember { clip?.let { model.text(it) } }
+    // The same clip as the Rust queue knows it, so letters typed before the
+    // first one's clip comes back still go into that clip.
+    val target = remember { TypingTarget(clip) }
+    // The selection's read, when it is this clip; else it is read on open.
+    val start = remember { clip?.takeIf { it == model.selectionRead }?.let { model.selectionText } }
     // The words with the letters selected in them, the caret at the end.
     var field by remember {
         val content = start?.content ?: ""
@@ -113,7 +120,14 @@ fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
     val words = field.text
     var face by remember { mutableStateOf(start?.face ?: model.fonts.firstOrNull()?.name ?: "") }
     var tab by remember { mutableStateOf(TextTab.Fonts) }
-    val typing = remember { FocusRequester() }
+    // The words are being typed: only then does their selection count, as
+    // nothing shows it once the keyboard has left the field.
+    var typing by remember { mutableStateOf(false) }
+    val typingFocus = remember { FocusRequester() }
+    // What the buttons show (every selected letter's pattern, or the
+    // title's own) and the axes its face varies along, read off the main thread.
+    var pattern by remember { mutableStateOf<TextPattern?>(null) }
+    var axes by remember { mutableStateOf(emptyList<FontAxis>()) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -129,8 +143,29 @@ fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
 
     LaunchedEffect(Unit) {
         if (clip == null) {
-            typing.requestFocus()
+            typingFocus.requestFocus()
             keyboard?.show()
+        } else if (field.text.isEmpty()) {
+            model.textOf(clip) { text ->
+                if (text == null || field.text.isNotEmpty() || text.content.isEmpty()) return@textOf
+                field = TextFieldValue(text.content, TextRange(text.content.length))
+                face = text.face
+            }
+        }
+    }
+
+    val marked = if (typing) letters(words, field.selection) else null
+    LaunchedEffect(typed, marked, model.edits) {
+        val id = typed
+        if (id == null) {
+            pattern = null
+            axes = emptyList()
+            return@LaunchedEffect
+        }
+        model.readText(id, marked) { read ->
+            if (id != typed) return@readText
+            pattern = read?.let { it.pattern ?: TextPattern(it.style.bold, it.style.italic, it.style.underline) }
+            axes = read?.axes.orEmpty()
         }
     }
 
@@ -154,18 +189,20 @@ fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
                     onValueChange = { changed ->
                         val edited = changed.text != words
                         field = changed
-                        if (edited) typed = model.typeText(typed, changed.text, face)
+                        if (edited) model.typeText(target, changed.text, face) { typed = it }
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .focusRequester(typing)
-                        .semantics { contentDescription = "Words" },
+                        .focusRequester(typingFocus)
+                        .onFocusChanged { typing = it.isFocused }
+                        // iOS reads the placeholder.
+                        .semantics { contentDescription = "Enter text" },
                     textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
+                    // Return starts a new line, as in the iPhone's vertical
+                    // field; the done button beside it ends the typing.
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Sentences,
-                        imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(onDone = { stopTyping() }),
                     singleLine = false,
                     minLines = 1,
                     maxLines = 3,
@@ -195,35 +232,33 @@ fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) { HugeIcon("done", size = 20.dp) }
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Segmented(
+                choices = TextTab.entries,
+                chosen = tab,
+                title = { it.title },
             ) {
-                Segmented(
-                    choices = TextTab.entries,
-                    chosen = tab,
-                    title = { it.title },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    tab = it
-                    if (it == TextTab.Styles) stopTyping()
-                }
-                PatternToggles(model, typed, words, field.selection)
+                tab = it
+                if (it != TextTab.Fonts) stopTyping()
             }
-            when (tab) {
-                TextTab.Fonts -> FontsTab(model, typed, face, ::pick)
-                TextTab.Styles -> {
-                    val into = typed
-                    if (into != null) {
-                        StylesTab(model, into)
-                    } else {
-                        Text(
-                            "Type some words to style them.",
-                            fontSize = 13.sp,
-                            color = Color.White.copy(alpha = 0.6f),
-                        )
-                    }
-                }
+            val into = typed
+            when {
+                tab == TextTab.Fonts -> FontsTab(
+                    model = model,
+                    clip = typed,
+                    face = face,
+                    pick = ::pick,
+                    letters = marked,
+                    pattern = pattern,
+                    axes = axes,
+                )
+                into == null -> Text(
+                    "Type some words to style them.",
+                    fontSize = 13.sp,
+                    color = Color.White.copy(alpha = 0.6f),
+                )
+                tab == TextTab.Styles -> StylesTab(model, into)
+                tab == TextTab.Effects -> TextCatalogPage(model, into, TextCatalog.EFFECTS)
+                else -> TextCatalogPage(model, into, TextCatalog.BUBBLES)
             }
         }
     }
@@ -242,27 +277,17 @@ fun letters(words: String, selection: TextRange): IntRange? {
 }
 
 /**
- * Bold, italic and underline for the letters selected in the words,
- * beside the tabs, or for the title itself when none are selected, as the
- * desktop's and the iPhone's buttons do. A button is lit when every one
- * of those letters has it, as Rust reports; a tap is one undo step.
+ * Bold, italic and underline for the selected `letters`, or for the title
+ * itself when none are selected, as the desktop's buttons do. A button is
+ * lit when every one of those letters has it, as Rust reports; a tap is
+ * one undo step.
  */
 @Composable
-private fun RowScope.PatternToggles(model: EditorModel, clip: String?, words: String, selection: TextRange) {
-    val range = letters(words, selection)
-    val pattern = remember(clip, range, model.edits) {
-        clip?.let { id ->
-            if (range != null) {
-                model.textPattern(id, range.first, range.last + 1)
-            } else {
-                model.text(id)?.style?.let { TextPattern(it.bold, it.italic, it.underline) }
-            }
-        }
-    }
+private fun PatternToggles(model: EditorModel, clip: String?, letters: IntRange?, pattern: TextPattern?) {
     fun set(bold: Boolean? = null, italic: Boolean? = null, underline: Boolean? = null) {
         if (clip == null || pattern == null) return
-        if (range != null) {
-            model.setTextPattern(clip, range.first, range.last + 1, bold, italic, underline)
+        if (letters != null) {
+            model.setTextPattern(clip, letters.first, letters.last + 1, bold, italic, underline)
         } else {
             val whole = TextStyleChange.Pattern(
                 bold ?: pattern.bold,
@@ -277,16 +302,16 @@ private fun RowScope.PatternToggles(model: EditorModel, clip: String?, words: St
     PatternToggle("underline", "Underline", pattern?.underline) { set(underline = it) }
 }
 
-/** One of the three, as tall as the tabs. `lit` is null while there are no letters to change. */
+/** One of the three. `lit` is null while there are no letters to change. */
 @Composable
 private fun PatternToggle(icon: String, label: String, lit: Boolean?, set: (Boolean) -> Unit) {
     val on = lit == true
     Box(
         Modifier
-            .size(width = 36.dp, height = 32.dp)
+            .size(36.dp)
             .alpha(if (lit != null) 1f else 0.4f)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (on) Color.White else Palette.white(0.18))
+            .background(if (on) Color.White else Palette.white(0.2))
             .toggleable(value = on, enabled = lit != null, role = Role.Switch, onValueChange = set)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
@@ -294,83 +319,88 @@ private fun PatternToggle(icon: String, label: String, lit: Boolean?, set: (Bool
 }
 
 /**
- * A search over the faces and the faces Rust matched in one row, each a
- * capsule with the chosen one in the accent, and under them a slider for
- * each axis the title's face varies along.
+ * Bold, italic and underline beside a search over the faces, the faces
+ * Rust matched in one row, each a capsule with the chosen one in the
+ * accent, and under them a slider for each axis the title's face varies
+ * along.
  */
 @Composable
-private fun FontsTab(model: EditorModel, clip: String?, face: String, pick: (String) -> Unit) {
-    if (model.fonts.isEmpty()) {
-        Text(
-            "No fonts were found on this device.",
-            fontSize = 13.sp,
-            color = Color.White.copy(alpha = 0.6f),
-        )
-        return
-    }
+private fun FontsTab(
+    model: EditorModel,
+    clip: String?,
+    face: String,
+    pick: (String) -> Unit,
+    letters: IntRange?,
+    pattern: TextPattern?,
+    axes: List<FontAxis>,
+) {
     var query by remember { mutableStateOf("") }
-    val found = remember(query, model.fonts) { model.fontsMatching(query) }
+    var found by remember { mutableStateOf(model.fonts) }
+    LaunchedEffect(query, model.fonts) {
+        val asked = query
+        model.fontsMatching(asked) { matched ->
+            // An older search that lands late is dropped.
+            if (asked == query) found = matched
+        }
+    }
     val row = rememberLazyListState()
-    // New words start the row again, at the first face they match.
-    LaunchedEffect(query) { row.scrollToItem(0) }
+    // A search shows its faces from the first; the whole list shows the
+    // chosen face again.
+    LaunchedEffect(found) {
+        val at = if (query.isEmpty()) found.indexOfFirst { it.name == face } else 0
+        if (at >= 0 && found.isNotEmpty()) row.scrollToItem((at - 1).coerceAtLeast(0))
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FontSearch(query) { query = it }
-            if (found.isEmpty()) {
+            PatternToggles(model, clip, letters, pattern)
+            FontSearch(query, Modifier.weight(1f)) { query = it }
+        }
+        if (found.isEmpty()) {
+            Box(Modifier.height(34.dp), contentAlignment = Alignment.CenterStart) {
                 Text(
-                    "No fonts match.",
+                    if (model.fonts.isEmpty()) "No fonts were found on this device." else "No fonts match.",
                     fontSize = 13.sp,
                     color = Color.White.copy(alpha = 0.6f),
                     maxLines = 1,
                 )
-            } else {
-                LazyRow(
-                    Modifier.weight(1f),
-                    state = row,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(found, key = { it.name }) { font ->
-                        val chosen = font.name == face
-                        Text(
-                            font.label,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            color = if (chosen) Color.Black else Color.White,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (chosen) Palette.accent else Palette.white(0.18))
-                                .selectable(selected = chosen) { pick(font.name) }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
+            }
+        } else {
+            LazyRow(
+                Modifier.height(34.dp),
+                state = row,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(found, key = { it.name }) { font ->
+                    val chosen = font.name == face
+                    Text(
+                        font.label,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        color = if (chosen) Color.Black else Color.White,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (chosen) Palette.accent else Palette.white(0.18))
+                            .selectable(selected = chosen) { pick(font.name) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
                 }
             }
         }
-        if (clip != null) AxisSliders(model, clip, face)
+        if (clip != null) AxisSliders(model, clip, face, axes)
     }
 }
 
-/**
- * The search before the faces: a round button until it is tapped, then a
- * line to type part of a face's name into, with a cross that empties it.
- * It stays open while it holds words, so the faces beside it keep the row.
- */
+/** The search over the faces, with a cross that empties it. Rust matches the words. */
 @Composable
-private fun FontSearch(query: String, change: (String) -> Unit) {
+private fun FontSearch(query: String, modifier: Modifier, change: (String) -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
-    var focused by remember { mutableStateOf(false) }
-    val open = focused || query.isNotEmpty()
-    val width by animateDpAsState(if (open) 168.dp else 34.dp, label = "search")
     BasicTextField(
         value = query,
         onValueChange = change,
-        modifier = Modifier
-            .width(width)
-            .onFocusChanged { focused = it.isFocused }
-            .semantics { contentDescription = "Search fonts" },
+        modifier = modifier.semantics { contentDescription = "Search fonts" },
         textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
         keyboardOptions = KeyboardOptions(
             capitalization = KeyboardCapitalization.None,
@@ -383,29 +413,28 @@ private fun FontSearch(query: String, change: (String) -> Unit) {
         decorationBox = { field ->
             Row(
                 Modifier
-                    .height(34.dp)
-                    .background(Palette.white(0.18), CircleShape)
-                    .padding(start = 9.dp, end = if (open) 3.dp else 9.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .height(36.dp)
+                    .background(Palette.white(0.18), RoundedCornerShape(8.dp))
+                    .padding(start = 10.dp, end = if (query.isEmpty()) 10.dp else 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                HugeIcon("search", size = 16.dp, tint = Color.White.copy(alpha = if (open) 0.6f else 1f))
-                // The line is there while shut too, so a tap on the button lands in it.
+                HugeIcon("search", size = 16.dp, tint = Color.White.copy(alpha = 0.6f))
                 Box(Modifier.weight(1f)) {
-                    if (open && query.isEmpty()) {
-                        Text("Search", color = Color.White.copy(alpha = 0.4f), fontSize = 13.sp, maxLines = 1)
+                    if (query.isEmpty()) {
+                        Text("Search fonts", color = Color.White.copy(alpha = 0.4f), fontSize = 13.sp, maxLines = 1)
                     }
                     field()
                 }
                 if (query.isNotEmpty()) {
                     Box(
                         Modifier
-                            .size(28.dp)
+                            .size(24.dp)
                             .clip(CircleShape)
                             .clickable { change("") }
                             .semantics { contentDescription = "Clear search" },
                         contentAlignment = Alignment.Center,
-                    ) { HugeIcon("close", size = 13.dp, tint = Color.White.copy(alpha = 0.6f)) }
+                    ) { HugeIcon("close", size = 14.dp, tint = Color.White.copy(alpha = 0.6f)) }
                 }
             }
         },
@@ -418,8 +447,8 @@ private fun FontSearch(query: String, change: (String) -> Unit) {
  * than two scroll inside the room two take.
  */
 @Composable
-private fun AxisSliders(model: EditorModel, clip: String, face: String) {
-    val axes = remember(clip, face, model.edits) { model.textFontAxes(clip) }
+private fun AxisSliders(model: EditorModel, clip: String, face: String, read: List<FontAxis>) {
+    val axes = read.filter { it.min < it.max }
     if (axes.isEmpty()) return
     Column(
         Modifier
@@ -433,17 +462,13 @@ private fun AxisSliders(model: EditorModel, clip: String, face: String) {
                     label = axis.name,
                     current = axis.value,
                     range = axis.min..axis.max,
-                    shown = { axisValue(axis, it) },
+                    shown = { it.roundToInt().toString() },
                     labelWidth = 88.dp,
                 ) { value, live -> model.setTextFontAxis(clip, axis.tag, value, live) }
             }
         }
     }
 }
-
-/** Whole numbers on a long axis such as weight, tenths on a short one such as slant. */
-private fun axisValue(axis: FontAxis, value: Double): String =
-    if (axis.max - axis.min >= 20) value.roundToInt().toString() else String.format(Locale.ROOT, "%.1f", value)
 
 /**
  * A row of choices in one rounded track, the chosen one on a lighter
@@ -490,7 +515,9 @@ private fun <T> Segmented(
 
 /** The parts of a title the Styles tab changes. */
 private enum class StylePart(val title: String) {
+    Presets("Presets"),
     Text("Text"),
+    Format("Format"),
     Outline("Outline"),
     Background("Background"),
     Shadow("Shadow"),
@@ -511,18 +538,25 @@ private val styleRanges: TextStyleRanges by lazy { textStyleRanges() }
 private val SLIDERS_HEIGHT = 94.dp
 
 /**
- * A title's color and size, outline, background, shadow, and glow. Colors,
- * ranges, and the values a part starts at come from Rust.
+ * A title's color and size, format, outline, background, shadow, and
+ * glow. Colors, ranges, and the values a part starts at come from Rust.
  */
 @Composable
 private fun StylesTab(model: EditorModel, clip: String) {
-    var part by remember { mutableStateOf(StylePart.Text) }
-    val style = remember(clip, model.edits) { model.text(clip)?.style }
+    var part by remember { mutableStateOf(StylePart.Presets) }
+    var read by remember(clip) {
+        mutableStateOf(model.selectionText?.takeIf { model.selectionRead == clip }?.style)
+    }
+    LaunchedEffect(clip, model.edits) { model.textOf(clip) { read = it?.style } }
+    val style = read
 
     fun send(change: TextStyleChange, live: Boolean) = model.styleText(clip, change, live)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
             for (each in StylePart.entries) {
                 val on = each == part
                 Text(
@@ -534,8 +568,10 @@ private fun StylesTab(model: EditorModel, clip: String) {
                 )
             }
         }
-        if (style != null) {
-            Swatches(part, style, ::send)
+        if (part == StylePart.Presets) {
+            Box(Modifier.height(SLIDERS_HEIGHT + 44.dp)) { TextPresetRow(model, clip) }
+        } else if (style != null) {
+            if (part == StylePart.Format) Format(style, ::send) else Swatches(part, style, ::send)
             Column(
                 Modifier.height(SLIDERS_HEIGHT),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -544,6 +580,69 @@ private fun StylesTab(model: EditorModel, clip: String) {
             }
         }
     }
+}
+
+/** Bold, italic and underline, then left, center and right. */
+@Composable
+private fun Format(style: TitleStyle, send: (TextStyleChange, Boolean) -> Unit) {
+    Row(
+        Modifier
+            .height(44.dp)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FormatToggle("Bold", style.bold, { LetterGlyph("B", it, bold = true) }) {
+            send(TextStyleChange.Pattern(!style.bold, style.italic, style.underline), false)
+        }
+        FormatToggle("Italic", style.italic, { LetterGlyph("I", it, italic = true) }) {
+            send(TextStyleChange.Pattern(style.bold, !style.italic, style.underline), false)
+        }
+        FormatToggle("Underline", style.underline, { LetterGlyph("U", it, underline = true) }) {
+            send(TextStyleChange.Pattern(style.bold, style.italic, !style.underline), false)
+        }
+        Spacer(Modifier.width(12.dp))
+        for ((alignment, icon, label) in listOf(
+            Triple(0, "textLeft", "Left"),
+            Triple(1, "textCenter", "Center"),
+            Triple(2, "textRight", "Right"),
+        )) {
+            FormatToggle("Align $label", style.alignment == alignment, { HugeIcon(icon, size = 16.dp, tint = it) }) {
+                send(TextStyleChange.Align(alignment), false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LetterGlyph(
+    letter: String,
+    color: Color,
+    bold: Boolean = false,
+    italic: Boolean = false,
+    underline: Boolean = false,
+) {
+    Text(
+        letter,
+        fontSize = 16.sp,
+        color = color,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+        fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+        textDecoration = if (underline) TextDecoration.Underline else null,
+    )
+}
+
+@Composable
+private fun FormatToggle(label: String, on: Boolean, glyph: @Composable (Color) -> Unit, tap: () -> Unit) {
+    Box(
+        Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (on) Color.White else Palette.white(0.2))
+            .toggleable(value = on, role = Role.Switch) { tap() }
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) { glyph(if (on) Color.Black else Color.White) }
 }
 
 /** A part's colors, with a tile that turns the part off on every part but the text. */
@@ -580,6 +679,21 @@ private fun Sliders(
 ) {
     val ranges = styleRanges
     when (part) {
+        StylePart.Presets -> Unit
+        StylePart.Format -> {
+            StyleSlider(
+                label = "Letters",
+                current = style.letterSpacing,
+                range = ranges.letterSpacingMin..ranges.letterSpacingMax,
+                shown = ::percent,
+            ) { spacing, live -> send(TextStyleChange.LetterSpacing(spacing), live) }
+            StyleSlider(
+                label = "Lines",
+                current = style.lineSpacing,
+                range = ranges.lineSpacingMin..ranges.lineSpacingMax,
+                shown = ::percent,
+            ) { spacing, live -> send(TextStyleChange.LineSpacing(spacing), live) }
+        }
         StylePart.Text -> StyleSlider(
             label = "Size",
             current = style.size,
@@ -640,6 +754,7 @@ private fun Sliders(
 }
 
 private fun chosenColor(part: StylePart, style: TitleStyle): String = when (part) {
+    StylePart.Presets, StylePart.Format -> ""
     StylePart.Text -> style.color.ifEmpty { "#FFFFFF" }
     StylePart.Outline -> style.outlineColor
     StylePart.Background -> style.backgroundColor
@@ -656,6 +771,7 @@ private fun setColor(
 ) {
     val ranges = styleRanges
     when (part) {
+        StylePart.Presets, StylePart.Format -> Unit
         StylePart.Text -> send(TextStyleChange.Color(color), false)
         StylePart.Outline -> {
             val width = if (style.outlineWidth > 0) style.outlineWidth else ranges.outlineStart

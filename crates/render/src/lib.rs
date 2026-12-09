@@ -21,34 +21,63 @@
 
 mod blur;
 mod body;
+mod card;
+mod clock;
 mod colour;
 mod cross;
 mod cut;
 mod drawn;
 mod effect;
 mod frame;
+mod guard;
 mod keep;
 mod layer;
 mod mix;
 mod on_use;
 mod package;
+mod picture;
 mod pool;
 mod relight;
+mod retouch;
+mod show;
 mod stack;
 mod target;
 mod transition;
 mod vector;
 
+pub use card::{CardScene, draw_effect_card, draw_transition_card, middle_square};
+pub use clock::GpuClock;
 pub use cut::Selected;
 pub use cutlass_decode::Surface;
 pub use cutlass_effects::{Block, Recipe, Step};
 pub use cutlass_gpu::{Affine, Placement, Projective};
+pub use guard::{guard_pipelines, pipelines_turned_off};
 pub use layer::{Layer, Plane, PlaneSource, Planes, Rgba};
+pub use picture::{Picture, Pixels};
 pub use relight::Relit;
+pub use show::fitted_rect;
 pub use target::Canvas;
 pub use wgpu;
 
 use std::fmt;
+
+/// Draws that go to the GPU together, from [`Renderer::batch`].
+pub struct Batch<'r> {
+    renderer: &'r Renderer,
+    encoder: wgpu::CommandEncoder,
+}
+
+impl Batch<'_> {
+    /// Clear `canvas` and draw `layers` into it, as [`Renderer::draw`] does.
+    ///
+    /// # Errors
+    /// When a layer's picture or size is refused.
+    pub fn draw(&mut self, canvas: &Canvas, layers: &[Layer<'_>]) -> Result<(), RenderError> {
+        let size = canvas.size();
+        self.renderer
+            .draw_into(&mut self.encoder, canvas.view(), size, layers, size)
+    }
+}
 
 /// Set in CI so a test that needs a GPU fails instead of skipping.
 pub const REQUIRE_GPU: &str = "CUTLASS_REQUIRE_GPU";
@@ -96,14 +125,30 @@ pub struct Renderer {
     colours: on_use::OnUse<colour::Colours>,
     cuts: on_use::OnUse<cut::Cuts>,
     relights: on_use::OnUse<relight::Relights>,
+    retouches: on_use::OnUse<retouch::Retouches>,
     packages: on_use::OnUse<package::Packages>,
     keep: on_use::OnUse<keep::Keep>,
     cross: on_use::OnUse<cross::Cross>,
     mix: on_use::OnUse<mix::Mix>,
     transition: on_use::OnUse<transition::Transition>,
     vector: on_use::OnUse<vector::Vector>,
+    show: on_use::OnUse<show::Show>,
     import: Option<SurfaceImport>,
     pool: std::sync::Arc<pool::Pool>,
+    /// The instance and adapter [`Renderer::headless`] opened the device on.
+    opened: Option<(wgpu::Instance, wgpu::Adapter)>,
+    /// Held while work goes to the GPU, and while a view is set up: wgpu
+    /// refuses to set a view up when work arrives from another thread
+    /// while it waits for the GPU to go idle.
+    submitting: std::sync::Mutex<()>,
+    /// Held while a frame draws: its working textures come from the pool
+    /// and go back when it ends, so a frame drawn on another thread at the
+    /// same time would be handed the same ones.
+    framing: std::sync::Mutex<()>,
+    /// Whether an effect over a lone plain picture reads it in place, and a
+    /// last effect writes straight into the canvas, instead of copying in
+    /// and out. Off only in tests, to check both draw the same.
+    shortcuts: bool,
 }
 
 /// Imports a platform surface on `device` as two textures the layer shader
@@ -127,69 +172,79 @@ impl Renderer {
         };
         let blurs = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("blurs", move || {
+            on_use::OnUse::guarded("blurs", move || {
                 blur::Blurs::new(&device, std::sync::Arc::clone(&pool))
             })
         };
         let effects = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("effects", move || {
+            on_use::OnUse::guarded("effects", move || {
                 effect::Effects::new(&device, std::sync::Arc::clone(&pool))
             })
         };
         let colours = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("colours", move || {
+            on_use::OnUse::guarded("colours", move || {
                 colour::Colours::new(&device, std::sync::Arc::clone(&pool))
             })
         };
         let cuts = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("cuts", move || {
+            on_use::OnUse::guarded("cuts", move || {
                 cut::Cuts::new(&device, std::sync::Arc::clone(&pool))
             })
         };
         let relights = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("relights", move || {
+            on_use::OnUse::guarded("relights", move || {
                 relight::Relights::new(&device, std::sync::Arc::clone(&pool))
+            })
+        };
+        let retouches = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::guarded("retouches", move || {
+                retouch::Retouches::new(&device, std::sync::Arc::clone(&pool))
             })
         };
         let packages = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("packages", move || {
+            on_use::OnUse::guarded("packages", move || {
                 package::Packages::new(&device, std::sync::Arc::clone(&pool))
             })
         };
         let keep = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("keep", move || {
+            on_use::OnUse::guarded("keep", move || {
                 keep::Keep::new(&device, std::sync::Arc::clone(&pool))
             })
         };
         let cross = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("cross", move || {
+            on_use::OnUse::guarded("cross", move || {
                 cross::Cross::new(&device, std::sync::Arc::clone(&pool))
             })
         };
         let mix = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("mix", move || {
+            on_use::OnUse::guarded("mix", move || {
                 mix::Mix::new(&device, std::sync::Arc::clone(&pool))
             })
         };
         let transition = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("transition", move || {
+            on_use::OnUse::guarded("transition", move || {
                 transition::Transition::new(&device, std::sync::Arc::clone(&pool))
             })
         };
         let vector = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("vector", move || {
+            on_use::OnUse::guarded("vector", move || {
                 vector::Vector::new(&device, std::sync::Arc::clone(&pool))
             })
+        };
+        let show = {
+            let device = device.clone();
+            on_use::OnUse::new("show", move || show::Show::new(&device))
         };
         Self {
             device,
@@ -200,14 +255,20 @@ impl Renderer {
             colours,
             cuts,
             relights,
+            retouches,
             packages,
             keep,
             cross,
             mix,
             transition,
             vector,
+            show,
             import: None,
             pool,
+            opened: None,
+            submitting: std::sync::Mutex::new(()),
+            framing: std::sync::Mutex::new(()),
+            shortcuts: true,
         }
     }
 
@@ -216,18 +277,20 @@ impl Renderer {
     /// draws; a frame that needs a group while it builds waits for that
     /// group only.
     pub fn warm(&self) {
-        let _ = self.layers.get();
-        let _ = self.colours.get();
-        let _ = self.mix.get();
-        let _ = self.cross.get();
-        let _ = self.cuts.get();
-        let _ = self.keep.get();
-        let _ = self.blurs.get();
-        let _ = self.vector.get();
-        let _ = self.transition.get();
-        let _ = self.relights.get();
-        let _ = self.packages.get();
-        let _ = self.effects.get();
+        let _ = self.layers.ready();
+        let _ = self.colours.ready();
+        let _ = self.mix.ready();
+        let _ = self.cross.ready();
+        let _ = self.cuts.ready();
+        let _ = self.keep.ready();
+        let _ = self.blurs.ready();
+        let _ = self.vector.ready();
+        let _ = self.transition.ready();
+        let _ = self.relights.ready();
+        let _ = self.retouches.ready();
+        let _ = self.packages.ready();
+        let _ = self.effects.ready();
+        let _ = self.show.ready();
     }
 
     /// Each pipeline group built so far and how long its build took.
@@ -240,12 +303,14 @@ impl Renderer {
             (self.colours.name(), self.colours.took()),
             (self.cuts.name(), self.cuts.took()),
             (self.relights.name(), self.relights.took()),
+            (self.retouches.name(), self.retouches.took()),
             (self.packages.name(), self.packages.took()),
             (self.keep.name(), self.keep.took()),
             (self.cross.name(), self.cross.took()),
             (self.mix.name(), self.mix.took()),
             (self.transition.name(), self.transition.took()),
             (self.vector.name(), self.vector.took()),
+            (self.show.name(), self.show.took()),
         ]
         .into_iter()
         .filter_map(|(name, took)| took.map(|took| (name, took)))
@@ -271,13 +336,23 @@ impl Renderer {
         )?;
         // Ask for what this adapter has, not wgpu's desktop defaults: the iOS
         // simulator, for one, falls short of them and its device would not open.
+        // GPU timestamps when the adapter has them, for the benches' clock.
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("cutlass-render"),
             required_limits: adapter.limits(),
+            required_features: adapter.features() & clock::FEATURES,
             ..wgpu::DeviceDescriptor::default()
         }))
         .map_err(|error| RenderError::NoDevice(error.to_string()))?;
-        Ok(Self::new(device, queue))
+        let mut renderer = Self::new(device, queue);
+        renderer.opened = Some((instance, adapter));
+        Ok(renderer)
+    }
+
+    /// Turn the effect shortcuts off or on, to check they draw the same.
+    #[cfg(test)]
+    pub(crate) fn set_shortcuts(&mut self, on: bool) {
+        self.shortcuts = on;
     }
 
     /// A headless renderer for a test. `Ok(None)` means this machine has no
@@ -300,6 +375,21 @@ impl Renderer {
         &self.queue
     }
 
+    /// The instance [`Self::headless`] opened the device on, which a
+    /// window's surface is made on so this device can draw to it. `None`
+    /// on a device someone else opened.
+    #[must_use]
+    pub fn instance(&self) -> Option<&wgpu::Instance> {
+        self.opened.as_ref().map(|(instance, _)| instance)
+    }
+
+    /// The adapter [`Self::headless`] opened the device on, which says
+    /// what a surface made on [`Self::instance`] takes.
+    #[must_use]
+    pub fn adapter(&self) -> Option<&wgpu::Adapter> {
+        self.opened.as_ref().map(|(_, adapter)| adapter)
+    }
+
     /// A canvas of `width` by `height` pixels.
     pub fn canvas(&self, width: u32, height: u32) -> Result<Canvas, RenderError> {
         Canvas::new(&self.device, width, height)
@@ -307,16 +397,7 @@ impl Renderer {
 
     /// Clear `canvas` to transparent and draw `layers` back to front.
     pub fn draw(&self, canvas: &Canvas, layers: &[Layer<'_>]) -> Result<(), RenderError> {
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("cutlass-render frame"),
-            });
-        let size = canvas.size();
-        self.draw_into(&mut encoder, canvas.view(), size, layers, size)?;
-        self.queue.submit([encoder.finish()]);
-        self.pool.recycle();
-        Ok(())
+        self.batch(|batch| batch.draw(canvas, layers))
     }
 
     /// Clear `canvas` and draw `layers`, laid out for a `full` sized
@@ -328,13 +409,14 @@ impl Renderer {
         layers: &[Layer<'_>],
         full: (u32, u32),
     ) -> Result<(), RenderError> {
+        let _frame = self.frame();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("cutlass-render scaled frame"),
             });
         self.draw_into(&mut encoder, canvas.view(), canvas.size(), layers, full)?;
-        self.queue.submit([encoder.finish()]);
+        self.submit(encoder.finish());
         self.pool.recycle();
         Ok(())
     }
@@ -362,6 +444,21 @@ impl Renderer {
             match layer {
                 Layer::Rgba(rgba, placement) => {
                     let uploaded = layer::Pipelines::upload_rgba(&self.pool, device, queue, rgba)?;
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &uploaded,
+                        fit(*placement),
+                    ));
+                }
+                Layer::Picture(picture, placement) => {
+                    let uploaded = layer::Pipelines::upload_pixels(
+                        &self.pool,
+                        device,
+                        queue,
+                        &Pixels::Kept(picture),
+                    )?;
                     bound.push(self.layers.bind(
                         &self.pool,
                         device,
@@ -459,13 +556,18 @@ impl Renderer {
                         fit(*placement),
                     ));
                 }
-                Layer::Blend { .. } | Layer::Erase(_) => {
+                Layer::Blend { .. } | Layer::Erase(_) | Layer::Matte { .. } => {
                     let (code, inner) = match layer {
                         Layer::Blend {
                             mode,
                             layers: inner,
                         } => (mode.code(), inner),
                         Layer::Erase(inner) => (mix::ERASE, inner),
+                        Layer::Matte {
+                            layers: inner,
+                            luma,
+                            invert,
+                        } => (mix::matte(*luma, *invert), inner),
                         _ => continue,
                     };
                     // The clip alone, what is below it, then the two mixed;
@@ -475,8 +577,21 @@ impl Renderer {
                     let below = blur::scratch(&self.pool, device, size);
                     Self::paint(&self.layers, encoder, &below, &bound);
                     let mixed = blur::scratch(&self.pool, device, size);
-                    self.mix
-                        .run(device, queue, encoder, &top, &below, &mixed, code);
+                    let Some(mix) = self.mix.ready() else {
+                        // Turned off: a blended clip is drawn plainly over
+                        // what is below; an erase or matte is left out.
+                        if matches!(layer, Layer::Blend { .. }) {
+                            bound.push(self.layers.bind(
+                                &self.pool,
+                                device,
+                                queue,
+                                &canvas_picture(top, size),
+                                Placement::canvas(size.0, size.1),
+                            ));
+                        }
+                        continue;
+                    };
+                    mix.run(device, queue, encoder, &top, &below, &mixed, code);
                     let uploaded = layer::Uploaded {
                         views: [mixed.clone(), mixed.clone(), mixed],
                         size,
@@ -519,8 +634,17 @@ impl Renderer {
                         outgoing = self.blurred(encoder, &outgoing, canvas, radius, size);
                         incoming = self.blurred(encoder, &incoming, canvas, radius, size);
                     }
+                    let Some(transition) = self.transition.ready() else {
+                        // Turned off: a plain cut halfway through.
+                        let side = if *t < 0.5 { outgoing } else { incoming };
+                        bound.push(
+                            self.layers
+                                .bind(&self.pool, device, queue, &side, fit(canvas)),
+                        );
+                        continue;
+                    };
                     let mixed = blur::scratch(&self.pool, device, size);
-                    self.transition.run(
+                    transition.run(
                         device,
                         queue,
                         encoder,
@@ -546,7 +670,8 @@ impl Renderer {
                     outgoing,
                     incoming,
                 } => {
-                    let (outgoing, incoming, size) = self.two_sides(outgoing, incoming, full)?;
+                    let (outgoing, incoming, size) =
+                        self.two_sides(&(*outgoing).into(), &(*incoming).into(), full)?;
                     let canvas = Placement::canvas(size.0, size.1);
                     let uploaded = self.crossed(encoder, &outgoing, &incoming, crossing, size);
                     bound.push(
@@ -563,8 +688,11 @@ impl Renderer {
                             height: inner.1,
                         });
                     }
+                    let Some(vector) = self.vector.ready() else {
+                        continue;
+                    };
                     let view = blur::scratch(&self.pool, device, inner);
-                    self.vector.draw(device, queue, encoder, scene, &view)?;
+                    vector.draw(device, queue, encoder, scene, &view)?;
                     let uploaded = layer::Uploaded {
                         views: [view.clone(), view.clone(), view],
                         size: inner,
@@ -581,6 +709,9 @@ impl Renderer {
                     ));
                 }
                 Layer::Colour { colour, seed, mask } => {
+                    let Some(colours) = self.colours.ready() else {
+                        continue;
+                    };
                     if colour.is_identity() {
                         continue;
                     }
@@ -591,15 +722,19 @@ impl Renderer {
                         Self::paint(&self.layers, encoder, &before, &bound);
                         before
                     });
-                    let mut result = self
-                        .colours
-                        .run(device, queue, encoder, &first, size, colour, *seed);
+                    let mut result =
+                        colours.run(device, queue, encoder, &first, size, colour, *seed);
                     if let (Some(mask), Some(before)) = (mask, before) {
                         let kept = blur::scratch(&self.pool, device, size);
                         let mask = scaled_mask(mask, scale);
-                        self.keep
-                            .run(device, queue, encoder, &before, &result, &kept, &mask)?;
-                        result = kept;
+                        // Turned off: the masked change is left out.
+                        result = match self.keep.ready() {
+                            Some(keep) => {
+                                keep.run(device, queue, encoder, &before, &result, &kept, &mask)?;
+                                kept
+                            }
+                            None => before,
+                        };
                     }
                     bound.clear();
                     bound.push(self.layers.bind(
@@ -611,12 +746,14 @@ impl Renderer {
                     ));
                 }
                 Layer::Cut(mask) => {
+                    let Some(cuts) = self.cuts.ready() else {
+                        continue;
+                    };
                     let first = blur::scratch(&self.pool, device, size);
                     Self::paint(&self.layers, encoder, &first, &bound);
                     let kept = blur::scratch(&self.pool, device, size);
                     let mask = scaled_mask(mask, scale);
-                    self.cuts
-                        .mask(device, queue, encoder, &first, &kept, &mask)?;
+                    cuts.mask(device, queue, encoder, &first, &kept, &mask)?;
                     bound.clear();
                     bound.push(self.layers.bind(
                         &self.pool,
@@ -627,11 +764,14 @@ impl Renderer {
                     ));
                 }
                 Layer::Select(selected) => {
+                    let Some(cuts) = self.cuts.ready() else {
+                        continue;
+                    };
                     let first = blur::scratch(&self.pool, device, size);
                     Self::paint(&self.layers, encoder, &first, &bound);
                     let kept = blur::scratch(&self.pool, device, size);
                     let frame = scaled_frame(selected.frame, scale);
-                    self.cuts.select(
+                    cuts.select(
                         device,
                         queue,
                         encoder,
@@ -650,12 +790,33 @@ impl Renderer {
                 }
                 Layer::Defocus(field) => {
                     // The blur reaches as far across the smaller canvas.
+                    let Some(blurs) = self.blurs.ready() else {
+                        continue;
+                    };
                     let field = field.scaled(scale);
                     let first = blur::scratch(&self.pool, device, size);
                     Self::paint(&self.layers, encoder, &first, &bound);
                     let second = blur::scratch(&self.pool, device, size);
-                    self.blurs
-                        .defocus(device, queue, encoder, &first, &second, size, field);
+                    blurs.defocus(device, queue, encoder, &first, &second, size, field);
+                    bound.clear();
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &canvas_picture(second, size),
+                        Placement::canvas(size.0, size.1),
+                    ));
+                }
+                Layer::MoveBlur(field) => {
+                    // Each map read in the smaller canvas's pixels.
+                    let Some(blurs) = self.blurs.ready() else {
+                        continue;
+                    };
+                    let field = field.scaled(scale);
+                    let first = blur::scratch(&self.pool, device, size);
+                    Self::paint(&self.layers, encoder, &first, &bound);
+                    let second = blur::scratch(&self.pool, device, size);
+                    blurs.move_blur(device, queue, encoder, (&first, &second), size, &field);
                     bound.clear();
                     bound.push(self.layers.bind(
                         &self.pool,
@@ -666,11 +827,13 @@ impl Renderer {
                     ));
                 }
                 Layer::Package(pass) => {
+                    let Some(packages) = self.packages.ready() else {
+                        continue;
+                    };
                     let first = blur::scratch(&self.pool, device, size);
                     Self::paint(&self.layers, encoder, &first, &bound);
                     let painted = blur::scratch(&self.pool, device, size);
-                    self.packages
-                        .run(device, queue, encoder, &first, &painted, pass, scale);
+                    packages.run(device, queue, encoder, &first, &painted, pass, scale);
                     bound.clear();
                     bound.push(self.layers.bind(
                         &self.pool,
@@ -681,11 +844,13 @@ impl Renderer {
                     ));
                 }
                 Layer::Relight(relit) => {
+                    let Some(relights) = self.relights.ready() else {
+                        continue;
+                    };
                     let first = blur::scratch(&self.pool, device, size);
                     Self::paint(&self.layers, encoder, &first, &bound);
                     let lit = blur::scratch(&self.pool, device, size);
-                    self.relights
-                        .run(device, queue, encoder, &first, &lit, size, relit)?;
+                    relights.run(device, queue, encoder, &first, &lit, size, relit)?;
                     bound.clear();
                     bound.push(self.layers.bind(
                         &self.pool,
@@ -695,11 +860,31 @@ impl Renderer {
                         Placement::canvas(size.0, size.1),
                     ));
                 }
+                Layer::Retouch(retouch) => {
+                    let Some(retouches) = self.retouches.ready() else {
+                        continue;
+                    };
+                    let first = blur::scratch(&self.pool, device, size);
+                    Self::paint(&self.layers, encoder, &first, &bound);
+                    let touched = blur::scratch(&self.pool, device, size);
+                    retouches.run(device, queue, encoder, &first, &touched, size, retouch);
+                    bound.clear();
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &canvas_picture(touched, size),
+                        Placement::canvas(size.0, size.1),
+                    ));
+                }
                 Layer::BodyEffect {
                     steps,
                     subject,
                     mask,
                 } => {
+                    let Some(effects) = self.effects.ready() else {
+                        continue;
+                    };
                     if steps.is_empty() {
                         continue;
                     }
@@ -710,22 +895,20 @@ impl Renderer {
                     // clip is on this one.
                     let held = blur::scratch(&self.pool, device, size);
                     self.draw_into(encoder, &held, size, subject, full)?;
-                    let mut result = self.effects.run_with(
-                        device,
-                        queue,
-                        encoder,
-                        &first,
-                        size,
-                        steps,
-                        Some(&held),
-                    );
+                    let mut result =
+                        effects.run_with(device, queue, encoder, &first, size, steps, Some(&held));
                     // A masked body effect shows only inside its shape.
                     if let (Some(mask), Some(before)) = (mask, before) {
                         let kept = blur::scratch(&self.pool, device, size);
                         let mask = scaled_mask(mask, scale);
-                        self.keep
-                            .run(device, queue, encoder, &before, &result, &kept, &mask)?;
-                        result = kept;
+                        // Turned off: the masked change is left out.
+                        result = match self.keep.ready() {
+                            Some(keep) => {
+                                keep.run(device, queue, encoder, &before, &result, &kept, &mask)?;
+                                kept
+                            }
+                            None => before,
+                        };
                     }
                     let uploaded = layer::Uploaded {
                         views: [result.clone(), result.clone(), result],
@@ -744,6 +927,9 @@ impl Renderer {
                     ));
                 }
                 Layer::Effect(steps, mask) => {
+                    let Some(effects) = self.effects.ready() else {
+                        continue;
+                    };
                     if steps.is_empty() {
                         continue;
                     }
@@ -751,19 +937,42 @@ impl Renderer {
                     // run over, and that result is the bottom layer again.
                     // The steps leave their input as it was, so a masked
                     // effect keeps it as the picture outside the mask.
-                    let first = blur::scratch(&self.pool, device, size);
-                    Self::paint(&self.layers, encoder, &first, &bound);
+                    // A lone plain picture the canvas's size is read in
+                    // place: copying it first would change nothing.
+                    let sole = match bound.as_slice() {
+                        [only] if self.shortcuts => only
+                            .plain
+                            .as_ref()
+                            .filter(|(_, at)| *at == size)
+                            .map(|(view, _)| view.clone()),
+                        _ => None,
+                    };
+                    let first = sole.unwrap_or_else(|| {
+                        let first = blur::scratch(&self.pool, device, size);
+                        Self::paint(&self.layers, encoder, &first, &bound);
+                        first
+                    });
+                    // The last layer, unmasked, writes the canvas itself:
+                    // painting its result there would only copy it.
+                    let last = std::ptr::eq(layer, &layers[layers.len() - 1]);
+                    if self.shortcuts && last && mask.is_none() {
+                        effects.run_into(device, queue, encoder, &first, size, steps, target);
+                        return Ok(());
+                    }
                     let before = mask.map(|_| first.clone());
-                    let mut result = self
-                        .effects
-                        .run(device, queue, encoder, &first, size, steps);
+                    let mut result = effects.run(device, queue, encoder, &first, size, steps);
                     // A masked effect shows only inside its shape.
                     if let (Some(mask), Some(before)) = (mask, before) {
                         let kept = blur::scratch(&self.pool, device, size);
                         let mask = scaled_mask(mask, scale);
-                        self.keep
-                            .run(device, queue, encoder, &before, &result, &kept, &mask)?;
-                        result = kept;
+                        // Turned off: the masked change is left out.
+                        result = match self.keep.ready() {
+                            Some(keep) => {
+                                keep.run(device, queue, encoder, &before, &result, &kept, &mask)?;
+                                kept
+                            }
+                            None => before,
+                        };
                     }
                     let uploaded = layer::Uploaded {
                         views: [result.clone(), result.clone(), result],
@@ -792,23 +1001,23 @@ impl Renderer {
     /// shrunk onto the canvas.
     fn two_sides(
         &self,
-        outgoing: &Rgba<'_>,
-        incoming: &Rgba<'_>,
+        outgoing: &Pixels<'_>,
+        incoming: &Pixels<'_>,
         full: (u32, u32),
     ) -> Result<(layer::Uploaded, layer::Uploaded, (u32, u32)), RenderError> {
-        let whole = (outgoing.width, outgoing.height);
+        let whole = outgoing.size();
         for side in [outgoing, incoming] {
-            if (side.width, side.height) != whole || whole != full {
+            if side.size() != whole || whole != full {
                 return Err(RenderError::Size {
-                    width: side.width,
-                    height: side.height,
+                    width: side.size().0,
+                    height: side.size().1,
                 });
             }
         }
         let outgoing =
-            layer::Pipelines::upload_rgba(&self.pool, &self.device, &self.queue, outgoing)?;
+            layer::Pipelines::upload_pixels(&self.pool, &self.device, &self.queue, outgoing)?;
         let incoming =
-            layer::Pipelines::upload_rgba(&self.pool, &self.device, &self.queue, incoming)?;
+            layer::Pipelines::upload_pixels(&self.pool, &self.device, &self.queue, incoming)?;
         Ok((outgoing, incoming, whole))
     }
 
@@ -824,6 +1033,15 @@ impl Renderer {
     ) -> layer::Uploaded {
         let (device, queue) = (&self.device, &self.queue);
         let canvas = Placement::canvas(size.0, size.1);
+        let (Some(effects), Some(cross)) = (self.effects.ready(), self.cross.ready()) else {
+            // Turned off: a plain cut to the incoming side.
+            let shown = blur::scratch(&self.pool, device, size);
+            let bound = [self
+                .layers
+                .bind(&self.pool, device, queue, incoming, canvas)];
+            Self::paint(&self.layers, encoder, &shown, &bound);
+            return canvas_picture(shown, size);
+        };
         let mut sides = Vec::with_capacity(2);
         for (side, steps) in [
             (outgoing, &crossing.outgoing),
@@ -832,13 +1050,10 @@ impl Renderer {
             let first = blur::scratch(&self.pool, device, size);
             let bound = [self.layers.bind(&self.pool, device, queue, side, canvas)];
             Self::paint(&self.layers, encoder, &first, &bound);
-            sides.push(
-                self.effects
-                    .run(device, queue, encoder, &first, size, steps),
-            );
+            sides.push(effects.run(device, queue, encoder, &first, size, steps));
         }
         let mixed = blur::scratch(&self.pool, device, size);
-        self.cross.run(
+        cross.run(
             device, queue, encoder, &sides[0], &sides[1], &mixed, crossing, size,
         );
         layer::Uploaded {
@@ -911,8 +1126,10 @@ impl Renderer {
             });
             self.layers.draw(&mut pass, &covered);
         }
-        self.blurs
-            .run(device, queue, encoder, &first, &second, size, radius);
+        // Turned off: the backdrop is drawn sharp.
+        if let Some(blurs) = self.blurs.ready() {
+            blurs.run(device, queue, encoder, &first, &second, size, radius);
+        }
         layer::Uploaded {
             views: [first.clone(), first.clone(), first],
             size,
@@ -924,7 +1141,44 @@ impl Renderer {
 
     /// The canvas as premultiplied RGBA bytes, row by row with no padding.
     pub fn read(&self, canvas: &Canvas) -> Result<Vec<u8>, RenderError> {
-        canvas.read(&self.device, &self.queue)
+        canvas.read(&self.device, &|commands| self.submit(commands))
+    }
+
+    /// Every one of `canvases` as [`Renderer::read`] gives it, copied in one
+    /// pass and read after a single wait for the GPU.
+    ///
+    /// # Errors
+    /// When the GPU fails a copy or a buffer cannot be mapped.
+    pub fn read_all(&self, canvases: &[&Canvas]) -> Result<Vec<Vec<u8>>, RenderError> {
+        target::read_all(&self.device, &|commands| self.submit(commands), canvases)
+    }
+
+    /// Hold the frame lock: one frame draws at a time.
+    fn frame(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.framing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Send `commands` to the GPU, never while a view is being set up.
+    pub(crate) fn submit(&self, commands: wgpu::CommandBuffer) {
+        let _held = self
+            .submitting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.queue.submit([commands]);
+    }
+
+    /// Set `surface` up as `config` says, for this renderer's device to
+    /// draw into. Work this renderer sends from other threads waits
+    /// meanwhile: wgpu refuses the set-up, as a validation error, when work
+    /// arrives while it waits for the GPU to go idle.
+    pub fn configure(&self, surface: &wgpu::Surface<'_>, config: &wgpu::SurfaceConfiguration) {
+        let _held = self
+            .submitting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        surface.configure(&self.device, config);
     }
 
     /// Bytes of the working textures kept from the last frame for the

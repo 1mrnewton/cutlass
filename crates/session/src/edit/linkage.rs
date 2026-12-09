@@ -442,9 +442,7 @@ fn shift_start(draft: &mut Draft, segment_id: &SegmentId, delta: i64) -> Result<
         .checked_add(delta)
         .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
     moved.target.start = Micros(start);
-    if overlaps(draft, track_index, &moved, segment_id)? {
-        return Err(EditError::Overlap);
-    }
+    ensure_clear(draft, track_index, &moved, segment_id)?;
     draft.tracks[track_index].segments.remove(segment_index);
     let index = draft.tracks[track_index]
         .segments
@@ -465,9 +463,7 @@ fn set_duration(draft: &mut Draft, segment_id: &SegmentId, duration: i64) -> Res
     ensure_unlocked(draft.tracks[track_index].attribute)?;
     let mut next = draft.tracks[track_index].segments[segment_index].clone();
     next.target.duration = Micros(duration);
-    if overlaps(draft, track_index, &next, segment_id)? {
-        return Err(EditError::Overlap);
-    }
+    ensure_clear(draft, track_index, &next, segment_id)?;
     draft.tracks[track_index].segments[segment_index] = next;
     Ok(())
 }
@@ -484,6 +480,8 @@ fn remove_segment(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditE
         &draft.tracks[track_index].segments[segment_index],
     );
     let removed = draft.tracks[track_index].segments.remove(segment_index);
+    // A clip that took this one as its matte draws whole again.
+    cutlass_model::drop_mattes_from(draft, &removed.id);
     super::mark::drop_unreferenced_time_marks(draft, &mark_ids);
     super::beat::drop_unreferenced_beats(draft, &beat_ids);
     // Every attachment, and the clip's own material when it is not a
@@ -521,30 +519,18 @@ fn clip_owned(materials: &cutlass_model::Materials, id: &str) -> bool {
     }
 }
 
-fn overlaps(
+fn ensure_clear(
     draft: &Draft,
     track_index: usize,
     candidate: &Segment,
     ignore: &SegmentId,
-) -> Result<bool, EditError> {
+) -> Result<(), EditError> {
     if candidate.target.duration.0 <= 0 {
         return Err(EditError::Range(
             cutlass_model::RangeError::NonPositiveDuration,
         ));
     }
-    for segment in &draft.tracks[track_index].segments {
-        if &segment.id == ignore {
-            continue;
-        }
-        if candidate
-            .target
-            .overlaps(&segment.target)
-            .map_err(EditError::Range)?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    super::ensure_clear(&draft.tracks[track_index], candidate, ignore)
 }
 
 fn index(draft: &Draft) -> Segments {
@@ -843,7 +829,13 @@ mod tests {
                 }],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::Overlap);
+        assert_eq!(
+            error,
+            EditError::Overlap {
+                clip: "c".into(),
+                by: Micros(200_000),
+            }
+        );
         assert_eq!(session.draft(), &before);
         session
             .apply(

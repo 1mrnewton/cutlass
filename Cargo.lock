@@ -102,7 +102,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "x11rb",
 ]
 
@@ -125,6 +125,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "assistant-bench"
+version = "0.8.0"
+dependencies = [
+ "cutlass-agent",
+ "cutlass-editor",
+ "cutlass-model",
+ "cutlass-session",
+ "cutlass-settings",
+ "serde_json",
 ]
 
 [[package]]
@@ -549,6 +561,7 @@ dependencies = [
  "cutlass-adts",
  "cutlass-agent",
  "cutlass-agent-cloud",
+ "cutlass-ai",
  "cutlass-aiff",
  "cutlass-alac",
  "cutlass-audio",
@@ -559,6 +572,7 @@ dependencies = [
  "cutlass-codec",
  "cutlass-color",
  "cutlass-container",
+ "cutlass-content",
  "cutlass-decode",
  "cutlass-download",
  "cutlass-editor",
@@ -591,6 +605,7 @@ dependencies = [
  "cutlass-ogg",
  "cutlass-opus",
  "cutlass-pcm",
+ "cutlass-picks",
  "cutlass-picture",
  "cutlass-platform-apple",
  "cutlass-platform-windows",
@@ -612,6 +627,7 @@ dependencies = [
  "cutlass-transcription",
  "cutlass-update",
  "cutlass-vision",
+ "cutlass-voice",
  "cutlass-vorbis",
  "cutlass-vp8",
  "cutlass-vp9",
@@ -680,6 +696,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-ai"
+version = "0.8.0"
+dependencies = [
+ "cutlass-audio",
+ "cutlass-codec",
+ "cutlass-container",
+ "cutlass-download",
+ "cutlass-encode",
+ "cutlass-engine",
+ "cutlass-eval",
+ "cutlass-logger",
+ "cutlass-model",
+ "cutlass-pcm",
+ "cutlass-riff",
+ "cutlass-session",
+ "cutlass-store",
+ "cutlass-transcription",
+ "cutlass-vision",
+]
+
+[[package]]
 name = "cutlass-aiff"
 version = "0.8.0"
 dependencies = [
@@ -703,6 +740,8 @@ name = "cutlass-audio"
 version = "0.8.0"
 dependencies = [
  "cutlass-codec",
+ "cutlass-ml",
+ "rustfft",
 ]
 
 [[package]]
@@ -774,6 +813,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-content"
+version = "0.8.0"
+dependencies = [
+ "cutlass-download",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cutlass-decode"
 version = "0.8.0"
 dependencies = [
@@ -798,8 +847,10 @@ dependencies = [
  "cutlass-captions",
  "cutlass-effects",
  "cutlass-fonts",
+ "cutlass-logger",
  "cutlass-model",
  "cutlass-session",
+ "cutlass-store",
  "serde",
  "serde_json",
 ]
@@ -834,6 +885,9 @@ dependencies = [
  "cutlass-container",
  "cutlass-decode",
  "cutlass-gpu",
+ "cutlass-h264",
+ "cutlass-hevc",
+ "cutlass-isobmff",
  "cutlass-jpeg",
  "cutlass-model",
  "cutlass-pcm",
@@ -848,6 +902,7 @@ dependencies = [
 name = "cutlass-eval"
 version = "0.8.0"
 dependencies = [
+ "cutlass-audio",
  "cutlass-captions",
  "cutlass-codec",
  "cutlass-color",
@@ -899,6 +954,7 @@ dependencies = [
  "cutlass-gpu",
  "cutlass-h264",
  "cutlass-isobmff",
+ "cutlass-logger",
  "cutlass-matroska",
  "cutlass-model",
  "cutlass-mp3",
@@ -915,6 +971,7 @@ dependencies = [
  "cutlass-riff",
  "cutlass-session",
  "cutlass-still",
+ "cutlass-store",
  "cutlass-vorbis",
  "cutlass-vp8",
  "cutlass-webp",
@@ -929,14 +986,18 @@ dependencies = [
  "cutlass-aac",
  "cutlass-ac3",
  "cutlass-adts",
+ "cutlass-ai",
  "cutlass-aiff",
  "cutlass-alac",
+ "cutlass-audio",
  "cutlass-av1",
  "cutlass-avi",
  "cutlass-caf",
  "cutlass-codec",
  "cutlass-container",
+ "cutlass-content",
  "cutlass-decode",
+ "cutlass-download",
  "cutlass-editor",
  "cutlass-effects",
  "cutlass-encode",
@@ -955,6 +1016,7 @@ dependencies = [
  "cutlass-logger",
  "cutlass-mjpeg",
  "cutlass-model",
+ "cutlass-motion",
  "cutlass-mp3",
  "cutlass-mp3-container",
  "cutlass-mpeg2",
@@ -963,6 +1025,7 @@ dependencies = [
  "cutlass-ogg",
  "cutlass-opus",
  "cutlass-pcm",
+ "cutlass-picks",
  "cutlass-platform-android",
  "cutlass-platform-apple",
  "cutlass-playback",
@@ -973,16 +1036,20 @@ dependencies = [
  "cutlass-renderer-software",
  "cutlass-riff",
  "cutlass-session",
+ "cutlass-settings",
  "cutlass-speech",
  "cutlass-stickers",
  "cutlass-still",
  "cutlass-storage",
  "cutlass-store",
  "cutlass-transcription",
+ "cutlass-vision",
+ "cutlass-voice",
  "cutlass-vorbis",
  "cutlass-vp8",
  "cutlass-vp9",
  "cutlass-webp",
+ "ring",
 ]
 
 [[package]]
@@ -990,6 +1057,7 @@ name = "cutlass-ffi-bindings"
 version = "0.8.0"
 dependencies = [
  "cutlass-ffi",
+ "cutlass-logger",
  "uniffi",
 ]
 
@@ -1074,6 +1142,7 @@ dependencies = [
  "cutlass-container",
  "cutlass-decode",
  "cutlass-encode",
+ "cutlass-h264",
  "cutlass-isobmff",
  "cutlass-pool",
  "cutlass-simd",
@@ -1249,6 +1318,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-picks"
+version = "0.8.0"
+dependencies = [
+ "cutlass-download",
+ "cutlass-effects",
+ "cutlass-encode",
+ "cutlass-engine",
+ "cutlass-eval",
+ "cutlass-logger",
+ "cutlass-model",
+ "cutlass-picture",
+ "cutlass-vision",
+ "serde_json",
+]
+
+[[package]]
 name = "cutlass-picture"
 version = "0.8.0"
 dependencies = [
@@ -1267,17 +1352,21 @@ dependencies = [
  "cutlass-encode",
  "cutlass-h264",
  "cutlass-hevc",
+ "wgpu",
 ]
 
 [[package]]
 name = "cutlass-platform-apple"
 version = "0.8.0"
 dependencies = [
+ "block2 0.6.2",
  "cutlass-audio-stream",
  "cutlass-decode",
  "cutlass-encode",
  "cutlass-mpeg4",
  "objc2 0.6.5",
+ "objc2-core-ml",
+ "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
  "pollster",
  "wgpu",
@@ -1307,6 +1396,7 @@ dependencies = [
 name = "cutlass-playback"
 version = "0.8.0"
 dependencies = [
+ "cutlass-audio",
  "cutlass-container",
  "cutlass-editor",
  "cutlass-engine",
@@ -1379,20 +1469,21 @@ dependencies = [
 name = "cutlass-render"
 version = "0.8.0"
 dependencies = [
+ "cutlass-codec",
  "cutlass-compositor",
+ "cutlass-container",
  "cutlass-decode",
  "cutlass-effects",
  "cutlass-encode",
  "cutlass-eval",
  "cutlass-gpu",
- "cutlass-h264",
- "cutlass-isobmff",
  "cutlass-lottie",
  "cutlass-model",
  "cutlass-picture",
  "cutlass-png",
  "cutlass-renderer-software",
  "cutlass-session",
+ "cutlass-still",
  "cutlass-storage",
  "naga",
  "pollster",
@@ -1442,7 +1533,10 @@ version = "0.8.0"
 dependencies = [
  "cutlass-download",
  "cutlass-engine",
+ "cutlass-logger",
  "cutlass-model",
+ "cutlass-platform-apple",
+ "cutlass-session",
  "cutlass-transcription",
 ]
 
@@ -1458,6 +1552,7 @@ dependencies = [
  "cutlass-png",
  "cutlass-still",
  "cutlass-webp",
+ "serde",
  "serde_json",
 ]
 
@@ -1486,6 +1581,7 @@ dependencies = [
  "cutlass-motion",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -1494,7 +1590,9 @@ version = "0.8.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-font",
+ "cutlass-fonts",
  "cutlass-jpeg",
+ "cutlass-lottie",
  "cutlass-model",
  "cutlass-picture",
  "cutlass-png",
@@ -1506,6 +1604,7 @@ version = "0.8.0"
 dependencies = [
  "cutlass-container",
  "cutlass-decode",
+ "cutlass-logger",
  "cutlass-ml",
  "cutlass-ml-gpu",
  "cutlass-model",
@@ -1552,6 +1651,17 @@ dependencies = [
  "image",
  "rustfft",
  "safetensors",
+ "serde_json",
+]
+
+[[package]]
+name = "cutlass-voice"
+version = "0.8.0"
+dependencies = [
+ "cutlass-download",
+ "cutlass-logger",
+ "cutlass-ml",
+ "rayon",
  "serde_json",
 ]
 
@@ -3103,6 +3213,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-ml"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "201b055e6acfa0f9f15568255d3f03ce2b54bc86d1814442dc69138e36813e18"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-encode"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3885,9 +4006,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

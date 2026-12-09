@@ -1,13 +1,14 @@
 import SwiftUI
 
 /// Transitions on one cut between main clips: a None tile, then every
-/// transition looping its preview under its category's tab. A kept
+/// transition playing live under its category's tab. A kept
 /// transition shows its length below, and can go on every cut.
 struct TransitionsPanel: View {
     let model: EditorModel
     let close: () -> Void
     @State private var category: String
     @State private var seconds: Double
+    @State private var live = LiveTiles()
 
     init(model: EditorModel, close: @escaping () -> Void) {
         self.model = model
@@ -73,6 +74,7 @@ struct TransitionsPanel: View {
         .onChange(of: cut?.durationUs) { _, value in
             if let value { seconds = Double(value) / 1_000_000 }
         }
+        .onDisappear { live.stop() }
     }
 
     private var noneTile: some View {
@@ -101,7 +103,7 @@ struct TransitionsPanel: View {
             model.setTransition(transition.id)
         } label: {
             VStack(spacing: 5) {
-                LoopingVideo(name: transition.preview)
+                LiveTile(id: transition.id, tiles: live)
                     .frame(width: 60, height: 60)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay {

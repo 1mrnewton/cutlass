@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "id": "noto-emoji-animation",
+  "name": "Noto Animated Emoji",
+  "version": "1",
+  "author": "Google",
+  "license": "CC-BY-4.0",
+  "link": "https://googlefonts.github.io/noto-emoji-animation/",
+  "license_file": "LICENSE",
+  "stickers": [
+    {
+      "id": "noto-anim-1f525",
+      "name": "Animated fire",
+      "tags": "lit hot flame emoji animated moving",
+      "kind": "animation",
+      "file": "emoji_u1f525.json",
+      "source": "https://fonts.gstatic.com/s/e/notoemoji/latest/1f525/lottie.json"
+    },
+    {
+      "id": "noto-anim-1f4af",
+      "name": "Animated 100",
+      "tags": "hundred points perfect score emoji animated moving",
+      "kind": "animation",
+      "file": "emoji_u1f4af.json",
+      "source": "https://fonts.gstatic.com/s/e/notoemoji/latest/1f4af/lottie.json"
+    }
+  ],
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+      "bytes": 18657
+    },
+    {
+      "path": "emoji_u1f4af.json",
+      "sha256": "8e48b464d7473e94e7b744a1774f4c3b7c7a6892faee8667f9e555ddf5160798",
+      "bytes": 66142
+    },
+    {
+      "path": "emoji_u1f525.json",
+      "sha256": "96199d8e8fea7d90196b95b9a9e56b13af43e3817efe037bd9aa1e5215579838",
+      "bytes": 29358
+    }
+  ]
+}

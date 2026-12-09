@@ -8,8 +8,8 @@ use std::fmt;
 use std::path::Path;
 
 use cutlass_model::{
-    Draft, MaterialId, Micros, SegmentId, TrackId, TrackMode, TrackPath, beat_timeline_time,
-    beats_to_mark, segment_beats, track_holds_beats, user_beats,
+    Draft, MaterialId, Micros, SegmentId, TrackId, TrackMode, TrackPath, TrackType,
+    beat_timeline_time, beats_to_mark, segment_beats, track_holds_beats, user_beats,
 };
 use cutlass_session::Request;
 use cutlass_settings::{McpServer, Settings};
@@ -33,6 +33,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "draft.apply",
     "draft.undo",
     "draft.redo",
+    "draft.clear_history",
     "settings.get",
     "settings.set",
     "player.seek",
@@ -42,7 +43,10 @@ pub const TOOL_NAMES: &[&str] = &[
     "media.probe",
     "speech.start",
     "speech.poll",
+    "voice.start",
+    "voice.poll",
     "beats.mark",
+    "audio.normalize",
     "track.start",
     "track.poll",
     "catalog.search",
@@ -92,8 +96,10 @@ pub trait Player {
     /// Pauses playback.
     fn pause(&mut self) -> Result<(), String>;
     /// Draws the frame at `time_us`, or at the playhead for `None`, without
-    /// moving the playhead. A host that cannot draw says so.
-    fn look(&mut self, _time_us: Option<i64>) -> Result<Frame, String> {
+    /// moving the playhead: small for `None` `short_side`, else with its
+    /// short side at most that many pixels, never past the canvas (so
+    /// `u32::MAX` is the canvas's own size). A host that cannot draw says so.
+    fn look(&mut self, _time_us: Option<i64>, _short_side: Option<u32>) -> Result<Frame, String> {
         Err("this host cannot draw a frame".to_owned())
     }
 }
@@ -157,6 +163,21 @@ pub struct HearAsk {
     pub language: String,
 }
 
+/// Words to say, as the host's text to speech job takes them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SayAsk {
+    /// What to say.
+    pub text: String,
+    /// The voice's id; empty for the host's default.
+    pub voice: String,
+    /// The pace, 1 the voice's own; `None` for 1.
+    pub speed: Option<f32>,
+}
+
+/// The answer of a host with no text to speech.
+const NO_VOICE: &str = "this Cutlass cannot make speech here; in the window, pick a text or \
+    caption clip and use its Text to speech tab";
+
 pub trait Speech {
     /// Starts a job hearing `[start_us, start_us + duration_us)` with the
     /// model and language `ask` names, and returns its id.
@@ -168,11 +189,37 @@ pub trait Speech {
     /// model and returns where each is in the clip's file: the source
     /// times a beat mark stores. It marks nothing; `beats.mark` does. A
     /// host that cannot hear beats keeps this answer.
+    /// Starts a job saying `ask` into a sound file in the project, and
+    /// returns its id. A host with no text to speech keeps this answer.
+    fn say(&mut self, ask: &SayAsk) -> Result<String, String> {
+        let _ = ask;
+        Err(NO_VOICE.to_owned())
+    }
+    /// What the job `job_id` made, as `path=<full path> duration_us=<n>`
+    /// to import, `None` while it is still saying, or an error string.
+    fn said(&mut self, job_id: &str) -> Result<Option<String>, String> {
+        let _ = job_id;
+        Err(NO_VOICE.to_owned())
+    }
     fn beats(&mut self, segment_id: &SegmentId) -> Result<Vec<i64>, String> {
         let _ = segment_id;
         Err(
             "this Cutlass cannot find beats here; in the window, right-click the audio clip \
              and choose Auto beats"
+                .to_owned(),
+        )
+    }
+
+    /// Measures the integrated loudness, in LUFS, of clip `segment_id`
+    /// alone, as Normalize loudness brings it to a target: with its voice
+    /// and speed, at volume 1, with no fades and no normalize gain. It
+    /// stores nothing; `audio.normalize` does. A host that cannot measure
+    /// keeps this answer.
+    fn loudness(&mut self, segment_id: &SegmentId) -> Result<f64, String> {
+        let _ = segment_id;
+        Err(
+            "this Cutlass cannot measure a clip's loudness here; in the window, select the \
+             clips and turn on Normalize loudness in the Audio panel"
                 .to_owned(),
         )
     }
@@ -234,16 +281,63 @@ pub trait Packages {
     fn ensure(&mut self, package_id: &str) -> Result<(), String>;
 }
 
+/// What `export.start` asks the host to write.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExportAsk {
+    /// The file: `.png` for the frame at the player's time, `.mp4`, `.mov`
+    /// or `.m4v` for the whole project as H.264.
+    pub path: String,
+    /// The picture's short side, one of [`EXPORT_SIDES`]; `None` is the
+    /// canvas's own short side when it is a step, else the next step up.
+    pub short_side: Option<u32>,
+    /// How the mix is mastered.
+    pub sound: SoundAsk,
+}
+
+/// How an export masters its mix, one gain to a loudness target then a
+/// true-peak limiter, where it differs from the project's own (see
+/// `set_mastering`). Each `None` is the project's; `Some(None)` is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SoundAsk {
+    /// The integrated loudness, in LUFS, the mix is brought to; off keeps
+    /// its own.
+    pub loudness: Option<Option<f32>>,
+    /// The true peak, in dBTP, the limiter holds the mix under; off turns
+    /// it off.
+    pub ceiling: Option<Option<f32>>,
+}
+
+impl SoundAsk {
+    /// The ceiling and the loudness target asked, the project's `stored`
+    /// where none is named.
+    #[must_use]
+    pub fn over(&self, stored: &cutlass_model::Mastering) -> (Option<f32>, Option<f32>) {
+        (
+            self.ceiling.unwrap_or(stored.ceiling),
+            self.loudness.unwrap_or(stored.loudness),
+        )
+    }
+}
+
+/// The loudness targets `lufs=` takes, in LUFS.
+const LOUDNESS_TARGETS: std::ops::RangeInclusive<f32> = -40.0..=-5.0;
+/// The ceilings `ceiling=` takes, in dBTP.
+const CEILINGS: std::ops::RangeInclusive<f32> = -24.0..=0.0;
+
+/// The short sides, in pixels, `export.start` may name with `size=`.
+pub const EXPORT_SIDES: [u32; 6] = [480, 720, 1080, 1440, 2160, 4320];
+
 /// Starts an export job and says what became of it.
 pub trait Export {
-    /// Starts an export to `path` and returns the job id.
-    fn start(&mut self, path: &str) -> Result<String, String>;
+    /// Starts the export `ask` names and returns the job id.
+    fn start(&mut self, ask: &ExportAsk) -> Result<String, String>;
     /// What became of job `job_id`: `None` while it is still writing, what
     /// it wrote once it has, or why it failed.
     fn poll(&mut self, job_id: &str) -> Result<Option<String>, String>;
-    /// The loudness and peaks of the project's mix, as an export would
-    /// carry it, in words. Nothing is written.
-    fn measure(&mut self) -> Result<String, String> {
+    /// The loudness and peaks of the project's mix, as it sums and as an
+    /// export mastered as `sound` asks would carry it, in words. Nothing is
+    /// written.
+    fn measure(&mut self, _sound: &SoundAsk) -> Result<String, String> {
         Err("this host cannot measure the mix".to_owned())
     }
 }
@@ -265,6 +359,9 @@ pub enum Invocation {
     DraftUndo { expected: u64 },
     /// Redo the combo that undo removed, on the revision the caller read.
     DraftRedo { expected: u64 },
+    /// Forget every undo and redo step, on the revision the caller read,
+    /// once the user allows it.
+    DraftClearHistory { expected: u64 },
     /// Read the settings generation and the switches that leave the machine.
     SettingsGet,
     /// Write settings when `expected` is the current generation.
@@ -287,6 +384,9 @@ pub enum Invocation {
     PlayerLook {
         /// The time in microseconds; the playhead when `None`.
         time_us: Option<i64>,
+        /// The picture's short side at most, in pixels, never past the
+        /// canvas; `u32::MAX` is the canvas size. `None` is the small look.
+        short_side: Option<u32>,
     },
     /// Probe one media path through the host.
     MediaProbe {
@@ -300,10 +400,24 @@ pub enum Invocation {
         /// The id returned by start.
         job_id: String,
     },
+    /// Start a text to speech job.
+    VoiceStart(SayAsk),
+    /// Poll a text to speech job.
+    VoicePoll {
+        /// The id returned by start.
+        job_id: String,
+    },
     /// Find an audio clip's beats and mark them.
     BeatsMark {
         /// The audio clip.
         segment_id: SegmentId,
+    },
+    /// Measure clips and bring each to one loudness.
+    AudioNormalize {
+        /// The clips, in the order asked.
+        segment_ids: Vec<SegmentId>,
+        /// The integrated loudness to bring them to, in LUFS.
+        target: f64,
     },
     /// Start a tracking job.
     TrackStart {
@@ -333,13 +447,17 @@ pub enum Invocation {
     },
     /// Start an export. `replace` asks before a file would be overwritten.
     ExportStart {
-        /// The export path.
-        path: String,
+        /// The file and how to write it.
+        ask: ExportAsk,
         /// Whether an existing file would be replaced.
         replace: bool,
     },
-    /// Measure the loudness and peaks of the project's mix.
-    ExportMeasure,
+    /// Measure the loudness and peaks of the project's mix, raw and as
+    /// `sound` masters it.
+    ExportMeasure {
+        /// The loudness target and ceiling to measure the export with.
+        sound: SoundAsk,
+    },
     /// Ask what became of an export.
     ExportPoll {
         /// The id returned by start.
@@ -576,8 +694,8 @@ where
                 let names: Vec<&str> = names.iter().map(String::as_str).collect();
                 crate::ops::describe(&names).map_err(ToolError::BadArguments)
             }
-            Invocation::DraftApply(input) => {
-                check_imports(&mut self.media, &input.requests)?;
+            Invocation::DraftApply(mut input) => {
+                check_imports(&mut self.media, &mut input.requests)?;
                 self.draft.apply(input)
             }
             .map(|result| {
@@ -601,6 +719,21 @@ where
                     .map(|revision| format!("revision={revision}"))
                     .map_err(ToolError::Draft)
             }
+            Invocation::DraftClearHistory { expected } => {
+                same_revision(&self.draft, expected)?;
+                authorize(
+                    &mut self.approver,
+                    ApprovalAction::ClearUndoHistory,
+                    MODEL_SAYS_APPROVED,
+                )
+                .map_err(ToolError::Approval)?;
+                self.draft
+                    .clear_history()
+                    .map(|revision| format!("revision={revision} cleared: nothing to undo or redo"))
+                    .map_err(|error| {
+                        ToolError::Host(format!("the undo history was not cleared: {error}"))
+                    })
+            }
             Invocation::SettingsGet => Ok(show_settings(&self.settings)),
             Invocation::SettingsSet { expected, settings } => {
                 set_settings(&mut self.settings, &mut self.approver, expected, *settings)
@@ -617,7 +750,10 @@ where
             }
             Invocation::PlayerPlay => host_unit(self.player.play()),
             Invocation::PlayerPause => host_unit(self.player.pause()),
-            Invocation::PlayerLook { time_us } => {
+            Invocation::PlayerLook {
+                time_us,
+                short_side,
+            } => {
                 let end = timeline_end(self.draft.session().draft());
                 if let Some(time_us) = time_us
                     && (time_us < 0 || time_us > end)
@@ -627,7 +763,10 @@ where
                          not {time_us}"
                     )));
                 }
-                let frame = self.player.look(time_us).map_err(ToolError::Host)?;
+                let frame = self
+                    .player
+                    .look(time_us, short_side)
+                    .map_err(ToolError::Host)?;
                 if frame.picture.data.len() > PICTURE_LIMIT {
                     return Err(ToolError::Host(
                         "the frame's picture is too large to send".to_owned(),
@@ -655,7 +794,21 @@ where
             Invocation::SpeechPoll { job_id } => {
                 poll_speech(&self.draft, &mut self.speech, &self.speech_jobs, &job_id)
             }
+            Invocation::VoiceStart(ask) => self
+                .speech
+                .say(&ask)
+                .map(|id| format!("job={id}"))
+                .map_err(ToolError::Host),
+            Invocation::VoicePoll { job_id } => match self.speech.said(&job_id) {
+                Ok(Some(made)) => Ok(made),
+                Ok(None) => Ok("pending".to_owned()),
+                Err(error) => Err(ToolError::Host(error)),
+            },
             Invocation::BeatsMark { segment_id } => self.mark_beats(&segment_id),
+            Invocation::AudioNormalize {
+                segment_ids,
+                target,
+            } => self.normalize(&segment_ids, target),
             Invocation::TrackStart {
                 ask,
                 followers,
@@ -703,15 +856,17 @@ where
                 .ensure(&package_id)
                 .map(|()| "ok".to_owned())
                 .map_err(ToolError::Host),
-            Invocation::ExportStart { path, replace } => {
-                let id = start_export(&mut self.export, &mut self.approver, &path, replace)?;
+            Invocation::ExportStart { ask, replace } => {
+                let id = start_export(&mut self.export, &mut self.approver, &ask, replace)?;
                 // A host that writes before it answers has the result now.
                 Ok(match self.export.poll(&id) {
                     Ok(Some(done)) => format!("job={id} finished: {done}"),
                     _ => format!("job={id}"),
                 })
             }
-            Invocation::ExportMeasure => self.export.measure().map_err(ToolError::Host),
+            Invocation::ExportMeasure { sound } => {
+                self.export.measure(&sound).map_err(ToolError::Host)
+            }
             Invocation::ExportPoll { job_id } => self
                 .export
                 .poll(&job_id)
@@ -770,6 +925,8 @@ where
                 .map(|expected| Invocation::DraftUndo { expected }),
             "draft.redo" => revision_arg(arguments, "draft.redo")
                 .map(|expected| Invocation::DraftRedo { expected }),
+            "draft.clear_history" => revision_arg(arguments, "draft.clear_history")
+                .map(|expected| Invocation::DraftClearHistory { expected }),
             "settings.get" => bare(arguments, "settings.get", Invocation::SettingsGet),
             "settings.set" => parse_settings_set(self.settings.settings(), arguments),
             "player.seek" => {
@@ -777,14 +934,7 @@ where
             }
             "player.play" => bare(arguments, "player.play", Invocation::PlayerPlay),
             "player.pause" => bare(arguments, "player.pause", Invocation::PlayerPause),
-            "player.look" if arguments.trim().is_empty() => {
-                Ok(Invocation::PlayerLook { time_us: None })
-            }
-            "player.look" => {
-                one_i64(arguments, "player.look").map(|time_us| Invocation::PlayerLook {
-                    time_us: Some(time_us),
-                })
-            }
+            "player.look" => parse_look(arguments),
             "media.probe" => {
                 let path = text_arg(arguments, "media.probe")?;
                 full_path(&path, "media.probe")?;
@@ -794,9 +944,14 @@ where
             "speech.poll" => {
                 text_arg(arguments, "speech.poll").map(|job_id| Invocation::SpeechPoll { job_id })
             }
+            "voice.start" => parse_say(arguments),
+            "voice.poll" => {
+                text_arg(arguments, "voice.poll").map(|job_id| Invocation::VoicePoll { job_id })
+            }
             "beats.mark" => text_arg(arguments, "beats.mark").map(|id| Invocation::BeatsMark {
                 segment_id: SegmentId::new(id),
             }),
+            "audio.normalize" => parse_normalize(arguments),
             "track.start" => parse_track(arguments),
             "track.poll" => {
                 text_arg(arguments, "track.poll").map(|job_id| Invocation::TrackPoll { job_id })
@@ -907,6 +1062,66 @@ where
             found.len(),
             sources.len(),
             joined.join(",")
+        ))
+    }
+
+    /// Measure each clip through the host and store the gain that brings
+    /// it to `target`, every clip as one undo step. A clip that is not on
+    /// the timeline, cannot hold a sound, or measures nothing stops the
+    /// call before anything is stored.
+    fn normalize(&mut self, segment_ids: &[SegmentId], target: f64) -> Result<String, ToolError> {
+        let revision = self.draft.session().revision();
+        let mut lines = Vec::new();
+        let mut requests = Vec::new();
+        for segment_id in segment_ids {
+            let draft = self.draft.session().draft();
+            let Some(kind) = draft.tracks.iter().find_map(|track| {
+                track
+                    .segments
+                    .iter()
+                    .any(|segment| &segment.id == segment_id)
+                    .then_some(&track.kind)
+            }) else {
+                return Err(ToolError::BadArguments(format!(
+                    "audio.normalize: no clip on the timeline has the id {segment_id}"
+                )));
+            };
+            if !matches!(kind, TrackType::Audio | TrackType::Video | TrackType::Mixed) {
+                return Err(ToolError::BadArguments(format!(
+                    "audio.normalize: {segment_id} has no sound to measure"
+                )));
+            }
+            let loudness = self
+                .speech
+                .loudness(segment_id)
+                .map_err(|error| ToolError::Host(format!("{segment_id}: {error}")))?;
+            let gain_db = (target - loudness).clamp(
+                -cutlass_model::Normalize::MAX_GAIN_DB,
+                cutlass_model::Normalize::MAX_GAIN_DB,
+            );
+            // Two decimals: the gain a tenth of a dB off is not heard.
+            let gain_db = (gain_db * 100.0).round() / 100.0;
+            lines.push(format!(
+                "{segment_id} lufs={loudness:.1} gain_db={gain_db:.2}"
+            ));
+            requests.push(Request::SetNormalize {
+                segment_id: segment_id.clone(),
+                normalize: Some(cutlass_model::Normalize::new(target, gain_db)),
+            });
+        }
+        let revision = self
+            .draft
+            .apply(ApplyInput {
+                request_id: None,
+                expected_revision: revision,
+                requests,
+                mode: ApplyMode::Commit,
+            })
+            .map_err(ToolError::Draft)?
+            .revision;
+        Ok(format!(
+            "revision={revision} target={target}\n{}",
+            lines.join("\n")
         ))
     }
 
@@ -1044,12 +1259,19 @@ fn description(name: &str) -> &'static str {
              \"requests\":[{\"op\":\"move\",...}], \"dry_run\":false, \"request_id\":\"...\"}."
         }
         "draft.undo" => {
-            "Restore the draft from before the last committed combo. Input: the revision \
-             draft.query returned, so an edit made since, by anyone, is not undone unseen."
+            "Restore the draft from before the last committed combo. Undo reaches back past \
+             closing and opening the project again: its steps are saved with it. Input: the \
+             revision draft.query returned, so an edit made since, by anyone, is not undone \
+             unseen."
         }
         "draft.redo" => {
             "Reapply the combo that undo removed. Input: the revision draft.query or undo \
              returned."
+        }
+        "draft.clear_history" => {
+            "Forget every undo and redo step, the saved ones too, so what was deleted from the \
+             project leaves its folder. It cannot be undone, and the user is asked first: call \
+             it only when the user asks. Input: the revision draft.query returned."
         }
         "settings.get" => {
             "The user's settings as JSON, with the generation to send back. An MCP server's \
@@ -1074,8 +1296,11 @@ fn description(name: &str) -> &'static str {
         "player.pause" => "Pause the open player.",
         "player.look" => {
             "Look at the project: the frame at a time in microseconds, or at the playhead \
-             with no input, comes back as a small picture. It does not move the player. Use \
-             it to check what an edit looks like, such as where a title sits or whether an \
+             with no input, comes back as a small picture (480 on its short side, 1024 at \
+             most on its long one). Add size=<short side in pixels> for a larger one, such as \
+             size=1080, or size=canvas for the canvas's own size, to judge thin type or \
+             one-pixel edges; it is never larger than the canvas. It does not move the player. \
+             Use it to check what an edit looks like, such as where a title sits or whether an \
              effect shows; one look is one moment, so look at a few times for motion."
         }
         "media.probe" => {
@@ -1097,6 +1322,21 @@ fn description(name: &str) -> &'static str {
              one line a word as \"<start_us> <end_us> <word>\" on the timeline clock. Poll \
              before you edit."
         }
+        "voice.start" => {
+            "Say words in a voice made on this computer (Kokoro, English), \"[voice=<id>] \
+             [speed=<0.5 to 2>] <text>\"; it answers job=<id> for voice.poll. The voices are \
+             af_heart (the default), af_bella, af_nicole, af_aoede, af_kore, af_sarah, \
+             af_alloy, af_nova, am_fenrir, am_michael and am_puck (American), and bf_emma, \
+             bf_isabella, bm_george and bm_fable (British); af and bf are female, am and bm \
+             male. Numbers, money, times and dates are read out. Nothing is placed: import the \
+             file voice.poll names and place it with draft.apply, one clip per line where a \
+             voice-over follows captions."
+        }
+        "voice.poll" => {
+            "Read a text to speech job: pending while it speaks (poll again), or \
+             path=<full path of a file in the project> duration_us=<n>, a WAV to import as \
+             audio."
+        }
         "beats.mark" => {
             "Find the beats of an audio clip, \"<clip id>\", with the on-device Auto beats model \
              and mark them on the clip as one undo step, as the clip menu's Auto beats does; \
@@ -1104,6 +1344,15 @@ fn description(name: &str) -> &'static str {
              marked, and beats_us=: every beat the clip has, as timeline times in \
              microseconds, to put cuts and effects on. The clip plays at one speed and lasts \
              from a few seconds to a few minutes."
+        }
+        "audio.normalize" => {
+            "Bring clips to one loudness, as Normalize loudness in the Audio panel does: \
+             \"<clip id> [<clip id> ...] [lufs=<target>]\". Each clip is measured alone \
+             (with its voice and speed, at volume 1, without fades) and stores the gain that \
+             brings it to the target, -14 LUFS unless lufs= names one from -40 to -5 (-16 \
+             podcasts, -23 broadcast); all as one undo step. The gain plays under the clip's \
+             volume; set_normalize with null takes it off. It answers the revision after and \
+             each clip's measured lufs= and gain_db=."
         }
         "track.start" => {
             "Follow a box on a video clip through it, then make clips follow it. JSON: \
@@ -1140,12 +1389,21 @@ fn description(name: &str) -> &'static str {
              \"replace <path>\" to overwrite one, which asks the user. A path ending in .png \
              writes the one frame at the player's time (move it with player.seek first); one \
              ending in .mp4 or .mov writes the whole project as H.264 video; no other ending \
-             is written. It answers job=<id>, with \"finished\" when the file is already \
-             written; otherwise export.poll says when. input \"loudness\" writes nothing: it \
-             measures the whole project's mix as an export carries it and answers its \
-             integrated loudness (LUFS, EBU R128), loudness range, momentary and short-term \
-             maxima, true and sample peaks, and how many samples pass full scale, which the \
-             file clips. Online video plays near -14 LUFS; keep the true peak under -1 dBTP."
+             is written. After the path, size=<short side> (480, 720, 1080, 1440, 2160 or \
+             4320) sets the picture's size; left out, it is the canvas's own short side when \
+             that is one of those, else the next one up, so a 1280x720 canvas writes \
+             1280x720. The sound is mastered as the project's set_mastering says (unless \
+             set, a limiter holding the true peak under -1 dBTP, so a loud mix is turned down \
+             instead of clipped, and no loudness target); ceiling=<dBTP> (-24 to 0) or \
+             ceiling=off, and lufs=<target> (-40 to -5) or lufs=off, override it for this \
+             export. A target brings the whole mix to that integrated loudness with one gain, \
+             the limiter after it, landing within a few tenths of an LU (online video plays \
+             near lufs=-14). It answers job=<id>, with \"finished\" when \
+             the file is already written; otherwise export.poll says when. input \"loudness\" \
+             writes nothing: it measures the whole project's mix as it sums and as the export \
+             masters it (with the same lufs= and ceiling=), and answers each one's integrated \
+             loudness (LUFS, EBU R128), loudness range, momentary and short-term maxima, true \
+             and sample peaks, how many samples pass full scale, and the gain the target took."
         }
         "export.poll" => {
             "What became of an export: pending while it is still writing (poll again), \
@@ -1608,30 +1866,58 @@ const IMPORT_SLACK_US: i64 = 100_000;
 /// the caller builds by hand and is left alone. A material linked to a
 /// file again, and a reversed copy named for a clip, are files the same
 /// way and are checked the same way.
-fn check_imports(media: &mut impl Media, requests: &[Request]) -> Result<(), ToolError> {
-    for (index, request) in requests.iter().enumerate() {
+///
+/// What an import leaves out (0 or empty) is taken from the file as the
+/// probe reads it: the type, width, height and duration, and with the
+/// duration left out whether it has sound. A caller that read a file's
+/// length with another tool gave the container's, which can run past the
+/// picture's, and was refused for it.
+fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(), ToolError> {
+    for (index, request) in requests.iter_mut().enumerate() {
         match request {
-            Request::Import { medium } => {
-                let (path, duration) = match medium {
-                    cutlass_session::ImportedMedium::Video(video) => {
-                        (&video.path, video.duration.0)
+            Request::Import { medium } => match medium {
+                cutlass_session::ImportedMedium::Video(video) => {
+                    if video.path.trim().is_empty() {
+                        continue;
                     }
-                    cutlass_session::ImportedMedium::Audio(audio) => {
-                        (&audio.path, audio.duration.0)
+                    let stated = (video.duration.0 != 0).then_some(video.duration.0);
+                    let info = check_file(media, index, "import", &video.path, stated)?;
+                    if video.kind.is_empty() && !info.kind.is_empty() {
+                        video.kind.clone_from(&info.kind);
                     }
-                    // A template brings a whole draft with files of its
-                    // own; only the app places one.
-                    cutlass_session::ImportedMedium::Template(_) => {
-                        return Err(ToolError::BadArguments(format!(
-                            "request {index} import: a template is placed from the Templates \
-                             shelf, not imported"
-                        )));
+                    if video.width == 0 {
+                        video.width = info.width;
                     }
-                };
-                if !path.trim().is_empty() {
-                    check_file(media, index, "import", path, Some(duration))?;
+                    if video.height == 0 {
+                        video.height = info.height;
+                    }
+                    if stated.is_none() && info.duration_us > 0 {
+                        video.duration = Micros(info.duration_us);
+                        video.has_audio |= info.streams.iter().any(|stream| stream == "audio");
+                    }
                 }
-            }
+                cutlass_session::ImportedMedium::Audio(audio) => {
+                    if audio.path.trim().is_empty() {
+                        continue;
+                    }
+                    let stated = (audio.duration.0 != 0).then_some(audio.duration.0);
+                    let info = check_file(media, index, "import", &audio.path, stated)?;
+                    if audio.kind.is_empty() && !info.kind.is_empty() {
+                        audio.kind.clone_from(&info.kind);
+                    }
+                    if stated.is_none() && info.duration_us > 0 {
+                        audio.duration = Micros(info.duration_us);
+                    }
+                }
+                // A template brings a whole draft with files of its own;
+                // only the app places one.
+                cutlass_session::ImportedMedium::Template(_) => {
+                    return Err(ToolError::BadArguments(format!(
+                        "request {index} import: a template is placed from the Templates \
+                         shelf, not imported"
+                    )));
+                }
+            },
             // A material pointed at a file is played from it as an import
             // is, so the file is held to the same.
             Request::LinkMedia { path, duration, .. } => {
@@ -1650,14 +1936,15 @@ fn check_imports(media: &mut impl Media, requests: &[Request]) -> Result<(), Too
 
 /// Refuse request `index`, of kind `what`, when the file at `path` is not
 /// given from the root, cannot be read, or is a movie or a sound shorter
-/// than the `duration` the request says it has.
+/// than the `duration` the request says it has. What the probe read
+/// otherwise.
 fn check_file(
     media: &mut impl Media,
     index: usize,
     what: &str,
     path: &str,
     duration: Option<i64>,
-) -> Result<(), ToolError> {
+) -> Result<MediaInfo, ToolError> {
     full_path(path, &format!("request {index} {what}"))?;
     let info = media.probe(path).map_err(|error| {
         ToolError::BadArguments(format!(
@@ -1673,11 +1960,11 @@ fn check_file(
     {
         return Err(ToolError::BadArguments(format!(
             "request {index} {what}: the file is {} long, not {duration}; media.probe \
-             gives its duration",
+             gives its duration, or leave duration out to take the file's",
             info.duration_us
         )));
     }
-    Ok(())
+    Ok(info)
 }
 
 /// Refuse a path that is not given from the root. A relative one would be
@@ -1763,22 +2050,22 @@ fn format_poll(poll: SpeechPoll) -> String {
 fn start_export(
     export: &mut impl Export,
     approver: &mut dyn Approver,
-    path: &str,
+    ask: &ExportAsk,
     replace: bool,
 ) -> Result<String, ToolError> {
     if replace {
         let started = authorize_then(
             approver,
             ApprovalAction::ExportReplace {
-                path: path.to_owned(),
+                path: ask.path.clone(),
             },
             MODEL_SAYS_APPROVED,
-            || export.start(path),
+            || export.start(ask),
         )
         .map_err(ToolError::Approval)?;
         return started.map_err(ToolError::Host);
     }
-    export.start(path).map_err(ToolError::Host)
+    export.start(ask).map_err(ToolError::Host)
 }
 
 fn add_skill(
@@ -1981,37 +2268,136 @@ fn read_request(index: usize, value: serde_json::Value) -> Result<Request, Strin
 const EXPORT_ENDINGS: &[&str] = &["png", "mp4", "mov", "m4v"];
 
 fn parse_export(arguments: &str) -> Result<Invocation, ToolError> {
-    if unquoted(arguments.trim()).eq_ignore_ascii_case("loudness") {
-        return Ok(Invocation::ExportMeasure);
-    }
-    for (keyword, replace) in [("replace", true), ("new", false)] {
-        if let Some(path) = headed(arguments, keyword).map(unquoted)
-            && !path.is_empty()
-        {
-            let ending = Path::new(path)
-                .extension()
-                .map(|ending| ending.to_string_lossy().to_ascii_lowercase())
-                .unwrap_or_default();
-            full_path(path, "export.start")?;
-            if !EXPORT_ENDINGS.contains(&ending.as_str()) {
+    const NAME: &str = "export.start";
+    let (asked, options) = export_options(arguments);
+    if unquoted(asked).eq_ignore_ascii_case("loudness") {
+        let mut sound = SoundAsk::default();
+        let mut seen = Vec::new();
+        for (key, value) in options {
+            if key == "size" || seen.contains(&key) {
                 return Err(ToolError::BadArguments(format!(
-                    "export.start writes a .png (the frame at the player's time) or a .mp4 or \
-                     .mov (the whole project as H.264 video); name the file with one of those \
-                     endings, not {}",
-                    if ending.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        format!(".{ending}")
-                    }
+                    "export.start loudness takes lufs= and ceiling=, each at most once, not \
+                     {key}={value}"
                 )));
             }
-            return Ok(Invocation::ExportStart {
-                path: path.to_owned(),
-                replace,
-            });
+            seen.push(key);
+            sound_option(&mut sound, key, value)?;
         }
+        return Ok(Invocation::ExportMeasure { sound });
     }
-    Err(bad("export.start"))
+    for (keyword, replace) in [("replace", true), ("new", false)] {
+        let Some(rest) = headed(arguments, keyword) else {
+            continue;
+        };
+        let (path, options) = export_options(rest);
+        let path = unquoted(path);
+        if path.is_empty() {
+            break;
+        }
+        let ending = Path::new(path)
+            .extension()
+            .map(|ending| ending.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        full_path(path, NAME)?;
+        if !EXPORT_ENDINGS.contains(&ending.as_str()) {
+            return Err(ToolError::BadArguments(format!(
+                "export.start writes a .png (the frame at the player's time) or a .mp4 or \
+                 .mov (the whole project as H.264 video); name the file with one of those \
+                 endings, not {}",
+                if ending.is_empty() {
+                    "none".to_owned()
+                } else {
+                    format!(".{ending}")
+                }
+            )));
+        }
+        let mut ask = ExportAsk {
+            path: path.to_owned(),
+            ..ExportAsk::default()
+        };
+        let mut seen = Vec::new();
+        for (key, value) in options {
+            if seen.contains(&key) {
+                return Err(ToolError::BadArguments(format!(
+                    "export.start names {key}= twice"
+                )));
+            }
+            seen.push(key);
+            if key == "size" {
+                ask.short_side = export_size(value)?;
+            } else {
+                sound_option(&mut ask.sound, key, value)?;
+            }
+        }
+        return Ok(Invocation::ExportStart { ask, replace });
+    }
+    Err(bad(NAME))
+}
+
+/// The options `export.start` takes after its path.
+const EXPORT_OPTIONS: [&str; 3] = ["size", "lufs", "ceiling"];
+
+/// `lufs=` or `ceiling=` into `sound`: a number in range, or `off`.
+fn sound_option(sound: &mut SoundAsk, key: &str, value: &str) -> Result<(), ToolError> {
+    let (range, what) = if key == "lufs" {
+        (&LOUDNESS_TARGETS, "a loudness target in LUFS")
+    } else {
+        (&CEILINGS, "the limiter's true-peak ceiling in dBTP")
+    };
+    let level = if value.eq_ignore_ascii_case("off") {
+        None
+    } else {
+        match value.parse::<f32>() {
+            Ok(level) if range.contains(&level) => Some(level),
+            _ => {
+                return Err(ToolError::BadArguments(format!(
+                    "export.start {key}= takes {what}, from {} to {}, or off; not {value}",
+                    range.start(),
+                    range.end()
+                )));
+            }
+        }
+    };
+    if key == "lufs" {
+        sound.loudness = Some(level);
+    } else {
+        sound.ceiling = Some(level);
+    }
+    Ok(())
+}
+
+/// `rest` split into the path and the `key=value` options at its end, in
+/// the order written.
+fn export_options(rest: &str) -> (&str, Vec<(&str, &str)>) {
+    let mut path = rest.trim_end();
+    let mut options = Vec::new();
+    while let Some((head, last)) = path.rsplit_once(char::is_whitespace) {
+        let Some((key, value)) = last.split_once('=') else {
+            break;
+        };
+        let Some(key) = EXPORT_OPTIONS.iter().find(|name| **name == key) else {
+            break;
+        };
+        options.push((*key, value));
+        path = head.trim_end();
+    }
+    options.reverse();
+    (path, options)
+}
+
+/// `size=`'s value: a step, or `canvas` for the canvas's own size.
+fn export_size(value: &str) -> Result<Option<u32>, ToolError> {
+    if value.eq_ignore_ascii_case("canvas") {
+        return Ok(None);
+    }
+    match value.parse::<u32>() {
+        Ok(side) if EXPORT_SIDES.contains(&side) => Ok(Some(side)),
+        _ => Err(ToolError::BadArguments(format!(
+            "export.start size= takes the picture's short side, one of {}, or canvas for the \
+             canvas's own size (the default); not {value}",
+            EXPORT_SIDES.map(|side| side.to_string()).join(", ")
+        ))),
+    }
 }
 
 fn parse_sandbox(arguments: &str) -> Invocation {
@@ -2207,8 +2593,107 @@ fn one_i64(arguments: &str, name: &str) -> Result<i64, ToolError> {
     parse_i64(token, name)
 }
 
+/// The smallest and largest short side a look may ask for by number.
+const LOOK_SIDES: std::ops::RangeInclusive<u32> = 16..=4320;
+
+/// `player.look`'s `[<time_us>] [size=<short side>|size=canvas]`, in either
+/// order, each at most once; nothing is the small look at the playhead.
+fn parse_look(arguments: &str) -> Result<Invocation, ToolError> {
+    const NAME: &str = "player.look";
+    let mut time_us = None;
+    let mut short_side = None;
+    for part in arguments.split_whitespace() {
+        if let Some(size) = part.strip_prefix("size=") {
+            if short_side.is_some() {
+                return Err(bad(NAME));
+            }
+            short_side = Some(if size.eq_ignore_ascii_case("canvas") {
+                u32::MAX
+            } else {
+                match size.parse::<u32>() {
+                    Ok(side) if LOOK_SIDES.contains(&side) => side,
+                    _ => {
+                        return Err(ToolError::BadArguments(format!(
+                            "player.look size= takes the picture's short side in pixels, from \
+                             {} to {}, or canvas for the canvas's own size; not {size}",
+                            LOOK_SIDES.start(),
+                            LOOK_SIDES.end()
+                        )));
+                    }
+                }
+            });
+        } else if time_us.is_none() {
+            time_us = Some(parse_i64(part, NAME)?);
+        } else {
+            return Err(bad(NAME));
+        }
+    }
+    Ok(Invocation::PlayerLook {
+        time_us,
+        short_side,
+    })
+}
+
+/// `voice.start`'s optional `voice=<id>` and `speed=<x>`, each at most
+/// once and in either order, then the words.
+fn parse_say(arguments: &str) -> Result<Invocation, ToolError> {
+    const NAME: &str = "voice.start";
+    let mut ask = SayAsk::default();
+    let mut rest = arguments.trim_start();
+    loop {
+        let word = rest.split_whitespace().next().unwrap_or_default();
+        match word.split_once('=') {
+            Some(("voice", value)) if !value.is_empty() && ask.voice.is_empty() => {
+                value.clone_into(&mut ask.voice);
+            }
+            Some(("speed", value)) if ask.speed.is_none() => {
+                let speed = value
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|speed| (0.5..=2.0).contains(speed))
+                    .ok_or_else(|| bad(NAME))?;
+                ask.speed = Some(speed);
+            }
+            _ => break,
+        }
+        rest = rest[word.len()..].trim_start();
+    }
+    let text = unquoted(rest);
+    if text.is_empty() {
+        return Err(bad(NAME));
+    }
+    text.clone_into(&mut ask.text);
+    Ok(Invocation::VoiceStart(ask))
+}
+
 /// `speech.start`'s `<start_us> <duration_us>`, then `model=<id>` and
 /// `language=<code>`, each at most once, in either order.
+/// `<clip id> [<clip id> ...] [lufs=<target>]`.
+fn parse_normalize(arguments: &str) -> Result<Invocation, ToolError> {
+    const NAME: &str = "audio.normalize";
+    let mut segment_ids = Vec::new();
+    let mut target = None;
+    for part in arguments.split_whitespace() {
+        if let Some(value) = part.strip_prefix("lufs=") {
+            let (low, high) = cutlass_model::Normalize::TARGET_RANGE;
+            let asked: f64 = value.parse().map_err(|_| bad(NAME))?;
+            if target.is_some() || !(low..=high).contains(&asked) {
+                return Err(bad(NAME));
+            }
+            target = Some(asked);
+        } else {
+            segment_ids.push(SegmentId::new(unquoted(part)));
+        }
+    }
+    if segment_ids.is_empty() {
+        return Err(bad(NAME));
+    }
+    Ok(Invocation::AudioNormalize {
+        segment_ids,
+        target: target.unwrap_or(cutlass_model::Normalize::DEFAULT_TARGET),
+    })
+}
+
 fn parse_hear(arguments: &str) -> Result<Invocation, ToolError> {
     const NAME: &str = "speech.start";
     let mut parts = arguments.split_whitespace();
@@ -2348,7 +2833,7 @@ mod tests {
         /// The frame a look answers with, at the time asked; `None` is a
         /// host that draws none.
         frame: Option<super::Frame>,
-        looks: Vec<Option<i64>>,
+        looks: Vec<(Option<i64>, Option<u32>)>,
     }
 
     impl Player for CountPlayer {
@@ -2368,8 +2853,12 @@ mod tests {
             Ok(())
         }
 
-        fn look(&mut self, time_us: Option<i64>) -> Result<super::Frame, String> {
-            self.looks.push(time_us);
+        fn look(
+            &mut self,
+            time_us: Option<i64>,
+            short_side: Option<u32>,
+        ) -> Result<super::Frame, String> {
+            self.looks.push((time_us, short_side));
             let mut frame = self.frame.clone().ok_or("no screen")?;
             frame.time_us = time_us.unwrap_or(self.time_us);
             Ok(frame)
@@ -2419,6 +2908,9 @@ mod tests {
         /// What `beats` answers, and the clips it was asked about.
         beats: Result<Vec<i64>, String>,
         beats_asked: Vec<SegmentId>,
+        /// What `loudness` answers, and the clips it was asked about.
+        loudness: Result<f64, String>,
+        loudness_asked: Vec<SegmentId>,
     }
 
     impl Talk {
@@ -2435,6 +2927,8 @@ mod tests {
                 words: "hello from speech".to_owned(),
                 beats: Ok(Vec::new()),
                 beats_asked: Vec::new(),
+                loudness: Ok(-20.0),
+                loudness_asked: Vec::new(),
             }
         }
     }
@@ -2459,6 +2953,11 @@ mod tests {
         fn beats(&mut self, segment_id: &SegmentId) -> Result<Vec<i64>, String> {
             self.beats_asked.push(segment_id.clone());
             self.beats.clone()
+        }
+
+        fn loudness(&mut self, segment_id: &SegmentId) -> Result<f64, String> {
+            self.loudness_asked.push(segment_id.clone());
+            self.loudness.clone()
         }
     }
 
@@ -2504,14 +3003,17 @@ mod tests {
     struct Exporter {
         calls: u32,
         path: String,
+        /// The last export asked for.
+        asked: super::ExportAsk,
         /// What a poll answers; `None` is still writing.
         done: Option<Result<String, String>>,
     }
 
     impl Export for Exporter {
-        fn start(&mut self, path: &str) -> Result<String, String> {
+        fn start(&mut self, ask: &super::ExportAsk) -> Result<String, String> {
             self.calls += 1;
-            self.path = path.to_owned();
+            self.path.clone_from(&ask.path);
+            self.asked = ask.clone();
             Ok("export-1".to_owned())
         }
 
@@ -2707,6 +3209,7 @@ mod tests {
                 "draft.apply",
                 "draft.undo",
                 "draft.redo",
+                "draft.clear_history",
                 "settings.get",
                 "settings.set",
                 "player.seek",
@@ -2716,7 +3219,10 @@ mod tests {
                 "media.probe",
                 "speech.start",
                 "speech.poll",
+                "voice.start",
+                "voice.poll",
                 "beats.mark",
+                "audio.normalize",
                 "track.start",
                 "track.poll",
                 "catalog.search",
@@ -2728,7 +3234,7 @@ mod tests {
                 "mcp.call",
             ]
         );
-        assert_eq!(TOOL_NAMES.len(), 23);
+        assert_eq!(TOOL_NAMES.len(), 27);
     }
 
     #[test]
@@ -2766,6 +3272,129 @@ mod tests {
                 .is_ok()
         );
         assert!(registry.parse("export.start", "/tmp/cut.mp4").is_err());
+    }
+
+    #[test]
+    fn export_start_takes_a_size_after_the_path() {
+        let temp = Temp::new();
+        let registry = open(&temp, Gate::refuse());
+        let asked = |input: &str| match registry.parse("export.start", input) {
+            Ok(Invocation::ExportStart { ask, replace }) => Ok((ask, replace)),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error.to_string()),
+        };
+        // Left out, or canvas, the host takes the canvas's own size.
+        for input in ["new /tmp/cut.mp4", "new /tmp/cut.mp4 size=canvas"] {
+            let (ask, _) = asked(input).unwrap();
+            assert_eq!(ask.path, "/tmp/cut.mp4");
+            assert_eq!(ask.short_side, None, "{input}");
+        }
+        for side in super::EXPORT_SIDES {
+            let (ask, replace) = asked(&format!("replace /tmp/cut.mov size={side}")).unwrap();
+            assert_eq!((ask.short_side, replace), (Some(side), true));
+        }
+        // A quoted path with spaces keeps them, and a still takes a size.
+        let (ask, _) = asked("new '/a b/c d.png' size=720").unwrap();
+        assert_eq!(
+            (ask.path.as_str(), ask.short_side),
+            ("/a b/c d.png", Some(720))
+        );
+        // Not a step, twice, or a word: refused, naming the steps.
+        for input in [
+            "new /tmp/cut.mp4 size=1000",
+            "new /tmp/cut.mp4 size=big",
+            "new /tmp/cut.mp4 size=720 size=1080",
+        ] {
+            let refused = asked(input).unwrap_err();
+            assert!(refused.contains("size="), "{input}: {refused}");
+        }
+        assert!(
+            asked("new /tmp/cut.mp4 size=1000")
+                .unwrap_err()
+                .contains("480, 720, 1080")
+        );
+        // An option the tool does not know stays part of the path, whose
+        // ending is then refused.
+        assert!(asked("new /tmp/cut.mp4 speed=2").is_err());
+    }
+
+    #[test]
+    fn export_start_takes_a_loudness_target_and_a_ceiling() {
+        use super::SoundAsk;
+        let temp = Temp::new();
+        let registry = open(&temp, Gate::refuse());
+        let sound = |input: &str| match registry.parse("export.start", input) {
+            Ok(Invocation::ExportStart { ask, .. }) => Ok(ask.sound),
+            Ok(Invocation::ExportMeasure { sound }) => Ok(sound),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error.to_string()),
+        };
+        // Left out, both are the project's.
+        let project = SoundAsk {
+            loudness: None,
+            ceiling: None,
+        };
+        assert_eq!(SoundAsk::default(), project);
+        assert_eq!(sound("new /tmp/a.mp4"), Ok(project));
+        assert_eq!(
+            sound("new /tmp/a.mp4 lufs=-14 size=720 ceiling=-2"),
+            Ok(SoundAsk {
+                loudness: Some(Some(-14.0)),
+                ceiling: Some(Some(-2.0))
+            })
+        );
+        assert_eq!(
+            sound("replace /tmp/a.mp4 ceiling=off lufs=off"),
+            Ok(SoundAsk {
+                loudness: Some(None),
+                ceiling: Some(None)
+            })
+        );
+        // The measure reads the mix as the export would master it.
+        assert_eq!(
+            sound("loudness lufs=-16.5"),
+            Ok(SoundAsk {
+                loudness: Some(Some(-16.5)),
+                ceiling: None
+            })
+        );
+        assert_eq!(
+            sound("loudness ceiling=off"),
+            Ok(SoundAsk {
+                loudness: None,
+                ceiling: Some(None)
+            })
+        );
+        // What is named wins over the project's; the rest is the project's.
+        let stored = cutlass_model::Mastering {
+            ceiling: Some(-2.0),
+            loudness: Some(-16.0),
+            ..cutlass_model::Mastering::default()
+        };
+        assert_eq!(project.over(&stored), (Some(-2.0), Some(-16.0)));
+        let asked = SoundAsk {
+            loudness: Some(Some(-14.0)),
+            ceiling: Some(None),
+        };
+        assert_eq!(asked.over(&stored), (None, Some(-14.0)));
+        for refused in [
+            "new /tmp/a.mp4 lufs=-3",
+            "new /tmp/a.mp4 lufs=-41",
+            "new /tmp/a.mp4 lufs=loud",
+            "new /tmp/a.mp4 ceiling=0.5",
+            "new /tmp/a.mp4 ceiling=-25",
+            "new /tmp/a.mp4 ceiling=NaN",
+            "new /tmp/a.mp4 lufs=-14 lufs=-16",
+            "loudness size=720",
+            "loudness lufs=-14 lufs=-14",
+        ] {
+            assert!(sound(refused).is_err(), "{refused}");
+        }
+        assert!(
+            sound("new /tmp/a.mp4 ceiling=3")
+                .unwrap_err()
+                .contains("-24 to 0, or off")
+        );
     }
 
     #[test]
@@ -2870,6 +3499,58 @@ mod tests {
                 segment_id: "s".into()
             }]
         );
+    }
+
+    #[test]
+    fn clearing_the_undo_history_asks_the_user_and_keeps_the_draft() {
+        let temp = Temp::new();
+        let edited = |approver: Gate| {
+            let mut registry = open(&temp, approver);
+            registry
+                .invoke(Invocation::DraftApply(ApplyInput {
+                    expected_revision: 0,
+                    requests: vec![place()],
+                    mode: ApplyMode::Commit,
+                    request_id: None,
+                }))
+                .unwrap();
+            registry
+        };
+        assert_eq!(
+            edited(Gate::refuse())
+                .parse("draft.clear_history", "1")
+                .unwrap(),
+            Invocation::DraftClearHistory { expected: 1 }
+        );
+        // Refused, nothing is forgotten, and the answer says where the user
+        // can do it.
+        let mut refused = edited(Gate::refuse());
+        let error = refused
+            .invoke(Invocation::DraftClearHistory { expected: 1 })
+            .unwrap_err();
+        assert!(
+            matches!(&error, ToolError::Approval(refused) if refused.action == ApprovalAction::ClearUndoHistory),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("Edit menu"), "{error}");
+        assert!(refused.draft.session().can_undo());
+        // A stale revision is refused before the user is asked.
+        let mut stale = edited(Gate::allow());
+        assert!(matches!(
+            stale.invoke(Invocation::DraftClearHistory { expected: 0 }),
+            Err(ToolError::Draft(_))
+        ));
+        assert!(stale.approver.actions.is_empty());
+        // Allowed, undo and redo have nothing, and the draft stays.
+        let mut allowed = edited(Gate::allow());
+        let draft = allowed.draft.session().draft().clone();
+        let said = allowed
+            .invoke(Invocation::DraftClearHistory { expected: 1 })
+            .unwrap();
+        assert_eq!(said, "revision=2 cleared: nothing to undo or redo");
+        assert_eq!(allowed.approver.actions, [ApprovalAction::ClearUndoHistory]);
+        assert!(!allowed.draft.session().can_undo());
+        assert_eq!(allowed.draft.session().draft(), &draft);
     }
 
     #[test]
@@ -3171,7 +3852,7 @@ mod tests {
         assert!(text("speech.start", "0 10 fr").contains("model=<id>"));
         assert!(text("speech.start", "0 10 language=fr language=de").contains("language=<code>"));
         assert!(text("speech.start", "0 10 model=").contains("model=<id>"));
-        assert!(text("export.start", "/tmp/a.mp4").contains("new <path> | replace <path>"));
+        assert!(text("export.start", "/tmp/a.mp4").contains("new <path> [size=<short side>]"));
         assert!(text("draft.undo", "now").contains("<revision>"));
         assert!(text("player.play", "now").contains("takes no input"));
         assert_eq!(
@@ -3183,15 +3864,21 @@ mod tests {
         assert_eq!(
             registry.parse("export.start", "new '/a b/c.mp4'").unwrap(),
             Invocation::ExportStart {
-                path: "/a b/c.mp4".to_owned(),
+                ask: super::ExportAsk {
+                    path: "/a b/c.mp4".to_owned(),
+                    ..super::ExportAsk::default()
+                },
                 replace: false
             }
         );
         assert!(registry.parse("export.start", "new \"\"").is_err());
+        assert!(registry.parse("export.start", "new size=720").is_err());
         for asked in ["loudness", " \"loudness\" ", "Loudness"] {
             assert_eq!(
                 registry.parse("export.start", asked).unwrap(),
-                Invocation::ExportMeasure
+                Invocation::ExportMeasure {
+                    sound: super::SoundAsk::default()
+                }
             );
         }
         // A track id loses its quotes too, and `""` is the id-less main track.
@@ -3341,6 +4028,84 @@ mod tests {
         assert!(!copy.content.contains("cannot be read"), "{}", copy.content);
     }
 
+    /// An import that leaves out its type, size and length takes the
+    /// file's, as the probe reads them; one that states them keeps its own.
+    /// A build that read a file's length with another tool gave the
+    /// container's, longer than the picture, and every clip after it was
+    /// lost with the refused combo.
+    #[test]
+    fn an_import_that_leaves_its_facts_out_takes_the_files() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("D");
+        draft.tracks[0].id = TrackId::new("main");
+        let mut registry = Registry::new(
+            DraftTools::new(Session::open(draft)),
+            SettingsTool::open(temp.file()).unwrap(),
+            CountPlayer::default(),
+            Files(vec![("/media/real.mp4", 5_833_333)]),
+            Talk::scripted(),
+            Search::fixed(),
+            (
+                Pack::default(),
+                Exporter::default(),
+                Runner::json(),
+                Gate::refuse(),
+                McpClient::new(CountMcp::ready()),
+                Follow::default(),
+            ),
+        );
+        let mut apply = |revision: u64, medium: serde_json::Value| {
+            registry.run_tool(&ToolCall {
+                id: "i".to_owned(),
+                name: "draft.apply".to_owned(),
+                arguments: serde_json::json!({
+                    "expected_revision": revision,
+                    "requests": [{"op": "import", "medium": medium}],
+                })
+                .to_string(),
+            })
+        };
+        let bare = apply(
+            0,
+            serde_json::json!({"video": {"id": "m-bare", "path": "/media/real.mp4"}}),
+        );
+        assert_eq!(bare.content, "revision=1 committed=true");
+        let stated = apply(
+            1,
+            serde_json::json!({"video": {"id": "m-own", "type": "photo",
+                "path": "/media/real.mp4", "width": 640, "height": 360,
+                "duration": 2_000_000}}),
+        );
+        assert_eq!(stated.content, "revision=2 committed=true");
+        // A stated length past the file's is still refused, and says how
+        // to take the file's instead.
+        let long = apply(
+            2,
+            serde_json::json!({"video": {"id": "m-long", "path": "/media/real.mp4",
+                "duration": 5_943_000}}),
+        );
+        assert!(long.is_error);
+        assert!(
+            long.content.contains("leave duration out"),
+            "{}",
+            long.content
+        );
+        let videos = &registry.draft.session().draft().materials.videos;
+        let bare = videos.iter().find(|video| video.id.as_str() == "m-bare");
+        let bare = bare.expect("imported");
+        assert_eq!(bare.kind, "video");
+        assert_eq!((bare.width, bare.height), (1920, 1080));
+        assert_eq!(bare.duration.0, 5_833_333);
+        // The test host's files have no sound stream.
+        assert!(!bare.has_audio);
+        let own = videos.iter().find(|video| video.id.as_str() == "m-own");
+        let own = own.expect("imported");
+        assert_eq!(own.kind, "photo");
+        assert_eq!((own.width, own.height), (640, 360));
+        assert_eq!(own.duration.0, 2_000_000);
+        assert!(!videos.iter().any(|video| video.id.as_str() == "m-long"));
+    }
+
     #[test]
     fn a_seek_past_the_end_an_unknown_clip_to_track_and_an_empty_search_say_so() {
         let temp = Temp::new();
@@ -3448,14 +4213,45 @@ mod tests {
         // No input is the playhead; a time is that time.
         assert!(matches!(
             registry.parse("player.look", "  ").unwrap(),
-            Invocation::PlayerLook { time_us: None }
+            Invocation::PlayerLook {
+                time_us: None,
+                short_side: None
+            }
         ));
         assert!(matches!(
             registry.parse("player.look", "500000").unwrap(),
             Invocation::PlayerLook {
-                time_us: Some(500_000)
+                time_us: Some(500_000),
+                short_side: None
             }
         ));
+        // A size asks for a larger picture, before or after the time.
+        for (asked, time_us, short_side) in [
+            ("500000 size=1080", Some(500_000), Some(1080)),
+            ("size=720 500000", Some(500_000), Some(720)),
+            ("size=canvas", None, Some(u32::MAX)),
+            ("size=CANVAS 0", Some(0), Some(u32::MAX)),
+        ] {
+            assert_eq!(
+                registry.parse("player.look", asked).unwrap(),
+                Invocation::PlayerLook {
+                    time_us,
+                    short_side
+                },
+                "{asked}"
+            );
+        }
+        for refused in [
+            "size=15",
+            "size=4321",
+            "size=big",
+            "size=",
+            "size=720 size=1080",
+            "1 2",
+            "soon",
+        ] {
+            assert!(registry.parse("player.look", refused).is_err(), "{refused}");
+        }
         let here = run(&mut registry, "player.look", "");
         assert!(!here.is_error, "{}", here.content);
         assert_eq!(
@@ -3470,7 +4266,17 @@ mod tests {
             "frame at 1000000, 853x480: the picture is with this result"
         );
         assert_eq!(there.picture, Some(picture.clone()));
-        assert_eq!(registry.player.looks, [None, Some(1_000_000)]);
+        assert_eq!(
+            registry.player.looks,
+            [(None, None), (Some(1_000_000), None)]
+        );
+        // The size asked for reaches the host.
+        let large = run(&mut registry, "player.look", "1000000 size=1080");
+        assert!(!large.is_error, "{}", large.content);
+        assert_eq!(
+            registry.player.looks.last(),
+            Some(&(Some(1_000_000), Some(1080)))
+        );
         // Looking is not seeking, and not an edit.
         assert_eq!(registry.player.seek, 0);
         assert_eq!(registry.draft.session().revision(), 1);
@@ -3493,7 +4299,7 @@ mod tests {
             assert!(refused.is_error, "{bad}");
             assert_eq!(refused.picture, None, "{bad}");
         }
-        assert_eq!(registry.player.looks.len(), 3);
+        assert_eq!(registry.player.looks.len(), 4);
         let late = run(&mut registry, "player.look", "1000001");
         assert!(
             late.content
@@ -3547,7 +4353,7 @@ mod tests {
             }
         }
         assert_eq!(
-            Still.look(None).unwrap_err(),
+            Still.look(None, None).unwrap_err(),
             "this host cannot draw a frame"
         );
     }
@@ -3701,6 +4507,133 @@ mod tests {
             Err(ToolError::Host(error)) if error == "the Auto beats model is not on this machine"
         ));
         assert_eq!(registry.draft.session().revision(), 0);
+    }
+
+    /// `voice.start` takes a voice and a speed before the words, and a
+    /// host with no text to speech says where to find it.
+    #[test]
+    fn voice_start_reads_its_voice_speed_and_words() {
+        use super::SayAsk;
+        let temp = Temp::new();
+        let mut registry = open(&temp, Gate::refuse());
+        let said = |registry: &TestRegistry, arguments: &str| match registry
+            .parse("voice.start", arguments)
+        {
+            Ok(Invocation::VoiceStart(ask)) => Some(ask),
+            _ => None,
+        };
+        assert_eq!(
+            said(
+                &registry,
+                "speed=1.2 voice=bf_emma \"Hello there, speed=fast.\""
+            ),
+            Some(SayAsk {
+                text: "Hello there, speed=fast.".to_owned(),
+                voice: "bf_emma".to_owned(),
+                speed: Some(1.2),
+            })
+        );
+        assert_eq!(
+            said(&registry, "Just words"),
+            Some(SayAsk {
+                text: "Just words".to_owned(),
+                ..SayAsk::default()
+            })
+        );
+        for refused in ["", "voice=af_heart", "speed=9 Hi", "speed=x Hi"] {
+            assert!(said(&registry, refused).is_none(), "{refused}");
+        }
+        let error = registry
+            .invoke(registry.parse("voice.start", "Hi").unwrap())
+            .unwrap_err();
+        assert!(error.to_string().contains("Text to speech tab"), "{error}");
+    }
+
+    #[test]
+    fn audio_normalize_measures_each_clip_and_stores_its_gain_as_one_undo_step() {
+        let temp = Temp::new();
+        let mut registry = with_song(&temp);
+        let call = registry
+            .parse("audio.normalize", "song a lufs=-16")
+            .unwrap();
+        assert_eq!(
+            call,
+            Invocation::AudioNormalize {
+                segment_ids: vec![SegmentId::new("song"), SegmentId::new("a")],
+                target: -16.0,
+            }
+        );
+        let said = registry.invoke(call).unwrap();
+        assert_eq!(
+            said,
+            "revision=1 target=-16\nsong lufs=-20.0 gain_db=4.00\na lufs=-20.0 gain_db=4.00"
+        );
+        assert_eq!(
+            registry.speech.loudness_asked,
+            [SegmentId::new("song"), SegmentId::new("a")]
+        );
+        let draft = registry.draft.session().draft();
+        assert_eq!(
+            draft.tracks[1].segments[0].normalize,
+            Some(cutlass_model::Normalize::new(-16.0, 4.0))
+        );
+        registry
+            .invoke(registry.parse("draft.undo", "1").unwrap())
+            .unwrap();
+        let draft = registry.draft.session().draft();
+        assert!(
+            draft
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .all(|segment| segment.normalize.is_none())
+        );
+        // The default target, and a gain past what a clip stores held to it.
+        registry.speech.loudness = Ok(-70.0);
+        let call = registry.parse("audio.normalize", "\"song\"").unwrap();
+        assert_eq!(
+            call,
+            Invocation::AudioNormalize {
+                segment_ids: vec![SegmentId::new("song")],
+                target: -14.0,
+            }
+        );
+        let said = registry.invoke(call).unwrap();
+        assert!(said.ends_with("song lufs=-70.0 gain_db=30.00"), "{said}");
+    }
+
+    #[test]
+    fn audio_normalize_refuses_before_it_stores_anything() {
+        let temp = Temp::new();
+        let mut registry = with_song(&temp);
+        for bad in [
+            "",
+            "lufs=-14",
+            "song lufs=0",
+            "song lufs=-14 lufs=-16",
+            "song lufs=loud",
+        ] {
+            assert!(registry.parse("audio.normalize", bad).is_err(), "{bad}");
+        }
+        let missing = registry
+            .invoke(registry.parse("audio.normalize", "song nothing").unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            missing.contains("no clip on the timeline has the id nothing"),
+            "{missing}"
+        );
+        registry.speech.loudness = Err("too quiet".to_owned());
+        assert!(matches!(
+            registry.invoke(registry.parse("audio.normalize", "song").unwrap()),
+            Err(ToolError::Host(error)) if error == "song: too quiet"
+        ));
+        assert_eq!(registry.draft.session().revision(), 0);
+        assert!(
+            registry.draft.session().draft().tracks[1].segments[0]
+                .normalize
+                .is_none()
+        );
     }
 
     #[test]

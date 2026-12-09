@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use cutlass_model::TimeRange;
 
 use crate::StoreError;
-use crate::enhance::{copy_file, find_copy, source_stem};
+use crate::enhance::{copy_file, find_copy, source_stems};
 use crate::matte::remove_made_but;
 
 const REMOVED_DIR: &str = "video_removed";
@@ -31,12 +31,12 @@ pub struct RemoveKey {
 }
 
 impl RemoveKey {
-    fn stem(&self) -> Result<String, StoreError> {
+    fn stems(&self, project: &Path) -> Result<Vec<String>, StoreError> {
         let mut bytes = b"removed\0".to_vec();
         bytes.extend_from_slice(self.method.as_bytes());
         bytes.push(0);
         bytes.extend_from_slice(self.removal.as_bytes());
-        source_stem(&self.source, &bytes)
+        source_stems(project, &self.source, &bytes)
     }
 }
 
@@ -47,7 +47,7 @@ pub fn removed_file(
     key: &RemoveKey,
     range: &TimeRange,
 ) -> Result<PathBuf, StoreError> {
-    copy_file(project, &key.stem()?, REMOVED_DIR, range)
+    copy_file(project, &key.stems(project)?, REMOVED_DIR, range)
 }
 
 /// The shortest filled video made as `key` says whose stretch covers
@@ -59,7 +59,7 @@ pub fn find_removed(
     key: &RemoveKey,
     range: &TimeRange,
 ) -> Option<(PathBuf, TimeRange)> {
-    find_copy(project, &key.stem().ok()?, REMOVED_DIR, range)
+    find_copy(project, &key.stems(project).ok()?, REMOVED_DIR, range)
 }
 
 /// Remove every filled video in the project at `project` but those in

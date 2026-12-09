@@ -2,9 +2,10 @@
 //!
 //! Each slider is an effect material the clip lists among its extra
 //! materials, with the slider's reference name as its `type` and the setting
-//! in `value`. A slider at zero has no material.
+//! in `value`. A slider at zero has no material. Retouch's skin sliders
+//! are kept the same way.
 
-use cutlass_effects::{ADJUSTMENT, AdjustKey, FILTER, bundled_look};
+use cutlass_effects::{ADJUSTMENT, AdjustKey, FILTER, SkinKey, bundled_look};
 use cutlass_model::{
     Draft, MaterialEffect, MaterialId, MaterialRef, Segment, SegmentId, TimeRange, TrackId,
     TrackType,
@@ -22,7 +23,7 @@ pub fn add_adjustment(
     target: TimeRange,
 ) -> Result<(), EditError> {
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Adjust) {
@@ -56,7 +57,7 @@ pub fn add_filter(
 ) -> Result<(), EditError> {
     let look = bundled_look(filter_id).ok_or(EditError::UnknownEffect)?;
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Filter) {
@@ -100,13 +101,67 @@ pub fn set_adjust(
     if matches!(track.kind, TrackType::Audio | TrackType::Effect) {
         return Err(EditError::EffectTarget);
     }
+    store_slider(
+        draft,
+        (track_index, segment_index),
+        material_id,
+        (key.kind(), key.label()),
+        value,
+    )
+}
+
+/// Set the Retouch skin slider named `key` (such as `skin_smooth`) on video
+/// or photo clip `segment_id` to `value`, from 0 to 1. Zero takes the slider off. A
+/// new material is named `material_id`; a material another clip shares is
+/// left to that clip. Stored as the adjust sliders are.
+pub fn set_skin(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    material_id: &MaterialId,
+    key: &str,
+    value: f64,
+) -> Result<(), EditError> {
+    let key = SkinKey::from_kind(key).ok_or(EditError::UnknownEffect)?;
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return Err(EditError::EffectStrength);
+    }
+    let (track_index, segment_index) = super::locate(draft, segment_id)?;
+    let track = &draft.tracks[track_index];
+    ensure_unlocked(track.attribute)?;
+    let segment = &track.segments[segment_index];
+    let picture = matches!(
+        draft.materials.get(segment.material_id.as_str()),
+        Some(MaterialRef::Video(_))
+    );
+    if !picture || matches!(track.kind, TrackType::Audio | TrackType::Effect) {
+        return Err(EditError::EffectTarget);
+    }
+    store_slider(
+        draft,
+        (track_index, segment_index),
+        material_id,
+        (key.kind(), key.label()),
+        value,
+    )
+}
+
+/// Store slider `kind`, named `label`, at `value` on the clip at `at`: its
+/// own material changed, or taken off at zero; a shared one left to the
+/// other clips and a new one named `material_id` made for this clip.
+fn store_slider(
+    draft: &mut Draft,
+    (track_index, segment_index): (usize, usize),
+    material_id: &MaterialId,
+    (kind, label): (&str, &str),
+    value: f64,
+) -> Result<(), EditError> {
     let current = draft.tracks[track_index].segments[segment_index]
         .extra_material_refs
         .iter()
         .find(|id| {
             matches!(
                 draft.materials.get(id.as_str()),
-                Some(MaterialRef::Effect(effect)) if effect.kind == key.kind()
+                Some(MaterialRef::Effect(effect)) if effect.kind == kind
             )
         })
         .cloned();
@@ -142,11 +197,11 @@ pub fn set_adjust(
         return Ok(());
     }
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     draft.materials.effects.push(MaterialEffect {
-        kind: key.kind().to_owned(),
-        name: key.label().to_owned(),
+        kind: kind.to_owned(),
+        name: label.to_owned(),
         value: Some(value),
         ..MaterialEffect::new(material_id.clone())
     });
@@ -163,7 +218,7 @@ mod tests {
         Draft, MaterialId, Segment, SegmentId, TimeRange, Track, TrackAttribute, TrackType,
     };
 
-    use super::{add_adjustment, add_filter, set_adjust};
+    use super::{add_adjustment, add_filter, set_adjust, set_skin};
     use crate::edit::EditError;
 
     fn draft() -> Draft {
@@ -244,7 +299,7 @@ mod tests {
                 &MaterialId::new("adj"),
                 TimeRange::new(600_000, 1),
             ),
-            Err(EditError::DuplicateMaterial)
+            Err(EditError::DuplicateMaterial { id }) if id.as_str() == "adj"
         ));
     }
 
@@ -322,7 +377,7 @@ mod tests {
         ));
         assert!(matches!(
             set_adjust(&mut draft, &a, &MaterialId::new(""), "hue", 0.5),
-            Err(EditError::DuplicateMaterial)
+            Err(EditError::DuplicateMaterial { id }) if id.is_empty()
         ));
         let mut sound = Track::main("s");
         sound.kind = TrackType::Audio;
@@ -337,5 +392,119 @@ mod tests {
         draft.tracks[0].attribute = TrackAttribute(TrackAttribute::LOCK);
         assert!(set_adjust(&mut draft, &a, &id, "hue", 0.5).is_err());
         assert!(draft.materials.effects.is_empty());
+    }
+
+    /// The draft's clip showing a movie, or a photo.
+    fn movie(kind: &str) -> Draft {
+        let mut draft = draft();
+        draft.materials.videos.push(cutlass_model::MaterialVideo {
+            kind: kind.to_owned(),
+            ..cutlass_model::MaterialVideo::new("m")
+        });
+        draft
+    }
+
+    fn skin(draft: &Draft, key: cutlass_effects::SkinKey) -> f32 {
+        cutlass_effects::segment_skin(draft, &draft.tracks[0].segments[0]).get(key)
+    }
+
+    #[test]
+    fn a_skin_slider_is_added_changed_and_taken_off_beside_the_adjust_sliders() {
+        use cutlass_effects::SkinKey;
+        let mut draft = movie("video");
+        let a = SegmentId::new("a");
+        set_adjust(&mut draft, &a, &MaterialId::new("t"), "temperature", 0.5).unwrap();
+        set_skin(&mut draft, &a, &MaterialId::new("s"), "skin_smooth", 0.6).unwrap();
+        assert_eq!(skin(&draft, SkinKey::Smooth), 0.6);
+        set_skin(&mut draft, &a, &MaterialId::new("s2"), "skin_smooth", 0.3).unwrap();
+        assert_eq!(skin(&draft, SkinKey::Smooth), 0.3);
+        set_skin(
+            &mut draft,
+            &a,
+            &MaterialId::new("d"),
+            "skin_dark_circles",
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(skin(&draft, SkinKey::DarkCircles), 1.0);
+        assert_eq!(draft.materials.effects.len(), 3);
+        let smooth = draft
+            .materials
+            .effects
+            .iter()
+            .find(|effect| effect.kind == "skin_smooth")
+            .unwrap();
+        assert_eq!(smooth.name, "Smooth");
+        // The adjust sliders do not read a skin slider, nor the other way.
+        assert_eq!(value(&draft, AdjustKey::Temperature), 0.5);
+        set_skin(&mut draft, &a, &MaterialId::new("z"), "skin_smooth", 0.0).unwrap();
+        assert_eq!(skin(&draft, SkinKey::Smooth), 0.0);
+        assert_eq!(draft.materials.effects.len(), 2);
+        assert_eq!(value(&draft, AdjustKey::Temperature), 0.5);
+    }
+
+    #[test]
+    fn a_shared_skin_slider_is_copied_for_this_clip() {
+        let mut draft = movie("video");
+        let mut b = Segment::new("b", "m", TimeRange::new(1_000_000, 1_000_000));
+        b.extra_material_refs.push(MaterialId::new("s"));
+        draft.tracks[0].segments.push(b);
+        let a = SegmentId::new("a");
+        set_skin(&mut draft, &a, &MaterialId::new("s"), "skin_even", 0.5).unwrap();
+        set_skin(&mut draft, &a, &MaterialId::new("s2"), "skin_even", 0.75).unwrap();
+        let other = cutlass_effects::segment_skin(&draft, &draft.tracks[0].segments[1]);
+        assert_eq!(other.get(cutlass_effects::SkinKey::Even), 0.5);
+        assert_eq!(skin(&draft, cutlass_effects::SkinKey::Even), 0.75);
+    }
+
+    #[test]
+    fn bad_skin_sliders_values_and_clips_are_refused() {
+        let mut draft = movie("video");
+        let a = SegmentId::new("a");
+        let id = MaterialId::new("x");
+        assert!(matches!(
+            set_skin(&mut draft, &a, &id, "skin_plump", 0.5),
+            Err(EditError::UnknownEffect)
+        ));
+        assert!(matches!(
+            set_skin(&mut draft, &a, &id, "temperature", 0.5),
+            Err(EditError::UnknownEffect)
+        ));
+        for bad in [-0.1, 1.5, f64::NAN] {
+            assert!(matches!(
+                set_skin(&mut draft, &a, &id, "skin_clear", bad),
+                Err(EditError::EffectStrength)
+            ));
+        }
+        // A portrait photo is retouched as a movie is.
+        let mut photo = movie("photo");
+        set_skin(&mut photo, &a, &id, "skin_clear", 0.5).unwrap();
+        assert_eq!(skin(&photo, cutlass_effects::SkinKey::Clear), 0.5);
+        let mut colour = self::draft();
+        assert!(matches!(
+            set_skin(&mut colour, &a, &id, "skin_clear", 0.5),
+            Err(EditError::EffectTarget)
+        ));
+        draft.tracks[0].attribute = TrackAttribute(TrackAttribute::LOCK);
+        assert!(set_skin(&mut draft, &a, &id, "skin_clear", 0.5).is_err());
+        assert!(draft.materials.effects.is_empty());
+    }
+
+    #[test]
+    fn a_skin_slider_set_through_the_session_undoes() {
+        let mut session = crate::session::Session::open(movie("video"));
+        let request = crate::request::Request::SetSkin {
+            segment_id: "a".into(),
+            material_id: "s".into(),
+            key: "skin_whiten".into(),
+            value: 0.4,
+        };
+        let revision = session.revision();
+        session.apply(revision, &[request]).unwrap();
+        assert_eq!(skin(session.draft(), cutlass_effects::SkinKey::Whiten), 0.4);
+        session.undo().unwrap();
+        assert_eq!(skin(session.draft(), cutlass_effects::SkinKey::Whiten), 0.0);
+        session.redo().unwrap();
+        assert_eq!(skin(session.draft(), cutlass_effects::SkinKey::Whiten), 0.4);
     }
 }

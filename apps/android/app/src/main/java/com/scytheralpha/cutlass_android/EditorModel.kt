@@ -1,7 +1,13 @@
 package com.scytheralpha.cutlass_android
 
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.Process
 import android.util.Log
+import android.view.Choreographer
+import android.view.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -31,6 +37,7 @@ import uniffi.cutlass_ffi_bindings.ClipFilter
 import uniffi.cutlass_ffi_bindings.ClipState
 import uniffi.cutlass_ffi_bindings.EffectChoice
 import uniffi.cutlass_ffi_bindings.Editor
+import uniffi.cutlass_ffi_bindings.EditorInterface
 import uniffi.cutlass_ffi_bindings.FilterChoice
 import uniffi.cutlass_ffi_bindings.FontAxis
 import uniffi.cutlass_ffi_bindings.Frame
@@ -38,11 +45,15 @@ import uniffi.cutlass_ffi_bindings.Keyframes
 import uniffi.cutlass_ffi_bindings.Lane
 import uniffi.cutlass_ffi_bindings.LaneKind
 import uniffi.cutlass_ffi_bindings.MaskHandles
+import uniffi.cutlass_ffi_bindings.PresentStep
+import uniffi.cutlass_ffi_bindings.ShapeStyle
+import uniffi.cutlass_ffi_bindings.Snapshot
 import uniffi.cutlass_ffi_bindings.SpeechProgress
 import uniffi.cutlass_ffi_bindings.SpeechStage
 import uniffi.cutlass_ffi_bindings.Stage
 import uniffi.cutlass_ffi_bindings.TextInfo
 import uniffi.cutlass_ffi_bindings.TextPattern
+import uniffi.cutlass_ffi_bindings.TextStyle
 import uniffi.cutlass_ffi_bindings.TextStyleChange
 import uniffi.cutlass_ffi_bindings.Tick
 import uniffi.cutlass_ffi_bindings.Tile
@@ -55,9 +66,7 @@ import uniffi.cutlass_ffi_bindings.filterChoices
 import uniffi.cutlass_ffi_bindings.flingStart
 import uniffi.cutlass_ffi_bindings.flingStep
 import uniffi.cutlass_ffi_bindings.maskShapes
-import uniffi.cutlass_ffi_bindings.speechModelQuestion
-import uniffi.cutlass_ffi_bindings.speechModelReady
-import uniffi.cutlass_ffi_bindings.downloadSpeechModel as fetchSpeechModel
+import uniffi.cutlass_ffi_bindings.downloadSpeechModelOf
 import uniffi.cutlass_ffi_bindings.filterPoster as drawFilterPoster
 import uniffi.cutlass_ffi_bindings.Font as FaceInfo
 
@@ -66,10 +75,19 @@ import uniffi.cutlass_ffi_bindings.Font as FaceInfo
  *
  * Every edit goes through the Rust editor, which owns the draft and its
  * history. This model keeps what the screens draw: the rows, the length,
- * the playhead, and the picture at the playhead. A picture is drawn off the
- * main thread; while one draws, only the newest time asked for waits.
+ * the playhead, and the picture at the playhead.
  *
- * Every call here is made on the main thread, as on iOS.
+ * Threads, as on iOS: every function here is called on the main thread,
+ * and the state the screens read changes only there. The Rust calls go
+ * through one ordered queue ([RustQueue]) whose answers come back on the
+ * main thread in the order sent, so the interface never waits behind the
+ * editor thread while it draws or plays. What the screens show of the
+ * selection is read after each edit into this model's state; a panel's
+ * own values come through [reading], which shows the last answer until
+ * the new one lands. The picture is drawn by Rust straight into the
+ * preview's `SurfaceView` ([PreviewSurface]) and never read back; play
+ * steps it on the screen's beat from a thread of its own. A debug build
+ * logs any Rust call still made on the main thread ([RustGuard]).
  */
 class EditorModel(project: String, private val scope: CoroutineScope) {
     var lanes by mutableStateOf(emptyList<Lane>())
@@ -82,7 +100,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         private set(value) {
             if (value != playheadValue) {
                 playheadValue = value
-                if (selectedClip != null) refreshStage()
+                if (selectedClip != null) followPlayhead()
             }
         }
     var picture by mutableStateOf<ImageBitmap?>(null)
@@ -117,6 +135,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 refreshStage(now = true)
             }
         }
+
+    /** The clips picked with Multi-select, in the order picked; null when not picking. A tap on a clip adds or drops it. */
+    var picked by mutableStateOf<List<String>?>(null)
 
     /**
      * The selected picture clip's box on the canvas, as the picture on
@@ -183,6 +204,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** Filmstrip pictures by tile key. */
     val thumbs = mutableStateMapOf<String, ImageBitmap>()
 
+    /** The held pictures' sizes and order of use, for dropping the oldest. */
+    internal val thumbLedger = ThumbLedger()
+
     data class Notice(val text: String, val id: String = UUID.randomUUID().toString())
 
     /** The faces text can be set in, as Rust found them. */
@@ -190,16 +214,45 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         private set
 
     /**
-     * The Rust editor once open. Hidden while an export holds its thread,
-     * so nothing here waits on it.
+     * The Rust editor once open, for work on a thread of its own (filmstrip
+     * pictures, a trim's frames); never call it on the main thread. Hidden
+     * while an export holds its thread. Panels in other files (extension
+     * functions, one file per feature, as on iOS) read through [reading]
+     * or [ask] and edit through [edit], all queued.
      */
-    private val editor: Editor? get() = if (exporting) null else opened
-    private var opened: Editor? = null
+    internal val offMain: EditorInterface? get() = if (exporting) null else opened
+    private var opened: EditorInterface? = null
+
+    /** The editor without the debug watch, handed to an export. */
+    private var raw: Editor? = null
+
+    /** The ordered road to [editor], once open; null while an export holds it. */
+    internal val rust: RustQueue? get() = if (exporting) null else queue
+    private var queue: RustQueue? = null
     var exporting by mutableStateOf(false)
         private set
     private var drawing = false
     private var waiting: Long? = null
-    private var playback: Job? = null
+    private var playback: Player? = null
+
+    /** The inline preview's surface and the full screen's, with their size in pixels. Rust shows on the full screen's while it is open. */
+    private var inlineView: PreviewView? = null
+    private var fullView: PreviewView? = null
+
+    /** The surface Rust shows on now, and the size it was told. */
+    private var toldView: PreviewView? = null
+
+    /** Sheets showing the still; while any is open each picture is also read back into [picture]. */
+    private var stillHolds = 0
+
+    /** A read of the selection's box is out, and another is due. */
+    private var stageReading = false
+    private var stageAgain: Boolean? = null
+    private var stageDrawAgain = false
+
+    /** A read of the strip is out, and another is due. */
+    private var stripReading = false
+    private var stripAgain = false
 
     /** The strip sliding on after a swipe. */
     private var coasting: Job? = null
@@ -208,6 +261,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     private data class StripWindow(val from: Long, val to: Long, val pixelSize: Double, val edit: Int)
 
     private var stripWindow: StripWindow? = null
+
+    /** The tiles of the window last read, and the zoom and cut `films` and `ticks` were laid out at. */
+    private var readFilm = emptyMap<String, List<Tile>>()
+    private var layoutOf: Pair<Double, Int>? = null
 
     /** Counts the project's changes, so a panel showing a clip rereads it. */
     var edits by mutableIntStateOf(0)
@@ -218,6 +275,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** The half width the strip last drew at, for a retry. */
     var lastHalfWidth = 0.0
 
+    /** The strip's cuts, cover, trim frames and edge slide (TimelineModel.kt). */
+    internal val timeline = TimelineState(scope)
+
     init {
         val root = Places.root
         val bundle = Places.bundle
@@ -226,13 +286,19 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 runCatching {
                     val editor = Editor.open(root, bundle, project)
                     editor.setFontFolders(Places.fontFolders)
-                    editor
+                    editor to runCatching { editor.fonts() }.getOrDefault(emptyList())
                 }
             }
-            result.onSuccess { editor ->
-                opened = editor
-                fonts = runCatching { editor.fonts() }.getOrDefault(emptyList())
+            result.onSuccess { (editor, faces) ->
+                raw = editor
+                val watched = RustGuard.watch(editor)
+                opened = watched
+                queue = RustQueue(watched)
+                fonts = faces
                 reload()
+                // A surface laid out while the project opened is shown on now.
+                tellView()
+                findMissingFaces()
             }.onFailure { show(it) }
             isOpening = false
         }
@@ -255,21 +321,51 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
 
     /** The tool bar for the selected clip, as Rust picks it for its row. */
-    val selectionBar: ToolBar?
-        get() {
-            val editor = editor ?: return null
-            val id = selectedClip ?: return null
-            return runCatching { editor.clipBar(id) }.getOrNull()
-        }
+    var selectionBar by mutableStateOf<ToolBar?>(null)
+        private set
+
+    /** Whether the selected clip is linked to the clips it moves with. */
+    var selectionLinked by mutableStateOf(false)
+        private set
+
+    /** How the selected shape looks; null when it is not a shape. */
+    var selectionShape by mutableStateOf<ShapeStyle?>(null)
+        private set
+
+    /** What the selected title says; null when it is not a text clip. */
+    var selectionText by mutableStateOf<TextInfo?>(null)
+        private set
+
+    /** The clip the selection's values above were read for. */
+    var selectionRead by mutableStateOf<String?>(null)
+        private set
+
+    /** How the selected clip stands at the playhead, for its clip tools. */
+    var clipState by mutableStateOf<ClipState?>(null)
+        private set
+
+    /** The filter the selected clip keeps, or a selected filter layer's own. */
+    var clipFilter by mutableStateOf<ClipFilter?>(null)
+        private set
+
+    /** The selected picture's or adjustment layer's sliders. */
+    var adjustSliders by mutableStateOf<List<AdjustSlider>?>(null)
+        private set
+
+    /** Whether clips on other rows move and go with the main clip under them. */
+    var linkage by mutableStateOf(false)
+        private set
 
     private val clipUnderPlayhead: Clip?
         get() = lanes.firstOrNull { it.main }?.clips?.firstOrNull { it.covers(playheadUs) }
 
     // Playhead
 
+    /** Move the playhead. Rust is told without waiting, after every call sent before. */
     fun seek(time: Long) {
         playheadUs = time.coerceIn(0, durationUs)
-        runCatching { editor?.seek(playheadUs) }
+        val at = playheadUs
+        rust?.post { it.editor.seek(at) }
         draw()
     }
 
@@ -278,9 +374,13 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * second, finger right being back in time. Rust steps the slowing.
      */
     fun coast(velocity: Double) {
-        stopCoast()
+        coasting?.cancel()
+        coasting = null
         var speed = flingStart(velocity)
-        if (speed == 0.0) return
+        if (speed == 0.0) {
+            stopMoving()
+            return
+        }
         coasting = scope.launch {
             var last = System.nanoTime()
             while (speed != 0.0 && isActive) {
@@ -291,7 +391,11 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 speed = step.velocity
                 val target = playheadUs - (step.distance / pixelSize).toLong()
                 seek(target)
-                if (target <= 0 || target >= durationUs) return@launch
+                if (target <= 0 || target >= durationUs) break
+            }
+            if (isActive) {
+                coasting = null
+                stopMoving()
             }
         }
     }
@@ -300,68 +404,139 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     fun stopCoast() {
         coasting?.cancel()
         coasting = null
+        stopMoving()
+    }
+
+    /** Whether Rust was told the timeline is sliding under a finger or a fling. */
+    private var moving = false
+
+    /**
+     * The timeline starts sliding under a finger: until [stopMoving], the
+     * preview shows a clip's last decoded picture instead of waiting for a
+     * far jump to decode, so the strip's ruler and filmstrips, read on the
+     * same Rust thread, keep up with a fast swipe.
+     */
+    fun startMoving() {
+        if (moving) return
+        moving = true
+        rust?.post { it.editor.setMoving(true) }
+    }
+
+    /** The slide ended: the preview waits for the exact picture again. */
+    fun stopMoving() {
+        if (!moving) return
+        moving = false
+        rust?.post { it.editor.setMoving(false) }
+        draw()
     }
 
     fun togglePlay() = if (isPlaying) pause() else play()
 
     /**
      * Play with sound. Rust moves the playhead with the heard audio through
-     * AAudio; each screen frame asks it where the playhead is, off the main
-     * thread, and draws that picture.
+     * AAudio; on each beat of the screen (a `Choreographer` frame, on a
+     * thread of its own) it is asked where the playhead is and shows that
+     * picture on the preview's surface, never read back.
      */
     fun play() {
-        val editor = editor ?: return
+        val editor = offMain ?: return
         if (durationUs <= 0) return
         stopCoast()
         isPlaying = true
-        playback = scope.launch {
-            val started = withContext(Dispatchers.Default) { runCatching { editor.play() } }
-            started.onFailure {
-                show(it)
-                stopped()
-                return@launch
-            }
-            var last = System.nanoTime()
-            while (isActive) {
-                delay(16)
-                val now = System.nanoTime()
-                val elapsed = (now - last) / 1_000
-                last = now
-                val step = withContext(Dispatchers.Default) {
-                    runCatching { editor.tick(elapsed) to editor.isPlaying() }
-                }.getOrNull()
-                if (step == null || !isPlaying) {
-                    stopped()
-                    return@launch
-                }
-                playheadUs = step.first
-                draw()
-                if (!step.second) {
-                    stopped()
-                    return@launch
-                }
-            }
-        }
+        playback?.stop()
+        playback = Player(editor).also { it.start() }
     }
 
     fun pause() {
-        runCatching { editor?.pause() }
+        rust?.post { it.editor.pause() }
         stopped()
         // Play does not wait for a late picture; paused, the frame does.
         draw()
     }
 
     private fun stopped() {
-        playback?.cancel()
+        playback?.stop()
         playback = null
         isPlaying = false
+        // Read where play left the selection, which play read only now and then.
+        if (selectedClip != null) refreshAtPlayhead()
+    }
+
+    /** One step of play, on the main thread, from the player that took it. */
+    private fun stepped(player: Player, step: PresentStep?) {
+        if (playback !== player || !isPlaying) return
+        if (step == null) {
+            stopped()
+            return
+        }
+        playheadUs = step.timeUs
+        val shown = step.shown
+        if (shown != null && !drawing) {
+            val aspect = shown.width.toFloat() / shown.height.toFloat().coerceAtLeast(1f)
+            if (canvasAspect != aspect) canvasAspect = aspect
+            if (placed.first == selectedClip && stage != placed.second) stage = placed.second
+        }
+        if (!step.playing) {
+            stopped()
+            draw()
+        }
+    }
+
+    /**
+     * Steps play on the screen's beat. Each `Choreographer` frame asks Rust
+     * for the time the heard audio reached, shows that picture, and is
+     * handed to the main thread; the time between frames is measured from
+     * the frames' own times, so a late step does not slow the clock.
+     */
+    private inner class Player(private val editor: EditorInterface) : Choreographer.FrameCallback {
+        private val thread = HandlerThread("cutlass-play", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
+        private val handler = Handler(thread.looper)
+        private val main = Handler(Looper.getMainLooper())
+
+        @Volatile private var running = true
+        private var last = 0L
+
+        fun start() {
+            handler.post {
+                val started = runCatching { editor.play() }
+                started.onFailure { error ->
+                    main.post {
+                        if (playback === this) {
+                            show(error)
+                            stopped()
+                        }
+                    }
+                    return@post
+                }
+                if (running) Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!running) return
+            val elapsed = if (last == 0L) 0L else (frameTimeNanos - last) / 1_000
+            last = frameTimeNanos
+            val step = runCatching { editor.presentStep(elapsed) }.getOrNull()
+            main.post { stepped(this, step) }
+            if (running && step?.playing == true) {
+                Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+
+        fun stop() {
+            running = false
+            handler.post {
+                Choreographer.getInstance().removeFrameCallback(this)
+                thread.quitSafely()
+            }
+        }
     }
 
     // Export
 
     /** Stop playing and hand the editor to an export. Every other call waits until [endExport]. */
     fun beginExport(): Editor? {
-        val editor = editor
+        val editor = raw.takeIf { !exporting }
         if (editor == null || durationUs <= 0) {
             say("Add a photo or video first")
             return null
@@ -380,10 +555,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     // Edits
 
     fun importFile(path: String) {
-        edit {
-            val material = it.import(path)
-            selectedClip = it.append(material)
-        }
+        edit(then = { clip -> selectedClip = clip }) { it.append(it.import(path)) }
     }
 
     fun beginImport() {
@@ -410,7 +582,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             say("Move the playhead over a clip to split it")
             return
         }
-        edit { it.split(clip.id, playheadUs) }
+        val at = playheadUs
+        edit { it.split(clip.id, at) }
     }
 
     // Effects
@@ -420,22 +593,14 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** Add `effect` at the playhead and select it. */
     fun addEffect(effect: String) {
-        var added: String? = null
-        edit { added = it.addEffect(effect, playheadUs) }
-        added?.let { selectedClip = it }
+        val at = playheadUs
+        edit(then = { added -> selectedClip = added }) { it.addEffect(effect, at) }
     }
 
     // Filters and adjust
 
     /** The filters that ship in the app, in picker order, each with its tab. */
     val filters: List<FilterChoice> = filterChoices()
-
-    /** The filter `clip` keeps, or a filter layer's own; null for none. */
-    fun clipFilter(clip: String): ClipFilter? = runCatching { editor?.clipFilter(clip) }.getOrNull()
-
-    /** Every adjust slider of `clip`, or null for a clip that takes none. */
-    fun adjustSliders(clip: String): List<AdjustSlider>? =
-        runCatching { editor?.adjustSliders(clip) }.getOrNull()
 
     /**
      * Pick `filter` (empty for none): on the selected picture or filter
@@ -446,18 +611,23 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         pause()
         val clip = selectedClip
         if (clip != null) {
-            var placed: String? = null
-            edit { placed = it.setClipFilter(clip, filter) }
-            // A filter layer swapped in place is a new clip: select it.
-            if (selectedClip == null) placed?.let { selectedClip = it }
+            edit(then = { swapped ->
+                // A filter layer swapped in place is a new clip: select it.
+                if (selectedClip == null) swapped?.let { selectedClip = it }
+            }) { it.setClipFilter(clip, filter) }
         } else if (filter.isNotEmpty()) {
-            var added: String? = null
-            edit { added = it.addFilter(filter, playheadUs) }
-            added?.let { selectedClip = it }
+            val at = playheadUs
+            edit(then = { added -> selectedClip = added }) { it.addFilter(filter, at) }
         }
     }
 
     /** How strongly the filter kept by `clip` works, 0 to 1. */
+    /** The filter `clip` keeps, or a filter layer's own, as last read; null for none or another clip. */
+    fun clipFilter(clip: String): ClipFilter? = clipFilter.takeIf { selectionRead == clip }
+
+    /** Every adjust slider of `clip`, as last read; null for a clip that takes none or another clip. */
+    fun adjustSliders(clip: String): List<AdjustSlider>? = adjustSliders.takeIf { selectionRead == clip }
+
     fun setFilterStrength(clip: String, value: Double) {
         val layer = clipFilter(clip)?.layerId ?: return
         edit { it.setStrength(layer, value) }
@@ -466,9 +636,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** Put an adjustment layer at the playhead and select it. */
     fun addAdjustment() {
         pause()
-        var added: String? = null
-        edit { added = it.addAdjustment(playheadUs) }
-        added?.let { selectedClip = it }
+        val at = playheadUs
+        edit(then = { added -> selectedClip = added }) { it.addAdjustment(at) }
     }
 
     fun setAdjust(clip: String, key: String, value: Double) = edit { it.setAdjust(clip, key, value) }
@@ -494,15 +663,22 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     // Text
 
     /**
-     * Type into `clip` as the words change, or add a title at the playhead
-     * in `face` once the words are not blank, and select it. The whole
-     * typing is one undo step. Returns the clip, or null while none exists.
+     * Type into the session's clip as the words change, or add a title at
+     * the playhead in `face` once the words are not blank, and select it.
+     * The whole typing is one undo step. The clip is kept in `target` on the
+     * queue, so the next letter goes into it before its answer lands;
+     * `then` hears the clip, or null while none exists.
      */
-    fun typeText(clip: String?, content: String, face: String): String? {
-        var typed = clip
-        edit { typed = it.typeText(clip, content, face, playheadUs) }
-        typed?.let { selectedClip = it }
-        return typed
+    fun typeText(target: TypingTarget, content: String, face: String, then: (String?) -> Unit = {}) {
+        val at = playheadUs
+        edit(then = { typed: String? ->
+            typed?.let { selectedClip = it }
+            then(typed)
+        }) {
+            val typed = it.typeText(target.clip, content, face, at)
+            target.clip = typed
+            typed
+        }
     }
 
     fun setTextFont(clip: String, face: String) = edit { it.setTextFont(clip, face) }
@@ -511,20 +687,34 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     fun styleText(clip: String, change: TextStyleChange, live: Boolean) =
         edit(save = !live) { it.styleText(clip, change, live) }
 
-    /** What `clip` says, or null when it is not a text clip. */
-    fun text(clip: String): TextInfo? = runCatching { editor?.text(clip) }.getOrNull()
+    /** Hand `then` the faces whose names have every word of `query`, as Rust matches them; all of them for no words. */
+    fun fontsMatching(query: String, then: (List<FaceInfo>) -> Unit) {
+        val all = fonts
+        ask({ it.fontsMatching(query) }) { then(it.getOrNull() ?: all) }
+    }
 
-    /** The faces whose names have every word of `query`, as Rust matches them; all of them for no words. */
-    fun fontsMatching(query: String): List<FaceInfo> =
-        runCatching { editor?.fontsMatching(query) }.getOrNull() ?: fonts
+    /** Hand `then` what title `clip` says, or null when it is not a text clip. */
+    fun textOf(clip: String, then: (TextInfo?) -> Unit) {
+        ask({ it.text(clip) }) { then(it.getOrNull()) }
+    }
 
     /**
-     * Which of bold, italic and underline every letter of `clip` from
-     * `start` up to `end` has, the two counting characters. Null when it
-     * has no such letters.
+     * What the text panel shows of title `clip`: its style, which of bold,
+     * italic and underline every letter from `start` up to `end` has (the
+     * two counting characters; null without letters), and the axes its face
+     * varies along. Null when it is not a text clip.
      */
-    fun textPattern(clip: String, start: Int, end: Int): TextPattern? =
-        runCatching { editor?.textRangePattern(clip, start.toUInt(), end.toUInt()) }.getOrNull()
+    fun readText(clip: String, letters: IntRange?, then: (TextRead?) -> Unit) {
+        ask({ editor ->
+            editor.text(clip)?.style?.let { style ->
+                TextRead(
+                    style,
+                    letters?.let { runCatching { editor.textRangePattern(clip, it.first.toUInt(), (it.last + 1).toUInt()) }.getOrNull() },
+                    runCatching { editor.textFontAxes(clip) }.getOrNull() ?: emptyList(),
+                )
+            }
+        }) { then(it.getOrNull()) }
+    }
 
     /** Turn bold, italic or underline on or off for those letters, as one undo step. A part left null stays as it is. */
     fun setTextPattern(
@@ -535,10 +725,6 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         italic: Boolean? = null,
         underline: Boolean? = null,
     ) = edit { it.setTextRangePattern(clip, start.toUInt(), end.toUInt(), bold, italic, underline) }
-
-    /** The axes the face of `clip` varies along, each with where the clip has it; none for a face that does not vary. */
-    fun textFontAxes(clip: String): List<FontAxis> =
-        runCatching { editor?.textFontAxes(clip) }.getOrNull() ?: emptyList()
 
     /** Move the face of `clip` along one axis. Changes while `live` join one undo step and are saved when the last one, not live, arrives. */
     fun setTextFontAxis(clip: String, tag: String, value: Double, live: Boolean) =
@@ -555,13 +741,15 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     }
 
     /** Drop `clip` on `row` near `startUs`. It may snap within `snapUs` and packs in on a magnetic row. */
-    fun moveClip(clip: String, row: Int, startUs: Long, snapUs: Long) = edit {
-        it.moveClip(clip, row.coerceAtLeast(0).toUInt(), startUs.coerceAtLeast(0), snapUs, playheadUs)
+    fun moveClip(clip: String, row: Int, startUs: Long, snapUs: Long) {
+        val at = playheadUs
+        edit { it.moveClip(clip, row.coerceAtLeast(0).toUInt(), startUs.coerceAtLeast(0), snapUs, at) }
     }
 
     /** Drag the start or end edge of `clip` to `timeUs`. */
-    fun trim(clip: String, startEdge: Boolean, timeUs: Long, snapUs: Long) = edit {
-        it.trim(clip, startEdge, timeUs, snapUs, playheadUs)
+    fun trim(clip: String, startEdge: Boolean, timeUs: Long, snapUs: Long) {
+        val at = playheadUs
+        edit { it.trim(clip, startEdge, timeUs, snapUs, at) }
     }
 
     /** Set the clip's linear gain: 1 is unity and 0 is silence. */
@@ -579,8 +767,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     // Clip bar edits. Each is one undo step; a clip it does not suit shows
     // Rust's reason as a notice.
 
-    /** How `clip` stands at the playhead, for its clip tools, or null when it is gone. */
-    fun clipState(clip: String): ClipState? = runCatching { editor?.clipState(clip, playheadUs) }.getOrNull()
+    /** How `clip` stands at the playhead, as last read, when it is the selection. */
+    fun clipState(clip: String): ClipState? = clipState.takeIf { selectionRead == clip }
 
     fun toggleMirror(clip: String) = edit { it.toggleMirror(clip) }
 
@@ -590,32 +778,30 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** Crop to the first ratio Rust offers, or show the whole frame again. */
     fun toggleCrop(clip: String) {
-        val cropped = clipState(clip)?.crop?.isNotEmpty() ?: return
-        val ratio = if (cropped) "" else cropRatios().firstOrNull() ?: return
-        edit { it.setCrop(clip, ratio) }
+        val at = playheadUs
+        edit { editor ->
+            val cropped = editor.clipState(clip, at)?.crop?.isNotEmpty() ?: return@edit
+            val ratio = if (cropped) "" else cropRatios().firstOrNull() ?: return@edit
+            editor.setCrop(clip, ratio)
+        }
     }
 
     /** Hold the frame under the playhead as a still, and select the still. */
     fun freeze(clip: String) {
-        var still: String? = null
-        edit { still = it.freeze(clip, playheadUs) }
-        still?.let {
-            selectedClip = it
+        val at = playheadUs
+        edit(then = { still ->
+            selectedClip = still
             say("Frame held")
-        }
+        }) { it.freeze(clip, at) }
     }
 
     /** Put the video's sound on its own clip on an audio row, and select that. */
     fun extractAudio(clip: String) {
         val before = soundClips()
-        var done = false
-        edit {
-            it.extractAudio(clip)
-            done = true
-        }
-        if (!done) return
-        (soundClips() - before).firstOrNull()?.let { selectedClip = it }
-        say("Sound extracted")
+        edit(then = {
+            (soundClips() - before).firstOrNull()?.let { selectedClip = it }
+            say("Sound extracted")
+        }) { it.extractAudio(clip) }
     }
 
     private fun soundClips(): Set<String> =
@@ -623,13 +809,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** Drop a beat on the sound at the playhead, or take away the one there. */
     fun toggleBeat(clip: String) {
-        var done = false
-        edit {
-            it.toggleBeat(clip, playheadUs)
-            done = true
-        }
-        if (!done) return
-        clipState(clip)?.let { say(if (it.beatHere) "Beat added" else "Beat removed") }
+        pause()
+        val at = playheadUs
+        edit { it.toggleBeat(clip, at) }
     }
 
     /** The clip's fade in and fade out, or none. */
@@ -639,12 +821,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** Put a copy of `clip` right after it, and select the copy. */
     fun duplicate(clip: String) {
-        var copy: String? = null
-        edit { copy = it.duplicate(clip) }
-        copy?.let {
-            selectedClip = it
+        edit(then = { copy ->
+            selectedClip = copy
             say("Duplicated")
-        }
+        }) { it.duplicate(clip) }
     }
 
     /** How solid the picture is, 1 solid and 0 clear, or 1 when it is gone. */
@@ -657,10 +837,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** Import a picture and put it on an overlay row at the playhead, selected. */
     fun importOverlay(path: String) {
-        edit {
-            val material = it.import(path)
-            selectedClip = it.addOverlay(material, playheadUs)
-        }
+        val at = playheadUs
+        edit(then = { clip -> selectedClip = clip }) { it.addOverlay(it.import(path), at) }
     }
 
     /** The beats on each sound clip, as timeline times, read again after each edit. */
@@ -679,48 +857,300 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** Select the topmost picture under the canvas point, or clear the selection when there is none. */
     fun pick(point: Offset) {
-        val editor = editor ?: return
-        selectedClip = runCatching {
-            editor.stagePick(playheadUs, point.x.toDouble(), point.y.toDouble())
-        }.getOrNull()
+        val rust = rust ?: return
+        val at = playheadUs
+        rust.send({ it.editor.stagePick(at, point.x.toDouble(), point.y.toDouble()) }) { picked ->
+            selectedClip = picked.getOrNull()
+        }
     }
 
-    /** Start moving `clip` on the preview, selecting it. False when it cannot move there. */
-    fun beginStage(clip: String): Boolean {
-        val editor = editor ?: return false
+    /**
+     * Start moving `clip` on the preview, selecting it once Rust takes it.
+     * Rust answers off the main thread: the gesture goes on (true) until
+     * `refused` hears that it would not; false only with no project open.
+     */
+    fun beginStage(clip: String, refused: () -> Unit): Boolean {
+        val rust = rust ?: return false
         pause()
-        if (runCatching { editor.stageBegin(clip, playheadUs) }.isFailure) return false
-        selectedClip = clip
+        val at = playheadUs
+        rust.send({ queue ->
+            queue.stageHeld = false
+            queue.editor.stageBegin(clip, at)
+            queue.stageHeld = true
+        }) { began ->
+            if (began.isSuccess) selectedClip = clip else refused()
+        }
         return true
     }
 
-    /** Place the clip being moved. Rust snaps it and keeps one undo step. */
-    fun moveStage(shiftX: Double, shiftY: Double, pinch: Double, turn: Double) {
-        val editor = editor ?: return
-        try {
-            placed = selectedClip to editor.stageMove(shiftX, shiftY, pinch, turn)
-        } catch (error: Exception) {
-            show(error)
-            return
+    /**
+     * Select the topmost picture under the canvas point and start moving
+     * it, as [beginStage] does; `refused` hears when there is none there or
+     * Rust would not take it.
+     */
+    fun beginStage(point: Offset, refused: () -> Unit): Boolean {
+        val rust = rust ?: return false
+        pause()
+        val at = playheadUs
+        rust.send({ queue ->
+            queue.stageHeld = false
+            val editor = queue.editor
+            val clip = editor.stagePick(at, point.x.toDouble(), point.y.toDouble())
+            when {
+                clip == null -> null to false
+                editor.stage(clip, at) == null -> clip to false
+                else -> {
+                    editor.stageBegin(clip, at)
+                    queue.stageHeld = true
+                    clip to true
+                }
+            }
+        }) { began ->
+            val (picked, held) = began.getOrNull() ?: (null to false)
+            selectedClip = picked
+            if (!held) refused()
         }
-        draw()
+        return true
     }
 
-    /** End the preview gesture and save. */
-    fun endStage() = edit { it.stageEnd() }
+    /** A place for the clip being moved, from where the gesture began. */
+    private class StageMove(val shiftX: Double, val shiftY: Double, val pinch: Double, val turn: Double)
 
-    /** Read the selected box again. `now` shows it at once, for a new selection; otherwise it waits for the next picture. */
-    private fun refreshStage(now: Boolean = false) {
-        val at = playheadUs
+    /** The newest place not yet sent, and whether one is on the queue. */
+    private var nextMove: StageMove? = null
+    private var moveSent = false
+
+    /**
+     * Place the clip being moved. Rust snaps it and keeps one undo step.
+     * One place is on the queue at a time and only the newest waits: a
+     * finger moves about 120 times a second and each place waits behind a
+     * frame drawn, so sending every one backed the queue up and the clip
+     * trailed the finger by up to two seconds on a Pixel 6 Pro. Each place
+     * counts from where the gesture began, so skipping one loses nothing.
+     */
+    fun moveStage(shiftX: Double, shiftY: Double, pinch: Double, turn: Double) {
+        nextMove = StageMove(shiftX, shiftY, pinch, turn)
+        if (!moveSent) sendMove()
+    }
+
+    private fun sendMove() {
+        val rust = rust ?: return
+        val move = nextMove ?: return
+        nextMove = null
+        moveSent = true
         val clip = selectedClip
-        val editor = editor
-        val box = clip?.let { runCatching { editor?.stage(it, at) }.getOrNull() }
-        placed = clip to box
-        if (now) stage = box
-        keys = clip?.let { runCatching { editor?.keyframes(it, at) }.getOrNull() }
-        animations = clip?.let { runCatching { editor?.animations(it) }.getOrNull() }
-        masks = clip?.let { runCatching { editor?.masks(it, false, at) }.getOrNull() } ?: emptyList()
-        refreshMaskHandles()
+        rust.send({ queue ->
+            if (queue.stageHeld) queue.editor.stageMove(move.shiftX, move.shiftY, move.pinch, move.turn) else null
+        }) { moved ->
+            moveSent = false
+            moved.onSuccess { box ->
+                if (box != null) {
+                    placed = clip to box
+                    draw()
+                }
+            }.onFailure { show(it) }
+            sendMove()
+        }
+    }
+
+    /** End the preview gesture and save, after the last place. */
+    fun endStage() {
+        val queue = rust ?: return
+        sendMove()
+        edit { _ ->
+            if (queue.stageHeld) {
+                queue.stageHeld = false
+                queue.editor.stageEnd()
+            }
+        }
+    }
+
+    /** What about the selected clip follows the playhead, as one read. */
+    private class AtPlayhead(
+        val box: Stage?,
+        val keys: Keyframes?,
+        val state: ClipState?,
+        val masks: List<ClipMask>,
+        val handles: MaskHandles?,
+    )
+
+    /** Everything about the selected clip a screen shows, as one read. */
+    private class SelectionRead(
+        val atPlayhead: AtPlayhead,
+        val bar: ToolBar?,
+        val linked: Boolean,
+        val animations: ClipAnimations?,
+        val filter: ClipFilter?,
+        val sliders: List<AdjustSlider>?,
+        val shape: ShapeStyle?,
+        val text: TextInfo?,
+    )
+
+    /** Read `clip` at `at`, with the knobs of mask `index`. On the queue. */
+    private fun readAtPlayhead(editor: EditorInterface, clip: String, at: Long, index: Int): AtPlayhead {
+        val masks = runCatching { editor.masks(clip, false, at) }.getOrNull() ?: emptyList()
+        return AtPlayhead(
+            box = runCatching { editor.stage(clip, at) }.getOrNull(),
+            keys = runCatching { editor.keyframes(clip, at) }.getOrNull(),
+            state = runCatching { editor.clipState(clip, at) }.getOrNull(),
+            masks = masks,
+            handles = if (masks.isEmpty()) {
+                null
+            } else {
+                val held = index.coerceIn(0, masks.size - 1).toUInt()
+                runCatching { editor.maskHandles(clip, false, held, at) }.getOrNull()
+            },
+        )
+    }
+
+    /** Show what was read about `clip` at the playhead, setting only what changed: each set redraws what reads it. */
+    private fun showAtPlayhead(read: AtPlayhead, clip: String) {
+        placed = clip to read.box
+        if (keys != read.keys) keys = read.keys
+        if (clipState != read.state) clipState = read.state
+        if (masks != read.masks) masks = read.masks
+        if (masks.isNotEmpty() && maskIndex >= masks.size) maskIndex = masks.size - 1
+        if (maskHandles != read.handles) maskHandles = read.handles
+    }
+
+    /** Counts selection reads asked for, so an answer older than the newest ask is dropped. */
+    private var stageGeneration = 0
+    private var readingPlayhead = false
+    private var playheadAgain = false
+
+    /**
+     * Read again, off the main thread, what about the selected clip follows
+     * the playhead: its box, keys, state and masks. Play and a scrub move
+     * the playhead each screen frame; while one read runs only the newest
+     * playhead waits, and a read begun before a selection read is dropped.
+     * The box still waits for the next picture.
+     */
+    /** When the selection was last read for a playhead moved by play, in ns. */
+    private var playReadAt = 0L
+
+    /**
+     * The playhead moved: read what follows it. While playing, at most
+     * every [PLAY_READ_NS], not every frame, so play's own steps on the
+     * editor thread do not queue behind five reads each frame; the rest is
+     * read when play stops.
+     */
+    private fun followPlayhead() {
+        if (isPlaying) {
+            val now = System.nanoTime()
+            if (now - playReadAt < PLAY_READ_NS) return
+            playReadAt = now
+        }
+        refreshAtPlayhead()
+    }
+
+    private fun refreshAtPlayhead() {
+        val rust = rust ?: return
+        if (readingPlayhead) {
+            playheadAgain = true
+            return
+        }
+        val clip = selectedClip ?: return
+        readingPlayhead = true
+        val at = playheadUs
+        val index = maskIndex.coerceAtLeast(0)
+        val generation = stageGeneration
+        rust.send({ readAtPlayhead(it.editor, clip, at, index) }) { read ->
+            readingPlayhead = false
+            val answer = read.getOrNull()
+            if (generation == stageGeneration && clip == selectedClip && answer != null) {
+                showAtPlayhead(answer, clip)
+            }
+            if (playheadAgain) {
+                playheadAgain = false
+                refreshAtPlayhead()
+            }
+        }
+    }
+
+    /**
+     * Read the selection again off the main thread: its box, keys, masks,
+     * state, tool bar, link, animations, filter, sliders, shape and words.
+     * `now` shows the box as soon as it lands, for a new selection;
+     * otherwise it waits for the next picture, which `thenDraw` asks for
+     * once the box is read, so the box never runs ahead of it. While a read
+     * is out only the newest ask waits. The values shown stay until the
+     * new ones land, so a panel never flickers empty.
+     */
+    private fun refreshStage(now: Boolean = false, thenDraw: Boolean = false) {
+        stageGeneration += 1
+        val clip = selectedClip
+        if (clip == null) {
+            if (thenDraw) draw()
+            placed = null to null
+            stage = null
+            keys = null
+            animations = null
+            clipState = null
+            clipFilter = null
+            adjustSliders = null
+            masks = emptyList()
+            maskHandles = null
+            selectionBar = null
+            selectionLinked = false
+            selectionShape = null
+            selectionText = null
+            selectionRead = null
+            return
+        }
+        // Another clip's box is not shown on this one while it is read.
+        if (now && placed.first != clip) stage = null
+        if (stageReading) {
+            stageAgain = (stageAgain ?: false) || now
+            if (thenDraw) stageDrawAgain = true
+            return
+        }
+        val rust = rust
+        if (rust == null) {
+            if (thenDraw) draw()
+            return
+        }
+        stageReading = true
+        val at = playheadUs
+        val index = maskIndex.coerceAtLeast(0)
+        val generation = stageGeneration
+        rust.send({ queue ->
+            val editor = queue.editor
+            SelectionRead(
+                atPlayhead = readAtPlayhead(editor, clip, at, index),
+                bar = runCatching { editor.clipBar(clip) }.getOrNull(),
+                linked = runCatching { editor.clipLinked(clip) }.getOrNull() ?: false,
+                animations = runCatching { editor.animations(clip) }.getOrNull(),
+                filter = runCatching { editor.clipFilter(clip) }.getOrNull(),
+                sliders = runCatching { editor.adjustSliders(clip) }.getOrNull(),
+                shape = runCatching { editor.shapeStyle(clip) }.getOrNull(),
+                text = runCatching { editor.text(clip) }.getOrNull(),
+            )
+        }) { read ->
+            stageReading = false
+            val again = stageAgain
+            stageAgain = null
+            val drawAgain = thenDraw || stageDrawAgain
+            stageDrawAgain = false
+            if (again != null) {
+                // Asked again meanwhile: read again, and show that.
+                refreshStage(now = again || now, thenDraw = drawAgain)
+                return@send
+            }
+            val selected = read.getOrNull()
+            if (generation == stageGeneration && clip == selectedClip && selected != null) {
+                showAtPlayhead(selected.atPlayhead, clip)
+                if (now) stage = selected.atPlayhead.box
+                if (animations != selected.animations) animations = selected.animations
+                if (clipFilter != selected.filter) clipFilter = selected.filter
+                if (adjustSliders != selected.sliders) adjustSliders = selected.sliders
+                if (selectionBar != selected.bar) selectionBar = selected.bar
+                if (selectionLinked != selected.linked) selectionLinked = selected.linked
+                if (selectionShape != selected.shape) selectionShape = selected.shape
+                if (selectionText != selected.text) selectionText = selected.text
+                selectionRead = clip
+            }
+            if (drawAgain) draw()
+        }
     }
 
     // Masks
@@ -734,31 +1164,35 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         refreshMaskHandles()
     }
 
-    private fun refreshMaskHandles() {
-        if (masks.isNotEmpty() && maskIndex >= masks.size) maskIndex = masks.size - 1
+    /**
+     * Read the knobs of the mask in hand. `clamp` keeps the index inside the
+     * masks shown; a mask just added is not among them until the selection
+     * is read again, which clamps then.
+     */
+    private fun refreshMaskHandles(clamp: Boolean = true) {
+        if (clamp && masks.isNotEmpty() && maskIndex >= masks.size) maskIndex = masks.size - 1
         val clip = selectedClip
         val index = maskIndex.coerceAtLeast(0).toUInt()
-        maskHandles = if (clip == null || masks.isEmpty()) {
-            null
-        } else {
-            runCatching { editor?.maskHandles(clip, false, index, playheadUs) }.getOrNull()
+        val at = playheadUs
+        val rust = rust
+        if (clip == null || masks.isEmpty() || rust == null) {
+            maskHandles = null
+            return
+        }
+        rust.send({ it.editor.maskHandles(clip, false, index, at) }) { read ->
+            if (clip == selectedClip && index == maskIndex.coerceAtLeast(0).toUInt()) maskHandles = read.getOrNull()
         }
     }
 
     /** Put a new mask of `shape` at the end of the list and take it in hand. */
     fun addMask(shape: String) {
-        val editor = editor ?: return
         val clip = selectedClip ?: return
         pause()
-        try {
-            val index = editor.addMask(clip, false, shape, playheadUs)
-            editor.save()
-            reload()
-            chooseMask(index.toInt())
-        } catch (error: Exception) {
-            show(error)
-            reload()
-        }
+        val at = playheadUs
+        edit(then = { index ->
+            maskIndex = index.toInt()
+            refreshMaskHandles(clamp = false)
+        }) { it.addMask(clip, false, shape, at) }
     }
 
     /** Make the mask in hand `mask`. Changes while `live` join one undo step; the last, not live, saves. */
@@ -813,34 +1247,44 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         edit { it.drawMaskOutline(clip, false, index, at, corners) }
     }
 
-    /** Take hold of a knob of the mask in hand at a canvas point. False when none is there. */
-    fun beginMaskDrag(point: Offset): Boolean {
-        val editor = editor ?: return false
+    /**
+     * Take hold of a knob of the mask in hand at a canvas point. Rust
+     * answers off the main thread: the drag goes on (true) until `refused`
+     * hears there is no knob there; false with no mask in hand.
+     */
+    fun beginMaskDrag(point: Offset, refused: () -> Unit): Boolean {
+        val rust = rust ?: return false
         val clip = selectedClip ?: return false
         if (maskInHand == null) return false
         pause()
-        return runCatching {
-            editor.maskBegin(clip, false, maskIndex.toUInt(), playheadUs, point.x.toDouble(), point.y.toDouble())
-        }.getOrDefault(false)
+        val index = maskIndex.toUInt()
+        val at = playheadUs
+        rust.send({ queue ->
+            queue.maskHeld = queue.editor.maskBegin(clip, false, index, at, point.x.toDouble(), point.y.toDouble())
+            queue.maskHeld
+        }) { held -> if (held.getOrNull() != true) refused() }
+        return true
     }
 
     /** Move the knob held to a canvas point. Rust keeps one undo step. */
     fun dragMask(point: Offset) {
-        val editor = editor ?: return
-        try {
-            editor.maskDrag(point.x.toDouble(), point.y.toDouble())
-        } catch (error: Exception) {
-            show(error)
-            return
+        val rust = rust ?: return
+        rust.send({ queue ->
+            if (queue.maskHeld) queue.editor.maskDrag(point.x.toDouble(), point.y.toDouble())
+        }) { dragged ->
+            dragged.onSuccess { refreshStage(thenDraw = true) }.onFailure { show(it) }
         }
-        refreshStage()
-        draw()
     }
 
     /** End the mask drag and save. */
     fun endMaskDrag() {
-        val editor = editor ?: return
-        edit { editor.maskEnd() }
+        val queue = rust ?: return
+        edit { _ ->
+            if (queue.maskHeld) {
+                queue.maskHeld = false
+                queue.editor.maskEnd()
+            }
+        }
     }
 
     /** The keyframe button: remove the keyframe under the playhead, else key the selected clip there. */
@@ -882,50 +1326,150 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         notice = Notice(text)
     }
 
-    fun show(error: Throwable) = say(error.message ?: error.toString())
+    fun show(error: Throwable) = error.rustError.let { say(it.message ?: it.toString()) }
 
-    /** Run one edit, save the project, and redraw. A refusal shows its reason and leaves the project as it was. */
-    private fun edit(save: Boolean = true, change: (Editor) -> Unit) {
-        val editor = editor ?: return
-        try {
-            change(editor)
-            if (save) editor.save()
-        } catch (error: Exception) {
-            show(error)
+    /**
+     * Run one edit, save the project, and redraw, off the main thread.
+     *
+     * `change` runs on the Rust queue ([RustQueue]), after every call sent
+     * before it, so it must not touch this model's state: read what it needs
+     * (the playhead, the selection) into a value before the call. Its answer
+     * comes back on the main thread through `then`, once the project is read
+     * again, and only when the edit was taken. A refusal shows its reason
+     * and leaves the project as it was. Returns at once.
+     */
+    internal fun <T> edit(save: Boolean = true, then: (T) -> Unit = {}, change: (EditorInterface) -> T) {
+        val rust = rust ?: return
+        rust.send({ queue ->
+            val editor = queue.editor
+            val done = runCatching {
+                val answer = change(editor)
+                if (save) editor.save()
+                answer
+            }.recoverCatching { throw it.rustError }
+            done to runCatching { editor.snapshot() }
+        }) { sent ->
+            val (done, snapshot) = sent.getOrElse {
+                show(it)
+                return@send
+            }
+            done.onFailure { show(it) }
+            applySnapshot(snapshot)
+            done.onSuccess { then(it) }
         }
-        reload()
     }
 
-    private fun reload() {
-        val editor = editor ?: return
+    /**
+     * Run `work` on the main thread once every call sent before it is done.
+     */
+    fun afterSent(work: () -> Unit) {
+        val rust = rust ?: return work()
+        rust.send({ }) { work() }
+    }
+
+    /** Ask Rust off the main thread; `then` gets the answer on the main thread, after the answers to every call sent before. */
+    fun <T> ask(read: (EditorInterface) -> T, then: (Result<T>) -> Unit) {
+        rust?.send({ read(it.editor) }, then)
+    }
+
+    /** Tell Rust something whose answer nothing needs; a refusal shows. */
+    fun tell(work: (EditorInterface) -> Unit) {
+        ask(work) { it.onFailure(::show) }
+    }
+
+    /** When a reading was last read: the edit, the playhead (for a reading that follows it) and anything else it hangs on. */
+    private data class ReadStamp(val edits: Int, val playhead: Long?, val also: Any?)
+
+    /** A reading's answer; a box, so a null answer is told apart from none yet. */
+    private class Read(val value: Any?)
+
+    /** The last answer of each reading, by key. */
+    private val readings = mutableStateMapOf<String, Read>()
+    private val readStamps = HashMap<String, ReadStamp>()
+    private val readsOut = HashSet<String>()
+    private val readsAgain = HashSet<String>()
+
+    /**
+     * A value a panel shows, for its composition: the last one read for
+     * `key`, else `fallback`. When the project changed since, or the
+     * playhead (`atPlayhead`) or `also` moved, it is read again off the
+     * main thread, and its answer redraws what showed it. A panel opened
+     * again shows the last answer until the new one lands.
+     */
+    fun <T> reading(
+        key: String,
+        atPlayhead: Boolean = false,
+        also: Any? = null,
+        fallback: T,
+        read: (EditorInterface) -> T,
+    ): T {
+        val stamp = ReadStamp(edits, if (atPlayhead) playheadUs else null, also)
+        val held = readings[key]
+        @Suppress("UNCHECKED_CAST")
+        val value = if (held != null) held.value as T else fallback
+        if (readStamps[key] != stamp) fetch(key, stamp, fallback, read)
+        return value
+    }
+
+    private fun <T> fetch(key: String, stamp: ReadStamp, fallback: T, read: (EditorInterface) -> T) {
+        if (key in readsOut) {
+            readsAgain += key
+            return
+        }
+        val rust = rust ?: return
+        readsOut += key
+        rust.send({ read(it.editor) }) { result ->
+            readsOut -= key
+            readStamps[key] = stamp
+            val value = result.getOrElse { fallback }
+            val held = readings[key]
+            if (held == null || held.value != value) {
+                // Old reads of clips long gone are let go now and then.
+                if (readings.size > 400) readings.clear()
+                readings[key] = Read(value)
+            }
+            if (readsAgain.remove(key)) {
+                val now = ReadStamp(edits, if (stamp.playhead == null) null else playheadUs, stamp.also)
+                if (now != stamp) fetch(key, now, fallback, read)
+            }
+        }
+    }
+
+    /** Read the project again off the main thread, and redraw. */
+    internal fun reload() {
+        val rust = rust ?: return
+        rust.send({ it.editor.snapshot() }) { applySnapshot(it) }
+    }
+
+    private fun applySnapshot(snapshot: Result<Snapshot>) {
         edits += 1
-        try {
-            lanes = editor.lanes()
-            durationUs = editor.durationUs()
-            ratios = editor.ratios()
-            background = editor.background()
+        snapshot.onSuccess { read ->
+            if (lanes != read.lanes) lanes = read.lanes
+            durationUs = read.durationUs
+            if (ratios != read.ratios) ratios = read.ratios
+            if (background != read.background) background = read.background
+            if (linkage != read.linkageEnabled) linkage = read.linkageEnabled
+            showTimeline(read.cuts, read.coverFile)
             beats = lanes.filter { it.kind == LaneKind.AUDIO }
                 .flatMap { lane -> lane.clips }
                 .associate { clip -> clip.id to clip.beatsUs }
                 .filterValues { it.isNotEmpty() }
-        } catch (error: Exception) {
-            show(error)
-        }
+        }.onFailure { show(it) }
         val id = selectedClip
         if (id != null && lanes.none { lane -> lane.clips.any { it.id == id } }) {
             selectedClip = null
         }
         playheadUs = playheadUs.coerceAtMost(durationUs)
-        refreshStage()
-        draw()
+        refreshStage(thenDraw = true)
+        sweepVoices()
     }
 
     // Strip
 
     /** Zoom by `factor` for a strip `width` dp wide. */
     fun zoom(start: Double, factor: Double, width: Double) {
-        val editor = editor ?: return
-        runCatching { editor.zoom(start, factor, width) }.onSuccess { pixelSize = it }
+        val rust = rust ?: return
+        rust.send({ it.editor.zoom(start, factor, width) }) { zoomed -> zoomed.onSuccess { pixelSize = it } }
     }
 
     /**
@@ -934,48 +1478,144 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * cut changes. The window reaches a screen past each side.
      */
     fun refreshStrip(halfWidth: Double) {
-        val editor = editor ?: return
+        val rust = rust ?: return
         if (halfWidth <= 0) return
         lastHalfWidth = halfWidth
+        if (stripReading) {
+            stripAgain = true
+            return
+        }
         val reach = (halfWidth / pixelSize).toLong()
         val from = playheadUs - reach
         val to = playheadUs + reach
+        // A screen's margin each side, so the next window is read before the
+        // strip reaches the edge of this one; the window starts no earlier
+        // than zero, so near the start it is not read again every frame.
         stripWindow?.let { window ->
-            if (window.pixelSize == pixelSize && window.edit == edits && window.from <= from && window.to >= to) return
+            if (window.pixelSize == pixelSize && window.edit == edits &&
+                window.from <= (from - reach).coerceAtLeast(0) && window.to >= to + reach
+            ) {
+                return
+            }
         }
         val wideFrom = (playheadUs - 3 * reach).coerceAtLeast(0)
         val wideTo = playheadUs + 3 * reach
-        stripWindow = StripWindow(wideFrom, wideTo, pixelSize, edits)
-        try {
-            ticks = editor.ruler(pixelSize, wideFrom, wideTo)
-            films = editor.film(wideFrom, wideTo, pixelSize, FILM_HEIGHT)
-                .associate { it.clipId to it.tiles }
-            waves = editor.waves(wideFrom, wideTo, pixelSize).associateBy { it.clipId }
-        } catch (error: Exception) {
-            show(error)
+        val size = pixelSize
+        val edit = edits
+        stripWindow = StripWindow(wideFrom, wideTo, size, edit)
+        stripReading = true
+        rust.send({ queue ->
+            val editor = queue.editor
+            Triple(
+                editor.ruler(size, wideFrom, wideTo),
+                editor.film(wideFrom, wideTo, size, FILM_HEIGHT).associate { it.clipId to it.tiles },
+                editor.waves(wideFrom, wideTo, size).associateBy { it.clipId },
+            )
+        }) { read ->
+            stripReading = false
+            read.onSuccess { (ruler, film, wave) ->
+                keepLayout(size, edit, ruler, film)
+                waves = wave
+                fetchThumbs()
+            }.onFailure {
+                stripWindow = null
+                show(it)
+            }
+            if (stripAgain) {
+                stripAgain = false
+                refreshStrip(lastHalfWidth)
+            }
+        }
+    }
+
+    /**
+     * Fetch the stored pictures of `tiles` not yet held, all in one call, and
+     * keep the least recently shown within [THUMB_BYTES]: the tiles in `shown`
+     * are never dropped. Pictures scrolled away stay, so a part of the cut
+     * visited before shows at once.
+     */
+    internal fun fetchThumbs(tiles: List<Tile>, fetching: MutableSet<String>, shown: Collection<String>) {
+        // A read marks the shown tiles as the most recently used.
+        for (key in shown) thumbLedger.use[key]
+        trimThumbs(shown)
+        val editor = offMain ?: return
+        val wanted = tiles.filter { it.ready && thumbs[it.key] == null && it.key !in fetching }.map { it.key }.distinct()
+        if (wanted.isEmpty()) return
+        fetching += wanted
+        scope.launch {
+            val pictures = withContext(Dispatchers.Default) {
+                runCatching { editor.thumbs(wanted).mapNotNull { named -> named.frame.bitmap()?.let { named.key to it } } }
+                    .getOrDefault(emptyList())
+            }
+            fetching -= wanted.toSet()
+            for ((key, image) in pictures) {
+                thumbs[key] = image
+                val bytes = image.width * image.height * 4
+                thumbLedger.use.put(key, bytes)?.let { thumbLedger.bytes -= it }
+                thumbLedger.bytes += bytes
+            }
+            trimThumbs(shown)
+        }
+    }
+
+    /** Drop the least recently shown pictures past [THUMB_BYTES], never one of `shown`. */
+    private fun trimThumbs(shown: Collection<String>) {
+        if (thumbLedger.bytes <= THUMB_BYTES) return
+        val keep = shown.toHashSet()
+        val entries = thumbLedger.use.entries.iterator()
+        while (thumbLedger.bytes > THUMB_BYTES && entries.hasNext()) {
+            val (key, bytes) = entries.next()
+            if (key in keep) continue
+            entries.remove()
+            thumbLedger.bytes -= bytes
+            thumbs.remove(key)
+        }
+    }
+
+    /**
+     * Lay the window just read over the ticks and tiles already laid out at
+     * the same zoom and cut, so a part of the cut seen before draws at once
+     * when the strip comes back to it: the next window read waits its turn
+     * on the editor thread, behind a picture being decoded, for up to a
+     * second where it takes 5 to 15 ms.
+     */
+    private fun keepLayout(size: Double, edit: Int, ruler: List<Tick>, film: Map<String, List<Tile>>) {
+        readFilm = film
+        val same = layoutOf == Pair(size, edit) && films.values.sumOf { it.size } + ticks.size < MAX_LAID_OUT
+        layoutOf = Pair(size, edit)
+        if (!same) {
+            ticks = ruler
+            films = film
             return
         }
-        fetchThumbs()
+        ticks = if (ruler.isEmpty()) {
+            ticks
+        } else {
+            val from = ruler.first().timeUs
+            val to = ruler.last().timeUs
+            (ticks.filter { it.timeUs < from || it.timeUs > to } + ruler).sortedBy { it.timeUs }
+        }
+        val laid = films.toMutableMap()
+        for ((id, tiles) in film) {
+            val old = laid[id]
+            laid[id] = if (old.isNullOrEmpty() || tiles.isEmpty()) {
+                tiles.ifEmpty { old.orEmpty() }
+            } else {
+                val from = tiles.first().left
+                val to = tiles.last().let { it.left + it.width }
+                (old.filter { it.left + it.width <= from + 0.5 || it.left >= to - 0.5 } + tiles).sortedBy { it.left }
+            }
+        }
+        films = laid
     }
 
     /** Fetch the stored pictures not yet held. While some are still being decoded, read the tiles again shortly. */
     private fun fetchThumbs() {
-        val editor = editor ?: return
-        val tiles = films.values.flatten()
-        val wanted = tiles.filter { it.ready && thumbs[it.key] == null && it.key !in fetching }
-        for (tile in wanted) {
-            val key = tile.key
-            fetching += key
-            scope.launch {
-                val image = withContext(Dispatchers.Default) {
-                    runCatching { editor.thumb(key)?.bitmap() }.getOrNull()
-                }
-                fetching -= key
-                if (image != null) thumbs[key] = image
-            }
-        }
-        // About 180 KB a tile at the worker's height.
-        if (thumbs.size > 300) thumbs.clear()
+        // The window last read, not all that is laid out: a tile kept from
+        // an earlier read may say it is not ready long after it is.
+        val tiles = readFilm.values.flatten()
+        val shown = tiles.map { it.key }
+        fetchThumbs(tiles, fetching, shown)
         stripRetry?.cancel()
         if (tiles.any { !it.ready } || waves.values.any { !it.ready }) {
             stripRetry = scope.launch {
@@ -988,31 +1628,152 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     // Picture
 
+    /** A preview surface and its size in pixels. */
+    private class PreviewView(val surface: Surface, val width: Int, val height: Int) {
+        fun sameAs(other: PreviewView?) =
+            other != null && other.surface === surface && other.width == width && other.height == height
+    }
+
+    /**
+     * A preview's surface was laid out at `width` by `height` pixels. `full`
+     * for the full screen's. Rust is told without waiting.
+     */
+    fun previewLaidOut(surface: Surface, width: Int, height: Int, full: Boolean) {
+        val view = PreviewView(surface, width, height)
+        if (full) fullView = view else inlineView = view
+        tellView()
+    }
+
+    /**
+     * A preview's surface is going. Rust lets go of it before this returns,
+     * as Android asks of `surfaceDestroyed`, and shows on the other preview
+     * if one is left.
+     */
+    fun previewGone(surface: Surface, full: Boolean) {
+        if (full) {
+            if (fullView?.surface === surface) fullView = null
+        } else if (inlineView?.surface === surface) {
+            inlineView = null
+        }
+        if (toldView?.surface === surface) {
+            toldView = null
+            val editor = opened
+            if (exporting) {
+                // The export holds the editor thread, so nothing draws now;
+                // the window is let go once it is done.
+                runCatching { editor?.detachPreview() }
+            } else {
+                runCatching { editor?.releasePreview() }
+            }
+        }
+        tellView()
+    }
+
+    /** A sheet showing the still opened; each picture is read back into [picture] from now on. */
+    fun holdStill() {
+        stillHolds += 1
+        if (stillHolds == 1) draw()
+    }
+
+    /** A sheet showing the still closed. */
+    fun releaseStill() {
+        stillHolds = (stillHolds - 1).coerceAtLeast(0)
+    }
+
+    /**
+     * Tell Rust which surface to show on, and its size, if that changed, and
+     * show the picture there. Neither call waits for the editor.
+     */
+    private fun tellView() {
+        val editor = opened ?: return
+        val want = fullView ?: inlineView
+        val before = toldView
+        if (want?.sameAs(before) == true || want == null && before == null) return
+        toldView = want
+        if (want != null && before != null && want.surface === before.surface) {
+            runCatching { editor.resizePreview(want.width.toUInt(), want.height.toUInt()) }
+        } else if (want != null) {
+            val window = PreviewWindow.acquire(want.surface)
+            if (window == 0L) {
+                toldView = null
+                return
+            }
+            try {
+                // Takes the window's reference over, attached or not.
+                editor.attachPreview(window.toULong(), want.width.toUInt(), want.height.toUInt())
+            } catch (error: Exception) {
+                toldView = null
+                show(error)
+                return
+            }
+        } else {
+            runCatching { editor.detachPreview() }
+            return
+        }
+        if (!isPlaying) draw()
+    }
+
+    /**
+     * Show the picture at the playhead on the preview's surface, off the
+     * main thread; while one draws, only the newest time asked for waits.
+     * Nothing is read back unless a sheet holds the still.
+     */
     private fun draw() {
         waiting = playheadUs
-        val editor = editor ?: return
+        val editor = offMain ?: return
         if (drawing) return
         val time = waiting ?: return
         waiting = null
+        val onView = toldView != null
+        val still = stillHolds > 0
+        if (!onView && !still) {
+            // No picture to wait for: the box shows at once.
+            if (placed.first == selectedClip && stage != placed.second) stage = placed.second
+            return
+        }
         drawing = true
         val box = placed
         scope.launch {
-            val result = withContext(Dispatchers.Default) {
-                runCatching {
-                    val frame = editor.frame(time)
-                    Triple(frame.bitmap(), frame.width.toFloat(), frame.height.toFloat())
-                }
+            val began = System.nanoTime()
+            val presented = if (onView) {
+                withContext(Dispatchers.Default) { runCatching { editor.presentFrame(time) } }
+            } else {
+                null
             }
-            result.onSuccess { (image, width, height) ->
+            RustGuard.drew(time, (System.nanoTime() - began) / 1e6, presented)
+            val read = if (still) {
+                withContext(Dispatchers.Default) {
+                    runCatching {
+                        val frame = editor.frame(time)
+                        Triple(frame.bitmap(), frame.width.toFloat(), frame.height.toFloat())
+                    }
+                }
+            } else {
+                null
+            }
+            presented?.onSuccess { shown ->
+                canvasAspect = shown.width.toFloat() / shown.height.toFloat().coerceAtLeast(1f)
+            }?.onFailure {
+                // A surface let go meanwhile has nothing to show on.
+                if (toldView != null) show(it)
+            }
+            read?.onSuccess { (image, width, height) ->
                 if (image != null) {
                     picture = image
-                    canvasAspect = width / height.coerceAtLeast(1f)
+                    if (!onView) canvasAspect = width / height.coerceAtLeast(1f)
                 }
-            }.onFailure { show(it) }
+            }?.onFailure { show(it) }
             if (box.first == selectedClip) stage = box.second
             drawing = false
             if (waiting != null) draw()
         }
+    }
+
+    /** The editor screen left: stop playing and let the queue go. */
+    fun close() {
+        stopCoast()
+        pause()
+        queue?.close()
     }
 
     // Captions
@@ -1035,8 +1796,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     @Volatile private var speechShown = 0f
 
-    /** Rust's question before the download, with its size. */
-    val speechQuestion: String get() = speechModelQuestion()
+    /** Rust's question before the chosen model's download, with its size and license. */
+    val speechQuestion: String get() = chosenSpeechModel().question
 
     /** Hear the chosen clip's speech into captions, asking for the model first when it is not here. */
     fun captions() {
@@ -1050,7 +1811,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             return
         }
         pause()
-        if (!speechModelReady(Places.root)) {
+        if (!chosenSpeechModel().ready) {
             speechClip = clip.id
             askSpeechModel = true
             return
@@ -1080,8 +1841,11 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         speechShown = 0f
         speech = SpeechWork(SpeechStage.DOWNLOADING, 0f)
         val root = Places.root
+        val wanted = chosenSpeechModel().id
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { fetchSpeechModel(root, speechProgress) } }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { downloadSpeechModelOf(root, wanted, speechProgress) }
+            }
             result.onSuccess { transcribe(clip) }.onFailure {
                 speech = null
                 if (speechStop) say("Download stopped. It goes on from here next time.") else show(it)
@@ -1095,7 +1859,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     }
 
     private fun transcribe(clip: String) {
-        val editor = editor ?: return
+        val editor = offMain ?: return
         speech = SpeechWork(SpeechStage.LOADING)
         scope.launch {
             val result = withContext(Dispatchers.Default) {
@@ -1136,8 +1900,14 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     companion object {
         /** Tile height the filmstrip asks for, in dp. */
         const val FILM_HEIGHT = 52.0
+
+        /** How often play reads the selection's box, keys and masks again: 5 times a second. */
+        private const val PLAY_READ_NS = 200_000_000L
     }
 }
+
+/** What the text panel shows of a title: its style, the pattern of the letters selected, and its face's axes. */
+data class TextRead(val style: TextStyle, val pattern: TextPattern?, val axes: List<FontAxis>)
 
 /** A clip's fade in and fade out. Zero is no fade. */
 data class Fade(val inUs: Long, val outUs: Long)
@@ -1145,6 +1915,18 @@ data class Fade(val inUs: Long, val outUs: Long)
 val Clip.endUs: Long get() = startUs + durationUs
 
 fun Clip.covers(time: Long): Boolean = time in startUs until endUs
+
+/** Bytes of filmstrip pictures held to draw, past which the least recently shown go. */
+private const val THUMB_BYTES = 64L shl 20
+
+/** Ticks and tiles kept laid out past the window read, before starting over from the window. */
+private const val MAX_LAID_OUT = 6000
+
+/** What the held filmstrip pictures weigh, kept beside [EditorModel.thumbs]. */
+class ThumbLedger {
+    val use = LinkedHashMap<String, Int>(64, 0.75f, true)
+    var bytes = 0L
+}
 
 /** The premultiplied RGBA bytes as an image, or null when the size and bytes disagree. */
 fun Frame.bitmap(): ImageBitmap? {

@@ -61,6 +61,8 @@ pub enum KeyedSetting {
     RelightColor,
     /// The Custom light's direction.
     RelightAngle,
+    /// One of Retouch's skin sliders.
+    Skin(cutlass_effects::SkinKey),
     /// A clip's canvas color, under its letterbox.
     CanvasColor,
     /// Motion blur's Blur.
@@ -78,6 +80,12 @@ pub enum KeyedSetting {
     CameraPan,
     /// How far a camera spins.
     CameraRoll,
+    /// How far a clip in 3D curls across its width.
+    Bend,
+    /// How far the canvas wave pushes a clip in 3D.
+    Wave,
+    /// Where the canvas wave starts.
+    WavePhase,
     /// A camera's lens.
     CameraLens,
     /// The depth a camera keeps sharp.
@@ -132,6 +140,7 @@ impl KeyedSetting {
             Self::RelightStrength => &cutlass_model::RELIGHT_STRENGTH_KEYS,
             Self::RelightColor => &cutlass_model::RELIGHT_COLOR_KEYS,
             Self::RelightAngle => &cutlass_model::RELIGHT_ANGLE_KEYS,
+            Self::Skin(key) => key.keyframes(),
             Self::CanvasColor => &cutlass_model::CANVAS_COLOR_KEYS,
             Self::MotionBlurLength => &cutlass_model::MOTION_BLUR_LENGTH_KEYS,
             Self::MotionBlurBlend => &cutlass_model::MOTION_BLUR_BLEND_KEYS,
@@ -141,6 +150,9 @@ impl KeyedSetting {
             Self::CameraTilt => &[cutlass_model::ROTATION_X_KEY],
             Self::CameraPan => &[cutlass_model::ROTATION_Y_KEY],
             Self::CameraRoll => &cutlass_model::ROTATION_KEYS,
+            Self::Bend => &[cutlass_model::BEND_KEY],
+            Self::Wave => &[cutlass_model::WAVE_KEY],
+            Self::WavePhase => &[cutlass_model::WAVE_PHASE_KEY],
             Self::CameraLens => &[cutlass_model::CAMERA_LENS_KEY],
             Self::CameraFocus => &[cutlass_model::CAMERA_FOCUS_KEY],
             Self::CameraBlur => &[cutlass_model::CAMERA_BLUR_KEY],
@@ -388,6 +400,32 @@ impl Shell {
                 )
             })
             .ok_or_else(|| ShellError::Unavailable("the effect has no such setting".to_owned()))?;
+        self.apply(request)
+    }
+
+    /// Whether the selected recipe effect runs over its whole clip, when
+    /// it has a keyed run that can fit. `None` for an effect that only
+    /// holds, waves or drifts, or a clip that is not one.
+    #[must_use]
+    pub fn effect_fit(&self) -> Option<bool> {
+        cutlass_editor::effect_fit(self.draft()?, self.selected()?)
+    }
+
+    /// Run the selected effect over its whole clip, or on its own clock.
+    /// A split clip's halves get their own once one changes. One undo
+    /// restores it.
+    pub fn set_effect_fit(&mut self, fit: bool) -> Result<(), ShellError> {
+        let segment_id = self.selected_or_refuse()?;
+        self.refuse_locked(&segment_id)?;
+        let material_id = MaterialId::new(self.fresh("effect"));
+        let request = self
+            .draft()
+            .and_then(|draft| {
+                cutlass_editor::effect_fit_request(draft, &segment_id, fit, material_id)
+            })
+            .ok_or_else(|| {
+                ShellError::Unavailable("the effect has no animation to fit".to_owned())
+            })?;
         self.apply(request)
     }
 
@@ -714,6 +752,7 @@ impl Shell {
                 KeyedSetting::RelightStrength
                 | KeyedSetting::RelightColor
                 | KeyedSetting::RelightAngle => "pick a light first".to_owned(),
+                KeyedSetting::Skin(_) => "skin keys belong on a video or photo clip".to_owned(),
                 KeyedSetting::CanvasColor => "switch Canvas on first".to_owned(),
                 KeyedSetting::MotionBlurLength | KeyedSetting::MotionBlurBlend => {
                     "switch Motion blur on first".to_owned()
@@ -730,6 +769,9 @@ impl Shell {
                 | KeyedSetting::CameraLens
                 | KeyedSetting::CameraFocus
                 | KeyedSetting::CameraBlur => "a camera key belongs on a camera".to_owned(),
+                KeyedSetting::Bend | KeyedSetting::Wave | KeyedSetting::WavePhase => {
+                    "a bend belongs on a picture, title, sticker or shape".to_owned()
+                }
             })
         })?;
         self.apply(Request::KeyValues {
@@ -802,6 +844,7 @@ impl Shell {
                 super::relight::relight_rgb(&self.relight()?.color).to_vec()
             }
             KeyedSetting::RelightAngle => vec![self.relight()?.angle],
+            KeyedSetting::Skin(key) => vec![f64::from(self.skin()?.get(key))],
             KeyedSetting::MotionBlurLength => vec![self.motion_blur()?.blur],
             KeyedSetting::MotionBlurBlend => vec![self.motion_blur()?.blend],
             KeyedSetting::CanvasColor => {
@@ -853,6 +896,9 @@ impl Shell {
             KeyedSetting::CameraPan if self.camera().is_none() => {
                 vec![self.clip_space()?.turn]
             }
+            KeyedSetting::Bend => vec![self.clip_space()?.bend],
+            KeyedSetting::Wave => vec![self.clip_space()?.wave],
+            KeyedSetting::WavePhase => vec![self.clip_space()?.wave_phase],
             KeyedSetting::CameraPosition
             | KeyedSetting::Depth
             | KeyedSetting::CameraTilt
@@ -1056,6 +1102,81 @@ impl Shell {
         }];
         requests.extend(self.style_keys(&[(cutlass_model::TextStyleKey::Curve, degrees)]));
         self.apply_text_requests(requests)
+    }
+
+    /// The gradient the selected title's letters take in place of its
+    /// color; `None` with none, or no title picked.
+    #[must_use]
+    pub fn text_gradient(&self) -> Option<cutlass_model::TextGradient> {
+        let segment_id = self.text_segment().ok()?;
+        let draft = self.session_draft().ok()?;
+        super::text_material(draft, &segment_id)?
+            .fill_gradient
+            .clone()
+    }
+
+    /// Fill the selected title's letters with a gradient of `stops` at
+    /// `angle`, or out from the middle when `radial`; no stops takes it
+    /// off. One undo restores it.
+    pub fn set_text_gradient(
+        &mut self,
+        stops: Vec<cutlass_model::GradientStop>,
+        angle: f64,
+        radial: bool,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetTextGradient {
+            segment_id,
+            stops,
+            angle,
+            radial,
+        })
+    }
+
+    /// How the selected title is typed in; `None` when it is not typed, or
+    /// no title is picked.
+    #[must_use]
+    pub fn text_typing(&self) -> Option<cutlass_model::TextTyping> {
+        let segment_id = self.text_segment().ok()?;
+        let draft = self.session_draft().ok()?;
+        super::text_material(draft, &segment_id)?.typing.clone()
+    }
+
+    /// Type the selected title in as `typing` says, its characters evenly
+    /// one after another, or take typing off with `None`. One undo
+    /// restores it.
+    pub fn set_text_typing(
+        &mut self,
+        typing: Option<&cutlass_model::TextTyping>,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        let caret = typing.and_then(|typing| typing.caret.as_ref());
+        self.apply(Request::SetTextTyping {
+            segment_id,
+            on: typing.is_some(),
+            rate: typing.map_or(0.0, |typing| typing.rate),
+            duration: typing.map_or(0, |typing| typing.duration),
+            delay: typing.map_or(0, |typing| typing.delay),
+            caret: caret.is_some(),
+            caret_color: caret.map(|caret| caret.color.clone()).unwrap_or_default(),
+            caret_width: caret.map(|caret| caret.width),
+            caret_blink: caret.map_or(0.0, |caret| caret.blink),
+        })
+    }
+
+    /// Ring the selected title's lines round a whole circle, `radius` ems
+    /// from its middle (0 keeps the letters' spacing), or take the ring
+    /// off. One undo restores it.
+    pub fn set_text_curve_fit(&mut self, fit: bool, radius: f64) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetTextCurveFit {
+            segment_id,
+            fit,
+            radius,
+        })
     }
 
     /// Fill a box behind the selected title in `color` at `alpha`, its
@@ -1384,6 +1505,46 @@ impl Shell {
         }
     }
 
+    /// The OpenType features the selected title turns on or off, as
+    /// `tnum=1,liga=0`; empty with none, or no title picked.
+    #[must_use]
+    pub fn text_font_features(&self) -> String {
+        let Ok(segment_id) = self.text_segment() else {
+            return String::new();
+        };
+        self.session_draft()
+            .ok()
+            .and_then(|draft| super::text_material(draft, &segment_id))
+            .map(|text| text.font_features.clone())
+            .unwrap_or_default()
+    }
+
+    /// Turn the selected title's OpenType features on or off, written as
+    /// `tnum=1,liga=0`; empty leaves the face's defaults. The same list is
+    /// not an undo step.
+    pub fn set_text_font_features(&mut self, features: &str) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        if features.trim() == self.text_font_features() {
+            return Ok(());
+        }
+        self.apply(Request::SetTextFontFeatures {
+            segment_id,
+            features: features.to_owned(),
+        })
+    }
+
+    /// Give every digit of the selected title the same width, or let each
+    /// take its own, keeping the other features it turns on or off.
+    pub fn set_text_even_digits(&mut self, on: bool) -> Result<(), ShellError> {
+        let mut features = cutlass_model::read_font_features(&self.text_font_features());
+        features.retain(|(tag, _)| tag != b"tnum");
+        if on {
+            features.push((*b"tnum", true));
+        }
+        self.set_text_font_features(&cutlass_model::write_font_features(&features))
+    }
+
     /// Align the selected title left (0), center (1), or right (2), or stand
     /// it in vertical columns at the top (3), middle (4), or bottom (5). A
     /// title with no line width takes the canvas width, and a column the
@@ -1477,6 +1638,46 @@ impl Shell {
             bold: change.bold,
             italic: change.italic,
             underline: change.underline,
+            face,
+        })
+    }
+
+    /// The color every letter of the selected title from `start` up to
+    /// `end` is painted, `#RRGGBB`; `None` when they differ, take the
+    /// title's own color, or no title is picked.
+    #[must_use]
+    pub fn text_range_color(&self, start: usize, end: usize) -> Option<String> {
+        let segment_id = self.text_segment().ok()?;
+        let draft = self.session_draft().ok()?;
+        cutlass_session::text_range_color(draft, &segment_id, (start, end))
+            .ok()
+            .flatten()
+    }
+
+    /// Paint the letters of the selected title from `start` up to `end`
+    /// `color`, `#RRGGBB`; an empty color gives them back the title's.
+    /// One undo step; letters already that color are not a step.
+    pub fn set_text_range_color(
+        &mut self,
+        start: usize,
+        end: usize,
+        color: &str,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        if start < end
+            && self
+                .text_range_color(start, end)
+                .is_some_and(|now| now.eq_ignore_ascii_case(color.trim()))
+        {
+            return Ok(());
+        }
+        let face = self.face.name().to_owned();
+        self.apply(Request::SetTextRangeColor {
+            segment_id,
+            start,
+            end,
+            color: color.to_owned(),
             face,
         })
     }
@@ -1603,6 +1804,18 @@ impl Shell {
         let segment_id = self.text_segment()?;
         self.refuse_locked(&segment_id)?;
         self.apply(Request::SetCaptionStagger { segment_id, millis })
+    }
+
+    /// Draw the colour the selected caption's style marks words in as
+    /// `color`, `#rrggbb`, or as the style's own with an empty one. One
+    /// undo restores it.
+    pub fn set_caption_accent(&mut self, color: &str) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetCaptionAccent {
+            segment_id,
+            color: color.to_owned(),
+        })
     }
 
     /// Replace word `index` of the selected caption. The word keeps its
@@ -1768,7 +1981,8 @@ impl Shell {
     }
 
     /// Take the selected caption's preset off: the plain style, no
-    /// stagger and no caption animation, on every main caption while
+    /// stagger, no caption animation and a new caption's white letters
+    /// with no outline, shadow or glow, on every main caption while
     /// "Apply to all main captions" is on. One undo restores it.
     pub fn clear_caption_preset(&mut self) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;
@@ -2343,6 +2557,28 @@ pub(super) mod tests {
                 .toggle_setting_key(KeyedSetting::FilterStrength)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn an_in_effect_fits_its_clip_from_the_inspector_and_undoes() {
+        let temp = Temp::new();
+        let mut desktop = every_kind(&temp);
+        pick(&mut desktop, "fx");
+        // Shake only jitters: there is nothing to fit.
+        assert_eq!(desktop.effect_fit(), None);
+        assert!(desktop.set_effect_fit(true).is_err());
+        let mut draft = desktop.draft().unwrap().clone();
+        draft.materials.video_effects[0].effect_id = "recipe/blur-in".to_owned();
+        let other = Temp::new();
+        Folder::new(draft).save(&other.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&other.path).unwrap();
+        pick(&mut desktop, "fx");
+        assert_eq!(desktop.effect_fit(), Some(false));
+        desktop.set_effect_fit(true).unwrap();
+        assert_eq!(desktop.effect_fit(), Some(true));
+        desktop.undo().unwrap();
+        assert_eq!(desktop.effect_fit(), Some(false));
     }
 
     #[test]
@@ -3299,6 +3535,20 @@ pub(super) mod tests {
         assert_eq!(marked.caption_stagger_ms, 40);
         assert!(desktop.set_caption_keyword(9, true).is_err());
         assert!(desktop.set_caption_stagger(5_000).is_err());
+        // An accent is read back as stored, refused when it is no colour,
+        // and one undo takes it off.
+        assert!(desktop.inspection().unwrap().caption_accent.is_empty());
+        // Karaoke marks in yellow, so there is an accent to choose.
+        assert_eq!(
+            desktop.inspection().unwrap().caption_style_accent,
+            "#FFE14A"
+        );
+        desktop.set_caption_accent("#FF8A3D").unwrap();
+        assert_eq!(desktop.inspection().unwrap().caption_accent, "#ff8a3d");
+        assert!(desktop.set_caption_accent("orange").is_err());
+        assert_eq!(desktop.inspection().unwrap().caption_accent, "#ff8a3d");
+        desktop.undo().unwrap();
+        assert!(desktop.inspection().unwrap().caption_accent.is_empty());
         desktop.undo().unwrap();
         desktop.undo().unwrap();
         for _ in 0..4 {

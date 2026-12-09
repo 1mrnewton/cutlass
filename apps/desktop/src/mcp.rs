@@ -44,7 +44,7 @@ use cutlass_agent::{
 };
 
 use crate::mcp_servers::McpServers;
-use crate::shell::{ExportRequest, Shell, ShellError};
+use crate::shell::{Shell, ShellError};
 
 /// Serve the project at `path` on stdin and stdout until stdin closes or
 /// the process is told to stop.
@@ -246,6 +246,8 @@ impl Own {
         let loaded = crate::load_settings_file(settings_path);
         let (decoders, encoders) = crate::register_codecs_with(&loaded.settings.hardware);
         let mut shell = Shell::new(decoders, encoders, loaded.settings);
+        // The sticker sets downloaded in the app; no index is asked for.
+        shell.keep_content_folder(Shell::home().content());
         match shell.open_folder(path) {
             Ok(()) => {}
             Err(ShellError::Store(cutlass_store::StoreError::Held { .. })) => {
@@ -436,8 +438,10 @@ impl Host {
         };
         let Some((address, token)) = cutlass_store::held_address(&path) else {
             return Err(format!(
-                "{} is open in another Cutlass that does not take calls; close it there first",
-                path.display()
+                "{} is open in another Cutlass that does not take calls: it is held by {}; \
+                 close it there first",
+                path.display(),
+                cutlass_store::holder(&path)
             ));
         };
         let forward = Forward::connect(&address, &token)?;
@@ -617,7 +621,7 @@ impl Host {
                 if self.path.as_deref() == Some(project.path.as_path()) {
                     line.push_str(", open here");
                 } else if cutlass_store::held_address(&project.path).is_some() {
-                    line.push_str(", open in the Cutlass window");
+                    line.push_str(&format!(", open in {}", holder_words(&project.path)));
                 }
                 line
             })
@@ -632,9 +636,14 @@ impl Host {
     }
 
     /// Delete the project in `root` that `asked` names, unless it is open
-    /// here or another Cutlass holds it.
+    /// here or another Cutlass holds it. A name no project has is no
+    /// failure: there is nothing to delete, and the answer says so.
     fn delete(&self, root: &Path, asked: &str) -> Result<String, String> {
-        let path = find_project(root, asked)?;
+        let Some(path) = lookup_project(root, asked)? else {
+            return Ok(format!(
+                "nothing deleted: no project is called \"{asked}\"; project_list names them"
+            ));
+        };
         let id = project_id(&path);
         if self.path.as_deref() == Some(path.as_path()) {
             return Err(format!(
@@ -646,8 +655,13 @@ impl Host {
             .unwrap_or_default();
         // Taking the hold proves no other Cutlass has it open; it is let go
         // before the folder goes.
-        drop(cutlass_store::hold(&path).map_err(|_| {
-            format!("\"{name}\" ({id}) is open in another Cutlass; close it there first")
+        drop(cutlass_store::hold(&path).map_err(|error| match error {
+            cutlass_store::StoreError::Held { holder, .. } => format!(
+                "\"{name}\" ({id}) is open in another Cutlass, so it was not deleted: it is held \
+                 by {holder}. Open another project in that process (project_open) or close it, \
+                 then delete this one"
+            ),
+            other => format!("\"{name}\" ({id}) was not deleted: {other}"),
         })?);
         cutlass_store::delete_project(&path).map_err(|error| error.to_string())?;
         Ok(format!("deleted \"{name}\" ({id})"))
@@ -687,16 +701,34 @@ fn project_id(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// What holds the project at `path`, in words: "cutlass mcp (process
+/// 412)", or "the Cutlass window" for a holder that names nothing.
+fn holder_words(path: &Path) -> String {
+    let holder = cutlass_store::holder(path);
+    match (holder.name, holder.pid) {
+        (Some(name), Some(pid)) => format!("{name} (process {pid})"),
+        (Some(name), None) => name,
+        (None, Some(pid)) => format!("another Cutlass (process {pid})"),
+        (None, None) => "the Cutlass window".to_owned(),
+    }
+}
+
 /// The project in `root` that `asked` names: by its id, else by its exact
 /// name, else by its name in any case. A name two projects share is
 /// refused with their ids.
 fn find_project(root: &Path, asked: &str) -> Result<PathBuf, String> {
+    lookup_project(root, asked)?
+        .ok_or_else(|| format!("no project is called \"{asked}\"; project_list names them"))
+}
+
+/// [`find_project`], with `None` for a name no project has.
+fn lookup_project(root: &Path, asked: &str) -> Result<Option<PathBuf>, String> {
     if asked.is_empty() {
         return Err("name the project: its id or its name, from project_list".to_owned());
     }
     let projects = Shell::list_projects(root);
     if let Some(project) = projects.iter().find(|p| project_id(&p.path) == asked) {
-        return Ok(project.path.clone());
+        return Ok(Some(project.path.clone()));
     }
     let exact: Vec<_> = projects.iter().filter(|p| p.name == asked).collect();
     let named = if exact.is_empty() {
@@ -708,10 +740,8 @@ fn find_project(root: &Path, asked: &str) -> Result<PathBuf, String> {
         exact
     };
     match named.as_slice() {
-        [one] => Ok(one.path.clone()),
-        [] => Err(format!(
-            "no project is called \"{asked}\"; project_list names them"
-        )),
+        [one] => Ok(Some(one.path.clone())),
+        [] => Ok(None),
         several => Err(format!(
             "{} projects are called \"{asked}\"; open one by its id: {}",
             several.len(),
@@ -789,10 +819,16 @@ impl Player for Headless {
 
     /// No screen is needed to draw one frame: it is drawn as a still
     /// export is, on the device opened with no window.
-    fn look(&mut self, time_us: Option<i64>) -> Result<cutlass_agent::Frame, String> {
+    fn look(
+        &mut self,
+        time_us: Option<i64>,
+        short_side: Option<u32>,
+    ) -> Result<cutlass_agent::Frame, String> {
         let mut shell = self.0.borrow_mut();
         settle(&mut shell);
-        shell.look(time_us).map_err(|error| error.to_string())
+        shell
+            .look(time_us, short_side)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -822,11 +858,37 @@ impl Speech for Headless {
             .map_err(|error| error.to_string())
     }
 
+    /// Says the words before it answers, as a track or an export runs, so
+    /// the next `voice.poll` has the file.
+    fn say(&mut self, ask: &cutlass_agent::SayAsk) -> Result<String, String> {
+        let mut shell = self.0.borrow_mut();
+        let id = shell
+            .start_saying(&ask.text, &ask.voice, ask.speed)
+            .map_err(|error| error.to_string())?;
+        settle(&mut shell);
+        Ok(id)
+    }
+
+    fn said(&mut self, job_id: &str) -> Result<Option<String>, String> {
+        self.0
+            .borrow_mut()
+            .saying(job_id)
+            .map_err(|error| error.to_string())
+    }
+
     /// Hears the clip before it answers, as a track or an export runs.
     fn beats(&mut self, segment_id: &cutlass_model::SegmentId) -> Result<Vec<i64>, String> {
         self.0
             .borrow()
             .find_clip_beats(segment_id)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Measures the clip before it answers, as Normalize loudness does.
+    fn loudness(&mut self, segment_id: &cutlass_model::SegmentId) -> Result<f64, String> {
+        self.0
+            .borrow()
+            .clip_loudness_now(segment_id)
             .map_err(|error| error.to_string())
     }
 }
@@ -865,31 +927,22 @@ impl Tracking for Headless {
 
 impl Export for Headless {
     /// Writes the file before it answers: a `.png` is the frame at the
-    /// playhead, anything else the whole project as H.264. An existing
-    /// file is not replaced, as no one is here to allow it. Effect clips
-    /// the file was written without, for want of a GPU, are named.
-    fn start(&mut self, path: &str) -> Result<String, String> {
-        if path.trim().is_empty() {
+    /// playhead, anything else the whole project as H.264, at the size
+    /// asked or the canvas's own. An existing file is not replaced, as no
+    /// one is here to allow it. Effect clips the file was written without,
+    /// for want of a GPU, are named.
+    fn start(&mut self, ask: &cutlass_agent::ExportAsk) -> Result<String, String> {
+        if ask.path.trim().is_empty() {
             return Err("name the file to export to".to_owned());
         }
-        let path = PathBuf::from(path);
-        let codec = if path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
-        {
-            cutlass_codec::CodecId::Png
-        } else {
-            cutlass_codec::CodecId::H264
-        };
+        let path = PathBuf::from(&ask.path);
         let mut shell = self.0.borrow_mut();
         settle(&mut shell);
-        shell
-            .export(ExportRequest {
-                path: path.clone(),
-                codec,
-                ..ExportRequest::default()
-            })
+        let request = shell
+            .agent_export(ask, false)
             .map_err(|error| error.to_string())?;
+        let codec = request.codec;
+        shell.export(request).map_err(|error| error.to_string())?;
         while shell.poll_job() {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -913,11 +966,12 @@ impl Export for Headless {
     }
 
     /// Measures the whole project's mix before it answers.
-    fn measure(&mut self) -> Result<String, String> {
+    fn measure(&mut self, sound: &cutlass_agent::SoundAsk) -> Result<String, String> {
         let mut shell = self.0.borrow_mut();
         settle(&mut shell);
-        let levels = shell.measure_mix().map_err(|error| error.to_string())?;
-        Ok(crate::shell::loudness_text(&levels))
+        shell
+            .loudness_reading(sound)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -1128,6 +1182,10 @@ mod tests {
                 "params":{"name":"player_look","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
                 "params":{"name":"player_look","arguments":{"input":"1"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call",
+                "params":{"name":"player_look","arguments":{"input":"size=720"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call",
+                "params":{"name":"player_look","arguments":{"input":"0 size=canvas"}}}),
         ]);
         let mut output = Vec::new();
         serve(
@@ -1160,6 +1218,16 @@ mod tests {
         let late = &answers[2]["result"];
         assert_eq!(late["isError"], true);
         assert_eq!(late["content"].as_array().unwrap().len(), 1);
+        // A size asks for a larger picture, up to the 1920x1080 canvas.
+        for (index, said) in [
+            (3, "frame at 0, 1280x720: the picture is with this result"),
+            (4, "frame at 0, 1920x1080: the picture is with this result"),
+        ] {
+            let result = &answers[index]["result"];
+            assert_eq!(result["isError"], false, "{result}");
+            assert_eq!(result["content"][0]["text"], said);
+            assert_eq!(result["content"][1]["mimeType"], "image/jpeg");
+        }
     }
 
     #[test]
@@ -1231,6 +1299,71 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_is_undone_after_the_project_is_opened_again() {
+        let project = Project::new("undo-reopen");
+        let (client, heard, host) = typed_host(&project.0);
+        let opened_at = read_revision(&client, &heard, 1, || {});
+        let red = json!({
+            "expected_revision": opened_at,
+            "requests": [{
+                "op": "add_color", "track_id": "tint", "segment_id": "red",
+                "material_id": "red-colour", "start": 0, "duration": 1_000_000,
+                "color": "#FF0000",
+            }],
+        });
+        client.send(call_line(2, "draft_apply", red)).unwrap();
+        assert_eq!(
+            said(&heard.answer(2, || {})),
+            format!("revision={} committed=true", opened_at + 1)
+        );
+        drop(client);
+        host.join().unwrap().unwrap();
+        let clips = || {
+            cutlass_store::open(&project.0)
+                .unwrap()
+                .folder
+                .draft
+                .tracks
+                .iter()
+                .map(|track| track.segments.len())
+                .sum::<usize>()
+        };
+        assert_eq!(clips(), 1);
+
+        // Another client opens the project and takes the edit back.
+        let (client, heard, host) = typed_host(&project.0);
+        let reopened_at = read_revision(&client, &heard, 1, || {});
+        client
+            .send(call_line(
+                2,
+                "draft_undo",
+                json!({"input": reopened_at.to_string()}),
+            ))
+            .unwrap();
+        let undone = heard.answer(2, || {});
+        assert_eq!(undone["result"]["isError"], false, "{undone}");
+        drop(client);
+        host.join().unwrap().unwrap();
+        assert_eq!(clips(), 0);
+
+        // And a third puts it back.
+        let (client, heard, host) = typed_host(&project.0);
+        let again = read_revision(&client, &heard, 1, || {});
+        client
+            .send(call_line(
+                2,
+                "draft_redo",
+                json!({"input": again.to_string()}),
+            ))
+            .unwrap();
+        let redone = heard.answer(2, || {});
+        assert_eq!(redone["result"]["isError"], false, "{redone}");
+        drop(client);
+        host.join().unwrap().unwrap();
+        assert_eq!(clips(), 1);
+    }
+
+    #[test]
     fn the_probe_names_the_import_type_and_a_movies_sound() {
         use cutlass_agent::Media;
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates");
@@ -1258,6 +1391,68 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    /// `voice_start` says the words into a WAV in the project before it
+    /// answers, and `voice_poll` names its full path and length, ready
+    /// for an import. Skipped without the voice model beside the checkout.
+    #[test]
+    fn with_no_window_voice_start_writes_speech_into_the_project() {
+        use cutlass_agent::Media;
+        let model = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files")
+            .join(cutlass_voice::catalog::FOLDER);
+        if !cutlass_voice::catalog::present(&model) {
+            return;
+        }
+        let project = Project::new("voice");
+        let call = |id: i64, name: &str, arguments: Value| {
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":name,"arguments":arguments}})
+        };
+        let input = lines(&[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            call(
+                2,
+                "voice_start",
+                json!({"input": "voice=bm_george Hello from Cutlass."}),
+            ),
+            call(3, "voice_poll", json!({"input": "voice-1"})),
+            call(4, "voice_start", json!({"input": "voice=nobody Hi."})),
+        ]);
+        let mut output = Vec::new();
+        serve(
+            Some(&project.0),
+            std::io::Cursor::new(input.into_bytes()),
+            &mut output,
+        )
+        .unwrap();
+        let answers = answers(output);
+        let text = |at: usize| {
+            answers[at]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(text(1), "job=voice-1");
+        let made = text(2);
+        let path = made
+            .strip_prefix("path=")
+            .and_then(|rest| rest.split(" duration_us=").next())
+            .unwrap();
+        assert!(
+            path.ends_with(".wav") && path.contains("Resources"),
+            "{made}"
+        );
+        let info = super::Probe.probe(path).unwrap();
+        assert_eq!(info.kind, "music");
+        assert!(
+            made.ends_with(&format!("duration_us={}", info.duration_us)),
+            "{made}"
+        );
+        assert!((500_000..4_000_000).contains(&info.duration_us), "{made}");
+        assert_eq!(answers[3]["result"]["isError"], true);
+        assert!(text(3).contains("bm_george"), "{}", text(3));
     }
 
     #[test]
@@ -1357,6 +1552,205 @@ mod tests {
         assert!(text(5).contains("no screen"), "{}", text(5));
     }
 
+    /// The width and height a movie or PNG file holds.
+    fn file_size(path: &std::path::Path) -> (i32, i32) {
+        let bytes = std::fs::read(path).unwrap();
+        if bytes[1..4] == *b"PNG" {
+            let edge = |at: usize| {
+                i32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+            };
+            return (edge(16), edge(20));
+        }
+        match cutlass_probe::probe(path).unwrap() {
+            cutlass_probe::Probed::Video { width, height, .. } => (width, height),
+            other => panic!("not a movie: {other:?}"),
+        }
+    }
+
+    /// v14 and v16 of the film remakes: a 1272 by 720 canvas came out
+    /// 1908 by 1080. Left to itself an export keeps the canvas's size, and
+    /// a size asked for is the short side.
+    #[test]
+    fn an_mcp_export_keeps_the_canvas_size_unless_another_is_asked() {
+        let project = Project::new("export-size");
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 1272;
+        draft.canvas_config.height = 720;
+        draft
+            .materials
+            .material_colors
+            .push(cutlass_model::MaterialColorConfig {
+                id: "color".into(),
+                is_color_clip: true,
+                solid_color: "0xFF336699".to_owned(),
+                ..cutlass_model::MaterialColorConfig::default()
+            });
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "blue",
+            "color",
+            cutlass_model::TimeRange::new(0, 66_000),
+        ));
+        draft.duration = cutlass_model::Micros(66_000);
+        cutlass_store::Folder::new(draft).save(&project.0).unwrap();
+        let files = [
+            ("canvas.mp4", ""),
+            ("small.mp4", " size=480"),
+            ("canvas.png", ""),
+            ("small.png", " size=480"),
+            ("refused.mp4", " size=1000"),
+        ];
+        let mut calls = vec![json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})];
+        for (at, (name, size)) in files.iter().enumerate() {
+            calls.push(json!({"jsonrpc":"2.0","id":at + 2,"method":"tools/call",
+                "params":{"name":"export_start","arguments":{
+                    "input": format!("new {}{size}", project.0.join(name).display())}}}));
+        }
+        let mut output = Vec::new();
+        serve(
+            Some(&project.0),
+            std::io::Cursor::new(lines(&calls).into_bytes()),
+            &mut output,
+        )
+        .unwrap();
+        let answers = answers(output);
+        for (at, (name, _)) in files.iter().enumerate().take(4) {
+            assert_eq!(answers[at + 1]["result"]["isError"], false, "{name}");
+        }
+        assert_eq!(file_size(&project.0.join("canvas.mp4")), (1272, 720));
+        assert_eq!(file_size(&project.0.join("small.mp4")), (848, 480));
+        assert_eq!(file_size(&project.0.join("canvas.png")), (1272, 720));
+        assert_eq!(file_size(&project.0.join("small.png")), (848, 480));
+        // A size that is not a step is refused before anything is written.
+        assert_eq!(answers[5]["result"]["isError"], true);
+        assert!(!project.0.join("refused.mp4").exists());
+    }
+
+    /// A one-second 1 kHz sine at full scale, 48 kHz mono 16-bit.
+    fn write_sine(path: &std::path::Path) {
+        let rate = 48_000_u32;
+        let mut payload = Vec::new();
+        for frame in 0..rate {
+            let phase = std::f64::consts::TAU * 1_000.0 * f64::from(frame) / f64::from(rate);
+            let sample = (phase.sin() * 32_767.0).round() as i16;
+            payload.extend_from_slice(&sample.to_le_bytes());
+        }
+        let data = u32::try_from(payload.len()).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data.to_le_bytes());
+        bytes.extend_from_slice(&payload);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// The first number after `after` that is followed by `unit`.
+    fn reading(text: &str, after: &str, unit: &str) -> f64 {
+        let rest = &text[text.find(after).unwrap() + after.len()..];
+        let end = rest.find(unit).unwrap();
+        let number = rest[..end].trim_end().rsplit(' ').next().unwrap();
+        number.parse().unwrap()
+    }
+
+    /// v24 and ten more of the film remakes: a hot mix came out of a movie
+    /// export clipped. The loudness reading names the mix as it sums and
+    /// as the export masters it: under the -1 dBTP ceiling by default, at
+    /// a loudness target when one is asked, and as it sums with both off.
+    #[test]
+    fn the_loudness_reading_names_the_mix_raw_and_mastered() {
+        let project = Project::new("export-loudness");
+        write_sine(&project.0.join("hot.wav"));
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.duration = cutlass_model::Micros(1_000_000);
+        draft.materials.audios.push(cutlass_model::MaterialAudio {
+            id: cutlass_model::MaterialId::new("hot"),
+            path: "hot.wav".to_owned(),
+            duration: cutlass_model::Micros(1_000_000),
+            ..cutlass_model::MaterialAudio::default()
+        });
+        let mut track = cutlass_model::Track::main("audio");
+        track.kind = cutlass_model::TrackType::Audio;
+        let mut segment =
+            cutlass_model::Segment::new("clip", "hot", cutlass_model::TimeRange::new(0, 1_000_000));
+        // Twice full scale: 6 dB over.
+        segment.volume = 2.0;
+        segment.source_range = Some(cutlass_model::TimeRange::new(0, 1_000_000));
+        track.segments.push(segment);
+        draft.tracks.push(track);
+        cutlass_store::Folder::new(draft).save(&project.0).unwrap();
+        let asks = [
+            "loudness",
+            "loudness lufs=-14",
+            "loudness lufs=-6 ceiling=off",
+            "loudness ceiling=off",
+            "loudness lufs=-2",
+        ];
+        let mut calls = vec![json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})];
+        for (at, input) in asks.iter().enumerate() {
+            calls.push(json!({"jsonrpc":"2.0","id":at + 2,"method":"tools/call",
+                "params":{"name":"export_start","arguments":{"input": input}}}));
+        }
+        let mut output = Vec::new();
+        serve(
+            Some(&project.0),
+            std::io::Cursor::new(lines(&calls).into_bytes()),
+            &mut output,
+        )
+        .unwrap();
+        let answers = answers(output);
+        let text = |at: usize| {
+            assert_eq!(answers[at + 1]["result"]["isError"], false, "{}", asks[at]);
+            answers[at + 1]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        // By default: the mix sums about 6 dB over, and the export holds
+        // it under -1 dBTP.
+        let default = text(0);
+        let raw_peak = reading(&default, "As it sums:", "dBTP");
+        assert!(raw_peak > 5.5, "{default}");
+        assert!(
+            default.contains("limiter at -1.0 dBTP, set 1.5 dB under it"),
+            "{default}"
+        );
+        let mastered = &default[default.find("As the export masters it").unwrap()..];
+        assert!(reading(mastered, "true peak", "dBTP") <= -1.0, "{default}");
+        assert!(mastered.contains("no samples past full scale"), "{default}");
+        // A target: one gain to -14 LUFS, within a few tenths.
+        let target = text(1);
+        let mastered = &target[target.find("As the export masters it").unwrap()..];
+        let integrated = reading(mastered, "integrated", "LUFS");
+        assert!((integrated + 14.0).abs() <= 0.3, "{target}");
+        assert!(mastered.contains("to -14.0 LUFS"), "{target}");
+        assert!(reading(mastered, "true peak", "dBTP") <= -1.0, "{target}");
+        // A target with the limiter off: the gain alone, peaks and all.
+        let off = text(2);
+        assert!(off.contains("then the limiter off"), "{off}");
+        let mastered = &off[off.find("As the export masters it").unwrap()..];
+        let gain = reading(mastered, "(", "dB to");
+        assert!(
+            (reading(mastered, "integrated", "LUFS") + 6.0).abs() <= 0.3,
+            "{off}"
+        );
+        let peak = reading(mastered, "true peak", "dBTP");
+        assert!((peak - (raw_peak + gain)).abs() <= 0.15, "{off}");
+        // With both off the export carries the mix as it sums: one reading.
+        let bare = text(3);
+        assert!(bare.contains("the limiter off carries it"), "{bare}");
+        assert!(!bare.contains("As the export masters it"), "{bare}");
+        // A target out of range is refused.
+        assert_eq!(answers[5]["result"]["isError"], true);
+    }
+
     /// A grey frame with a vignette clip over it, exported by a host with
     /// no window: with a GPU the corners of the still and of the movie are
     /// darker than the middle, and without one the answers name the clip.
@@ -1436,9 +1830,13 @@ mod tests {
         shell.open_folder(&project.0).unwrap();
         shell.draw_exports_offscreen(crate::shell::absent);
         let mut host = super::Headless(std::rc::Rc::new(std::cell::RefCell::new(shell)));
+        let ask = |path: &std::path::Path| cutlass_agent::ExportAsk {
+            path: path.to_str().unwrap().to_owned(),
+            ..cutlass_agent::ExportAsk::default()
+        };
         for name in ["still.png", "cut.mp4"] {
             let path = project.0.join(name);
-            let id = Export::start(&mut host, path.to_str().unwrap()).unwrap();
+            let id = Export::start(&mut host, &ask(&path)).unwrap();
             assert!(path.is_file());
             // The answer when it was written, and each poll after, say so.
             assert_eq!(
@@ -1454,7 +1852,7 @@ mod tests {
         // Past the effect clip the still is whole, and the answer is plain.
         host.0.borrow_mut().seek(cutlass_model::Micros(150_000));
         let late = project.0.join("late.png");
-        let id = Export::start(&mut host, late.to_str().unwrap()).unwrap();
+        let id = Export::start(&mut host, &ask(&late)).unwrap();
         assert_eq!(
             Export::poll(&mut host, &id).unwrap().unwrap(),
             format!("wrote {}", late.display())
@@ -1531,11 +1929,16 @@ mod tests {
         assert_eq!(answers[1]["result"]["isError"], true);
         assert!(text(&answers[1]).contains("open here"), "{}", answers[1]);
         assert_eq!(answers[2]["result"]["isError"], true);
+        // The refusal says which process holds it, and its lock file, so a
+        // build can tell the user what to close.
+        let held = text(&answers[2]);
+        assert!(held.contains("open in another Cutlass"), "{held}");
         assert!(
-            text(&answers[2]).contains("open in another Cutlass"),
-            "{}",
-            answers[2]
+            held.contains(&format!("process {}", std::process::id())),
+            "{held}"
         );
+        assert!(held.contains(".locked"), "{held}");
+        assert!(home.0.join("Projects").join(&held_id).is_dir());
         assert_eq!(answers[3]["result"]["isError"], false, "{}", answers[3]);
         assert!(
             text(&answers[3]).starts_with("deleted \"Gone\""),
@@ -1545,11 +1948,11 @@ mod tests {
         let listed = text(&answers[4]);
         assert_eq!(listed.lines().count(), 2, "{listed}");
         assert!(!listed.contains("\"Gone\""), "{listed}");
-        assert_eq!(answers[5]["result"]["isError"], true);
-        assert!(
-            text(&answers[5]).contains("no project is called"),
-            "{}",
-            answers[5]
+        // A name no project has is nothing to delete, not a failure.
+        assert_eq!(answers[5]["result"]["isError"], false, "{}", answers[5]);
+        assert_eq!(
+            text(&answers[5]),
+            "nothing deleted: no project is called \"Gone\"; project_list names them"
         );
     }
 

@@ -3,7 +3,8 @@ import UniformTypeIdentifiers
 
 /// Stickers and shapes: a tab for each, a grid of tiles. A tap puts the
 /// sticker or shape at the playhead on a sticker row and selects it; the
-/// panel stays so another can follow.
+/// panel stays so another can follow. Under the sticker tiles are the
+/// sticker sets to download, whose stickers follow the drawn ones.
 struct StickersPanel: View {
     let model: EditorModel
     let close: () -> Void
@@ -17,7 +18,7 @@ struct StickersPanel: View {
     @State private var importing = false
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 5)
-    private static let sets = stickerSets()
+    private let shelf = StickerSetShelf.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -48,7 +49,7 @@ struct StickersPanel: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 14) {
                         chip("All", "")
-                        ForEach(Self.sets, id: \.self) { chip($0, $0) }
+                        ForEach(sets, id: \.self) { chip($0, $0) }
                     }
                 }
             }
@@ -66,7 +67,7 @@ struct StickersPanel: View {
                             .accessibilityLabel(shape.name)
                         }
                     case .stickers:
-                        ForEach(stickerChoicesIn(query: query, set: set), id: \.id) { sticker in
+                        ForEach(stickers, id: \.id) { sticker in
                             Button { model.addSticker(sticker.id) } label: {
                                 tile(model.stickerPoster(sticker.id), animated: sticker.animated)
                             }
@@ -90,12 +91,14 @@ struct StickersPanel: View {
                             .accessibilityLabel(sticker.name)
                             .contextMenu {
                                 Button("Delete", role: .destructive) {
-                                    model.removeOwnSticker(sticker.fileName)
-                                    mine = model.ownStickers()
+                                    model.removeOwnSticker(sticker.fileName) { mine = $0 }
                                 }
                             }
                         }
                     }
+                }
+                if group == .stickers, query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    StickerSetsSection(model: model, shelf: shelf)
                 }
                 if group == .yours, mine.isEmpty {
                     Text("Import a PNG, GIF, WebP or Lottie file to keep it here for every project.")
@@ -111,7 +114,10 @@ struct StickersPanel: View {
         .padding(.top, 10)
         .padding(.bottom, 12)
         .background(Color(white: 0.11))
-        .onAppear { mine = model.ownStickers() }
+        .onAppear {
+            model.ownStickers { mine = $0 }
+            shelf.appear()
+        }
         .fileImporter(
             isPresented: $importing,
             allowedContentTypes: [.png, .gif, .webP, .json],
@@ -119,11 +125,21 @@ struct StickersPanel: View {
         ) { result in
             switch result {
             case let .success(urls):
-                model.importOwnStickers(urls)
-                mine = model.ownStickers()
+                model.importOwnStickers(urls) { mine = $0 }
             case let .failure(error): model.show(error)
             }
         }
+    }
+
+    /// The shelf's categories, read again when a set comes or goes.
+    private var sets: [String] {
+        _ = shelf.generation
+        return stickerSets()
+    }
+
+    private var stickers: [StickerChoice] {
+        _ = shelf.generation
+        return stickerChoicesIn(query: query, set: set)
     }
 
     private var shownMine: [OwnStickerChoice] {

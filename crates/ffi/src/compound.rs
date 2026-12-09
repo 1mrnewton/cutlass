@@ -7,7 +7,7 @@
 //! while inside writes the whole project with the inside as it is now.
 
 use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId};
-use cutlass_session::Request;
+use cutlass_session::{Request, SavedHistory};
 
 use crate::host::Commands;
 use crate::{FfiError, PhoneHost, clip};
@@ -99,6 +99,32 @@ impl PhoneHost {
             self.revision(),
             &[Request::Ungroup {
                 segment_id: segment_id.clone(),
+            }],
+        )?;
+        Ok(())
+    }
+
+    /// Whether compound clip `segment_id` is drawn frameless: its clips
+    /// straight onto the canvas through its pose, so one past its frame
+    /// shows uncut. `None` for any other clip.
+    #[must_use]
+    pub fn frameless(&self, segment_id: &SegmentId) -> Option<bool> {
+        self.compound_of(segment_id)?;
+        clip::locate(self.draft(), segment_id).map(|(segment, _)| segment.frameless)
+    }
+
+    /// Draw compound clip `segment_id` frameless when `on`, or as one
+    /// picture of its own canvas when not. One undo step.
+    pub fn set_frameless(&mut self, segment_id: &SegmentId, on: bool) -> Result<(), FfiError> {
+        if !self.is_compound(segment_id) {
+            return Err(refused("pick a compound clip"));
+        }
+        clip::unlocked(self.draft(), segment_id)?;
+        self.apply(
+            self.revision(),
+            &[Request::SetFrameless {
+                segment_id: segment_id.clone(),
+                on,
             }],
         )?;
         Ok(())
@@ -202,6 +228,29 @@ impl PhoneHost {
 
     /// The host shows another draft now: what a gesture held for the last
     /// one goes, and the playhead moves to `playhead`.
+    /// The project's undo history as a save writes it: while a compound
+    /// clip is open, the project's own, plus the step back to it as it was
+    /// when the clip was opened, which is the step Back makes.
+    pub(crate) fn root_history(&self) -> SavedHistory {
+        match self.outer.first() {
+            None => self.commands.history_to_save(),
+            Some(root) => root
+                .commands
+                .history_to_save()
+                .with_draft(root.commands.draft().clone()),
+        }
+    }
+
+    /// Forget every undo and redo step, at every level of compound clips
+    /// open.
+    pub(crate) fn clear_every_history(&mut self) -> Result<(), FfiError> {
+        self.commands.clear_history()?;
+        for outer in &mut self.outer {
+            outer.commands.clear_history()?;
+        }
+        Ok(())
+    }
+
     fn left_draft(&mut self, playhead: Micros) {
         self.live = None;
         self.mask_live = None;
@@ -267,5 +316,31 @@ mod tests {
         assert_eq!(host.draft().tracks[0].segments.len(), 2);
         assert!(host.ungroup(&SegmentId::new("nope")).is_err());
         assert!(host.close_compound().is_err());
+    }
+
+    #[test]
+    fn a_compound_is_drawn_frameless_and_back_one_step_each() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(2_000_000))
+            .unwrap();
+        let a = host.append(&id).unwrap();
+        let b = host.append(&id).unwrap();
+        assert_eq!(host.frameless(&a), None);
+        let compound = host.create_compound(&[a.clone(), b]).unwrap();
+        assert_eq!(host.frameless(&compound), Some(false));
+        host.set_frameless(&compound, true).unwrap();
+        assert_eq!(host.frameless(&compound), Some(true));
+        host.set_frameless(&compound, false).unwrap();
+        assert_eq!(host.frameless(&compound), Some(false));
+        host.undo().unwrap();
+        assert_eq!(host.frameless(&compound), Some(true));
+        host.undo().unwrap();
+        assert_eq!(host.frameless(&compound), Some(false));
+        let revision = host.revision();
+        assert!(host.set_frameless(&SegmentId::new("nope"), true).is_err());
+        assert_eq!(host.revision(), revision);
     }
 }

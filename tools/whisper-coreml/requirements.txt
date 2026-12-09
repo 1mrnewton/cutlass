@@ -1,0 +1,7 @@
+# Pinned for tools/whisper-coreml/convert.py. coremltools 9.0 lists
+# PyTorch 2.7 as supported. Licenses: coremltools BSD-3-Clause, torch
+# BSD-3-Clause, numpy BSD-3-Clause, safetensors Apache-2.0.
+coremltools==9.0
+torch==2.7.0
+numpy==2.2.6
+safetensors==0.6.2

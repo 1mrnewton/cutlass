@@ -14,7 +14,7 @@ pub fn place(draft: &mut Draft, track_id: &TrackId, segment: Segment) -> Result<
             .iter()
             .any(|existing| existing.id == segment.id)
     }) {
-        return Err(EditError::DuplicateSegment);
+        return Err(EditError::duplicate_segment(segment.id.as_str()));
     }
     let adsorb = draft.config.maintrack_adsorb;
     let index = draft
@@ -33,7 +33,7 @@ pub fn place(draft: &mut Draft, track_id: &TrackId, segment: Segment) -> Result<
                 .overlaps(&existing.target)
                 .map_err(EditError::Range)?
             {
-                return Err(EditError::Overlap);
+                return Err(super::overlap(&segment.target, existing));
             }
         }
     }

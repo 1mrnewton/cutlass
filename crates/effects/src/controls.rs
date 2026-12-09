@@ -97,7 +97,12 @@ mod tests {
         );
         for recipe in crate::recipe::bundled() {
             for control in &recipe.controls {
-                assert_eq!(control.keyable(), !control.speed, "{}", recipe.id);
+                assert_eq!(
+                    control.keyable(),
+                    !control.speed && control.unit != crate::ControlUnit::Colour,
+                    "{}",
+                    recipe.id
+                );
                 assert!(
                     cutlass_model::is_keyable(&control.keyframe),
                     "{}",

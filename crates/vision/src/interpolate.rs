@@ -40,6 +40,53 @@ use crate::{Image, VisionError};
 /// `flownet.pkl` for v4.26, as published.
 pub const INTERPOLATE_WEIGHTS: &str = "flownet_v4.26.pkl";
 
+/// The archive RIFE's author publishes v4.26 in, which holds
+/// [`INTERPOLATE_WEIGHTS`] as `flownet.pkl`; [`prepare_interpolate`] takes
+/// it out.
+pub const INTERPOLATE_ARCHIVE: &str = "RIFEv4.26_0921.zip";
+
+/// The weights' place in [`INTERPOLATE_ARCHIVE`], and the most they may
+/// unpack to (they are 24.6 MB).
+const ARCHIVED: &str = "RIFEv4.26_0921/flownet.pkl";
+const ARCHIVED_LIMIT: usize = 64 << 20;
+
+/// Take [`INTERPOLATE_WEIGHTS`] out of the archive at `zip` into `folder`,
+/// once the model builds from them on the CPU, and remove the archive. A
+/// file the model cannot use is refused here, not at the first frame.
+///
+/// # Errors
+///
+/// [`VisionError::Weights`] naming the archive when it holds no readable
+/// weights, or they could not be written.
+pub fn prepare_interpolate(zip: &Path, folder: &Path) -> Result<(), VisionError> {
+    let refused = |message: &str| VisionError::Weights {
+        path: zip.to_path_buf(),
+        message: message.to_owned(),
+    };
+    let bytes = std::fs::read(zip).map_err(|error| refused(&error.to_string()))?;
+    let weights = crate::inpaint::zip_entry(&bytes, ARCHIVED, ARCHIVED_LIMIT)
+        .ok_or_else(|| refused("no readable weights inside"))?;
+    drop(bytes);
+    let part = folder.join(format!("{INTERPOLATE_WEIGHTS}.part"));
+    std::fs::write(&part, &weights).map_err(|error| refused(&error.to_string()))?;
+    drop(weights);
+    let built = crate::engine::read_weights(&part, "module")
+        .map_err(|error| error.to_string())
+        .and_then(|file| {
+            Interpolator::from(&file, Compute::Cpu)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        });
+    if let Err(message) = built {
+        let _ = std::fs::remove_file(&part);
+        return Err(refused(&message));
+    }
+    std::fs::rename(&part, folder.join(INTERPOLATE_WEIGHTS))
+        .map_err(|error| refused(&error.to_string()))?;
+    let _ = std::fs::remove_file(zip);
+    Ok(())
+}
+
 /// The longest side a frame may have.
 pub const INTERPOLATE_MAX_SIDE: u32 = 4096;
 

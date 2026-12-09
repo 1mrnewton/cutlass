@@ -12,6 +12,7 @@ mod bidi;
 mod cache;
 mod curve;
 mod faces;
+mod gradient;
 mod layout;
 mod linebreak;
 mod mesh;
@@ -37,7 +38,7 @@ pub use outline::{TextOutlines, text_outlines};
 pub use paint::{DrawnGlyph, paint_glyphs};
 pub use script::script_tag;
 pub use shape::{MAX_CHARS, Paragraph, Shaped, ShapedGlyph, shape, shape_text};
-pub use source::{GlyphLook, TextSource, text_fill};
+pub use source::{Caret, GlyphLook, TextSource, text_caret, text_fill};
 pub use unicode::unicode_version;
 
 use std::error::Error;

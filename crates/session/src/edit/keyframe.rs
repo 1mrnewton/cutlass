@@ -55,15 +55,18 @@ pub fn add_keyframe(
         &[cutlass_model::ALPHA_KEY, cutlass_model::CAMERA_LENS_KEY],
     ]
     .concat();
-    if properties.iter().any(|name| !pose.contains(&name.as_str())) {
-        return Err(EditError::KeyValue);
+    if let Some(name) = properties
+        .iter()
+        .find(|name| !pose.contains(&name.as_str()))
+    {
+        return Err(EditError::KeyName { name: name.clone() });
     }
     let lens = camera_lens(draft, segment_id, offset);
     let graphs = draft.keyframe_graph_list.clone();
     let segment = keyed(draft, segment_id, offset)?;
     let keep =
         |property: &str| properties.is_empty() || properties.iter().any(|name| name == property);
-    cutlass_model::add_keys_where(segment, &graphs, offset, keep).ok_or(EditError::KeyTime)?;
+    cutlass_model::add_keys_where(segment, &graphs, offset, keep).ok_or(EditError::KeysUnread)?;
     if let Some(lens) = lens
         && keep(cutlass_model::CAMERA_LENS_KEY)
     {
@@ -133,7 +136,9 @@ pub fn set_keyframe_graph(
             GRAPH_PRESETS
                 .iter()
                 .find(|preset| preset.name == name)
-                .ok_or(EditError::Graph)?,
+                .ok_or_else(|| EditError::Graph {
+                    name: name.to_owned(),
+                })?,
         ),
         None => None,
     };
@@ -165,6 +170,15 @@ pub fn set_keyframe_graph(
             properties.iter().any(|name| name == property)
         }
     };
+    // A key there with none before it: the clip's first on that setting.
+    let first_there = segment.common_keyframes.iter().any(|group| {
+        eases(&group.property_type)
+            && group
+                .keyframe_list
+                .iter()
+                .any(|key| key.time_offset == offset)
+            && !spans_there(group)
+    });
     for group in &mut segment.common_keyframes {
         if !eases(&group.property_type) || !spans_there(group) {
             continue;
@@ -187,7 +201,11 @@ pub fn set_keyframe_graph(
         }
     }
     if spans == 0 {
-        return Err(EditError::NoKey);
+        return Err(if first_there {
+            EditError::FirstKey { offset }
+        } else {
+            EditError::NoKey
+        });
     }
     let list = &mut draft.keyframe_graph_list;
     for graph in new {
@@ -240,7 +258,8 @@ pub fn key_pose(
     let graphs = draft.keyframe_graph_list.clone();
     let segment = keyed(draft, segment_id, offset)?;
     let at = Micros(segment.target.start.0.saturating_add(offset.0));
-    let (clip, uniform) = cutlass_model::clip_at(segment, &graphs, at).ok_or(EditError::KeyTime)?;
+    let (clip, uniform) =
+        cutlass_model::clip_at(segment, &graphs, at).ok_or(EditError::KeysUnread)?;
     let was_scale = if uniform.on {
         uniform.value
     } else {
@@ -332,12 +351,28 @@ pub fn key_values(
     offset: Micros,
     values: &[(String, f64)],
 ) -> Result<(), EditError> {
-    if values.is_empty()
-        || values
-            .iter()
-            .any(|(property, value)| !is_keyable(property) || !in_range(property, *value))
-    {
-        return Err(EditError::KeyValue);
+    if values.is_empty() {
+        return Err(EditError::KeyName {
+            name: String::new(),
+        });
+    }
+    for (property, value) in values {
+        if !is_keyable(property) {
+            return Err(EditError::KeyName {
+                name: property.clone(),
+            });
+        }
+        if let Some(range) = refused(property, *value) {
+            return Err(EditError::KeyRange {
+                name: property.clone(),
+                range,
+            });
+        }
+    }
+    for (property, value) in values {
+        if let Some(control) = cutlass_model::effect_control_id(property) {
+            takes_effect_key(draft, segment_id, property, control, *value)?;
+        }
     }
     let segment = keyed(draft, segment_id, offset)?;
     for (property, value) in values {
@@ -346,10 +381,101 @@ pub fn key_values(
     Ok(())
 }
 
-/// Whether `value` is one `property` can hold, as the edit that stores it
-/// takes: a scale above zero, an opacity from 0 to 1, an Adjust slider
-/// from -1 to 1, a colour strength from 0 to 1, a text or shape style its
-/// edit takes, anything else finite.
+/// The range `property` takes, in words, when `value` is not one it can
+/// hold as the edit that stores it takes: a scale above zero, an opacity
+/// from 0 to 1, an Adjust slider from -1 to 1, a colour strength from 0
+/// to 1, a count of typed characters not below 0, a text or shape style
+/// its edit takes, anything else finite. `None` when the value is taken.
+fn refused(property: &str, value: f64) -> Option<&'static str> {
+    let range = key_range(property);
+    (!in_range(property, value)).then_some(range)
+}
+
+/// What [`in_range`] takes for `property`, in words.
+fn key_range(property: &str) -> &'static str {
+    if SCALE_KEYS.contains(&property) {
+        return "a number above 0 (1 is the clip's own size); 0 is refused, so squash to a small amount such as 0.01";
+    }
+    if property == cutlass_model::CAMERA_LENS_KEY {
+        return "a length above 0 mm";
+    }
+    if ADJUST_KEYS.contains(&property)
+        || cutlass_model::HSL_KEYS.contains(&property)
+        || cutlass_model::WHEEL_KEYS.contains(&property)
+    {
+        return "-1 to 1";
+    }
+    if cutlass_model::TEXT_TYPED_KEYS.contains(&property) {
+        return "0 and up (whole characters typed)";
+    }
+    if let Some(key) = cutlass_model::TextStyleKey::of(property) {
+        return key.range();
+    }
+    if let Some(key) = cutlass_model::ShapeStyleKey::of(property) {
+        return key.range();
+    }
+    if OPACITY_KEYS.contains(&property)
+        || property == cutlass_model::CAMERA_BLUR_KEY
+        || cutlass_model::is_unit_colour_key(property)
+        || cutlass_model::GLOW_STRENGTH_KEYS.contains(&property)
+        || cutlass_model::RELIGHT_STRENGTH_KEYS.contains(&property)
+        || cutlass_model::SKIN_KEYS.contains(&property)
+        || cutlass_model::RELIGHT_COLOR_KEYS.contains(&property)
+        || cutlass_model::CANVAS_COLOR_KEYS.contains(&property)
+        || cutlass_model::MOTION_BLUR_LENGTH_KEYS.contains(&property)
+        || cutlass_model::MOTION_BLUR_BLEND_KEYS.contains(&property)
+        || cutlass_model::GLOW_RANGE_KEYS.contains(&property)
+    {
+        return "0 to 1";
+    }
+    "a finite number"
+}
+
+/// Whether the clip `segment_id` is a recipe effect whose control
+/// `control` (keyed as `property`) takes keys and holds `value`: a speed
+/// control is never keyed, and a value past the control's range is
+/// refused, as setting it is.
+fn takes_effect_key(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    property: &str,
+    control: &str,
+    value: f64,
+) -> Result<(), EditError> {
+    let not_keyed = || EditError::KeyName {
+        name: property.to_owned(),
+    };
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    let material = &draft.tracks[track_index].segments[segment_index].material_id;
+    let Some(cutlass_model::MaterialRef::VideoEffect(effect)) =
+        draft.materials.get(material.as_str())
+    else {
+        return Err(not_keyed());
+    };
+    let recipe = cutlass_effects::recipe(&effect.effect_id).ok_or_else(not_keyed)?;
+    let Some(found) = recipe.controls.iter().find(|found| found.id == control) else {
+        return Err(EditError::UnknownControl {
+            effect: effect.effect_id.clone(),
+            control: control.to_owned(),
+            controls: super::effect::control_names(recipe),
+        });
+    };
+    if !found.keyable() {
+        return Err(not_keyed());
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let narrow = value as f32;
+    if narrow < found.min || narrow > found.max {
+        return Err(EditError::ControlRange {
+            effect: effect.effect_id.clone(),
+            control: control.to_owned(),
+            range: super::effect::control_range(found),
+        });
+    }
+    Ok(())
+}
+
+/// Whether `value` is one `property` can hold; see [`refused`].
 fn in_range(property: &str, value: f64) -> bool {
     if !value.is_finite() {
         return false;
@@ -369,6 +495,7 @@ fn in_range(property: &str, value: f64) -> bool {
     if cutlass_model::is_unit_colour_key(property)
         || cutlass_model::GLOW_STRENGTH_KEYS.contains(&property)
         || cutlass_model::RELIGHT_STRENGTH_KEYS.contains(&property)
+        || cutlass_model::SKIN_KEYS.contains(&property)
         || cutlass_model::RELIGHT_COLOR_KEYS.contains(&property)
         || cutlass_model::CANVAS_COLOR_KEYS.contains(&property)
         || cutlass_model::MOTION_BLUR_LENGTH_KEYS.contains(&property)
@@ -376,6 +503,9 @@ fn in_range(property: &str, value: f64) -> bool {
         || cutlass_model::GLOW_RANGE_KEYS.contains(&property)
     {
         return (0.0..=1.0).contains(&value);
+    }
+    if cutlass_model::TEXT_TYPED_KEYS.contains(&property) {
+        return value >= 0.0;
     }
     if let Some(key) = cutlass_model::TextStyleKey::of(property) {
         return key.takes(value);
@@ -393,8 +523,13 @@ pub fn unkey_values(
     offset: Micros,
     properties: &[String],
 ) -> Result<(), EditError> {
-    if properties.is_empty() || properties.iter().any(|property| !is_keyable(property)) {
-        return Err(EditError::KeyValue);
+    if properties.is_empty() {
+        return Err(EditError::KeyName {
+            name: String::new(),
+        });
+    }
+    if let Some(name) = properties.iter().find(|property| !is_keyable(property)) {
+        return Err(EditError::KeyName { name: name.clone() });
     }
     let segment = keyed(draft, segment_id, offset)?;
     let graphs: Vec<String> = segment
@@ -424,7 +559,11 @@ fn keyed<'a>(
     ensure_unlocked(draft.tracks[track_index].attribute)?;
     let segment = &mut draft.tracks[track_index].segments[segment_index];
     if offset.0 < 0 || offset.0 > segment.target.duration.0 {
-        return Err(EditError::KeyTime);
+        return Err(EditError::KeyTime {
+            segment: segment.id.clone(),
+            offset,
+            length: segment.target.duration,
+        });
     }
     Ok(segment)
 }
@@ -727,10 +866,13 @@ mod tests {
             ("KFTypeRelightColorG", -0.5),
             ("KFTypeCanvasColorB", 1.5),
             ("KFTypeMotionBlurBlend", -0.1),
+            ("KFTypeTextTyped", -1.0),
         ] {
-            assert_eq!(
-                session.apply(1, &[values(0, &[(name, value)])]),
-                Err(EditError::KeyValue),
+            assert!(
+                matches!(
+                    session.apply(1, &[values(0, &[(name, value)])]),
+                    Err(EditError::KeyRange { name: refused, .. }) if refused == name
+                ),
                 "{name}"
             );
         }
@@ -759,7 +901,11 @@ mod tests {
         let mut session = open();
         assert_eq!(
             session.apply(1, &[pose(1_000_001, 0.0)]),
-            Err(EditError::KeyTime)
+            Err(EditError::KeyTime {
+                segment: "a".into(),
+                offset: Micros(1_000_001),
+                length: Micros(1_000_000),
+            })
         );
         assert_eq!(
             session.apply(
@@ -798,11 +944,13 @@ mod tests {
         let revision = session.apply(revision, &[pose(500_000, 1.0)]).unwrap();
         assert_eq!(
             session.apply(revision, &[graph(0, Some("Ease In"))]),
-            Err(EditError::NoKey)
+            Err(EditError::FirstKey { offset: Micros(0) })
         );
         assert_eq!(
             session.apply(revision, &[graph(500_000, Some("Wobble"))]),
-            Err(EditError::Graph)
+            Err(EditError::Graph {
+                name: "Wobble".to_owned()
+            })
         );
         let revision = session
             .apply(revision, &[graph(500_000, Some("Ease In"))])
@@ -858,7 +1006,9 @@ mod tests {
         };
         assert_eq!(
             session.apply(1, &[add(&["KFTypeVolume"])]),
-            Err(EditError::KeyValue)
+            Err(EditError::KeyName {
+                name: "KFTypeVolume".to_owned()
+            })
         );
         session
             .apply(1, &[add(&["KFTypePositionX", "KFTypePositionY"])])
@@ -1026,6 +1176,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_hold_curve_steps_to_its_key_and_is_stored_as_a_graph() {
+        let mut session = open();
+        let revision = session.apply(1, &[pose(0, 0.0)]).unwrap();
+        let revision = session
+            .apply(
+                revision,
+                &[Request::AddKeyframe {
+                    segment_id: "a".into(),
+                    offset: Micros(0),
+                    properties: Vec::new(),
+                }],
+            )
+            .unwrap();
+        let revision = session.apply(revision, &[pose(600_000, 1.0)]).unwrap();
+        session
+            .apply(revision, &[graph(600_000, Some(cutlass_model::HOLD))])
+            .unwrap();
+        let x = |draft: &cutlass_model::Draft, at: i64| {
+            let segment = &draft.tracks[0].segments[0];
+            cutlass_model::clip_at(segment, &draft.keyframe_graph_list, Micros(at))
+                .unwrap()
+                .0
+                .transform
+                .x
+        };
+        let draft = session.draft().clone();
+        assert_eq!(x(&draft, 300_000), 0.0);
+        assert_eq!(x(&draft, 599_999), 0.0);
+        assert_eq!(x(&draft, 600_000), 1.0);
+        let stored = draft
+            .keyframe_graph_list
+            .iter()
+            .find(|graph| graph.resource_name == cutlass_model::HOLD)
+            .unwrap();
+        assert_eq!(stored.resource_id, "cutlass-graph-hold");
+        // Written and read back, it still holds.
+        let json = serde_json::to_string(&draft).unwrap();
+        let back: cutlass_model::Draft = serde_json::from_str(&json).unwrap();
+        assert_eq!(x(&back, 599_999), 0.0);
+        assert_eq!(x(&back, 600_000), 1.0);
+    }
+
     fn values(offset: i64, values: &[(&str, f64)]) -> Request {
         Request::KeyValues {
             segment_id: "a".into(),
@@ -1100,15 +1293,32 @@ mod tests {
     fn a_value_nothing_plays_or_off_the_clip_is_refused() {
         let mut session = open();
         for (request, error) in [
-            (values(0, &[("KFTypeBrightness", 0.5)]), EditError::KeyValue),
+            (
+                values(0, &[("KFTypeBrightness", 0.5)]),
+                EditError::KeyName {
+                    name: "KFTypeBrightness".to_owned(),
+                },
+            ),
             (
                 values(0, &[("KFTypeVolume", f64::NAN)]),
-                EditError::KeyValue,
+                EditError::KeyRange {
+                    name: "KFTypeVolume".to_owned(),
+                    range: "a finite number",
+                },
             ),
-            (values(0, &[]), EditError::KeyValue),
+            (
+                values(0, &[]),
+                EditError::KeyName {
+                    name: String::new(),
+                },
+            ),
             (
                 values(2_000_000, &[("KFTypeVolume", 1.0)]),
-                EditError::KeyTime,
+                EditError::KeyTime {
+                    segment: "a".into(),
+                    offset: Micros(2_000_000),
+                    length: Micros(1_000_000),
+                },
             ),
             (
                 Request::UnkeyValues {
@@ -1120,6 +1330,16 @@ mod tests {
             ),
         ] {
             assert_eq!(session.apply(1, &[request]), Err(error));
+        }
+    }
+
+    #[test]
+    fn a_skin_slider_takes_keys_from_0_to_1() {
+        for key in cutlass_model::SKIN_KEYS {
+            assert_eq!(super::refused(key, 0.0), None, "{key}");
+            assert_eq!(super::refused(key, 1.0), None, "{key}");
+            assert_eq!(super::refused(key, 1.5), Some("0 to 1"), "{key}");
+            assert_eq!(super::refused(key, -0.2), Some("0 to 1"), "{key}");
         }
     }
 }

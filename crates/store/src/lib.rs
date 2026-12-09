@@ -4,7 +4,9 @@
 //! file becomes one timeline. The top draft replaces the main timeline
 //! only when it is newer and the platform is outside the desktop. Repair
 //! names problems and does not change the loaded draft. Neither pushes
-//! history. The undo stack stays in the session.
+//! history. The undo stack is the session's; the store keeps the history a
+//! session wrote beside its draft, and gives it back while it ends at the
+//! draft opened.
 
 #![forbid(unsafe_code)]
 
@@ -12,7 +14,9 @@ mod atomic;
 mod backup;
 mod bundle;
 mod enhance;
+mod faces;
 mod folder;
+mod history;
 mod hold;
 mod json;
 mod matte;
@@ -22,6 +26,7 @@ mod reframe;
 mod relight;
 mod removed;
 mod repair;
+mod sound;
 mod stable;
 mod templates;
 mod upgrade;
@@ -35,11 +40,13 @@ pub use bundle::{
 };
 pub use cutlass_model::Draft;
 pub use enhance::{EnhanceKey, enhanced_file, find_enhanced};
+pub use faces::{ClipFaces, FacesKey, load_faces, save_faces};
 pub use folder::{
     DockItem, DraftMeta, Folder, IdMap, IdPair, MaterialBin, Opened, ProjectIndex, TimelineEntry,
     TimelineLayout, open,
 };
-pub use hold::{Hold, held_address, hold};
+pub use history::{HISTORY_FILE, NoHistory, read_history};
+pub use hold::{Hold, Holder, held_address, hold, holder, name_holder};
 pub use json::{JsonLimit, parse_draft, write_draft};
 pub use matte::{MatteKey, find_matte, matte_file, remove_mattes_but};
 pub use projects::{
@@ -51,6 +58,7 @@ pub use reframe::{ReframeKey, SubjectPath, load_subject_path, save_subject_path}
 pub use relight::{RelightKey, find_relight, relight_file};
 pub use removed::{RemoveKey, find_removed, remove_removed_but, removed_file};
 pub use repair::{RepairNote, repair};
+pub use sound::{SoundKey, SoundKind, find_sound, sound_file};
 pub use stable::{StableKey, load_camera_path, save_camera_path};
 pub use templates::{
     ListedTemplate, TEMPLATE_FILE, TEMPLATE_FORMAT_VERSION, TEMPLATE_PREVIEW_DIR, TemplateInfo,
@@ -85,8 +93,9 @@ pub enum StoreError {
     BackupRefused { path: PathBuf },
     /// The filesystem refused the read or the write.
     Io { path: PathBuf, message: String },
-    /// Another process already holds `.locked` in this folder.
-    Held { path: PathBuf },
+    /// Another process already holds `.locked` in this folder; `holder`
+    /// is the process its lock file names.
+    Held { path: PathBuf, holder: Holder },
     /// A project name is empty or only spaces.
     EmptyName,
     /// A project saved as a template marks no clip as a slot.
@@ -147,8 +156,12 @@ impl fmt::Display for StoreError {
             Self::Io { path, message } => {
                 write!(formatter, "could not access {}: {message}", path.display())
             }
-            Self::Held { path } => {
-                write!(formatter, "the folder {} is already held", path.display())
+            Self::Held { path, holder } => {
+                write!(
+                    formatter,
+                    "the folder {} is already held by {holder}",
+                    path.display()
+                )
             }
             Self::EmptyName => formatter.write_str("a project needs a name"),
             Self::NoSlots => {

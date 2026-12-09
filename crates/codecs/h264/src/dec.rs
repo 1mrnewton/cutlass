@@ -1063,31 +1063,144 @@ fn matrix_cicp(matrix: ColorMatrix) -> u8 {
     }
 }
 
-/// The engine's packed picture: the three planes one after the other, with
-/// the colour description and the sample range the stream's VUI gave.
+/// The decoded samples of one picture as the engine takes them: the
+/// stream's own chroma layout, and above 8 bits its own samples.
+struct Native<'a> {
+    width: u32,
+    height: u32,
+    pixel: PixelFormat,
+    planes: NativePlanes<'a>,
+}
+
+enum NativePlanes<'a> {
+    Eight([&'a [u8]; 3]),
+    /// Samples written as little-endian pairs after the shift.
+    Wide([&'a [u16]; 3], Shift),
+}
+
+/// How a deep sample is brought to the depth of the engine's format. The
+/// engine has 10- and 12-bit formats, so 9 and 11 bits move up one bit,
+/// and 13 and 14 bits move down to 12.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Shift {
+    Up(u32),
+    Down(u32),
+}
+
+/// The engine's format and the shift for samples of `bits` bits, given
+/// the layout's formats at 10 and at 12 bits.
+pub(crate) fn wide_format(bits: u8, [ten, twelve]: [PixelFormat; 2]) -> (PixelFormat, Shift) {
+    let bits = u32::from(bits);
+    match bits {
+        ..=10 => (ten, Shift::Up(10u32.saturating_sub(bits))),
+        11 | 12 => (twelve, Shift::Up(12 - bits)),
+        _ => (twelve, Shift::Down(bits - 12)),
+    }
+}
+
+/// The richest samples `frame` carries: its full-depth 4:2:0, 4:2:2 or
+/// 4:4:4 planes when it has them, else the 8-bit 4:2:0 view.
+fn native(frame: &VideoOutput) -> Native<'_> {
+    use PixelFormat as P;
+    let wide = |(width, height): (u32, u32), bits, formats, planes| {
+        let (pixel, shift) = wide_format(bits, formats);
+        Native {
+            width,
+            height,
+            pixel,
+            planes: NativePlanes::Wide(planes, shift),
+        }
+    };
+    let eight = |(width, height): (u32, u32), pixel, planes| Native {
+        width,
+        height,
+        pixel,
+        planes: NativePlanes::Eight(planes),
+    };
+    let ten420 = [P::Yuv420p10, P::Yuv420p12];
+    if let Some(p) = &frame.yuv420p10 {
+        return wide((p.width(), p.height()), 10, ten420, [p.y(), p.u(), p.v()]);
+    }
+    if let Some(p) = &frame.yuv420_high {
+        let size = (p.width(), p.height());
+        return wide(size, p.bit_depth(), ten420, [p.y(), p.u(), p.v()]);
+    }
+    if let Some(p) = &frame.yuv422_high {
+        let size = (p.width(), p.height());
+        let formats = [P::Yuv422p10, P::Yuv422p12];
+        return wide(size, p.bit_depth(), formats, [p.y(), p.u(), p.v()]);
+    }
+    if let Some(p) = &frame.yuv444_high {
+        let size = (p.width(), p.height());
+        let formats = [P::Yuv444p10, P::Yuv444p12];
+        return wide(size, p.bit_depth(), formats, [p.y(), p.u(), p.v()]);
+    }
+    if let Some(p) = &frame.yuv422 {
+        return eight((p.width(), p.height()), P::Yuv422p, [p.y(), p.u(), p.v()]);
+    }
+    if let Some(p) = &frame.yuv444 {
+        return eight((p.width(), p.height()), P::Yuv444p, [p.y(), p.u(), p.v()]);
+    }
+    let p = &frame.picture;
+    eight((p.width(), p.height()), P::Yuv420p, [p.y(), p.u(), p.v()])
+}
+
+/// `words` into `dst` as little-endian pairs, each moved by `shift`.
+fn pack_wide(dst: &mut [u8], words: &[u16], shift: Shift) {
+    let pairs = dst.as_chunks_mut::<2>().0;
+    match shift {
+        Shift::Up(0) => {
+            for (pair, &word) in pairs.iter_mut().zip(words) {
+                *pair = word.to_le_bytes();
+            }
+        }
+        Shift::Up(up) => {
+            for (pair, &word) in pairs.iter_mut().zip(words) {
+                *pair = (word << up).to_le_bytes();
+            }
+        }
+        Shift::Down(down) => {
+            for (pair, &word) in pairs.iter_mut().zip(words) {
+                *pair = (word >> down).to_le_bytes();
+            }
+        }
+    }
+}
+
+/// The engine's packed picture: the three planes one after the other, in
+/// the stream's chroma layout and, above 8 bits, two little-endian bytes a
+/// sample, with the colour description and the sample range the stream's
+/// VUI gave.
 fn picture_output(
     frame: &VideoOutput,
     packed: &mut Vec<std::sync::Arc<Vec<u8>>>,
 ) -> Result<Output, CodecError> {
-    let planes = [frame.picture.y(), frame.picture.u(), frame.picture.v()];
-    let len = planes
-        .iter()
-        .fold(0usize, |len, plane| len.saturating_add(plane.len()));
+    let native = native(frame);
+    let (lens, sample) = match &native.planes {
+        NativePlanes::Eight(planes) => (planes.map(<[u8]>::len), 1usize),
+        NativePlanes::Wide(planes, _) => (planes.map(<[u16]>::len), 2),
+    };
+    let len = lens.iter().fold(0usize, |len, plane| {
+        len.saturating_add(plane.saturating_mul(sample))
+    });
     let mut bytes = packed_buffer(packed, len);
     if let Some(bytes) = std::sync::Arc::get_mut(&mut bytes) {
         let mut rest = bytes.as_mut_slice();
-        for plane in planes {
-            let Some((into, after)) = rest.split_at_mut_checked(plane.len()) else {
+        for (at, plane_len) in lens.into_iter().enumerate() {
+            let Some((into, after)) = rest.split_at_mut_checked(plane_len * sample) else {
                 break;
             };
-            into.copy_from_slice(plane);
+            match &native.planes {
+                NativePlanes::Eight(planes) => into.copy_from_slice(planes[at]),
+                NativePlanes::Wide(planes, shift) => pack_wide(into, planes[at], *shift),
+            }
             rest = after;
         }
     }
     let mut info = PictureInfo::new(
-        frame.picture.width(),
-        frame.picture.height(),
-        PixelFormat::Yuv420p,
+        native.width,
+        native.height,
+        native.pixel,
         frame.primaries,
         frame.transfer,
     );
@@ -1117,7 +1230,10 @@ impl VideoDecoder for H264Decoder {
         let mut poc = self.poc.clone();
         let mut grain = self.grain.clone();
         // The unit is split into NAL units once, for both passes over it.
-        let nals = nal::access_unit(&packet.data, self.length_size)?;
+        let nals = colour_planes_in_turn(
+            &self.sets,
+            nal::access_unit(&packet.data, self.length_size)?,
+        )?;
         let slices = nals
             .iter()
             .any(|nal| matches!(nal.kind, 1 | 2 | 5 | 20 | 21));
@@ -1216,6 +1332,67 @@ impl VideoDecoder for H264Decoder {
             let _ = self.apply_extra(&extra);
         }
     }
+}
+
+/// Puts the slices of a picture coded as separate colour planes in plane
+/// order, each plane's slices in the order they came. Clause 7.4.1.2.5
+/// lets slices of the three planes interleave; each plane is decoded on its
+/// own (clause 8, `separate_colour_plane_flag`), and the decoder finishes
+/// one plane before it starts the next. A unit without such a picture is
+/// returned as it is.
+fn colour_planes_in_turn(sets: &Sets, nals: Vec<Nal>) -> Result<Vec<Nal>, CodecError> {
+    let maybe = sets.sps.iter().flatten().any(|sps| sps.separate)
+        || nals
+            .iter()
+            .filter(|nal| nal.kind == 7)
+            .any(|nal| set::parse_sps(&nal.rbsp).is_ok_and(|sps| sps.separate));
+    if !maybe {
+        return Ok(nals);
+    }
+    let mut sps_of = sets.sps.clone();
+    let mut pps_of = sets.pps.clone();
+    let mut planes: Vec<(usize, u8)> = Vec::new();
+    for (index, nal) in nals.iter().enumerate() {
+        match nal.kind {
+            7 => {
+                let sps = set::parse_sps(&nal.rbsp)?;
+                let id = usize::from(sps.id);
+                sps_of[id] = Some(sps);
+            }
+            8 => {
+                let pps = set::parse_pps_in(&nal.rbsp, &sps_of, &sets.subset)?;
+                let id = usize::from(pps.id);
+                pps_of[id] = Some(pps);
+            }
+            1 | 5 => {
+                let mut bits = Bits::new(&nal.rbsp);
+                bits.ue()?;
+                bits.ue()?;
+                let pps_id = bits.ue()?;
+                let separate = pps_of
+                    .get(pps_id as usize)
+                    .and_then(Option::as_ref)
+                    .and_then(|pps| sps_of.get(usize::from(pps.sps_id)))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|sps| sps.separate);
+                if !separate {
+                    return Ok(nals);
+                }
+                planes.push((index, u8::try_from(bits.u(2)?).unwrap_or(u8::MAX)));
+            }
+            _ => {}
+        }
+    }
+    if planes.windows(2).all(|pair| pair[0].1 <= pair[1].1) {
+        return Ok(nals);
+    }
+    let mut order = planes.clone();
+    order.sort_by_key(|&(_, plane)| plane);
+    let mut out = nals.clone();
+    for (&(slot, _), &(from, _)) in planes.iter().zip(&order) {
+        out[slot] = nals[from].clone();
+    }
+    Ok(out)
 }
 
 fn au_depth(sets: &Sets, nals: &[Nal], current: u8) -> Result<u8, CodecError> {
@@ -6250,6 +6427,7 @@ mod tests {
             mb_height: 1,
             weight4: [[16; 16]; 6],
             weight8: [[16; 64]; 6],
+            scaling_present: false,
             range: ColorRange::Limited,
             primaries: ColorPrimaries::Unspecified,
             transfer: Transfer::Unspecified,
@@ -6991,9 +7169,15 @@ mod tests {
                 .map(|(at, unit)| Packet::video(unit, at as i64, 1, 30, at == 0))
                 .collect();
             let params = annex_b_params(width, height);
-            let one = shown(&mut H264Decoder::open(&params).unwrap(), &packets);
-            assert_eq!(one.len(), 12, "{name}");
-            let want = packed_shown(&one);
+            // The engine's picture on one thread, packed at the stream's
+            // own depth and chroma layout.
+            let mut alone = super::open_access(&params, 1).unwrap();
+            let mut want = Vec::new();
+            for packet in &packets {
+                want.extend(packed_of(Decoder::push(&mut alone, packet).unwrap()));
+            }
+            want.extend(packed_of(Decoder::drain(&mut alone).unwrap()));
+            assert_eq!(want.len(), 12, "{name}");
             let mut engine = super::open_access(&params, 4).unwrap();
             let mut got = Vec::new();
             for packet in &packets {

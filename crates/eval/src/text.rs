@@ -23,7 +23,8 @@ use cutlass_text::{FaceSource, GlyphLook, StyledFace, TextCache, TextSource, tex
 
 use crate::Fonts;
 use crate::gpu::{GpuLayer, GpuSource};
-use crate::media::{gpu_place, picture_transform, place_with};
+use crate::media::solid::Placing;
+use crate::media::{place_with, posed_transform};
 
 pub(crate) struct TextLayer {
     pub(crate) paint_layer: i32,
@@ -77,19 +78,20 @@ impl PlacedText {
     /// it, so the canvas-sized picture is never built.
     pub(crate) fn gpu(&self) -> Option<Vec<GpuLayer>> {
         let size = (self.raster.width(), self.raster.height());
+        let placing = Placing::of(self.transform, size, (self.width, self.height))?;
         let placement = Placement {
-            to_picture: gpu_place(self.transform, size, (self.width, self.height))?,
+            to_picture: placing.to_picture(),
             picture: size,
             to_oriented: Affine::IDENTITY,
             oriented: size,
             to_texture: Affine::IDENTITY,
             opacity: f64::from(self.transform.opacity()) / 255.0,
         };
-        Some(vec![GpuLayer {
+        Some(placing.layers(GpuLayer {
             source: GpuSource::Rgba(self.raster.clone()),
             placement,
             backdrop: None,
-        }])
+        }))
     }
 }
 
@@ -182,14 +184,9 @@ pub(crate) fn text_layers(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) = picture_transform(
-                &clip,
-                &uniform,
-                width,
-                height,
-                cutlass_model::camera_at(draft, time),
-            )
-            .map(crate::media::PictureTransform::native) else {
+            let Some(transform) = posed_transform(draft, time, &clip, &uniform, width, height)
+                .map(crate::media::PictureTransform::native)
+            else {
                 continue;
             };
             if transform.omitted() {
@@ -259,11 +256,20 @@ pub(crate) fn text_layers(
                 }
                 let glow = glow(draft, segment, time);
                 // Letters on the move are drawn for each frame and not kept.
-                let steps = cutlass_model::letters_at(draft, segment, time);
+                let motion = Motion {
+                    steps: cutlass_model::letters_at(draft, segment, time),
+                    // A title being typed shows more of itself as time goes.
+                    typed: cutlass_model::typed_at(
+                        material,
+                        segment,
+                        &draft.keyframe_graph_list,
+                        time,
+                    ),
+                };
                 // A title too large to draw at the density asked for was
                 // drawn at a lower one: it is kept for what was asked, so
                 // it is not tried and drawn again at every frame.
-                let still = steps.is_empty() && keyed.is_none();
+                let still = motion.steps.is_empty() && keyed.is_none() && motion.typed.is_none();
                 let kept = rasters
                     .get(&segment.id)
                     .filter(|(asked, _, _)| *asked == wanted && still)
@@ -278,7 +284,7 @@ pub(crate) fn text_layers(
                             segment,
                             time,
                             wanted,
-                            &steps,
+                            &motion,
                         ) else {
                             continue;
                         };
@@ -326,7 +332,8 @@ fn recolor(material: &MaterialText, rgb: [f64; 3]) -> MaterialText {
 
 /// A title drawn with `density` pixels to each shown pixel, and that
 /// density; at 1 when it cannot be drawn larger. Its letters are posed by
-/// the letter animations at `time`, `steps`.
+/// the letter animations at `time`, and only its typed characters show,
+/// with its caret when lit: its `motion`.
 fn title_picture(
     faces: Faces<'_>,
     material: &MaterialText,
@@ -334,8 +341,9 @@ fn title_picture(
     segment: &Segment,
     time: Micros,
     density: f64,
-    steps: &[LetterStep],
+    motion: &Motion,
 ) -> Option<(f64, CpuBytes)> {
+    let steps = &motion.steps;
     let draw = |density: f64| {
         let mut larger = material.clone();
         larger.font_size *= density;
@@ -365,6 +373,13 @@ fn title_picture(
                 .collect();
             source.set_poses(poses);
         }
+        if let Some(typed) = motion.typed {
+            let caret = typed
+                .caret
+                .then(|| cutlass_text::text_caret(material))
+                .flatten();
+            source.set_typing(Some(typed.shown), caret);
+        }
         match source.sample(time) {
             Sample::Ready(Picture::Cpu(bytes)) => Some((density, bytes)),
             _ => None,
@@ -376,6 +391,13 @@ fn title_picture(
         return Some(drawn);
     }
     draw(1.0)
+}
+
+/// How a title's letters move at a moment: the letter animations' steps,
+/// and how much of it is typed.
+struct Motion {
+    steps: Vec<LetterStep>,
+    typed: Option<cutlass_model::Typed>,
 }
 
 /// Picture pixels per shown pixel for a title at this clip scale: the
@@ -611,7 +633,7 @@ fn caption_picture(
     } = *shown;
     let style = cutlass_captions::caption_style(&material.caption_style);
     let styles = style.map_or_else(RangeStyles::identity, |style| {
-        style.styles(material.font_size)
+        style.styles_in(material.font_size, material.caption_accent_rgb())
     });
     let limits = cutlass_captions::caption_limits(&material.caption_style);
     let frame = sample_caption(&CaptionQuery {
@@ -804,6 +826,7 @@ fn caption_looks(
                     dy: f64::from(dy / font_size),
                     scale: f64::from(scale),
                     turn,
+                    ..LetterPose::REST
                 },
                 ink: (fill != base).then_some(fill),
                 back,
@@ -940,6 +963,290 @@ mod tests {
 
     fn ink(rgba: &[u8]) -> bool {
         rgba.chunks(4).any(|pixel| pixel == [255, 255, 255, 255])
+    }
+
+    /// The columns of a 256 wide frame that hold white ink.
+    fn inked_columns(rgba: &[u8]) -> Vec<usize> {
+        let mut columns: Vec<usize> = rgba
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[0] > 200 && pixel[3] > 200)
+            .map(|(at, _)| at % 256)
+            .collect();
+        columns.sort_unstable();
+        columns.dedup();
+        columns
+    }
+
+    #[test]
+    fn a_title_on_its_own_lane_takes_a_mask_that_moves_with_it() {
+        let mut draft = text_segment("AAAA", false);
+        let mut lane = cutlass_model::Track::main("titles");
+        lane.kind = cutlass_model::TrackType::Text;
+        let line = draft.tracks[0].segments.remove(0);
+        lane.segments.push(line);
+        draft.tracks.insert(0, lane);
+        let bare = inked_columns(&pixels(&draft, 0));
+        assert!(bare.first().is_some_and(|x| *x < 60), "{bare:?}");
+        assert!(bare.last().is_some_and(|x| *x > 196), "{bare:?}");
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetMask {
+                    segment_id: cutlass_model::SegmentId::new("line"),
+                    material_id: "round".into(),
+                    mask: Some(cutlass_effects::Mask::new(
+                        cutlass_effects::MaskShape::Circle,
+                    )),
+                }],
+            )
+            .unwrap();
+        // A circle a quarter of the canvas across each way from the
+        // title's middle keeps the middle letters and cuts the ends.
+        let masked = inked_columns(&pixels(session.draft(), 0));
+        assert!(!masked.is_empty());
+        assert!(masked.iter().all(|x| (64..=192).contains(x)), "{masked:?}");
+        assert!(masked.iter().any(|x| (120..=136).contains(x)), "{masked:?}");
+        // Moved right, the title takes its mask along.
+        let mut moved = session.draft().clone();
+        moved.tracks[0].segments[0].clip.transform.x = 0.25;
+        let shifted = inked_columns(&pixels(&moved, 0));
+        assert!(
+            shifted.iter().all(|x| (96..=224).contains(x)),
+            "{shifted:?}"
+        );
+        assert!(
+            shifted.iter().any(|x| (152..=168).contains(x)),
+            "{shifted:?}"
+        );
+    }
+
+    #[test]
+    fn a_painted_range_draws_in_its_own_color_and_the_rest_in_the_titles() {
+        let draft = text_segment("AAAA", false);
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetTextRangeColor {
+                    segment_id: cutlass_model::SegmentId::new("line"),
+                    start: 0,
+                    end: 2,
+                    color: "#FF0000".to_owned(),
+                    face: String::new(),
+                }],
+            )
+            .unwrap();
+        let rgba = pixels(session.draft(), 0);
+        let columns = |wanted: [u8; 4]| -> Vec<usize> {
+            let mut columns: Vec<usize> = rgba
+                .chunks(4)
+                .enumerate()
+                .filter(|(_, pixel)| *pixel == wanted)
+                .map(|(at, _)| at % 256)
+                .collect();
+            columns.sort_unstable();
+            columns.dedup();
+            columns
+        };
+        let (red, white) = (columns([255, 0, 0, 255]), columns([255, 255, 255, 255]));
+        assert!(!red.is_empty() && !white.is_empty());
+        // The first two letters are red and lie left of the white two.
+        assert!(red.iter().max() < white.iter().min(), "{red:?} {white:?}");
+    }
+
+    #[test]
+    fn a_gradient_title_runs_from_its_first_color_to_its_last() {
+        use cutlass_model::GradientStop;
+        let draft = text_segment("AAAA", false);
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetTextGradient {
+                    segment_id: cutlass_model::SegmentId::new("line"),
+                    stops: vec![
+                        GradientStop::new("#FF0000", 0.0),
+                        GradientStop::new("#0000FF", 1.0),
+                    ],
+                    angle: 0.0,
+                    radial: false,
+                }],
+            )
+            .unwrap();
+        let rgba = pixels(session.draft(), 0);
+        // The reddest inked pixel lies left of the bluest.
+        let inked: Vec<(usize, &[u8])> = rgba
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] == 255)
+            .map(|(at, pixel)| (at % 256, pixel))
+            .collect();
+        assert!(!inked.is_empty());
+        assert!(
+            !inked
+                .iter()
+                .any(|(_, pixel)| *pixel == [255, 255, 255, 255])
+        );
+        let reddest = inked.iter().max_by_key(|(_, pixel)| pixel[0]).unwrap();
+        let bluest = inked.iter().max_by_key(|(_, pixel)| pixel[2]).unwrap();
+        assert!(reddest.1[0] > 200 && bluest.1[2] > 200);
+        assert!(reddest.0 + 100 < bluest.0, "{} {}", reddest.0, bluest.0);
+    }
+
+    #[test]
+    fn a_typed_title_shows_its_characters_evenly_with_its_caret_after() {
+        let typed = |caret: bool| {
+            let mut session = cutlass_session::Session::open(text_segment("AAAA", false));
+            session
+                .apply(
+                    0,
+                    &[cutlass_session::Request::SetTextTyping {
+                        segment_id: cutlass_model::SegmentId::new("line"),
+                        on: true,
+                        rate: 10.0,
+                        duration: 0,
+                        delay: 0,
+                        caret,
+                        caret_color: "#FF0000".to_owned(),
+                        caret_width: Some(0.1),
+                        caret_blink: 0.0,
+                    }],
+                )
+                .unwrap();
+            session.draft().clone()
+        };
+        let red_columns = |rgba: &[u8]| -> Vec<usize> {
+            rgba.chunks(4)
+                .enumerate()
+                .filter(|(_, pixel)| pixel[0] > 200 && pixel[1] < 60 && pixel[3] > 200)
+                .map(|(at, _)| at % 256)
+                .collect()
+        };
+        let with_caret = typed(true);
+        // Before the first character: only the caret.
+        let start = pixels(&with_caret, 0);
+        assert!(!ink(&start));
+        assert!(!red_columns(&start).is_empty());
+        // A tenth of a second each: one, then all four, the caret after
+        // the last shown.
+        let one = pixels(&with_caret, 150_000);
+        let all = pixels(&with_caret, 450_000);
+        // White, told from the red caret by its green.
+        let white_columns = |rgba: &[u8]| -> Vec<usize> {
+            let mut columns: Vec<usize> = rgba
+                .chunks(4)
+                .enumerate()
+                .filter(|(_, pixel)| pixel[1] > 200 && pixel[3] > 200)
+                .map(|(at, _)| at % 256)
+                .collect();
+            columns.sort_unstable();
+            columns.dedup();
+            columns
+        };
+        let (one_white, all_white) = (white_columns(&one), white_columns(&all));
+        assert!(!one_white.is_empty());
+        assert!(
+            all_white.len() > one_white.len() * 3,
+            "{one_white:?} {all_white:?}"
+        );
+        for (rgba, white) in [(&one, &one_white), (&all, &all_white)] {
+            let red = red_columns(rgba);
+            let last = white.iter().max().copied().unwrap_or(0);
+            assert!(!red.is_empty() && red.iter().all(|column| *column >= last));
+        }
+        // Typed out with no caret, the title draws as it does untyped.
+        let plain = pixels(&text_segment("AAAA", false), 450_000);
+        assert_eq!(pixels(&typed(false), 450_000), plain);
+        assert!(!ink(&pixels(&typed(false), 50_000)));
+    }
+
+    #[test]
+    fn a_ringed_title_stands_round_a_circle_about_its_position() {
+        let draft = text_segment("AAAAAAAAAA", false);
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetTextCurveFit {
+                    segment_id: cutlass_model::SegmentId::new("line"),
+                    fit: true,
+                    radius: 1.0,
+                }],
+            )
+            .unwrap();
+        let rgba = pixels(session.draft(), 0);
+        // A 64 px title 1 em out: its baseline 64 px from the canvas's
+        // middle, the letters, 50 px tall, standing outside it.
+        let inked: Vec<(f32, f32)> = rgba
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] > 200)
+            .map(|(at, _)| {
+                let (x, y) = (
+                    u16::try_from(at % 256).unwrap(),
+                    u16::try_from(at / 256).unwrap(),
+                );
+                (f32::from(x) - 128.0, f32::from(y) - 128.0)
+            })
+            .collect();
+        assert!(!inked.is_empty());
+        let reach = |(x, y): &(f32, f32)| (x * x + y * y).sqrt();
+        let nearest = inked.iter().map(reach).fold(f32::MAX, f32::min);
+        let farthest = inked.iter().map(reach).fold(0.0, f32::max);
+        assert!((60.0..66.0).contains(&nearest), "{nearest}");
+        assert!(farthest < 120.0, "{farthest}");
+        // Ink all the way round: in each quarter of the circle.
+        for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            assert!(
+                inked.iter().any(|(x, y)| x * sx > 30.0 && y * sy > 30.0),
+                "{sx} {sy}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_feature_turned_off_draws_the_letters_apart() {
+        const SHAPING: &[u8] = include_bytes!("../../font/fixtures/shaping.ttf");
+        struct Shaping;
+        impl Fonts for Shaping {
+            fn face(&self, path: &str) -> Option<&[u8]> {
+                (path == "sample.ttf").then_some(SHAPING)
+            }
+        }
+        let draw = |features: &str| {
+            let mut draft = text_segment("fi", false);
+            let mut session = cutlass_session::Session::open(draft.clone());
+            session
+                .apply(
+                    0,
+                    &[cutlass_session::Request::SetTextFontFeatures {
+                        segment_id: cutlass_model::SegmentId::new("line"),
+                        features: features.to_owned(),
+                    }],
+                )
+                .unwrap();
+            draft = session.draft().clone();
+            let mut device = SoftwareDevice::new();
+            let media = ReaderFactory::new();
+            let mut clips = OpenClips::new();
+            frame(
+                &Snapshot::with_fonts(&draft, &Shaping),
+                Micros(0),
+                &mut device,
+                &media,
+                &mut clips,
+                0,
+            )
+            .expect("frame")
+            .rgba
+        };
+        let joined = draw("");
+        let apart = draw("liga=0");
+        assert!(ink(&joined) && ink(&apart));
+        assert_ne!(joined, apart, "the ligature and the two letters differ");
+        assert_eq!(draw("liga=1"), joined);
     }
 
     #[test]
@@ -1133,6 +1440,57 @@ mod tests {
         assert_eq!(inked_span(&pixels(&large, 0), 512), (width, height));
     }
 
+    /// The first and last columns that hold any drawn pixel.
+    fn inked_ends(rgba: &[u8], width: usize) -> (usize, usize) {
+        let columns: Vec<usize> = rgba
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] > 0)
+            .map(|(index, _)| index % width)
+            .collect();
+        (
+            columns.iter().copied().min().unwrap_or(0),
+            columns.iter().copied().max().unwrap_or(0),
+        )
+    }
+
+    #[test]
+    fn a_title_wider_than_the_canvas_keeps_its_size_and_sits_where_it_is_put() {
+        // The line drawn on a canvas wide enough to hold it, 64 pixels left
+        // of the middle, then on one narrower than the line.
+        let mut large = text_segment("AAAAAAAAAA", false);
+        large.canvas_config.width = 1024;
+        large.tracks[0].segments[0].clip.transform.x = -64.0 / 512.0;
+        let shown = pixels(&large, 0);
+        let (width, height) = inked_span(&shown, 1024);
+        let (_, right) = inked_ends(&shown, 1024);
+        assert!(width > 300, "{width}");
+        let mut small = text_segment("AAAAAAAAAA", false);
+        small.tracks[0].segments[0].clip.transform.x = -64.0 / 128.0;
+        let shown = pixels(&small, 0);
+        // Cut by the canvas's sides, not shrunk to fit inside them: as
+        // tall, and its right end as far from the middle.
+        assert_eq!(inked_span(&shown, 256).1, height);
+        let (left, small_right) = inked_ends(&shown, 256);
+        assert_eq!(left, 0);
+        assert_eq!(small_right + 384, right);
+    }
+
+    #[test]
+    fn a_title_past_512_draws_at_its_size() {
+        // Past the old cap of 512, the letter grows with its size.
+        let mut half = text_segment("A", false);
+        half.canvas_config.width = 2048;
+        half.canvas_config.height = 2048;
+        half.materials.texts[0].font_size = 400.0;
+        let mut whole = half.clone();
+        whole.materials.texts[0].font_size = 800.0;
+        let (_, small) = inked_span(&pixels(&half, 0), 2048);
+        let (_, large) = inked_span(&pixels(&whole, 0), 2048);
+        assert!(small > 100, "{small}");
+        assert!(large.abs_diff(small * 2) <= 4, "{small} {large}");
+    }
+
     #[test]
     fn a_typewriter_title_shows_its_letters_one_by_one() {
         let mut draft = text_segment("AAAA", false);
@@ -1161,6 +1519,38 @@ mod tests {
         assert!(one < three && three < all, "{one} {three} {all}");
         // At rest it is the title without an animation.
         let still = text_segment("AAAA", false);
+        assert_eq!(pixels(&draft, 900_000), pixels(&still, 900_000));
+    }
+
+    #[test]
+    fn a_written_title_traces_its_letters_then_fills_them() {
+        let mut session = cutlass_session::Session::open(text_segment("AA", false));
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetAnimation {
+                    segment_id: cutlass_model::SegmentId::new("line"),
+                    kind: cutlass_model::AnimType::In,
+                    animation: Some("cutlass-anim-in-write-on".to_owned()),
+                    duration: Micros(800_000),
+                }],
+            )
+            .unwrap();
+        let draft = session.draft().clone();
+        let inked = |rgba: &[u8]| rgba.chunks(4).filter(|pixel| pixel[3] > 0).count();
+        let still = text_segment("AA", false);
+        let whole = pixels(&still, 0);
+        assert_eq!(inked(&pixels(&draft, 0)), 0);
+        // The first letter part traced, the second not begun: a thin line
+        // only, the inside of the letters clear.
+        let early = pixels(&draft, 200_000);
+        assert!(inked(&early) > 0 && inked(&early) < inked(&whole) / 2);
+        let (traced, _) = inked_span(&early, 256);
+        let (all, _) = inked_span(&whole, 256);
+        assert!(traced < all, "{traced} {all}");
+        // Further on, more is drawn; at rest it is the title unanimated.
+        let later = pixels(&draft, 500_000);
+        assert!(inked(&later) > inked(&early));
         assert_eq!(pixels(&draft, 900_000), pixels(&still, 900_000));
     }
 
@@ -1846,6 +2236,42 @@ mod tests {
         draft.materials.texts[0].caption_stagger_ms = 150;
         let staggered = pixels(&draft, 210_000);
         assert_ne!(together, staggered);
+    }
+
+    #[test]
+    fn a_caption_accent_is_drawn_in_place_of_the_styles_own_colour() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].font_size = 32.0;
+        draft.materials.texts[0].caption_style = "karaoke".to_owned();
+        draft.materials.texts[0].words = words(&[("AB", 0, 200), ("BA", 200, 400)]);
+        let count = |rgba: &[u8], test: fn(&[u8]) -> bool| {
+            rgba.chunks(4).filter(|pixel| test(pixel)).count()
+        };
+        let yellow: fn(&[u8]) -> bool =
+            |pixel| pixel[0] > 200 && pixel[1] > 180 && pixel[2] < 120 && pixel[3] == 255;
+        let green: fn(&[u8]) -> bool =
+            |pixel| pixel[0] < 60 && pixel[1] > 200 && pixel[2] < 60 && pixel[3] == 255;
+
+        // While the first word is spoken it is the style's yellow.
+        let own = pixels(&draft, 100_000);
+        assert!(count(&own, yellow) > 0, "karaoke speaks in yellow");
+        assert_eq!(count(&own, green), 0);
+
+        // With an accent it is that colour, and none of the yellow is left.
+        draft.materials.texts[0].caption_accent = "#00ff00".to_owned();
+        let accented = pixels(&draft, 100_000);
+        assert_eq!(count(&accented, green), count(&own, yellow));
+        assert_eq!(count(&accented, yellow), 0);
+
+        // An accent that is not a colour leaves the style as it was.
+        draft.materials.texts[0].caption_accent = "green".to_owned();
+        assert_eq!(pixels(&draft, 100_000), own);
+
+        // A style that marks no word in a colour ignores it.
+        draft.materials.texts[0].caption_style = "classic".to_owned();
+        let plain = pixels(&draft, 100_000);
+        draft.materials.texts[0].caption_accent = "#00ff00".to_owned();
+        assert_eq!(pixels(&draft, 100_000), plain);
     }
 
     #[test]

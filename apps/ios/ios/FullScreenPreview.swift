@@ -16,11 +16,8 @@ struct FullScreenPreview: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let picture = model.picture {
-                Image(decorative: picture, scale: 1)
-                    .resizable()
-                    .aspectRatio(model.canvasAspect, contentMode: .fit)
-            }
+            PreviewLayer(model: model, full: true)
+                .aspectRatio(model.canvasAspect, contentMode: .fit)
             if controls {
                 VStack {
                     HStack {

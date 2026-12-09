@@ -4,6 +4,7 @@ members = [
     "apps/desktop",
     "crates/agent",
     "crates/agent-cloud",
+    "crates/ai",
     "crates/audio",
     "crates/captions",
     "crates/codec",
@@ -32,6 +33,7 @@ members = [
     "crates/audio-stream",
     "crates/color",
     "crates/compositor",
+    "crates/content",
     "crates/container",
     "crates/containers/adts",
     "crates/containers/aiff",
@@ -66,6 +68,7 @@ members = [
     "crates/ml",
     "crates/ml-gpu",
     "crates/model",
+    "crates/picks",
     "crates/picture",
     "crates/platform-android",
     "crates/platform-apple",
@@ -87,12 +90,14 @@ members = [
     "crates/speech",
     "crates/update",
     "crates/vision",
+    "crates/voice",
     "crates/motion",
     "tools/h264-pgo",
     "tools/icongen",
     "tools/licenses",
     "tools/media-bench",
     "tools/editor-bench",
+    "tools/assistant-bench",
 ]
 
 [workspace.package]
@@ -211,4 +216,8 @@ codegen-units = 1
 [profile.dev.package.cutlass-ml]
 opt-level = 3
 [profile.dev.package.cutlass-simd]
+opt-level = 3
+# The voice model's own loops (its LSTMs, convolutions laid out as rows)
+# run its tests and a debug build's speech in seconds, not minutes.
+[profile.dev.package.cutlass-voice]
 opt-level = 3

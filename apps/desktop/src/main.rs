@@ -47,6 +47,12 @@ fn main() -> ExitCode {
         cutlass::gpu_trust::forget_old_kernels();
         cutlass::shell::find_subjects_live();
     }
+    // A lock file names its holder, so a process refused the project can
+    // say which one has it.
+    cutlass_store::name_holder(match command {
+        Command::Mcp(_) => "cutlass mcp",
+        _ => "the Cutlass window",
+    });
     let opened = match command {
         Command::Mcp(path) => {
             let served = cutlass::mcp::run(path.as_deref());

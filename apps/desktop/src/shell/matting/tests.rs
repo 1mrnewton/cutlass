@@ -218,7 +218,7 @@ fn auto_removal_names_its_mattes_by_the_model_that_makes_them() {
     // side it is loaded at.
     assert_eq!(
         cutlass_eval::MATTE_AUTO_MODEL,
-        format!("birefnet-lite-{AUTO_SIDE}")
+        format!("birefnet-lite-{}", cutlass_vision::MATTING_SIDE)
     );
     assert_eq!(AUTO_WEIGHTS, cutlass_vision::MATTING_WEIGHTS);
     assert_eq!(
@@ -232,11 +232,11 @@ fn auto_removal_names_its_mattes_by_the_model_that_makes_them() {
 fn a_missing_model_is_refused_with_a_reason() {
     let empty = std::env::temp_dir().join(format!("cutlass-no-matter-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&empty);
-    let Err(reason) = load_matter(&empty, Compute::Cpu) else {
+    let Err(reason) = load_matter(&empty, cutlass_vision::Compute::Cpu) else {
         panic!("an empty folder has no model");
     };
     assert!(!reason.is_empty());
-    let Err(reason) = load_follower(&empty, Compute::Cpu) else {
+    let Err(reason) = load_follower(&empty, cutlass_vision::Compute::Cpu) else {
         panic!("an empty folder has no follower");
     };
     assert!(!reason.is_empty());
@@ -542,11 +542,14 @@ fn downloaded_weights_are_loaded_as_published() {
     std::fs::create_dir_all(&folder).unwrap();
     let download = folder.join(AUTO_DOWNLOAD.file);
     std::fs::copy(&published, &download).unwrap();
-    std::fs::write(folder.join(AUTO_CONVERTED), b"old").unwrap();
+    std::fs::write(folder.join("birefnet_lite.bpk"), b"old").unwrap();
     install_weights(&download, &folder, false).unwrap();
     assert!(download.exists(), "the download is the weights");
-    assert!(!folder.join(AUTO_CONVERTED).exists(), "the old file goes");
-    assert!(load_matter(&folder, Compute::Cpu).is_ok());
+    assert!(
+        !folder.join("birefnet_lite.bpk").exists(),
+        "the old file goes"
+    );
+    assert!(load_matter(&folder, cutlass_vision::Compute::Cpu).is_ok());
     let _ = std::fs::remove_dir_all(&folder);
 }
 

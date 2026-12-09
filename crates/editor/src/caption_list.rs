@@ -133,29 +133,8 @@ fn caption_words(
     }
 }
 
-/// Words saying `text`, spread over `length_ms` by their letters.
-#[must_use]
-pub fn words_over(text: &str, length_ms: i64) -> WordColumns {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
-    let letters: i64 = tokens
-        .iter()
-        .map(|word| i64::try_from(word.chars().count()).unwrap_or(i64::MAX))
-        .fold(0, i64::saturating_add)
-        .max(1);
-    let at = |done: i64| {
-        let scaled = i128::from(length_ms.max(0)) * i128::from(done) / i128::from(letters);
-        i64::try_from(scaled).unwrap_or(length_ms)
-    };
-    let mut words = WordColumns::default();
-    let mut done = 0_i64;
-    for word in tokens {
-        words.start_time.push(at(done));
-        done = done.saturating_add(i64::try_from(word.chars().count()).unwrap_or(i64::MAX));
-        words.end_time.push(at(done));
-        words.text.push(word.to_owned());
-    }
-    words
-}
+/// Words saying a line, spread over a caption by their letters.
+pub use cutlass_session::words_over;
 
 /// Words saying `edited` in place of `words`, keeping the times of the
 /// words that stay. A caption with no words spreads them over its length.
@@ -548,6 +527,7 @@ fn styled_clip(request: &Request) -> Option<&SegmentId> {
         | Request::SetTextBubble { segment_id, .. }
         | Request::SetCaptionStyle { segment_id, .. }
         | Request::SetCaptionStagger { segment_id, .. }
+        | Request::SetCaptionAccent { segment_id, .. }
         | Request::SetPosition { segment_id, .. }
         | Request::SetScale { segment_id, .. }
         | Request::SetUniformScale { segment_id, .. }
@@ -576,6 +556,7 @@ fn with_clip(request: &Request, clip: &SegmentId) -> Request {
         | Request::SetTextBubble { segment_id, .. }
         | Request::SetCaptionStyle { segment_id, .. }
         | Request::SetCaptionStagger { segment_id, .. }
+        | Request::SetCaptionAccent { segment_id, .. }
         | Request::SetPosition { segment_id, .. }
         | Request::SetScale { segment_id, .. }
         | Request::SetUniformScale { segment_id, .. }

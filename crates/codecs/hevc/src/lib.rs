@@ -44,6 +44,7 @@ mod bits;
 mod cabac;
 mod ctu;
 mod dec;
+mod enc;
 mod filter;
 mod frame;
 mod inter;
@@ -59,4 +60,5 @@ mod slice;
 mod transform;
 
 pub use dec::{HevcDecoder, HevcPicture, register_decoders};
+pub use enc::{HevcEncoder, register_encoders};
 pub use sei::PicTiming;

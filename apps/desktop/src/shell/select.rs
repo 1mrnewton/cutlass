@@ -9,31 +9,21 @@
 
 use std::path::PathBuf;
 
-use cutlass_engine::{DecodedFrame, DisplayQuarter, ReaderFactory};
-use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId, TimeRange};
-use cutlass_picture::Picture;
+use cutlass_engine::ReaderFactory;
+use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId};
+use cutlass_picks::select::{
+    CanvasBox, ClipClick, FrameKey, SelectModel, canvas_box, canvas_of_clip, find_parts, nearest,
+};
 use cutlass_session::Request;
-use cutlass_vision::{Click, Image, MobileSam, Part, SelectJob, Selector};
+use cutlass_vision::{Part, SelectJob};
 
 use super::{Landing, Shell, ShellError};
 
 /// The folder inside `Models` that holds the selection model.
-pub(crate) const VISION_FOLDER: &str = "mobile-sam";
+pub(crate) use cutlass_picks::models::SELECT_FOLDER as VISION_FOLDER;
 
 /// The selection model, and the frame it last read.
-pub(crate) struct VisionModel {
-    sam: MobileSam,
-    read: Option<FrameKey>,
-    /// The size of the frame it last read.
-    size: (u32, u32),
-}
-
-/// One frame of one file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FrameKey {
-    path: PathBuf,
-    source: Micros,
-}
+pub(crate) type VisionModel = SelectModel;
 
 /// The object being picked: the clip, the frame, and the clicks so far.
 #[derive(Clone, Debug, PartialEq)]
@@ -377,14 +367,7 @@ pub(super) fn detector_here(part: Part) -> bool {
     detect_model_dir().join(part.weights()).is_file()
 }
 
-/// What to call `part` in a sentence.
-fn part_name(part: Part) -> &'static str {
-    match part {
-        Part::Face => "face",
-        Part::Body => "body",
-        Part::Hand => "hand",
-    }
-}
+use cutlass_picks::select::part_name;
 
 impl Shell {
     /// Whether `part` can be found for the track being set up: a track is
@@ -452,20 +435,8 @@ impl Shell {
             let (detector, found) = match detector {
                 Ok(detector) => {
                     progress.stage(&format!("Finding the {name}"));
-                    let found = frame_rgb(&readers, &key).and_then(|(width, height, rgb)| {
-                        let image = Image {
-                            width,
-                            height,
-                            rgb: &rgb,
-                        };
-                        detector
-                            .find(&image)
-                            .map(|found| (found, width, height))
-                            .map_err(|error| {
-                                cutlass_logger::error!("find the {name}: {error:?}");
-                                ShellError::Unavailable(format!("the {name} could not be found"))
-                            })
-                    });
+                    let found = find_parts(&detector, &readers, &key)
+                        .map_err(|refused| ShellError::Unavailable(refused.0));
                     (Some(detector), found)
                 }
                 Err(error) => (None, Err(error)),
@@ -505,7 +476,7 @@ impl Shell {
 }
 
 /// Load `part`'s detector; a job does it.
-fn load_detector(part: Part) -> Result<cutlass_vision::Detector, ShellError> {
+pub(super) fn load_detector(part: Part) -> Result<cutlass_vision::Detector, ShellError> {
     cutlass_vision::Detector::load(&detect_model_dir(), part).map_err(|error| {
         cutlass_logger::error!("{} detector: {error}", part_name(part));
         ShellError::Unavailable(format!(
@@ -515,68 +486,43 @@ fn load_detector(part: Part) -> Result<cutlass_vision::Detector, ShellError> {
     })
 }
 
-/// A box on the canvas: its top left and bottom right, in canvas pixels.
-type CanvasBox = ((f64, f64), (f64, f64));
-
-/// A found box in a `width` by `height` frame, as a box on the canvas
-/// around where that frame is drawn.
-fn canvas_box(
-    back: &impl Fn((f64, f64)) -> (f64, f64),
-    found: &cutlass_vision::Found,
-    width: u32,
-    height: u32,
-) -> CanvasBox {
-    let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
-    let clip = |x: f32, y: f32| (f64::from(x) / w * 2.0 - 1.0, 1.0 - f64::from(y) / h * 2.0);
-    let corners = [
-        clip(found.x0, found.y0),
-        clip(found.x1, found.y0),
-        clip(found.x1, found.y1),
-        clip(found.x0, found.y1),
-    ]
-    .map(back);
-    let min = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
-    let max = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
-    let (xs, ys) = (corners.map(|p| p.0), corners.map(|p| p.1));
-    ((min(xs), min(ys)), (max(xs), max(ys)))
+/// Load the selection model; slow, so a job does it.
+fn load_vision() -> Result<VisionModel, ShellError> {
+    SelectModel::load(&vision_model_dir(), crate::gpu_trust::compute())
+        .map_err(|refused| ShellError::Unavailable(refused.0))
 }
 
-/// Of `boxes`, surest first, the one whose middle is nearest `hint`, or the
-/// surest with no hint.
-fn nearest(boxes: &[CanvasBox], hint: Option<(f64, f64)>) -> Option<CanvasBox> {
-    let Some((hx, hy)) = hint else {
-        return boxes.first().copied();
-    };
-    boxes.iter().copied().min_by(|a, b| {
-        let distance = |((x0, y0), (x1, y1)): CanvasBox| {
-            ((x0 + x1) / 2.0 - hx).powi(2) + ((y0 + y1) / 2.0 - hy).powi(2)
-        };
-        distance(*a).total_cmp(&distance(*b))
-    })
-}
-
-/// The map from `segment`'s own picture (-1 to 1, y up) to canvas pixels
-/// at `time`: the inverse of [`cutlass_eval::clip_point`], which is affine.
-fn canvas_of_clip(
-    draft: &cutlass_model::Draft,
-    segment: &cutlass_model::Segment,
-    time: Micros,
-    canvas: (u32, u32),
-) -> Option<impl Fn((f64, f64)) -> (f64, f64) + Send + 'static> {
-    let at = |x, y| cutlass_eval::clip_point(draft, segment, time, canvas, x, y);
-    let o = at(0.0, 0.0)?;
-    let ex = at(1.0, 0.0)?;
-    let ey = at(0.0, 1.0)?;
-    // clip = o + x * a + y * b, with a and b the columns.
-    let (a, b) = ((ex.0 - o.0, ex.1 - o.1), (ey.0 - o.0, ey.1 - o.1));
-    let det = a.0 * b.1 - b.0 * a.1;
-    if !det.is_finite() || det.abs() < 1e-12 {
-        return None;
+/// `picking`'s frame.
+fn frame_key(picking: &Picking) -> FrameKey {
+    FrameKey {
+        path: picking.path.clone(),
+        source: picking.source,
     }
-    Some(move |(u, v): (f64, f64)| {
-        let (du, dv) = (u - o.0, v - o.1);
-        ((du * b.1 - b.0 * dv) / det, (a.0 * dv - du * a.1) / det)
-    })
+}
+
+/// `picking`'s clicks in the clip's own picture.
+fn clip_clicks(picking: &Picking) -> Vec<ClipClick> {
+    picking
+        .clicks
+        .iter()
+        .map(|click| ClipClick {
+            clip: click.clip,
+            keep: click.keep,
+        })
+        .collect()
+}
+
+/// Read `picking`'s frame unless the model already has, then select its
+/// clicks. The job is the revision the selection is stored against.
+fn pick(
+    model: &mut VisionModel,
+    readers: &ReaderFactory,
+    _job: &SelectJob,
+    picking: &Picking,
+) -> Result<cutlass_effects::Selection, ShellError> {
+    model
+        .select(readers, &frame_key(picking), &clip_clicks(picking))
+        .map_err(|refused| ShellError::Unavailable(refused.0))
 }
 
 /// The box around the object `picking`'s click lands on, in the clip's
@@ -587,196 +533,15 @@ fn subject_bounds(
     readers: &ReaderFactory,
     picking: &Picking,
 ) -> Result<((f64, f64), (f64, f64)), ShellError> {
-    let key = FrameKey {
-        path: picking.path.clone(),
-        source: picking.source,
-    };
-    let refused = |error: cutlass_vision::VisionError| {
-        cutlass_logger::error!("find the subject: {error:?}");
-        ShellError::Unavailable("the subject could not be found".to_owned())
-    };
-    if model.read.as_ref() != Some(&key) {
-        let (width, height, rgb) = frame_rgb(readers, &key)?;
-        model.read = None;
-        model
-            .sam
-            .encode(&Image {
-                width,
-                height,
-                rgb: &rgb,
-            })
-            .map_err(refused)?;
-        model.read = Some(key);
-        model.size = (width, height);
-    }
-    let (width, height) = model.size;
-    let clicks = source_clicks(picking, width, height);
-    let mask = model.sam.select(&clicks).map_err(refused)?;
-    mask_bounds(&mask).ok_or_else(|| {
-        ShellError::Unavailable("nothing was found there; drag a box instead".to_owned())
-    })
-}
-
-/// The selected pixels' bounds in the picture's own -1 to 1, y up, as the
-/// low corner (left, top) then the high one (right, bottom).
-fn mask_bounds(mask: &cutlass_vision::Mask) -> Option<((f64, f64), (f64, f64))> {
-    let (w, h) = (mask.width as usize, mask.height as usize);
-    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
-    for (i, &a) in mask.alpha.iter().enumerate().take(w * h) {
-        if a != 0 {
-            let (x, y) = (i % w, i / w);
-            x0 = x0.min(x);
-            y0 = y0.min(y);
-            x1 = x1.max(x + 1);
-            y1 = y1.max(y + 1);
-        }
-    }
-    if x0 == usize::MAX {
-        return None;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let to = |x: usize, y: usize| {
-        (
-            x as f64 / w as f64 * 2.0 - 1.0,
-            1.0 - y as f64 / h as f64 * 2.0,
-        )
-    };
-    Some((to(x0, y0), to(x1, y1)))
-}
-
-/// Load the selection model; slow, so a job does it.
-fn load_vision() -> Result<VisionModel, ShellError> {
-    let compute = crate::gpu_trust::compute();
-    let sam = MobileSam::load(&vision_model_dir(), compute).map_err(|error| {
-        cutlass_logger::error!("selection model: {error}");
-        ShellError::Unavailable("the selection model could not be loaded".to_owned())
-    })?;
-    Ok(VisionModel {
-        sam,
-        read: None,
-        size: (0, 0),
-    })
-}
-
-/// Read `picking`'s frame unless the model already has, then select its clicks.
-fn pick(
-    model: &mut VisionModel,
-    readers: &ReaderFactory,
-    job: &SelectJob,
-    picking: &Picking,
-) -> Result<cutlass_effects::Selection, ShellError> {
-    let key = FrameKey {
-        path: picking.path.clone(),
-        source: picking.source,
-    };
-    let refused = |error: cutlass_vision::JobError| {
-        cutlass_logger::error!("select object: {error:?}");
-        ShellError::Unavailable("the object could not be found".to_owned())
-    };
-    if model.read.as_ref() == Some(&key) {
-        // The model still holds this frame: only the clicks are new.
-        let (width, height) = model.size;
-        let clicks = source_clicks(picking, width, height);
-        let mask = model
-            .sam
-            .select(&clicks)
-            .map_err(|error| refused(cutlass_vision::JobError::Vision(error)))?;
-        return cutlass_effects::Selection::from_alpha(
-            mask.width,
-            mask.height,
-            &mask.alpha,
-            key.source,
-        )
-        .ok_or_else(|| ShellError::Unavailable("the object could not be found".to_owned()));
-    }
-    let (width, height, rgb) = frame_rgb(readers, &key)?;
-    let image = Image {
-        width,
-        height,
-        rgb: &rgb,
-    };
-    model.read = None;
-    let clicks = source_clicks(picking, width, height);
-    let selection = job
-        .select(&mut model.sam, &image, key.source, &clicks)
-        .map_err(refused)?;
-    model.read = Some(key);
-    model.size = (width, height);
-    Ok(selection)
-}
-
-/// `picking`'s clicks in the pixels of a `width` by `height` frame.
-fn source_clicks(picking: &Picking, width: u32, height: u32) -> Vec<Click> {
-    #[allow(clippy::cast_precision_loss)]
-    let (w, h) = (width as f32, height as f32);
-    picking
-        .clicks
-        .iter()
-        .map(|click| {
-            let (u, v) = click.clip;
-            #[allow(clippy::cast_possible_truncation)]
-            let (x, y) = (((u as f32) + 1.0) * 0.5 * w, (1.0 - (v as f32)) * 0.5 * h);
-            Click {
-                x: x.clamp(0.0, w),
-                y: y.clamp(0.0, h),
-                keep: click.keep,
-            }
-        })
-        .collect()
-}
-
-/// The picture of `key` as RGB, upright as the file asks it to be shown.
-fn frame_rgb(readers: &ReaderFactory, key: &FrameKey) -> Result<(u32, u32, Vec<u8>), ShellError> {
-    let unreadable = || ShellError::Unavailable("the clip's frame could not be read".to_owned());
-    let mut media = readers.open(&key.path).map_err(|_| unreadable())?;
-    let display = media.info().display;
-    let length = media
-        .info()
-        .duration
-        .map_or(i64::MAX / 2, |end| end.0.max(1));
-    let held = media
-        .decode_at(key.source, &TimeRange::new(0, length))
-        .map_err(|_| unreadable())?;
-    let frame: &DecodedFrame = &held.frame;
-    let Ok(Picture::Cpu(picture)) = cutlass_engine::decoded_picture(frame) else {
-        return Err(unreadable());
-    };
-    let (width, height) = (picture.width(), picture.height());
-    Ok(upright(width, height, picture.rgba(), display))
-}
-
-/// RGBA `width` by `height` as RGB, turned by `display`.
-fn upright(width: u32, height: u32, rgba: &[u8], display: DisplayQuarter) -> (u32, u32, Vec<u8>) {
-    let (w, h) = (width as usize, height as usize);
-    let (out_w, out_h) = match display {
-        DisplayQuarter::Clockwise90 | DisplayQuarter::Clockwise270 => (h, w),
-        DisplayQuarter::Zero | DisplayQuarter::Half => (w, h),
-    };
-    let mut rgb = vec![0; out_w * out_h * 3];
-    for y in 0..h {
-        for x in 0..w {
-            let (ox, oy) = match display {
-                DisplayQuarter::Zero => (x, y),
-                DisplayQuarter::Clockwise90 => (h - 1 - y, x),
-                DisplayQuarter::Half => (w - 1 - x, h - 1 - y),
-                DisplayQuarter::Clockwise270 => (y, w - 1 - x),
-            };
-            let from = (y * w + x) * 4;
-            let to = (oy * out_w + ox) * 3;
-            if let (Some(source), Some(target)) =
-                (rgba.get(from..from + 3), rgb.get_mut(to..to + 3))
-            {
-                target.copy_from_slice(source);
-            }
-        }
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    (out_w as u32, out_h as u32, rgb)
+    model
+        .bounds(readers, &frame_key(picking), &clip_clicks(picking))
+        .map_err(|refused| ShellError::Unavailable(refused.0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cutlass_model::TimeRange;
     use cutlass_settings::Settings;
 
     #[test]
@@ -810,99 +575,5 @@ mod tests {
         assert!(shell.pick_target().is_err());
         assert!(shell.picking().is_none());
         let _ = std::fs::remove_dir_all(&temp);
-    }
-
-    #[test]
-    fn a_mask_is_boxed_in_the_pictures_own_terms() {
-        // A 4 by 2 frame with its right top pixel and the one under it set.
-        let mut alpha = vec![0; 8];
-        alpha[3] = 255;
-        alpha[7] = 255;
-        let mask = cutlass_vision::Mask {
-            width: 4,
-            height: 2,
-            alpha,
-            score: 1.0,
-        };
-        assert_eq!(mask_bounds(&mask), Some(((0.5, 1.0), (1.0, -1.0))));
-        let empty = cutlass_vision::Mask {
-            alpha: vec![0; 8],
-            ..mask
-        };
-        assert_eq!(mask_bounds(&empty), None);
-    }
-
-    #[test]
-    fn the_canvas_of_a_clip_point_is_where_that_point_is_drawn() {
-        let mut draft = cutlass_model::Draft::empty("draft");
-        draft.canvas_config.width = 1920;
-        draft.canvas_config.height = 1080;
-        draft.materials.videos.push(cutlass_model::MaterialVideo {
-            id: "m".into(),
-            width: 1920,
-            height: 1080,
-            ..cutlass_model::MaterialVideo::default()
-        });
-        let mut segment = cutlass_model::Segment::new("v", "m", TimeRange::new(0, 1_000_000));
-        segment.clip.transform.x = 0.25;
-        segment.clip.transform.y = -0.1;
-        segment.clip.rotation = 20.0;
-        segment.uniform_scale.value = 0.5;
-        draft.tracks[0].segments.push(segment.clone());
-        let canvas = (1920, 1080);
-        let back = canvas_of_clip(&draft, &segment, Micros(0), canvas).expect("a map");
-        for point in [(0.0, 0.0), (1.0, 1.0), (-1.0, 0.5), (0.3, -0.7)] {
-            let (x, y) = back(point);
-            let again =
-                cutlass_eval::clip_point(&draft, &segment, Micros(0), canvas, x, y).unwrap();
-            assert!(
-                (again.0 - point.0).abs() < 1e-9 && (again.1 - point.1).abs() < 1e-9,
-                "{point:?} -> ({x}, {y}) -> {again:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn of_several_found_the_one_nearest_the_follower_is_boxed() {
-        let boxes = [((0.0, 0.0), (10.0, 10.0)), ((100.0, 100.0), (120.0, 120.0))];
-        assert_eq!(nearest(&boxes, None), Some(boxes[0]));
-        assert_eq!(nearest(&boxes, Some((105.0, 90.0))), Some(boxes[1]));
-        assert_eq!(nearest(&[], Some((1.0, 1.0))), None);
-        // A frame drawn as it is: its pixels are canvas pixels.
-        let same = |(u, v): (f64, f64)| ((u + 1.0) * 960.0, (1.0 - v) * 540.0);
-        let found = cutlass_vision::Found {
-            x0: 100.0,
-            y0: 50.0,
-            x1: 300.0,
-            y1: 250.0,
-            score: 0.9,
-        };
-        let ((x0, y0), (x1, y1)) = canvas_box(&same, &found, 1920, 1080);
-        for (got, want) in [(x0, 100.0), (y0, 50.0), (x1, 300.0), (y1, 250.0)] {
-            assert!((got - want).abs() < 1e-9, "{got} for {want}");
-        }
-    }
-
-    #[test]
-    fn a_quarter_turned_frame_is_read_upright() {
-        // Two pixels side by side, red then green.
-        let rgba = [255, 0, 0, 255, 0, 255, 0, 255];
-        assert_eq!(
-            upright(2, 1, &rgba, DisplayQuarter::Zero),
-            (2, 1, vec![255, 0, 0, 0, 255, 0])
-        );
-        // Turned clockwise, red is on top.
-        assert_eq!(
-            upright(2, 1, &rgba, DisplayQuarter::Clockwise90),
-            (1, 2, vec![255, 0, 0, 0, 255, 0])
-        );
-        assert_eq!(
-            upright(2, 1, &rgba, DisplayQuarter::Half),
-            (2, 1, vec![0, 255, 0, 255, 0, 0])
-        );
-        assert_eq!(
-            upright(2, 1, &rgba, DisplayQuarter::Clockwise270),
-            (1, 2, vec![0, 255, 0, 255, 0, 0])
-        );
     }
 }

@@ -2,9 +2,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::clip::{Clip, UniformScale};
+use crate::clip_sound::{FillChannel, Normalize, VoiceChange};
 use crate::enums::{SegmentSource, TrackAttribute};
 use crate::id::{MaterialId, SegmentId};
 use crate::keyframe::CommonKeyframeGroup;
+use crate::materials::{MaterialRef, Materials};
+use crate::matte::Matte;
 use crate::template_mark::TemplateMark;
 use crate::time::TimeRange;
 
@@ -20,6 +23,14 @@ fn yes() -> bool {
 const fn is_false(value: &bool) -> bool {
     !*value
 }
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+/// The most frames of travel a clip's movement smears it along.
+pub const MAX_MOVE_BLUR: f64 = 4.0;
 
 fn default_scene() -> String {
     "default".to_owned()
@@ -176,6 +187,11 @@ pub struct Segment {
         skip_serializing_if = "is_false"
     )]
     pub blend_off: bool,
+    /// How much of the clip's own movement smears it: the frames of travel
+    /// it is blurred along, 0 for none, up to [`MAX_MOVE_BLUR`]. A clip
+    /// that stands still is sharp whatever this is. The app's own.
+    #[serde(default, rename = "cutlass_move_blur", skip_serializing_if = "is_zero")]
+    pub move_blur: f64,
     /// What the clip is in a project template: a slot, editable text, or
     /// the music. `None` on a clip that is not marked.
     #[serde(
@@ -184,12 +200,76 @@ pub struct Segment {
         skip_serializing_if = "Option::is_none"
     )]
     pub template_mark: Option<TemplateMark>,
+    /// The clip whose picture decides where this one shows: its track
+    /// matte. `None` draws the clip whole. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_matte",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub matte: Option<Matte>,
+    /// A compound clip drawn as a group: its clips straight onto the
+    /// canvas below through its pose, not on its own canvas first, so
+    /// nothing is cut at that canvas's edge and, in 3D, its clips keep
+    /// their depth. Off draws it as one picture. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_frameless",
+        skip_serializing_if = "is_false"
+    )]
+    pub frameless: bool,
+    /// The loudness the clip was normalized to and the gain that brings
+    /// it there. `None` leaves its sound as recorded. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_normalize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub normalize: Option<Normalize>,
+    /// The side of a stereo clip that plays in both ears. `None` plays
+    /// each side where it is. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_fill_channel",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fill_channel: Option<FillChannel>,
+    /// The voice filter or character the clip's sound is changed by.
+    /// `None` is the original voice. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_voice",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub voice: Option<VoiceChange>,
+    /// Reduce noise and Enhance voice: the clip plays a cleaned copy of
+    /// its sound. `None` plays its file. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_clean_voice",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub clean_voice: Option<crate::CleanVoice>,
     /// Keys this model does not name yet. Video-only fields land here.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
 
 impl Segment {
+    /// Whether the clip meets its source range last frame first.
+    ///
+    /// A video with a reversed file of its own plays that file forward.
+    #[must_use]
+    pub fn plays_backward(&self, materials: &Materials) -> bool {
+        if !self.reverse {
+            return false;
+        }
+        match materials.get(self.material_id.as_str()) {
+            Some(MaterialRef::Video(video)) => video.reverse_path.is_empty(),
+            _ => true,
+        }
+    }
+
     pub fn new(
         id: impl Into<SegmentId>,
         material_id: impl Into<MaterialId>,
@@ -249,7 +329,14 @@ impl Segment {
             enable_color_adjust_pro: false,
             segment_color_tag: String::new(),
             blend_off: false,
+            move_blur: 0.0,
             template_mark: None,
+            matte: None,
+            frameless: false,
+            normalize: None,
+            fill_channel: None,
+            voice: None,
+            clean_voice: None,
             rest: Map::new(),
         }
     }
@@ -313,6 +400,19 @@ mod tests {
     }
 
     #[test]
+    fn a_move_blur_is_written_only_when_set_and_reads_back() {
+        let mut segment = Segment::new("s", "m", TimeRange::new(0, 1));
+        let bare = serde_json::to_value(&segment).unwrap();
+        assert!(bare.get("cutlass_move_blur").is_none());
+        segment.move_blur = 1.5;
+        let stored = serde_json::to_value(&segment).unwrap();
+        assert_eq!(stored["cutlass_move_blur"], 1.5);
+        let read: Segment = serde_json::from_value(stored).unwrap();
+        assert_eq!(read.move_blur, 1.5);
+        assert!(read.rest.get("cutlass_move_blur").is_none());
+    }
+
+    #[test]
     fn a_template_mark_is_written_only_when_set_and_reads_back() {
         let mut segment = Segment::new("s", "m", TimeRange::new(0, 1));
         let bare = serde_json::to_value(&segment).unwrap();
@@ -324,6 +424,19 @@ mod tests {
         let read: Segment = serde_json::from_value(stored).unwrap();
         assert_eq!(read.template_mark, segment.template_mark);
         assert!(read.rest.get("cutlass_template").is_none());
+    }
+
+    #[test]
+    fn a_frameless_compound_is_written_only_when_set_and_reads_back() {
+        let mut segment = Segment::new("s", "m", TimeRange::new(0, 1));
+        let bare = serde_json::to_value(&segment).unwrap();
+        assert!(bare.get("cutlass_frameless").is_none());
+        segment.frameless = true;
+        let stored = serde_json::to_value(&segment).unwrap();
+        assert_eq!(stored["cutlass_frameless"], true);
+        let read: Segment = serde_json::from_value(stored).unwrap();
+        assert!(read.frameless);
+        assert!(read.rest.get("cutlass_frameless").is_none());
     }
 
     #[test]

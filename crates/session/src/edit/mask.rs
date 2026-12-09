@@ -127,7 +127,10 @@ fn set_listed(
     let track = &draft.tracks[track_index];
     ensure_unlocked(track.attribute)?;
     if !tracks.contains(&track.kind) {
-        return Err(EditError::EffectTarget);
+        return Err(EditError::MaskTarget {
+            row: super::track::row_name(&track.kind),
+            wants: masks::rows_named(tracks),
+        });
     }
     let current = draft.tracks[track_index].segments[segment_index]
         .extra_material_refs
@@ -176,7 +179,7 @@ fn set_listed(
         return Ok(());
     };
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     draft.materials.common_mask.push(RawMaterial {
         id: material_id.clone(),
@@ -320,7 +323,7 @@ mod tests {
         assert_eq!(draft, before);
         assert_eq!(
             super::set_selection(&mut draft, &a, &MaterialId::new(""), Some(&selection())),
-            Err(EditError::DuplicateMaterial)
+            Err(EditError::duplicate_material(""))
         );
         assert_eq!(draft, before);
         draft.tracks[0].attribute =
@@ -345,7 +348,10 @@ mod tests {
                 &MaterialId::new("s"),
                 Some(&selection())
             ),
-            Err(EditError::EffectTarget)
+            Err(EditError::MaskTarget {
+                row: "audio",
+                wants: "video".to_owned(),
+            })
         );
         assert_eq!(draft, before);
     }
@@ -449,7 +455,10 @@ mod tests {
                 &MaterialId::new("r"),
                 Some(&Matting::auto())
             ),
-            Err(EditError::EffectTarget)
+            Err(EditError::MaskTarget {
+                row: "text",
+                wants: "video".to_owned(),
+            })
         );
         assert_eq!(draft, before);
     }

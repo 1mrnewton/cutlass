@@ -2,7 +2,9 @@
 //!
 //! `third_party.json` is written by `cargo run -p licenses` from the lock
 //! file and each crate's own license files, so every app shows the same
-//! list. A license text several crates share is stored once.
+//! list. A license text several crates share is stored once. The models
+//! and data the app downloads (the voice model, its dictionary) come last
+//! in the same list, with the license files kept in `models`.
 
 #![forbid(unsafe_code)]
 
@@ -92,6 +94,24 @@ mod tests {
             .find(|krate| krate.name == "egui")
             .expect("egui is shipped");
         assert!(notices.texts_of(egui).count() > 0);
+        // What Text to speech downloads is listed with its real terms.
+        for (name, license, says) in [
+            ("Kokoro-82M", "Apache-2.0", "Apache License"),
+            ("cmudict", "BSD-2-Clause", "Carnegie Mellon University"),
+            ("g2p_en", "Apache-2.0", "Apache License"),
+        ] {
+            let entry = notices
+                .crates
+                .iter()
+                .find(|krate| krate.name.contains(name))
+                .unwrap_or_else(|| panic!("{name} is listed"));
+            assert_eq!(entry.license, license);
+            assert!(entry.repository.starts_with("https://"));
+            assert!(
+                notices.texts_of(entry).any(|text| text.contains(says)),
+                "{name}"
+            );
+        }
         let text = notices.to_text();
         assert!(text.starts_with("Cutlass is licensed MIT OR Apache-2.0."));
         assert!(text.contains("==== egui "));

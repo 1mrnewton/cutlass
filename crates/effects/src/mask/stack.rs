@@ -243,8 +243,10 @@ impl CanvasMasks {
 }
 
 /// What a set of [`CanvasMasks`] keeps at a canvas pixel, for a GPU pass:
-/// `mask_stack(stack, atlas, pixel)`. It needs [`super::MASK_WGSL`] beside
-/// it.
+/// `mask_stack(stack, pixel)`. It needs [`super::MASK_WGSL`] beside it, and
+/// reads the drawn masks from the including shader's global
+/// `atlas: texture_2d<f32>` (not an argument: Mali's compiler crashes on
+/// textures passed to functions).
 pub const STACK_WGSL: &str = include_str!("../../shaders/mask_stack.wgsl");
 
 #[cfg(test)]

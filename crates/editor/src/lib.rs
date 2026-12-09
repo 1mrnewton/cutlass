@@ -18,6 +18,7 @@ mod catalog;
 mod chroma_edit;
 mod clip_link;
 mod clip_rules;
+mod clip_sound;
 mod clipboard;
 mod compound_text;
 mod controls;
@@ -34,6 +35,8 @@ mod group_move;
 mod hit;
 mod inside;
 mod inspector;
+mod isolate;
+mod kept_history;
 mod keys;
 mod lane;
 mod library;
@@ -48,6 +51,8 @@ mod saved_grade;
 mod saved_look;
 mod scene_map;
 mod shape_shelf;
+mod skin_edit;
+mod slip_drag;
 mod snap;
 mod speed_graph;
 mod stable_level;
@@ -67,6 +72,7 @@ mod tools;
 mod transition_shelf;
 mod transport;
 mod view_zoom;
+mod voiceover;
 mod zoom;
 
 pub use act::{can_cut_at, clip_under, delete_side, frame_margin};
@@ -96,12 +102,17 @@ pub use catalog::{catalog_entries, catalog_search, is_bundled};
 pub use chroma_edit::{chroma_requests, clip_chroma};
 pub use clip_link::{clip_linked, link_requests};
 pub use clip_rules::{can_turn, magnet_request};
+pub use clip_sound::{
+    ClipSound, NO_SOUND_CLIP, NO_VOICE_CLIP, clip_sound, normalize_requests, sound_clip,
+    voice_clips, voice_requests,
+};
 pub use clipboard::{ClipboardMiss, CopiedClip, copy_clips, paste_requests, rehome};
 pub use compound_text::{CompoundText, compound_text_request, compound_texts};
 pub use controls::{MAX_VOLUME, SPEED_MARKS, speed_at, speed_position, volume_at, volume_position};
 pub use drag_keys::DragKeys;
 pub use effect_controls::{
-    control_label, effect_control_key, effect_control_request, effect_controls, effect_preset_time,
+    colour_hex, colour_value, control_label, effect_control_key, effect_control_request,
+    effect_controls, effect_fit, effect_fit_request, effect_preset_time,
 };
 pub use effect_shelf::{
     ADJUSTMENT_CARD, ClipEffect, EFFECT_CARD_PREFIX, EFFECT_LENGTH, EffectCard, EffectPlace,
@@ -133,6 +144,8 @@ pub use inspector::{
     TextPreset, canvas_pixels, gain_of_db, is_caption, panel_of, preset_requests, starting,
     stored_position, text_look, text_look_at, volume_db,
 };
+pub use isolate::{IsolateRefusal, IsolatedSounds, isolable, isolate_requests};
+pub use kept_history::{read_back_history, write_with_history};
 pub use keys::{
     ClipKeys, KeyGraph, clip_keys, key_graphs, key_here, move_key, move_keys, remove_key,
     remove_keys, value_keys,
@@ -167,10 +180,15 @@ pub use saved_look::{
 };
 pub use scene_map::{MAP_CAMERA_REACH, MapCamera, MapCard, MapItem, MapView, SceneMap, scene_map};
 pub use shape_shelf::{DRAW_CARD, PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape_of_card};
+pub use skin_edit::{
+    SkinRefusal, SkinSlider, skin_key_toggle, skin_request, skin_reset, skin_sliders,
+};
+pub use slip_drag::{SlipWindow, slip_window};
 pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};
 pub use speed_graph::{
     EVEN_CURVE, FASTEST_CURVE_SPEED, MOST_CURVE_POINTS, SLOWEST_CURVE_SPEED, add_curve_point,
-    curve_height, curve_point_near, curve_speed_of_height, drag_curve_point, remove_curve_point,
+    curve_height, curve_line, curve_point_near, curve_speed_of_height, drag_curve_point,
+    remove_curve_point,
 };
 pub use stable_level::stable_level;
 pub use stage::{
@@ -218,6 +236,7 @@ pub use view_zoom::{
     ACTION_SAFE, PREVIEW_ZOOM_RANGE, PREVIEW_ZOOMS, TITLE_SAFE, clamp_preview_pan, preview_zoom_at,
     preview_zoom_step, safe_box,
 };
+pub use voiceover::{SpeechLine, SpokenFile, speech_lines, speech_requests, speech_rows};
 pub use zoom::{
     Zoom, ZoomBounds, fit_pixel_size, last_accuracy_step, minimum_pixel_size, quarter_lane,
 };

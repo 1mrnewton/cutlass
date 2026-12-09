@@ -6,6 +6,8 @@ mod camera;
 pub use camera::SPREAD_BLUR;
 mod canvas;
 mod chroma;
+mod clean_voice;
+mod clip_sound;
 mod color;
 mod correction;
 mod crop;
@@ -14,6 +16,7 @@ mod enhance;
 mod extract;
 mod fade;
 mod follow;
+mod frameless;
 mod freeze;
 mod grade;
 mod group;
@@ -28,6 +31,7 @@ mod magnet;
 mod mark;
 mod mask;
 pub mod masks;
+mod matte;
 mod mirror;
 mod move_segment;
 mod name;
@@ -54,7 +58,8 @@ mod volume;
 mod words;
 
 use cutlass_model::{
-    Draft, LinkageSettings, Micros, MotionBlur, RangeError, TimeRange, TrackAttribute,
+    Draft, LinkageSettings, MaterialId, Micros, MotionBlur, RangeError, SegmentId, TimeRange,
+    TrackAttribute,
 };
 
 use crate::request::Request;
@@ -67,14 +72,14 @@ pub use move_segment::move_segment;
 pub use place::place;
 pub use text::{
     BOLD_WIDTH, ITALIC_DEGREE, MAX_CAPTION_STAGGER_MS, NEW_TEXT_SIZE, Pattern as TextPattern,
-    text_range_pattern,
+    text_range_color, text_range_pattern,
 };
 pub use track::{lane_fits, new_lane_index};
 pub use trim::trim;
-pub use words::{CAPTION_KIND, set_words};
+pub use words::{CAPTION_KIND, MAX_TRANSLATED_LINE, set_words, words_over};
 
 /// Why one request did not change the draft.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditError {
     /// The caller read a different revision than the open draft.
     RevisionMismatch {
@@ -83,12 +88,18 @@ pub enum EditError {
     },
     MissingTrack,
     MissingSegment,
-    /// The segment id is empty or already on the draft.
-    DuplicateSegment,
+    /// The segment id `id` is empty or already on the draft.
+    DuplicateSegment {
+        id: SegmentId,
+    },
     /// The track attribute has the lock bit set.
     LockedTrack,
     /// Two positive spans on one track overlap. Touching does not.
-    Overlap,
+    /// `clip` is the clip in the way, and `by` how long the two share.
+    Overlap {
+        clip: SegmentId,
+        by: Micros,
+    },
     /// The constant-speed mapping refused the duration or the speed.
     Speed(cutlass_model::ConstantSpeedError),
     /// Word columns disagree, or a word ends before it starts.
@@ -111,8 +122,10 @@ pub enum EditError {
     /// The lane holds another kind of clip: sound on a picture lane, a
     /// title on a sound lane, and so on.
     LaneKind,
-    /// The material id is already in a pool.
-    DuplicateMaterial,
+    /// The material id `id` is empty or already in a pool.
+    DuplicateMaterial {
+        id: MaterialId,
+    },
     /// The split time falls inside a blend window.
     TransitionWindow,
     /// The dependent already has an owner, or it is an owner itself.
@@ -127,6 +140,8 @@ pub enum EditError {
     NotAudio,
     /// Extract audio applies to a video clip.
     NotVideo,
+    /// Fill and fit need the clip's media size, which is not stored.
+    NoSize,
     /// Optical flow fills a clip only to a frame rate it offers.
     FlowRate,
     /// A Relight preset id, strength, color or angle is not one it stores.
@@ -137,6 +152,8 @@ pub enum EditError {
     MotionBlur,
     /// The picture has no sound to place.
     NoSound,
+    /// Enhance voice's intensity is not from 0 to 100.
+    CleanVoiceIntensity,
     /// The picture's sound is already its own clip.
     AlreadyExtracted,
     /// Recover audio on a picture that still has its own sound.
@@ -173,6 +190,12 @@ pub enum EditError {
     Angle,
     /// A clip's depth or tilt is not a finite number.
     Space,
+    /// A card's thickness is below 0 or past [`camera::MAX_THICKNESS`], or
+    /// its bend or wave is not a finite number, or its wave's length is
+    /// below 0.
+    Solid,
+    /// A card's edge colour is not written `#rrggbb`.
+    EdgeColor,
     /// A camera's lens is not a finite length above 0 mm.
     Lens,
     /// A camera's focus is not a finite depth, or its blur is not from 0
@@ -193,17 +216,62 @@ pub enum EditError {
     Fade,
     /// Volume is negative or not a finite number.
     Volume,
+    /// A normalize target is outside -40 to -5 LUFS, or its gain is not
+    /// finite or past 30 dB.
+    Normalize,
+    /// A voice id is not lower-case letters, digits and `_`, up to 64, or
+    /// its amount is outside 0 to 1.
+    Voice,
+    /// The clip is a title, sticker, effect or filter, which has no sound.
+    SoundTarget,
+    /// A compound clip's voice is changed on the clips inside it.
+    VoiceTarget,
     /// Opacity is not finite or is outside zero to one.
     Opacity,
-    /// A key's time is outside its clip, or the clip's keys do not read.
-    KeyTime,
+    /// A move blur is not finite or is outside zero to
+    /// [`cutlass_model::MAX_MOVE_BLUR`] frames.
+    MoveBlur,
+    /// The clip is a sound, an effect or a filter, which has no picture to
+    /// move.
+    MoveBlurTarget,
+    /// The key's `offset` is outside clip `segment`, whose keys run from 0
+    /// to its `length`, both ends included.
+    KeyTime {
+        segment: SegmentId,
+        offset: Micros,
+        length: Micros,
+    },
+    /// A key the clip already has is not a finite number, so the clip's
+    /// pose at that time does not read.
+    KeysUnread,
+    /// A matte's source is the clip itself, is not a clip of this
+    /// timeline, or one of the two has no picture (a sound, an effect, a
+    /// filter, an adjustment layer or a camera).
+    Matte,
+    /// Only a compound clip is drawn frameless.
+    Frameless,
     /// No key is at that time.
     NoKey,
-    /// A keyed value names a setting nothing plays a key on, or is not a
-    /// finite number.
-    KeyValue,
-    /// The curve is not one the Graphs panel offers.
-    Graph,
+    /// The key at `offset` is the first on its settings: a curve eases the
+    /// span that ends at a key, so it needs a key before it.
+    FirstKey {
+        offset: Micros,
+    },
+    /// `name` is not a setting that takes keys here (empty when the
+    /// request names none).
+    KeyName {
+        name: String,
+    },
+    /// The value for the keyed setting `name` is outside `range`, or not
+    /// a finite number.
+    KeyRange {
+        name: String,
+        range: &'static str,
+    },
+    /// The curve `name` is not one the Graphs panel offers.
+    Graph {
+        name: String,
+    },
     /// The animation's kind is not in, out, loop or caption.
     Animation,
     /// No animation has that id.
@@ -235,6 +303,8 @@ pub enum EditError {
     TextFont,
     /// The axes of a text clip's face are not written as tags and numbers.
     TextFontAxes,
+    TextFontFeatures,
+    TextGradient,
     /// An outline, shadow, or background amount is out of its range.
     TextStyle,
     /// A new text clip needs something to say.
@@ -249,6 +319,9 @@ pub enum EditError {
     Lut,
     /// A mask number is out of its range.
     Mask,
+    /// A mask's art is not its shape's kind, or does not fit: a pen mask
+    /// takes pen art, a brush mask brush art, and any other shape none.
+    MaskArt,
     /// No mask is at that place on the clip, or the clip already lists as
     /// many masks as it may.
     MaskList,
@@ -260,16 +333,36 @@ pub enum EditError {
     Compound,
     /// The clip is not an effect, a filter, or an adjustment.
     NotEffect,
+    /// A mask goes on a clip whose row takes one: `row` is the kind of row
+    /// the clip is on, `wants` the kinds that take a mask.
+    MaskTarget {
+        row: &'static str,
+        wants: String,
+    },
     /// An effect binds to a picture clip, and only an effect clip binds.
     EffectTarget,
     /// An effect strength is outside 0 through 1.
     EffectStrength,
-    /// The effect has no control by that name, or the value is not a
-    /// number in its range.
-    EffectControl,
+    /// The recipe `effect` has no control named `control`; `controls`
+    /// lists the ones it has.
+    UnknownControl {
+        effect: String,
+        control: String,
+        controls: String,
+    },
+    /// The value for control `control` of recipe `effect` is outside
+    /// `range` (written "min to max"), or not a finite number.
+    ControlRange {
+        effect: String,
+        control: String,
+        range: String,
+    },
     /// A recipe effect has no strength of its own: its controls, such as
     /// intensity, set how strong it is.
     RecipeStrength,
+    /// The recipe has no keyed run to fit to its clip: it holds, loops,
+    /// waves or drifts without end.
+    EffectFit,
     /// The canvas color is not empty and not a color the preview paints.
     CanvasColor,
     /// A canvas side is outside 1 through 7680.
@@ -286,6 +379,8 @@ pub enum EditError {
     FrameRate,
     /// The color space is not one the player keeps.
     ColorSpace,
+    /// A mastering ceiling or loudness target is out of range.
+    Mastering,
     /// A clip would end past [`MAX_TIMELINE`], or its length or start
     /// does not fit a time at all.
     TooLong,
@@ -299,6 +394,35 @@ pub enum EditError {
 /// cannot be added to without saturating.
 pub const MAX_TIMELINE: i64 = 24 * 60 * 60 * 1_000_000;
 
+/// `time` in seconds, as few decimals as it needs: 1260000 is `1.26`.
+fn seconds(time: Micros) -> String {
+    let whole = time.0 / 1_000_000;
+    let part = (time.0 % 1_000_000).abs();
+    let sign = if time.0 < 0 && whole == 0 { "-" } else { "" };
+    if part == 0 {
+        return format!("{sign}{whole}");
+    }
+    let digits = format!("{part:06}");
+    format!("{sign}{whole}.{}", digits.trim_end_matches('0'))
+}
+
+impl EditError {
+    /// The refusal for a new clip id `id` that is empty or already used.
+    pub(crate) fn duplicate_segment(id: &str) -> Self {
+        Self::DuplicateSegment {
+            id: SegmentId::new(id),
+        }
+    }
+
+    /// The refusal for a new material id `id` that is empty or already
+    /// used.
+    pub(crate) fn duplicate_material(id: &str) -> Self {
+        Self::DuplicateMaterial {
+            id: MaterialId::new(id),
+        }
+    }
+}
+
 impl std::fmt::Display for EditError {
     /// Why the request was refused, in words a person or a model can act on.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -311,9 +435,25 @@ impl std::fmt::Display for EditError {
             }
             Self::MissingTrack => "no track has that id",
             Self::MissingSegment => "no clip has that id",
-            Self::DuplicateSegment => "the clip id is empty or already used",
+            Self::DuplicateSegment { id } => {
+                return if id.is_empty() {
+                    formatter.write_str("the clip id is empty; give each new clip an id")
+                } else {
+                    write!(
+                        formatter,
+                        "clip id \"{id}\" is already used by another clip; give each new clip its own id"
+                    )
+                };
+            }
             Self::LockedTrack => "the track is locked",
-            Self::Overlap => "it would overlap another clip on that track",
+            Self::Overlap { clip, by } => {
+                return write!(
+                    formatter,
+                    "it would overlap clip \"{clip}\" on that track by {} microseconds ({} s)",
+                    by.0,
+                    seconds(*by)
+                );
+            }
             Self::Speed(_) => "the speed or the length it gives is not usable",
             Self::WordShape => "the word lists differ in length, or a word ends before it starts",
             Self::Range(_) => "a time falls outside its clip, or a length is zero or negative",
@@ -326,7 +466,16 @@ impl std::fmt::Display for EditError {
             Self::SourceBounds => "the media does not reach that far",
             Self::BeforeZero => "the clip would start before the timeline does",
             Self::LaneKind => "that track holds another kind of clip",
-            Self::DuplicateMaterial => "the material id is already used",
+            Self::DuplicateMaterial { id } => {
+                return if id.is_empty() {
+                    formatter.write_str("a new material id is missing or empty")
+                } else {
+                    write!(
+                        formatter,
+                        "material id \"{id}\" is already used; give each new material its own id"
+                    )
+                };
+            }
             Self::TransitionWindow => "the time falls inside a transition",
             Self::AlreadyLinked => "the dependent already has an owner, or is an owner itself",
             Self::NotLinked => "the clip is not linked",
@@ -334,12 +483,17 @@ impl std::fmt::Display for EditError {
             Self::DuplicateBeat => "a beat is already at that time",
             Self::NotAudio => "the clip is not on an audio track",
             Self::NotVideo => "the clip is not a video clip",
+            Self::NoSize => {
+                "the clip's media has no width and height stored to frame it by; import it \
+                 with its size"
+            }
             Self::NothingToSlip => "the clip plays no stretch of video or sound to slip",
             Self::FlowRate => "the frame rate is not 30, 50 or 60",
             Self::Relight => "a relight preset, strength, color or angle is not one it stores",
             Self::Reframe => "a reframe ratio, stability or speed is not one it offers",
             Self::MotionBlur => "a motion blur amount is out of its range",
             Self::NoSound => "the clip has no sound, or its file path is empty",
+            Self::CleanVoiceIntensity => "Enhance voice's intensity is not from 0 to 100",
             Self::AlreadyExtracted => "the clip's sound is already its own clip",
             Self::SoundNotSeparate => "the clip still has its own sound",
             Self::TemplateMark => "that template mark does not fit this kind of clip",
@@ -371,6 +525,10 @@ impl std::fmt::Display for EditError {
             Self::MainTrack => "the main track cannot be removed",
             Self::Angle => "the rotation is not a finite number of degrees",
             Self::Space => "the depth or a tilt is not a finite number",
+            Self::Solid => {
+                "the thickness is not from 0 to 1, or the bend or wave is not a finite number, or the wave length is below 0"
+            }
+            Self::EdgeColor => "the edge colour is not written #rrggbb",
             Self::Lens => "the lens is not a finite length above 0 mm",
             Self::Focus => "the focus is not a finite depth, or the blur is not from 0 to 1",
             Self::Blades => "the iris is not round (0) or 3 to 9 blades",
@@ -382,13 +540,82 @@ impl std::fmt::Display for EditError {
             Self::Scale => "the scale is not a finite number above zero",
             Self::Fade => "a fade length is negative",
             Self::Volume => "the volume is negative or not a number",
-            Self::Opacity => "the opacity is outside 0 to 1",
-            Self::KeyTime => "the key's time is outside its clip",
-            Self::NoKey => "no key is at that time",
-            Self::KeyValue => {
-                "a keyed setting is not one that takes keys, or its value is not a number"
+            Self::Normalize => {
+                "the loudness target is outside -40 to -5 LUFS, or the gain is past 30 dB"
             }
-            Self::Graph => "the curve name is not one of the graphs",
+            Self::Voice => {
+                "the voice id is not lower-case letters, digits and _, or the amount is outside 0 to 1"
+            }
+            Self::SoundTarget => {
+                "the clip is a title, sticker, effect or filter, which has no sound"
+            }
+            Self::VoiceTarget => {
+                "a compound clip's voice is changed on the clips inside it, not on the compound"
+            }
+            Self::Opacity => "the opacity is outside 0 to 1",
+            Self::MoveBlur => {
+                return write!(
+                    formatter,
+                    "the move blur is outside 0 to {} frames",
+                    cutlass_model::MAX_MOVE_BLUR
+                );
+            }
+            Self::MoveBlurTarget => {
+                "a sound, effect or filter clip has no picture to blur along its movement"
+            }
+            Self::KeyTime {
+                segment,
+                offset,
+                length,
+            } => {
+                return write!(
+                    formatter,
+                    "the key at offset {} ({} s) is outside clip \"{segment}\": its keys run from 0 to its length {} ({} s), both ends included",
+                    offset.0,
+                    seconds(*offset),
+                    length.0,
+                    seconds(*length)
+                );
+            }
+            Self::KeysUnread => {
+                "a key the clip already has is not a finite number, so its pose there does not read"
+            }
+            Self::Matte => {
+                "a matte must be another picture clip on this timeline, and only a picture clip takes one"
+            }
+            Self::Frameless => "only a compound clip can be drawn frameless",
+            Self::NoKey => "no key is at that time",
+            Self::FirstKey { offset } => {
+                return write!(
+                    formatter,
+                    "the key at offset {} is the first on its settings: a curve eases the span that ends at a key, so it needs an earlier key",
+                    offset.0
+                );
+            }
+            Self::KeyName { name } => {
+                return if name.is_empty() {
+                    formatter.write_str("the request names no setting to key")
+                } else {
+                    write!(
+                        formatter,
+                        "\"{name}\" is not a setting that takes keys here; draft.query \"ops key_values\" lists the names"
+                    )
+                };
+            }
+            Self::KeyRange { name, range } => {
+                return write!(formatter, "the key on {name} takes {range}");
+            }
+            Self::Graph { name } => {
+                let names: Vec<&str> = cutlass_model::GRAPH_PRESETS
+                    .iter()
+                    .map(|preset| preset.name)
+                    .collect();
+                return write!(
+                    formatter,
+                    "\"{name}\" is not one of the graphs; the names are {} (or null for straight)",
+                    names.join(", ")
+                );
+            }
             Self::Animation => "the animation kind is not in, out, loop or caption",
             Self::AnimationUnknown => {
                 "no animation has that id; catalog.search \"animation\" lists them with their ids"
@@ -402,7 +629,9 @@ impl std::fmt::Display for EditError {
                 "that animation is for a text clip only: it moves letters, or its kind is caption"
             }
             Self::NotText => "the clip is not a text clip",
-            Self::TextSize => "the text size is outside 0 to 512",
+            Self::TextSize => {
+                "the text size is outside 0 to 2048; for a larger word, add set_scale on top"
+            }
             Self::TextColor => "the color is not written #rrggbb",
             Self::TextAlign => "the alignment is not one of the numbers it takes",
             Self::TextRange => "those letters are not in the text, or the text is a caption",
@@ -411,15 +640,25 @@ impl std::fmt::Display for EditError {
             Self::LineWidth => "the wrap width is negative or too wide",
             Self::TextFont => "the face is empty or is not a font file name",
             Self::TextFontAxes => "the font axes are not written tag=value",
+            Self::TextFontFeatures => "the font features are not written tag=1 or tag=0",
+            Self::TextGradient => {
+                "a gradient takes 2 to 8 stops, each #rrggbb at 0 to 1, and an angle"
+            }
             Self::TextStyle => "an outline, shadow or background amount is out of its range",
             Self::TextEmpty => "the text is blank",
             Self::NotShape => "the clip is not a shape",
             Self::ShapeStyle => {
-                "a shape size, stroke, corner, shadow or softness amount is out of its range"
+                "a shape size, stroke, trim, corner, shadow, softness or frost amount is out of its range"
             }
             Self::UnknownEffect => "that effect, filter or transition id is not one Cutlass ships",
             Self::Lut => "the text is not a 3D .cube table, or the clip has no LUT to change",
             Self::Mask => "a mask number is out of its range",
+            Self::MaskArt => {
+                "the art does not fit the mask: a pen mask is mask.shape \"pen\" with its drawing in art \
+                 {\"kind\":\"pen\",\"points\":[...]} (3 or more points, each within 4 of the box's \
+                 middle), a brush mask is shape \"brush\" with art kind brush, and any other shape \
+                 takes no art"
+            }
             Self::MaskList => {
                 "there is no mask at that place on the clip, or it already has eight masks"
             }
@@ -431,12 +670,44 @@ impl std::fmt::Display for EditError {
                 "the clip is not a compound clip, or it plays its inside at another speed"
             }
             Self::NotEffect => "the clip is not an effect, a filter or an adjustment",
+            Self::MaskTarget { row, wants } => {
+                let article = if row.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                    "an"
+                } else {
+                    "a"
+                };
+                return write!(
+                    formatter,
+                    "a mask goes on a clip on a {wants} row, and this clip is on {article} {row} row"
+                );
+            }
             Self::EffectTarget => {
                 "an effect binds to a picture clip, and only an effect clip binds"
             }
             Self::EffectStrength => "the strength is outside 0 to 1",
-            Self::EffectControl => {
-                "the effect has no control by that name, or the value is out of its range"
+            Self::UnknownControl {
+                effect,
+                control,
+                controls,
+            } => {
+                return write!(
+                    formatter,
+                    "{effect} has no control \"{control}\"; its controls are {controls}"
+                );
+            }
+            Self::ControlRange {
+                effect,
+                control,
+                range,
+            } => {
+                return write!(
+                    formatter,
+                    "the value for control \"{control}\" of {effect} is outside its range {range}"
+                );
+            }
+            Self::EffectFit => {
+                "that effect has no keyed run to fit to its clip: it holds, waves or drifts \
+                 without end; set its speed instead"
             }
             Self::RecipeStrength => {
                 "a recipe effect has no strength; set its controls, such as intensity, with set_effect_control"
@@ -449,6 +720,9 @@ impl std::fmt::Display for EditError {
             Self::LetterboxBlur => "the letterbox blur is outside 0 to 1",
             Self::FrameRate => "the frame rate is not one the project can use",
             Self::ColorSpace => "the color space is not one the project keeps",
+            Self::Mastering => {
+                "the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS"
+            }
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
         };
         formatter.write_str(text)
@@ -511,6 +785,12 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             face,
         } => words::add_subtitles(draft, track_id, cues, face),
         Request::InsertCaption { like, cue } => words::insert_caption(draft, like, cue),
+        Request::TranslateCaptions {
+            track_id,
+            name,
+            language,
+            lines,
+        } => words::translate_captions(draft, track_id, name, language, lines),
         Request::RecaptionClip {
             source_id,
             like,
@@ -535,7 +815,15 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             speed_id,
             points,
-        } => speed::set_curve_speed(draft, segment_id, speed_id, points),
+            ease,
+        } => {
+            if *ease {
+                let eased = cutlass_model::eased_curve(points);
+                speed::set_curve_speed(draft, segment_id, speed_id, &eased)
+            } else {
+                speed::set_curve_speed(draft, segment_id, speed_id, points)
+            }
+        }
         Request::SetChangePitch { segment_id, on } => {
             speed::set_change_pitch(draft, segment_id, *on)
         }
@@ -598,7 +886,34 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             opacity,
         } => placement::set_opacity(draft, segment_id, *opacity),
+        Request::SetMoveBlur { segment_id, frames } => {
+            placement::set_move_blur(draft, segment_id, *frames)
+        }
+        Request::SetMatte {
+            segment_id,
+            source_id,
+            mode,
+            invert,
+        } => matte::set_matte(draft, segment_id, source_id.as_ref(), *mode, *invert),
+        Request::SetFrameless { segment_id, on } => {
+            frameless::set_frameless(draft, segment_id, *on)
+        }
         Request::SetVolume { segment_id, volume } => volume::set_volume(draft, segment_id, *volume),
+        Request::SetNormalize {
+            segment_id,
+            normalize,
+        } => clip_sound::set_normalize(draft, segment_id, normalize.as_ref()),
+        Request::SetFillChannel { segment_id, side } => {
+            clip_sound::set_fill_channel(draft, segment_id, *side)
+        }
+        Request::SetVoice { segment_id, voice } => {
+            clip_sound::set_voice(draft, segment_id, voice.as_ref())
+        }
+        Request::SetCleanVoice {
+            segment_id,
+            reduce_noise,
+            enhance,
+        } => clean_voice::set_clean_voice(draft, segment_id, *reduce_noise, *enhance),
         Request::SetFade {
             segment_id,
             fade_id,
@@ -606,6 +921,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             fade_out,
         } => fade::set_fade(draft, segment_id, fade_id, *fade_in, *fade_out),
         Request::SetCrop { segment_id, crop } => crop::set_crop(draft, segment_id, *crop),
+        Request::SetFit { segment_id, fit } => crop::set_fit(draft, segment_id, *fit),
         Request::SetStable { segment_id, level } => stable::set_stable(draft, segment_id, *level),
         Request::SetEnhance { segment_id, level } => {
             enhance::set_enhance(draft, segment_id, *level)
@@ -705,6 +1021,13 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             },
             face,
         ),
+        Request::SetTextRangeColor {
+            segment_id,
+            start,
+            end,
+            color,
+            face,
+        } => text::set_text_range_color(draft, segment_id, (*start, *end), color, face),
         Request::SetLetterSpacing {
             segment_id,
             spacing,
@@ -721,6 +1044,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             face,
         } => text::set_line_width(draft, segment_id, *width, face),
         Request::SetTextFont { segment_id, face } => text::set_text_font(draft, segment_id, face),
+        Request::SetTextFontFeatures {
+            segment_id,
+            features,
+        } => text::set_text_font_features(draft, segment_id, features),
         Request::SetTextFontAxes { segment_id, axes } => {
             text::set_text_font_axes(draft, segment_id, axes)
         }
@@ -745,6 +1072,41 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             on,
             degrees,
         } => text::set_text_curve(draft, segment_id, *on, *degrees),
+        Request::SetTextGradient {
+            segment_id,
+            stops,
+            angle,
+            radial,
+        } => text::set_text_gradient(draft, segment_id, stops, *angle, *radial),
+        Request::SetTextTyping {
+            segment_id,
+            on,
+            rate,
+            duration,
+            delay,
+            caret,
+            caret_color,
+            caret_width,
+            caret_blink,
+        } => text::set_text_typing(
+            draft,
+            segment_id,
+            (*on).then_some(text::Typing {
+                rate: *rate,
+                duration: *duration,
+                delay: *delay,
+                caret: (*caret).then_some(text::Caret {
+                    color: caret_color,
+                    width: caret_width.unwrap_or(cutlass_model::CARET_WIDTH),
+                    blink: *caret_blink,
+                }),
+            }),
+        ),
+        Request::SetTextCurveFit {
+            segment_id,
+            fit,
+            radius,
+        } => text::set_text_curve_fit(draft, segment_id, *fit, *radius),
         Request::SetTextBackground {
             segment_id,
             color,
@@ -777,6 +1139,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         } => text::set_caption_template(draft, segment_id, resource_id, name),
         Request::SetCaptionStagger { segment_id, millis } => {
             text::set_caption_stagger(draft, segment_id, *millis)
+        }
+        Request::SetCaptionAccent { segment_id, color } => {
+            text::set_caption_accent(draft, segment_id, color)
         }
         Request::SetCaptionStyle { segment_id, style } => {
             text::set_caption_style(draft, segment_id, style)
@@ -887,6 +1252,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             opacity,
             style,
         } => shape::set_shape_stroke(draft, segment_id, color, [*width, *opacity], *style),
+        Request::SetShapeStrokeEnds {
+            segment_id,
+            cap,
+            join,
+        } => shape::set_shape_stroke_ends(draft, segment_id, *cap, *join),
         Request::SetShapeCorners { segment_id, radius } => {
             shape::set_shape_corners(draft, segment_id, radius)
         }
@@ -901,6 +1271,21 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             softness,
         } => shape::set_shape_softness(draft, segment_id, *softness),
+        Request::SetShapeGlow {
+            segment_id,
+            color,
+            radius,
+            opacity,
+        } => shape::set_shape_glow(draft, segment_id, color, *radius, *opacity),
+        Request::SetShapeFrost { segment_id, frost } => {
+            shape::set_shape_frost(draft, segment_id, *frost)
+        }
+        Request::SetShapeTrim {
+            segment_id,
+            start,
+            end,
+            offset,
+        } => shape::set_shape_trim(draft, segment_id, *start, *end, *offset),
         Request::AddEffect {
             track_id,
             segment_id,
@@ -982,6 +1367,18 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::SetPivotDepth { segment_id, depth } => {
             camera::set_pivot_depth(draft, segment_id, *depth)
         }
+        Request::SetThickness {
+            segment_id,
+            thickness,
+            edge,
+        } => camera::set_thickness(draft, segment_id, *thickness, edge),
+        Request::SetBend {
+            segment_id,
+            bend,
+            wave,
+            wave_length,
+            wave_phase,
+        } => camera::set_bend(draft, segment_id, [*bend, *wave, *wave_length, *wave_phase]),
         Request::SetHideBack { segment_id, hide } => {
             camera::set_hide_back(draft, segment_id, *hide)
         }
@@ -1191,6 +1588,12 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             key,
             value,
         } => adjust::set_adjust(draft, segment_id, material_id, key, *value),
+        Request::SetSkin {
+            segment_id,
+            material_id,
+            key,
+            value,
+        } => adjust::set_skin(draft, segment_id, material_id, key, *value),
         Request::SetEffectStrength {
             segment_id,
             material_id,
@@ -1202,6 +1605,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             control,
             value,
         } => effect::set_effect_control(draft, segment_id, material_id, control, *value),
+        Request::SetEffectFit {
+            segment_id,
+            material_id,
+            fit,
+        } => effect::set_effect_fit(draft, segment_id, material_id, *fit),
         Request::SetKeyframes {
             segment_id,
             keyframes,
@@ -1321,6 +1729,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::SetFrameRate { fps, drop_frame } => rate::set_frame_rate(draft, *fps, *drop_frame),
         Request::SetDropFrame { on } => rate::set_drop_frame(draft, *on),
         Request::SetColorSpace { space } => color::set_color_space(draft, *space),
+        Request::SetMastering { ceiling, loudness } => {
+            name::set_mastering(draft, *ceiling, *loudness)
+        }
         Request::SetProjectName { name } => {
             name::set_project_name(draft, name);
             Ok(())
@@ -1350,7 +1761,7 @@ pub(crate) fn test_draft(id: &str) -> Draft {
     }
     for material in ["tone", "song"] {
         draft.materials.audios.push(cutlass_model::MaterialAudio {
-            id: cutlass_model::MaterialId::new(material),
+            id: MaterialId::new(material),
             duration: Micros(10_000_000),
             ..cutlass_model::MaterialAudio::default()
         });
@@ -1439,10 +1850,7 @@ pub fn ensure_unlocked(attribute: TrackAttribute) -> Result<(), EditError> {
 }
 
 /// Where segment `segment_id` is: its track and its place on that track.
-pub(super) fn locate(
-    draft: &Draft,
-    segment_id: &cutlass_model::SegmentId,
-) -> Result<(usize, usize), EditError> {
+pub(super) fn locate(draft: &Draft, segment_id: &SegmentId) -> Result<(usize, usize), EditError> {
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if let Some(segment_index) = track
             .segments
@@ -1455,13 +1863,13 @@ pub(super) fn locate(
     Err(EditError::MissingSegment)
 }
 
-/// `candidate` overlaps a segment on `track` other than `ignore`. Touching
-/// is not overlapping.
-pub(super) fn overlaps_except(
+/// Refuse `candidate` when it overlaps a segment on `track` other than
+/// `ignore`, naming the first one in the way. Touching is not overlapping.
+pub(super) fn ensure_clear(
     track: &cutlass_model::Track,
     candidate: &cutlass_model::Segment,
-    ignore: &cutlass_model::SegmentId,
-) -> Result<bool, EditError> {
+    ignore: &SegmentId,
+) -> Result<(), EditError> {
     for segment in &track.segments {
         if &segment.id == ignore {
             continue;
@@ -1471,11 +1879,24 @@ pub(super) fn overlaps_except(
             .overlaps(&segment.target)
             .map_err(EditError::Range)?
         {
-            return Ok(true);
+            return Err(overlap(&candidate.target, segment));
         }
     }
-    Ok(false)
+    Ok(())
 }
+
+/// The refusal for a clip over `range` that overlaps `other`.
+pub(super) fn overlap(range: &TimeRange, other: &cutlass_model::Segment) -> EditError {
+    let end = |range: &TimeRange| range.start.0.saturating_add(range.duration.0);
+    let shared = end(range).min(end(&other.target)) - range.start.0.max(other.target.start.0);
+    EditError::Overlap {
+        clip: other.id.clone(),
+        by: Micros(shared.max(0)),
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests;
 
 #[cfg(test)]
 mod reason_tests {
@@ -1484,8 +1905,12 @@ mod reason_tests {
     #[test]
     fn a_refusal_says_why_in_words() {
         assert_eq!(
-            EditError::Overlap.to_string(),
-            "it would overlap another clip on that track"
+            EditError::Overlap {
+                clip: "b".into(),
+                by: cutlass_model::Micros(250_000),
+            }
+            .to_string(),
+            "it would overlap clip \"b\" on that track by 250000 microseconds (0.25 s)"
         );
         assert_eq!(EditError::MissingSegment.to_string(), "no clip has that id");
         assert_eq!(

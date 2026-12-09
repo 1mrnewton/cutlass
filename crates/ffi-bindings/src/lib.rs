@@ -19,6 +19,7 @@ use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
+mod ai;
 mod blend;
 mod captions;
 mod chroma;
@@ -26,11 +27,20 @@ mod compound;
 mod cover;
 mod effect;
 mod grade;
+mod mastering;
+mod picks;
 mod place;
+mod retouch;
+mod slip;
+mod sound;
+mod speech_models;
 mod speed;
 mod stable;
+mod sticker_sets;
 mod template;
 mod text_catalog;
+mod undo;
+mod voice;
 
 /// Why a call left the project as it was.
 #[derive(Debug, uniffi::Error)]
@@ -65,6 +75,13 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
+/// A filmstrip tile's picture with the name [`Editor::film`] gave it.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct NamedFrame {
+    pub key: String,
+    pub frame: Frame,
+}
+
 /// One screen frame of play: where the playhead went, whether play goes
 /// on, and the picture there.
 #[derive(Clone, Debug, uniffi::Record)]
@@ -74,6 +91,26 @@ pub struct PlayStep {
     pub playing: bool,
     /// None when the picture could not be drawn; play goes on.
     pub frame: Option<Frame>,
+}
+
+/// The size a picture shown on the attached preview view was drawn at,
+/// in pixels: the canvas fitted inside the view, never larger than either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Shown {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One screen frame of play shown on the attached preview view: where the
+/// playhead went, whether play goes on, and the size the picture was drawn
+/// at.
+#[derive(Clone, Copy, Debug, uniffi::Record)]
+pub struct PresentStep {
+    pub time_us: i64,
+    /// False once play stopped at the end of the cut.
+    pub playing: bool,
+    /// None when the picture could not be drawn or shown; play goes on.
+    pub shown: Option<Shown>,
 }
 
 /// One clip on a row.
@@ -102,6 +139,26 @@ pub enum LaneKind {
     Filter,
     Adjust,
     Other,
+}
+
+/// What the phone redraws after an edit, read in one trip; see
+/// [`Editor::snapshot`].
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Snapshot {
+    /// The rows to draw, top first.
+    pub lanes: Vec<Lane>,
+    /// The cuts between touching clips on the main row, earliest first.
+    pub cuts: Vec<Cut>,
+    /// The end of the last clip, in microseconds.
+    pub duration_us: i64,
+    /// The canvas ratios, Original first.
+    pub ratios: Vec<CanvasRatio>,
+    /// What fills the canvas around the main pictures.
+    pub background: Background,
+    /// Whether clips on other rows go with the main clip they sit on.
+    pub linkage_enabled: bool,
+    /// The cover's JPEG file; nil when there is no cover or no file.
+    pub cover_file: Option<String>,
 }
 
 /// One timeline row, top first.
@@ -145,6 +202,10 @@ pub struct ClipState {
     pub on_main: bool,
     /// A picture on another row, which can move to main.
     pub can_splice: bool,
+    /// A photo: on a phone AI remove fills photos only.
+    pub can_ai_remove: bool,
+    /// A photo: Remove BG's Auto is `PickFeature::AutoRemovalPhoto` there.
+    pub is_photo: bool,
 }
 
 impl From<cutlass_ffi::PhoneClipState> for ClipState {
@@ -167,6 +228,8 @@ impl From<cutlass_ffi::PhoneClipState> for ClipState {
             beat_here: state.beat_here,
             on_main: state.on_main,
             can_splice: state.can_splice,
+            can_ai_remove: state.can_ai_remove,
+            is_photo: state.is_photo,
         }
     }
 }
@@ -215,6 +278,15 @@ pub struct Wave {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Film {
     pub clip_id: String,
+    pub tiles: Vec<Tile>,
+}
+
+/// A clip's filmstrip as a trim being dragged would leave it.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct TrimFilm {
+    /// Where the dragged edge would land, held by the media's length.
+    pub edge_us: i64,
+    /// The tiles, in points from the clip's left edge then.
     pub tiles: Vec<Tile>,
 }
 
@@ -308,7 +380,6 @@ pub fn transition_choices() -> Vec<TransitionChoice> {
             id: item.id,
             name: item.name,
             category: item.category,
-            preview: item.preview,
         })
         .collect()
 }
@@ -357,14 +428,15 @@ pub struct StickerChoice {
     pub animated: bool,
 }
 
-/// Every sticker the app ships, in shelf order.
+/// Every sticker on the shelf, in shelf order: the drawn ones, then
+/// those of each downloaded set.
 #[uniffi::export]
 #[must_use]
 pub fn sticker_choices() -> Vec<StickerChoice> {
     sticker_choices_in(String::new(), String::new())
 }
 
-/// The shipped stickers of set `set` (every set, when empty) whose name or
+/// The stickers of set `set` (every set, when empty) whose name or
 /// tags hold `query`, in shelf order.
 #[uniffi::export]
 #[must_use]
@@ -379,7 +451,7 @@ pub fn sticker_choices_in(query: String, set: String) -> Vec<StickerChoice> {
         .collect()
 }
 
-/// The shipped sticker sets, in shelf order: the shelf's categories.
+/// The sets on the shelf (drawn, then downloaded), in shelf order: the shelf's categories.
 #[uniffi::export]
 #[must_use]
 pub fn sticker_sets() -> Vec<String> {
@@ -432,7 +504,7 @@ pub fn shape_choices() -> Vec<ShapeChoice> {
 }
 
 /// A point on the canvas, in canvas pixels from the top left, y down.
-#[derive(Clone, Copy, Debug, uniffi::Record)]
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct CanvasPoint {
     pub x: f64,
     pub y: f64,
@@ -941,29 +1013,26 @@ impl From<cutlass_ffi::PhoneStage> for Stage {
     }
 }
 
-/// An effect the picker shows. `id` is what `add_effect` takes; `preview`
-/// is the file name of its looping preview video in the app bundle, empty
-/// for your own.
+/// An effect the picker shows. `id` is what `add_effect` takes, and what
+/// `draw_tiles` draws its playing tile from; your own have no tile.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct EffectChoice {
     pub id: String,
     pub name: String,
-    pub preview: String,
     /// Its shelf category; "Yours" for your own.
     pub category: String,
     /// Saved with "Save as preset"; it can be deleted.
     pub mine: bool,
 }
 
-/// A transition the shelf shows. `id` is what `set_transition` takes;
-/// `preview` is the file name of its looping preview video in the app.
+/// A transition the shelf shows. `id` is what `set_transition` takes, and
+/// what `draw_tiles` draws its playing tile from.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct TransitionChoice {
     pub id: String,
     pub name: String,
     /// The shelf tab it sits under.
     pub category: String,
-    pub preview: String,
 }
 
 /// A cut between two touching clips on the main row, and its transition.
@@ -1325,6 +1394,8 @@ pub enum ToolBar {
     StickerClip,
     /// Clips picked with Multi-select.
     Picked,
+    /// The picked clip's sound tools, opened by its Sound tool.
+    Sound,
 }
 
 /// One tool. Each shell maps it to its own icon.
@@ -1375,6 +1446,13 @@ pub enum ToolKind {
     EffectSettings,
     ChromaKey,
     Stabilize,
+    RemoveBg,
+    AiRemove,
+    Retouch,
+    Tracking,
+    Deflicker,
+    AutoReframe,
+    AutoBeats,
     Template,
     TemplateMark,
     Compound,
@@ -1382,7 +1460,17 @@ pub enum ToolKind {
     Ungroup,
     CaptionList,
     CaptionPresets,
+    TextToSpeech,
     DeselectAll,
+    Slip,
+    Frameless,
+    Sound,
+    Normalize,
+    FillChannel,
+    VoiceChanger,
+    ReduceNoise,
+    EnhanceVoice,
+    IsolateVoice,
 }
 
 /// A tool as a bar shows it. `ready` says it works on the phone today;
@@ -1431,6 +1519,7 @@ fn bar_in(bar: ToolBar) -> cutlass_ffi::Bar {
         ToolBar::Text => Bar::Text,
         ToolBar::Effects => Bar::Effects,
         ToolBar::Overlay => Bar::Overlay,
+        ToolBar::Sound => Bar::Sound,
     }
 }
 
@@ -1455,6 +1544,7 @@ fn bar_out(bar: cutlass_ffi::Bar) -> ToolBar {
         Bar::Text => ToolBar::Text,
         Bar::Effects => ToolBar::Effects,
         Bar::Overlay => ToolBar::Overlay,
+        Bar::Sound => ToolBar::Sound,
     }
 }
 
@@ -1505,6 +1595,13 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::EffectSettings => ToolKind::EffectSettings,
         T::ChromaKey => ToolKind::ChromaKey,
         T::Stabilize => ToolKind::Stabilize,
+        T::RemoveBg => ToolKind::RemoveBg,
+        T::AiRemove => ToolKind::AiRemove,
+        T::Retouch => ToolKind::Retouch,
+        T::Tracking => ToolKind::Tracking,
+        T::Deflicker => ToolKind::Deflicker,
+        T::AutoReframe => ToolKind::AutoReframe,
+        T::AutoBeats => ToolKind::AutoBeats,
         T::Template => ToolKind::Template,
         T::TemplateMark => ToolKind::TemplateMark,
         T::Compound => ToolKind::Compound,
@@ -1512,7 +1609,17 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::Ungroup => ToolKind::Ungroup,
         T::CaptionList => ToolKind::CaptionList,
         T::CaptionPresets => ToolKind::CaptionPresets,
+        T::TextToSpeech => ToolKind::TextToSpeech,
         T::DeselectAll => ToolKind::DeselectAll,
+        T::Slip => ToolKind::Slip,
+        T::Frameless => ToolKind::Frameless,
+        T::Sound => ToolKind::Sound,
+        T::Normalize => ToolKind::Normalize,
+        T::FillChannel => ToolKind::FillChannel,
+        T::VoiceChanger => ToolKind::VoiceChanger,
+        T::ReduceNoise => ToolKind::ReduceNoise,
+        T::EnhanceVoice => ToolKind::EnhanceVoice,
+        T::IsolateVoice => ToolKind::IsolateVoice,
     }
 }
 
@@ -1534,15 +1641,54 @@ pub struct ProjectSummary {
 /// Calling it again with the same root changes nothing.
 ///
 /// It also starts opening the GPU on a thread of its own, which takes
-/// seconds on a phone, so a project's first picture waits less for it.
+/// seconds on a phone, so a project's first picture waits less for it,
+/// and reads the downloaded sticker sets onto the sticker shelf and the
+/// About page on another.
 #[uniffi::export]
 pub fn start(root: String) -> Result<(), EditorError> {
     let home = open_home(&root)?;
     cutlass_ffi::start_log(&home.logs()).map_err(|error| EditorError::Failed {
         message: error.to_string(),
     })?;
+    cutlass_ffi::guard_gpu_pipelines(&home.gpu_checks());
     cutlass_ffi::warm_up_gpu();
+    // The pickers' tiles are drawn live: build what they need early, on a
+    // thread of its own, so a picker opens with its tiles ready.
+    let _ = std::thread::Builder::new()
+        .name("warm tiles".to_owned())
+        .spawn(cutlass_ffi::warm_tiles);
+    let content = cutlass_ffi::content_library(&home);
+    let _ = std::thread::Builder::new()
+        .name("sticker sets".to_owned())
+        .spawn(move || cutlass_ffi::load_sticker_sets(&content));
     Ok(())
+}
+
+/// The pixels on a side of a picker tile [`draw_tiles`] draws.
+#[uniffi::export]
+#[must_use]
+pub fn tile_side() -> u32 {
+    cutlass_ffi::TILE_SIDE
+}
+
+/// Each picker tile of `ids` (effect ids from the effects picker, card ids
+/// from the transitions picker) as it shows after playing for
+/// `elapsed_us`: opaque RGBA, [`tile_side`] square, top row first; empty
+/// for one with no picture. It waits for the GPU: call it off the main
+/// thread.
+#[uniffi::export]
+#[must_use]
+pub fn draw_tiles(ids: Vec<String>, elapsed_us: i64) -> Vec<Vec<u8>> {
+    cutlass_ffi::draw_tiles(&ids, Micros(elapsed_us))
+}
+
+/// Draw every bundled effect's card live on this device's GPU, and play
+/// grids of them at the preview rate, and say what it cost, one
+/// `PREVIEWBENCH` line each. It waits for the GPU: call it off the main
+/// thread.
+#[uniffi::export]
+pub fn bench_live_previews() -> String {
+    cutlass_ffi::bench_live_previews()
 }
 
 /// A step of getting or using the speech model.
@@ -1552,6 +1698,10 @@ pub enum SpeechStage {
     /// The download is in; Cutlass writes its own smaller file from it.
     Preparing,
     Loading,
+    /// This device readies the model for itself before its first use (on
+    /// Apple's devices, Core ML compiling Whisper's encoder and checking
+    /// it), 15 to 50 s, in its first launch only.
+    ReadyingOnDevice,
     Listening,
 }
 
@@ -1624,6 +1774,18 @@ pub fn list_projects(root: String) -> Vec<ProjectSummary> {
                 }),
         })
         .collect()
+}
+
+/// The picture on the card of the project at `project`: its first frame,
+/// the same file the desktop's list shows. It is drawn first when it is
+/// missing or older than the project's last save, with text set in the
+/// faces in `font_folders`, so call it off the main thread. `None` when the
+/// folder holds no project or the picture did not draw.
+#[uniffi::export]
+#[must_use]
+pub fn project_card(project: String, font_folders: Vec<String>) -> Option<String> {
+    let folders: Vec<PathBuf> = font_folders.into_iter().map(Into::into).collect();
+    cutlass_ffi::project_card(Path::new(&project), &folders).map(|file| file.display().to_string())
 }
 
 /// Write a new empty project in the Cutlass folder at `root`, named like the
@@ -1921,28 +2083,22 @@ impl Editor {
         }))
     }
 
-    /// Hear clip `clip_id` with the speech model and place its words as
-    /// caption clips lined up with it: one undo step. Slow (about a third
-    /// of the clip's length on a mid-range phone): call it off the main
-    /// thread. The editor answers other calls meanwhile, and a clip
-    /// changed while it was heard is refused. `progress` hears each stage;
-    /// [`SpeechProgress::fraction`] is not called. The model is let go
-    /// afterwards, so its 0.7 GB is not held while the phone edits.
+    /// Hear clip `clip_id` with the speech model and language the
+    /// settings choose ([`speech_models::speech_choice`]) and place its
+    /// words as caption clips lined up with it: one undo step. Slow (about
+    /// a third of the clip's length on a mid-range phone with Parakeet):
+    /// call it off the main thread. The editor answers other calls
+    /// meanwhile, and a clip changed while it was heard is refused.
+    /// `progress` hears each stage; [`SpeechProgress::fraction`] is not
+    /// called. The model is let go afterwards, so it is not held while the
+    /// phone edits.
     pub fn transcribe(
         &self,
         clip_id: String,
         progress: Arc<dyn SpeechProgress>,
     ) -> Result<(), EditorError> {
-        let segment = SegmentId::new(clip_id);
-        let hearing = self.run(move |host| host.hearing(&segment))??;
-        progress.stage(SpeechStage::Loading);
-        let model = cutlass_ffi::load_speech_model(&self.home)?;
-        progress.stage(SpeechStage::Listening);
-        let words = hearing.hear(&model);
-        drop(model);
-        let words = words?;
-        self.run(move |host| host.land_caption(&hearing, words))??;
-        Ok(())
+        let (model, language) = cutlass_ffi::speech_choice(&self.home);
+        self.transcribe_with(clip_id, model, language, progress)
     }
 
     /// Read a picked file, copy it into the project, and add it to the
@@ -2272,19 +2428,7 @@ impl Editor {
 
     /// The cuts between touching clips on the main row, earliest first.
     pub fn cuts(&self) -> Result<Vec<Cut>, EditorError> {
-        let cuts = self.run(|host| host.cuts())?;
-        Ok(cuts
-            .into_iter()
-            .map(|cut| Cut {
-                outgoing_id: cut.outgoing_id.as_str().to_owned(),
-                at_us: cut.at.0,
-                transition: cut.transition,
-                name: cut.name,
-                duration_us: cut.duration.0,
-                shortest_us: cut.shortest.0,
-                longest_us: cut.longest.0,
-            })
-            .collect())
+        self.run(|host| cuts_of(host))
     }
 
     /// Put transition `transition_id` on the cut after `outgoing_id`,
@@ -2401,30 +2545,7 @@ impl Editor {
 
     /// The rows to draw, top first.
     pub fn lanes(&self) -> Result<Vec<Lane>, EditorError> {
-        let lanes = self.run(|host| host.lanes())?;
-        Ok(lanes
-            .into_iter()
-            .map(|lane| Lane {
-                id: lane.track_id.as_str().to_owned(),
-                kind: lane_kind(lane.kind),
-                main: lane.main,
-                locked: lane.locked,
-                muted: lane.muted,
-                clips: lane
-                    .clips
-                    .into_iter()
-                    .map(|clip| Clip {
-                        id: clip.id.as_str().to_owned(),
-                        name: clip.name,
-                        start_us: clip.start.0,
-                        duration_us: clip.duration.0,
-                        volume: clip.volume,
-                        speed: clip.speed,
-                        beats_us: clip.beats.iter().map(|beat| beat.0).collect(),
-                    })
-                    .collect(),
-            })
-            .collect())
+        self.run(|host| lanes_of(host))
     }
 
     /// How `clip_id` stands at `at_us`, for its clip tools. `None` when no
@@ -2565,6 +2686,21 @@ impl Editor {
         self.run(|host| host.draft().duration.0)
     }
 
+    /// Everything a screen redraws after an edit, read in one trip to the
+    /// editor's thread: the rows, the cuts, the length, the ratios, the
+    /// background, linkage and the cover file. One wait, not seven.
+    pub fn snapshot(&self) -> Result<Snapshot, EditorError> {
+        self.run(|host| Snapshot {
+            lanes: lanes_of(host),
+            cuts: cuts_of(host),
+            duration_us: host.draft().duration.0,
+            ratios: ratios_of(host),
+            background: host.background().into(),
+            linkage_enabled: host.linkage_enabled(),
+            cover_file: host.cover_file().map(|file| file.display().to_string()),
+        })
+    }
+
     /// Play from the playhead with sound. An empty project does not play.
     pub fn play(&self) -> Result<(), EditorError> {
         self.run(PhoneHost::play)?.map_err(EditorError::from)
@@ -2572,6 +2708,15 @@ impl Editor {
 
     pub fn pause(&self) -> Result<(), EditorError> {
         self.run(PhoneHost::pause)
+    }
+
+    /// Whether the timeline is sliding under a finger or a fling. While it
+    /// is, [`Self::present_frame`] shows a clip's last decoded picture
+    /// instead of waiting for a far jump to decode, so the strip's reads do
+    /// not stand behind it. Set false when the motion ends, then present
+    /// again for the exact picture. Does not wait for the editor.
+    pub fn set_moving(&self, moving: bool) -> Result<(), EditorError> {
+        self.post(move |host| host.set_moving(moving))
     }
 
     /// Move the playhead to `time_us`, held inside the project. Playing
@@ -2631,6 +2776,70 @@ impl Editor {
             width: picture.width,
             height: picture.height,
             rgba: picture.rgba,
+        })
+    }
+
+    /// Show the live picture on the `CAMetalLayer` at the address `layer`,
+    /// laid out at `width` by `height` pixels, in place of the view attached
+    /// before. The caller keeps the layer alive until this returns; it is
+    /// held from then on, until [`Self::detach_preview`] or the next attach.
+    /// Does not wait for the editor.
+    //
+    // On Android `layer` is an `ANativeWindow` from the app's
+    // `PreviewWindow.acquire`, whose reference this takes over, attached or
+    // not. (Kept out of the doc above, which the bindings' checksum covers,
+    // so the committed Swift bindings stay valid.)
+    pub fn attach_preview(&self, layer: u64, width: u32, height: u32) -> Result<(), EditorError> {
+        let screen = preview_screen(layer, width, height)?;
+        self.post(move |host| host.attach_screen(Some(screen)))
+    }
+
+    /// The attached view was laid out at `width` by `height` pixels. Does
+    /// not wait for the editor.
+    pub fn resize_preview(&self, width: u32, height: u32) -> Result<(), EditorError> {
+        self.post(move |host| host.resize_screen(width, height))
+    }
+
+    /// Stop showing on the attached view and let its layer go. Does not
+    /// wait for the editor; calls after it see it detached.
+    pub fn detach_preview(&self) -> Result<(), EditorError> {
+        self.post(|host| host.attach_screen(None))
+    }
+
+    /// [`Self::detach_preview`], returning once the view is let go and
+    /// nothing draws into it: for a view that goes as soon as the caller
+    /// returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
+    /// for the editor.
+    pub fn release_preview(&self) -> Result<(), EditorError> {
+        self.run(|host| host.attach_screen(None))
+    }
+
+    /// Show the picture at `time_us` on the attached view, as [`Self::frame`]
+    /// draws it but never read back. The first one waits for the GPU to
+    /// open, on the calling thread.
+    pub fn present_frame(&self, time_us: i64) -> Result<Shown, EditorError> {
+        cutlass_ffi::wait_for_gpu();
+        let (width, height) = self
+            .run(move |host| host.present(Micros(time_us)))?
+            .map_err(EditorError::from)?;
+        Ok(Shown { width, height })
+    }
+
+    /// [`Self::play_step`], with the picture shown on the attached view
+    /// instead of read back.
+    pub fn present_step(&self, elapsed_us: i64) -> Result<PresentStep, EditorError> {
+        cutlass_ffi::wait_for_gpu();
+        self.run(move |host| {
+            let time = host.tick(elapsed_us);
+            let shown = host
+                .present(time)
+                .ok()
+                .map(|(width, height)| Shown { width, height });
+            PresentStep {
+                time_us: time.0,
+                playing: host.is_playing(),
+                shown,
+            }
         })
     }
 
@@ -2994,17 +3203,7 @@ impl Editor {
 
     /// The canvas ratios, Original first.
     pub fn ratios(&self) -> Result<Vec<CanvasRatio>, EditorError> {
-        let ratios = self.run(|host| host.ratios())?;
-        Ok(ratios
-            .into_iter()
-            .map(|ratio| CanvasRatio {
-                ratio: ratio.ratio,
-                label: ratio.label,
-                width: ratio.width,
-                height: ratio.height,
-                chosen: ratio.chosen,
-            })
-            .collect())
+        self.run(|host| ratios_of(host))
     }
 
     /// What fills the canvas around the main pictures.
@@ -3092,6 +3291,55 @@ impl Editor {
             .collect())
     }
 
+    /// Where dragging the start or end edge of `clip_id` to `time_us` would
+    /// land it, and the clip's filmstrip tiles from `from_us` to `to_us` as
+    /// that trim would leave it, from the clip's left edge then. Nothing is
+    /// recorded. No tiles when the clip shows no pictures there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trim_film(
+        &self,
+        clip_id: String,
+        start_edge: bool,
+        time_us: i64,
+        playhead_us: i64,
+        from_us: i64,
+        to_us: i64,
+        pixel_size: f64,
+        height: f64,
+    ) -> Result<TrimFilm, EditorError> {
+        let drag = Drag {
+            row: 0,
+            time: Micros(time_us),
+            snap: Micros(0),
+            playhead: Micros(playhead_us),
+        };
+        let (edge, film) = self.run(move |host| {
+            host.trim_film(
+                &SegmentId::new(clip_id),
+                start_edge,
+                drag,
+                Micros(from_us),
+                Micros(to_us),
+                pixel_size,
+                height,
+            )
+        })??;
+        Ok(TrimFilm {
+            edge_us: edge.0,
+            tiles: film.map_or_else(Vec::new, |film| {
+                film.tiles
+                    .into_iter()
+                    .map(|tile| Tile {
+                        left: tile.left,
+                        width: tile.width,
+                        key: tile.key,
+                        ready: tile.ready,
+                    })
+                    .collect()
+            }),
+        })
+    }
+
     /// The waveforms of the clips with sound from `from_us` to `to_us`.
     pub fn waves(
         &self,
@@ -3109,6 +3357,24 @@ impl Editor {
                 under_picture: wave.under_picture,
                 muted: wave.muted,
                 ready: wave.ready,
+            })
+            .collect())
+    }
+
+    /// The stored pictures of the tiles named in `keys`, each with its
+    /// name; names not stored yet are left out. One call for a window's
+    /// tiles, where one call each stood in line behind the preview.
+    pub fn thumbs(&self, keys: Vec<String>) -> Result<Vec<NamedFrame>, EditorError> {
+        let pictures = self.run(move |host| host.thumbs(&keys))?;
+        Ok(pictures
+            .into_iter()
+            .map(|(key, picture)| NamedFrame {
+                key,
+                frame: Frame {
+                    width: picture.width,
+                    height: picture.height,
+                    rgba: picture.rgba,
+                },
             })
             .collect())
     }
@@ -3214,22 +3480,124 @@ impl Editor {
         &self,
         job: impl FnOnce(&mut PhoneHost) -> T + Send + 'static,
     ) -> Result<T, EditorError> {
+        let name = cutlass_ffi::timing::short_name(std::any::type_name_of_val(&job));
+        let sent = std::time::Instant::now();
         let (reply, answer) = mpsc::sync_channel(1);
         self.jobs
             .as_ref()
             .ok_or_else(closed)?
             .send(Box::new(move |host| {
+                cutlass_ffi::timing::record(("queue wait", name), sent.elapsed());
+                let _timer = cutlass_ffi::timing::Timer::start(("call", name));
                 let _ = reply.send(job(host));
             }))
             .map_err(|_| closed())?;
-        answer.recv().map_err(|_| closed())
+        let answer = answer.recv().map_err(|_| closed());
+        cutlass_ffi::timing::record(("caller blocked", name), sent.elapsed());
+        answer
     }
+}
+
+/// The view at `layer` the preview is shown on.
+#[cfg(target_vendor = "apple")]
+fn preview_screen(
+    layer: u64,
+    width: u32,
+    height: u32,
+) -> Result<Box<dyn cutlass_ffi::Screen>, EditorError> {
+    let screen = cutlass_ffi::LayerScreen::retain(layer, width, height).ok_or_else(|| {
+        EditorError::Failed {
+            message: "the preview view is not a Metal layer".to_owned(),
+        }
+    })?;
+    Ok(Box::new(screen))
+}
+
+/// The `ANativeWindow` at `layer`, from the shell's `PreviewWindow.acquire`,
+/// the preview is shown on. Its reference is let go if this fails.
+#[cfg(target_os = "android")]
+fn preview_screen(
+    layer: u64,
+    width: u32,
+    height: u32,
+) -> Result<Box<dyn cutlass_ffi::Screen>, EditorError> {
+    let screen = cutlass_ffi::WindowScreen::adopt(layer, width, height).ok_or_else(|| {
+        EditorError::Failed {
+            message: "the preview view has no window".to_owned(),
+        }
+    })?;
+    Ok(Box::new(screen))
+}
+
+#[cfg(not(any(target_vendor = "apple", target_os = "android")))]
+fn preview_screen(
+    _layer: u64,
+    _width: u32,
+    _height: u32,
+) -> Result<Box<dyn cutlass_ffi::Screen>, EditorError> {
+    Err(EditorError::Failed {
+        message: "this phone shows the preview as a picture".to_owned(),
+    })
 }
 
 fn closed() -> EditorError {
     EditorError::Failed {
         message: "the project is closed".to_owned(),
     }
+}
+
+fn lanes_of(host: &PhoneHost) -> Vec<Lane> {
+    host.lanes()
+        .into_iter()
+        .map(|lane| Lane {
+            id: lane.track_id.as_str().to_owned(),
+            kind: lane_kind(lane.kind),
+            main: lane.main,
+            locked: lane.locked,
+            muted: lane.muted,
+            clips: lane
+                .clips
+                .into_iter()
+                .map(|clip| Clip {
+                    id: clip.id.as_str().to_owned(),
+                    name: clip.name,
+                    start_us: clip.start.0,
+                    duration_us: clip.duration.0,
+                    volume: clip.volume,
+                    speed: clip.speed,
+                    beats_us: clip.beats.iter().map(|beat| beat.0).collect(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn cuts_of(host: &PhoneHost) -> Vec<Cut> {
+    host.cuts()
+        .into_iter()
+        .map(|cut| Cut {
+            outgoing_id: cut.outgoing_id.as_str().to_owned(),
+            at_us: cut.at.0,
+            transition: cut.transition,
+            name: cut.name,
+            duration_us: cut.duration.0,
+            shortest_us: cut.shortest.0,
+            longest_us: cut.longest.0,
+        })
+        .collect()
+}
+
+fn ratios_of(host: &PhoneHost) -> Vec<CanvasRatio> {
+    host.ratios()
+        .into_iter()
+        .map(|ratio| CanvasRatio {
+            ratio: ratio.ratio,
+            label: ratio.label,
+            width: ratio.width,
+            height: ratio.height,
+            chosen: ratio.chosen,
+        })
+        .collect()
 }
 
 fn lane_kind(kind: cutlass_ffi::TrackType) -> LaneKind {
@@ -3300,6 +3668,70 @@ mod tests {
             .join("../engine/fixtures/pattern.png")
             .display()
             .to_string()
+    }
+
+    #[test]
+    fn a_snapshot_reads_what_the_single_calls_read() {
+        let temp = Temp::new();
+        let editor = temp.open();
+        let empty = editor.snapshot().unwrap();
+        assert!(empty.lanes.iter().all(|lane| lane.clips.is_empty()));
+        assert!(empty.cuts.is_empty());
+        assert_eq!(empty.duration_us, 0);
+        assert_eq!(empty.cover_file, None);
+
+        let first = editor.append(editor.import(pattern()).unwrap()).unwrap();
+        editor.append(editor.import(pattern()).unwrap()).unwrap();
+        editor.set_linkage_enabled(true).unwrap();
+        editor.set_ratio("1:1".to_owned()).unwrap();
+        let snapshot = editor.snapshot().unwrap();
+        let ids = |lanes: &[super::Lane]| {
+            lanes
+                .iter()
+                .flat_map(|lane| lane.clips.iter().map(|clip| clip.id.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&snapshot.lanes), ids(&editor.lanes().unwrap()));
+        assert_eq!(ids(&snapshot.lanes).len(), 2);
+        assert_eq!(snapshot.cuts.len(), editor.cuts().unwrap().len());
+        assert_eq!(snapshot.cuts[0].outgoing_id, first);
+        assert_eq!(snapshot.duration_us, editor.duration_us().unwrap());
+        let ratios = |ratios: &[super::CanvasRatio]| {
+            ratios
+                .iter()
+                .map(|ratio| (ratio.ratio.clone(), ratio.width, ratio.height, ratio.chosen))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ratios(&snapshot.ratios), ratios(&editor.ratios().unwrap()));
+        assert!(
+            snapshot
+                .ratios
+                .iter()
+                .any(|ratio| ratio.chosen && ratio.ratio == "1:1")
+        );
+        assert_eq!(snapshot.background, editor.background().unwrap());
+        assert!(snapshot.linkage_enabled);
+        assert_eq!(snapshot.cover_file, editor.cover_file().unwrap());
+    }
+
+    #[test]
+    fn a_snapshot_after_a_refused_edit_shows_the_project_unchanged() {
+        let temp = Temp::new();
+        let editor = temp.open();
+        editor.append(editor.import(pattern()).unwrap()).unwrap();
+        let before = editor.snapshot().unwrap();
+        assert!(editor.split("nothing".to_owned(), 0).is_err());
+        let after = editor.snapshot().unwrap();
+        assert_eq!(after.duration_us, before.duration_us);
+        assert_eq!(after.lanes.len(), before.lanes.len());
+        assert_eq!(
+            after
+                .lanes
+                .iter()
+                .map(|lane| lane.clips.len())
+                .sum::<usize>(),
+            1
+        );
     }
 
     #[test]
@@ -3612,6 +4044,7 @@ mod tests {
             ToolBar::Text,
             ToolBar::Effects,
             ToolBar::Overlay,
+            ToolBar::Sound,
         ] {
             assert_eq!(bar_out(bar_in(bar)), bar);
             assert!(tool_bar(bar).iter().all(|tool| !tool.label.is_empty()));
@@ -3622,6 +4055,30 @@ mod tests {
             root.iter()
                 .any(|tool| tool.kind == ToolKind::Audio && tool.opens == Some(ToolBar::Audio))
         );
+    }
+
+    #[test]
+    fn the_phone_bars_offer_exactly_the_phones_ai_tools() {
+        use super::{ToolBar, tool_bar};
+        use cutlass_ffi::{AiDevice, AiTool};
+        // The clip bars, and the Sound bar they open.
+        let labels: Vec<String> = [
+            ToolBar::MainClip,
+            ToolBar::OverlayClip,
+            ToolBar::AudioClip,
+            ToolBar::Sound,
+        ]
+        .into_iter()
+        .flat_map(tool_bar)
+        .map(|tool| tool.label)
+        .collect();
+        for tool in AiTool::ALL {
+            assert_eq!(
+                labels.iter().any(|label| label == tool.name()),
+                AiDevice::Phone.offers(tool),
+                "{tool:?}"
+            );
+        }
     }
 
     #[test]
@@ -3691,6 +4148,28 @@ mod tests {
         let clips = &opened.lanes().unwrap()[0].clips;
         assert_eq!(clips.len(), 1);
         assert_eq!(clips[0].duration_us, 300_000);
+    }
+
+    #[test]
+    fn with_no_view_attached_nothing_is_shown_and_the_read_back_still_draws() {
+        let temp = Temp::new();
+        let editor = temp.open();
+        let material = editor.import(pattern()).unwrap();
+        editor.append(material).unwrap();
+        // Address zero is no layer, and nothing is attached.
+        assert!(editor.attach_preview(0, 100, 100).is_err());
+        assert!(editor.present_frame(500_000).is_err());
+        editor.play().unwrap();
+        let step = editor.present_step(40_000).unwrap();
+        assert_eq!(step.time_us, 40_000);
+        assert!(step.playing);
+        assert!(step.shown.is_none());
+        editor.pause().unwrap();
+        editor.resize_preview(10, 10).unwrap();
+        editor.detach_preview().unwrap();
+        editor.release_preview().unwrap();
+        let frame = editor.frame(500_000).unwrap();
+        assert!(!frame.rgba.is_empty());
     }
 
     #[test]
@@ -3863,5 +4342,75 @@ mod tests {
         let root = file.display().to_string();
         assert!(list_projects(root.clone()).is_empty());
         assert!(create_project(root).is_err());
+    }
+
+    struct Hears;
+
+    impl crate::stable::JobProgress for Hears {
+        fn fraction(&self, _: f32) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_photos_retouch_is_eight_sliders_keyed_and_reset_through_the_editor() {
+        use crate::retouch::{FaceSearch, no_face_message};
+
+        let temp = Temp::new();
+        let editor = temp.open();
+        let clip = editor.append(editor.import(pattern()).unwrap()).unwrap();
+        let retouch = editor.retouch(clip.clone(), 0).unwrap().unwrap();
+        let labels: Vec<&str> = retouch.sliders.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Clear",
+                "Smooth",
+                "Whitening",
+                "Clear blemishes",
+                "Dewrinkle",
+                "Even",
+                "Smile lines",
+                "Dark circles"
+            ]
+        );
+        // The face detector is not in this Cutlass folder: nothing to run.
+        assert_eq!(retouch.faces, FaceSearch::NoDetector);
+        assert!(!super::picks::pick_models_ready(
+            temp.root(),
+            super::picks::PickFeature::Retouch
+        ));
+        assert!(
+            !editor
+                .find_faces(Some(clip.clone()), Arc::new(Hears))
+                .unwrap()
+        );
+        assert!(!editor.find_faces(None, Arc::new(Hears)).unwrap());
+        assert_eq!(no_face_message(), "No face found in this clip");
+
+        let smooth = |at: i64| {
+            let retouch = editor.retouch(clip.clone(), at).unwrap().unwrap();
+            retouch
+                .sliders
+                .into_iter()
+                .find(|s| s.key == "skin_smooth")
+                .unwrap()
+        };
+        editor
+            .set_skin(clip.clone(), "skin_smooth".into(), 0.5, 0)
+            .unwrap();
+        assert_eq!(smooth(0).value, 0.5);
+        editor
+            .toggle_skin_key(clip.clone(), "skin_smooth".into(), 0)
+            .unwrap();
+        assert!(smooth(0).keyed && smooth(0).key_here);
+        editor.reset_skin(clip.clone()).unwrap();
+        assert!(!smooth(0).keyed && smooth(0).value == 0.0);
+        assert!(
+            editor
+                .set_skin(clip.clone(), "skin_plump".into(), 0.5, 0)
+                .is_err()
+        );
+        assert!(editor.retouch("gone".into(), 0).unwrap().is_none());
     }
 }

@@ -241,7 +241,7 @@ pub fn init_contexts(init_type: usize, qp: i32) -> Contexts {
 /// `rangeTabLps` by the two range bits it reads and the context state
 /// (`pStateIdx << 1 | valMps`): `LPS[q * 256 + state]`; padded so that any
 /// byte indexes it.
-static LPS: [u8; 4 * 256] = {
+pub(crate) static LPS: [u8; 4 * 256] = {
     let mut out = [0u8; 4 * 256];
     let mut q = 0;
     while q < 4 {
@@ -258,7 +258,7 @@ static LPS: [u8; 4 * 256] = {
 /// The state after a bin: `NEXT[state * 2]` after the most probable
 /// value, `NEXT[state * 2 + 1]` after the least probable one (clause
 /// 9.3.4.3.2.2).
-static NEXT: [u8; 512] = {
+pub(crate) static NEXT: [u8; 512] = {
     let mut out = [0u8; 512];
     let mut s = 0;
     while s < 128 {

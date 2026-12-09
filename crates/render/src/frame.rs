@@ -104,6 +104,7 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
             }),
             GpuSource::Package(pass) => Layer::Package(pass),
             GpuSource::Defocus(field) => Layer::Defocus(*field),
+            GpuSource::MoveBlur(field) => Layer::MoveBlur(field),
             GpuSource::Relight { depth, lighting } => Layer::Relight(crate::Relit {
                 depth: Rgba {
                     width: depth.width(),
@@ -112,6 +113,7 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 },
                 lighting,
             }),
+            GpuSource::Retouch(retouch) => Layer::Retouch(retouch),
             GpuSource::Vector(scene) => Layer::Vector {
                 scene,
                 placement: layer.placement,
@@ -137,6 +139,23 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 }
                 Layer::Erase(layers_of(layers)?)
             }
+            GpuSource::Matte {
+                layers,
+                mode,
+                invert,
+            } => {
+                if (layers.width, layers.height) != (frame.width, frame.height) {
+                    return Err(RenderError::Size {
+                        width: layers.width,
+                        height: layers.height,
+                    });
+                }
+                Layer::Matte {
+                    layers: layers_of(layers)?,
+                    luma: *mode == cutlass_eval::MatteMode::Luma,
+                    invert: *invert,
+                }
+            }
             GpuSource::Transition {
                 kind,
                 t,
@@ -149,12 +168,14 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                     width: outgoing.width(),
                     height: outgoing.height(),
                     bytes: outgoing.rgba(),
-                },
+                }
+                .into(),
                 incoming: Rgba {
                     width: incoming.width(),
                     height: incoming.height(),
                     bytes: incoming.rgba(),
-                },
+                }
+                .into(),
             },
         });
     }

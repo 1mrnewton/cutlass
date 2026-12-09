@@ -37,16 +37,20 @@ use cutlass_still::StillMux;
 
 use cutlass_codec::CodecId;
 
+use crate::config::DEFAULT_CEILING;
 use crate::run::export_sound;
 use crate::{AudioExport, ExportError, ExportRequest, ExportResult, ExportRun, export, file_audio};
 
-/// Stereo AAC at 48 kHz, the sound a movie carries unless asked otherwise.
+/// Stereo AAC at 48 kHz, the sound a movie carries unless asked otherwise,
+/// held under [`DEFAULT_CEILING`] by the limiter and left at its own
+/// loudness.
 pub const MOVIE_SOUND: AudioExport = AudioExport {
     codec: CodecId::Aac,
     bitrate: 192_000,
     sample_rate: 48_000,
     channels: 2,
-    limiter: 0,
+    ceiling: Some(DEFAULT_CEILING),
+    loudness: None,
 };
 
 /// Bits a second for an H.264 picture `short_side` pixels on its short
@@ -523,7 +527,8 @@ mod tests {
                     44_100
                 },
                 channels: 2,
-                limiter: 0,
+                ceiling: None,
+                loudness: None,
             }),
             sidecar: None,
             late_by: 0,
@@ -1069,7 +1074,8 @@ mod tests {
                 bitrate: 128_000,
                 sample_rate: 48_000,
                 channels: 2,
-                limiter: 0,
+                ceiling: None,
+                loudness: None,
             }),
             sidecar: None,
             late_by: 0,
@@ -1204,7 +1210,8 @@ mod tests {
                     bitrate: 128_000,
                     sample_rate: 48_000,
                     channels: 2,
-                    limiter: 0,
+                    ceiling: None,
+                    loudness: None,
                 }),
                 sidecar: None,
                 late_by: 0,
@@ -1517,7 +1524,8 @@ mod tests {
                     bitrate: 128_000,
                     sample_rate: 48_000,
                     channels: 2,
-                    limiter: 0,
+                    ceiling: None,
+                    loudness: None,
                 }),
                 sidecar: None,
                 late_by: 0,
@@ -2021,7 +2029,8 @@ mod tests {
                 bitrate: 128_000,
                 sample_rate: 48_000,
                 channels: 2,
-                limiter: 0,
+                ceiling: None,
+                loudness: None,
             }),
             sidecar: None,
             late_by: 0,

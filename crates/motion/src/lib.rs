@@ -14,11 +14,13 @@
 //! [`Camera`] measures how the whole picture moved through a clip, for
 //! steadying it, and [`plan`] turns that into a steady clip.
 //! [`plan_reframe`] places Auto reframe's window over a clip from where its
-//! subject was found.
+//! subject was found. [`link_faces`] follows the faces found in a clip's
+//! samples, for Retouch.
 //!
 //! Pure Rust; no model, no file.
 
 mod background;
+mod faces;
 mod fit;
 mod flow;
 mod gray;
@@ -34,6 +36,7 @@ use gray::Pyramid;
 use quad::Corners;
 
 pub use background::{Backdrop, Plane, align};
+pub use faces::{Face, FaceAt, FaceTrack, MAX_FACES, Seen, link_faces};
 pub use gray::{GRAY_SIDE, Gray, MAX_SIDE, shrink};
 pub use guided::{AGREE, Guide, Guided, TRUST};
 pub use reframe::{Follow, Subject, plan_reframe, window_size};

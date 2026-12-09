@@ -34,14 +34,60 @@ pub const MAX_EDGE: u32 = 16_384;
 pub const MAX_FRAMES: u64 = 2_000_000;
 
 /// Audio settings carried on the request. Absent audio writes no audio track.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// The mix is mastered before it is coded: brought to `loudness` by one
+/// gain when a target is named, then held under `ceiling` by a true-peak
+/// limiter when one is named.
+#[derive(Clone, Debug, PartialEq)]
 pub struct AudioExport {
     pub codec: CodecId,
     pub bitrate: u32,
     pub sample_rate: u32,
     pub channels: u16,
-    pub limiter: i32,
+    /// The true peak, in dBTP, the file is to stay under, from
+    /// [`cutlass_audio::MIN_CEILING_DB`] to 0: the limiter holds the mix
+    /// there, or [`LOSSY_HEADROOM_DB`] lower before a lossy encoder (see
+    /// [`AudioExport::limiter_ceiling`]). `None` writes the mix as it sums,
+    /// clipped at full scale.
+    pub ceiling: Option<f32>,
+    /// The integrated loudness, in LUFS (EBU R128), the whole mix is
+    /// brought to before the limiter, from [`MIN_LOUDNESS`] to
+    /// [`MAX_LOUDNESS`]. `None` keeps the mix's own loudness.
+    pub loudness: Option<f32>,
 }
+
+/// The ceiling a movie's sound is limited to unless asked otherwise: the
+/// usual delivery ceiling, which leaves a lossy codec room to overshoot.
+pub const DEFAULT_CEILING: f32 = -1.0;
+
+pub use cutlass_audio::LOSSY_HEADROOM_DB;
+
+impl AudioExport {
+    /// The ceiling the limiter runs at, in dBTP: the asked ceiling for PCM,
+    /// FLAC and ALAC, which keep every sample, and [`LOSSY_HEADROOM_DB`]
+    /// lower, but never under [`cutlass_audio::MIN_CEILING_DB`], for every
+    /// other codec. `None` when no ceiling is asked.
+    #[must_use]
+    pub fn limiter_ceiling(&self) -> Option<f32> {
+        let lossless = matches!(self.codec, CodecId::Pcm | CodecId::Flac | CodecId::Alac);
+        self.ceiling.map(|ceiling| {
+            if lossless {
+                ceiling
+            } else {
+                cutlass_audio::lossy_ceiling(ceiling)
+            }
+        })
+    }
+}
+
+/// The quietest loudness target an export takes, in LUFS.
+pub const MIN_LOUDNESS: f32 = -40.0;
+/// The loudest loudness target an export takes, in LUFS.
+pub const MAX_LOUDNESS: f32 = -5.0;
+
+/// The most a loudness target turns the mix up, in dB, so a near-silent
+/// mix is not lifted into its noise.
+pub const MAX_LOUDNESS_GAIN: f64 = 30.0;
 
 /// Which subtitle file to write. ASS is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +186,8 @@ pub enum ExportError {
     /// The request asked for more than two channels. A surround source is
     /// mixed down to stereo; writing surround is not supported yet.
     SurroundExport { channels: u16 },
+    /// The limiter ceiling or the loudness target is not one export takes.
+    Mastering,
     /// The mux trait refused the stream or a packet.
     Mux(MuxError),
     /// A packet timestamp could not be stored in the file timescale.
@@ -189,6 +237,12 @@ impl fmt::Display for ExportError {
                 formatter,
                 "surround export is not supported yet: export writes mono or stereo, \
                  not {channels} channels"
+            ),
+            Self::Mastering => write!(
+                formatter,
+                "the limiter ceiling must be from {} to 0 dBTP and the loudness target from \
+                 {MIN_LOUDNESS} to {MAX_LOUDNESS} LUFS",
+                cutlass_audio::MIN_CEILING_DB
             ),
             Self::Mux(error) => write!(formatter, "{error}"),
             Self::Packet => formatter.write_str("the packet clock does not fit the file"),
@@ -272,7 +326,36 @@ pub(crate) fn check_audio(audio: &AudioExport) -> Result<(), ExportError> {
     if audio.sample_rate == 0 || audio.channels == 0 {
         return Err(ExportError::AudioLayout);
     }
+    let ceiling_ok = audio.ceiling.is_none_or(|ceiling| {
+        (cutlass_audio::MIN_CEILING_DB..=cutlass_audio::MAX_CEILING_DB).contains(&ceiling)
+    });
+    let loudness_ok = audio
+        .loudness
+        .is_none_or(|loudness| (MIN_LOUDNESS..=MAX_LOUDNESS).contains(&loudness));
+    if !ceiling_ok || !loudness_ok {
+        return Err(ExportError::Mastering);
+    }
     Ok(())
+}
+
+/// The video step an export takes when none is named: the canvas's own
+/// short side when it is one of [`VIDEO_SHORT_SIDES`], else the next step
+/// up, so nothing of the canvas is lost; a canvas past the last step takes
+/// the last. A canvas that is not a picture takes 1080.
+#[must_use]
+pub fn canvas_short_side(canvas_w: i32, canvas_h: i32) -> u32 {
+    let short = canvas_w.min(canvas_h);
+    let Ok(short) = u32::try_from(short) else {
+        return 1080;
+    };
+    if short == 0 {
+        return 1080;
+    }
+    VIDEO_SHORT_SIDES
+        .iter()
+        .copied()
+        .find(|step| *step >= short)
+        .unwrap_or(VIDEO_SHORT_SIDES[VIDEO_SHORT_SIDES.len() - 1])
 }
 
 /// Output size for a canvas and a short-side step.
@@ -334,8 +417,8 @@ fn scale_edge(long: u32, short: u32, short_side: u32) -> Result<u32, ExportError
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioExport, ExportError, ExportRequest, GIF_SHORT_SIDES, VIDEO_SHORT_SIDES, coded_size,
-        output_size, validate,
+        AudioExport, ExportError, ExportRequest, GIF_SHORT_SIDES, VIDEO_SHORT_SIDES,
+        canvas_short_side, coded_size, output_size, validate,
     };
     use cutlass_codec::{CodecId, ContainerId};
     use cutlass_model::{FrameRate, TimeRange};
@@ -397,7 +480,8 @@ mod tests {
             bitrate: 128_000,
             sample_rate: 0,
             channels: 1,
-            limiter: 0,
+            ceiling: None,
+            loudness: None,
         });
         assert_eq!(validate(&audio), Err(ExportError::AudioLayout));
         audio.audio.as_mut().expect("audio").sample_rate = 48_000;
@@ -421,6 +505,39 @@ mod tests {
     }
 
     #[test]
+    fn a_ceiling_or_loudness_out_of_range_is_refused() {
+        let mut audio = request(CodecId::H264, 1080);
+        audio.audio = Some(AudioExport {
+            codec: CodecId::Aac,
+            bitrate: 192_000,
+            sample_rate: 48_000,
+            channels: 2,
+            ceiling: Some(-1.0),
+            loudness: Some(-14.0),
+        });
+        assert_eq!(validate(&audio), Ok(()));
+        fn settings(audio: &mut ExportRequest) -> &mut AudioExport {
+            audio.audio.as_mut().expect("audio")
+        }
+        for ceiling in [0.1, -24.1, f32::NAN] {
+            settings(&mut audio).ceiling = Some(ceiling);
+            assert_eq!(validate(&audio), Err(ExportError::Mastering), "{ceiling}");
+        }
+        settings(&mut audio).ceiling = None;
+        for loudness in [-4.0, -41.0, f32::INFINITY] {
+            settings(&mut audio).loudness = Some(loudness);
+            assert_eq!(validate(&audio), Err(ExportError::Mastering), "{loudness}");
+        }
+        settings(&mut audio).loudness = None;
+        assert_eq!(validate(&audio), Ok(()));
+        let said = ExportError::Mastering.to_string();
+        assert!(
+            said.contains("-24 to 0 dBTP") && said.contains("-40 to -5 LUFS"),
+            "{said}"
+        );
+    }
+
+    #[test]
     fn the_short_side_sets_the_shorter_edge_and_truncates_the_other() {
         assert_eq!(output_size(1920, 1080, 1080), Ok((1920, 1080)));
         assert_eq!(output_size(1080, 1920, 1080), Ok((1080, 1920)));
@@ -438,6 +555,34 @@ mod tests {
         assert_eq!(output_size(i32::MAX, 1, 4320), Err(ExportError::Limit));
         assert_eq!(output_size(16_384, 4320, 4320), Ok((16_384, 4320)));
         assert_eq!(output_size(3800, 1000, 4320), Err(ExportError::Limit));
+    }
+
+    #[test]
+    fn with_no_step_named_the_canvas_keeps_its_own_size() {
+        for ((width, height), side, size) in [
+            // A canvas on a step exports at its own size.
+            ((1280, 720), 720, (1280, 720)),
+            ((1272, 720), 720, (1272, 720)),
+            ((1920, 1080), 1080, (1920, 1080)),
+            ((1080, 1920), 1080, (1080, 1920)),
+            ((3840, 2160), 2160, (3840, 2160)),
+            // Between steps, the next one up.
+            ((1000, 562), 720, (1281, 720)),
+            ((300, 300), 480, (480, 480)),
+            ((1080, 1350), 1080, (1080, 1350)),
+            // Past the last step, the last.
+            ((10_000, 5_000), 4320, (8640, 4320)),
+        ] {
+            assert_eq!(canvas_short_side(width, height), side, "{width}x{height}");
+            assert_eq!(
+                output_size(width, height, side),
+                Ok(size),
+                "{width}x{height}"
+            );
+        }
+        // A canvas that is not a picture takes the old default.
+        assert_eq!(canvas_short_side(0, 720), 1080);
+        assert_eq!(canvas_short_side(-5, 720), 1080);
     }
 
     #[test]

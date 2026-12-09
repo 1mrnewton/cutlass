@@ -112,8 +112,10 @@ pub fn register_codecs_with(
     // decoders serve Linux, and the other platforms when hardware decode is
     // off. No platform encodes MPEG-2. VideoToolbox claims MPEG-4 Visual on
     // Apple; these openers run when the platform opener is absent, and the
-    // MPEG-4 encoder is the same fallback.
+    // MPEG-4 encoder is the same fallback. So is the HEVC encoder: export
+    // writes HEVC with it on Linux and with hardware encode off.
     cutlass_hevc::register_decoders(&mut decoders);
+    cutlass_hevc::register_encoders(&mut encoders);
     cutlass_mpeg2::register_decoders(&mut decoders);
     cutlass_mpeg2::register_encoders(&mut encoders);
     cutlass_mpeg4::register_engine_decoders(&mut decoders);

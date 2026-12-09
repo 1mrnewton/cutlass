@@ -61,11 +61,15 @@ pub enum LetterMotion {
     Pop,
     /// Each word rises into place as it fades up.
     Rise,
+    /// Each letter is written on in turn: a pen traces its outline, and
+    /// its fill comes up as the trace closes.
+    WriteOn,
 }
 
 /// How one letter is drawn at a moment of a letter animation: its opacity,
 /// its shift in ems (y down), its size around its own middle, and its turn
-/// about its own middle in degrees, clockwise.
+/// about its own middle in degrees, clockwise; how much of its outline a
+/// pen has traced, and how much of its fill shows, each from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LetterPose {
     pub alpha: f64,
@@ -73,6 +77,11 @@ pub struct LetterPose {
     pub dy: f64,
     pub scale: f64,
     pub turn: f64,
+    /// The share of the letter's outline traced by a pen; under 1 the
+    /// letter is being written and the trace is drawn.
+    pub trace: f64,
+    /// The share of the letter's fill shown, under its opacity.
+    pub fill: f64,
 }
 
 impl LetterPose {
@@ -83,6 +92,8 @@ impl LetterPose {
         dy: 0.0,
         scale: 1.0,
         turn: 0.0,
+        trace: 1.0,
+        fill: 1.0,
     };
 
     /// This pose and then `other` on top of it.
@@ -94,18 +105,23 @@ impl LetterPose {
             dy: self.dy + other.dy,
             scale: self.scale * other.scale,
             turn: self.turn + other.turn,
+            trace: self.trace * other.trace,
+            fill: self.fill * other.fill,
         }
     }
 }
 
-/// Which letter of a title one is: its place among the drawn letters and
-/// the word it is in.
+/// Which letter of a title one is: its place among the drawn letters, the
+/// word it is in, and the first character it draws among all the
+/// characters, spaces and line breaks too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Letter {
     pub index: usize,
     pub count: usize,
     pub word: usize,
     pub words: usize,
+    pub character: usize,
+    pub characters: usize,
 }
 
 /// One letter animation of a title at a moment: how it moves and how far
@@ -120,16 +136,17 @@ pub struct LetterStep {
 impl LetterStep {
     /// How `letter` is drawn at this step. An in animation brings the
     /// letters in first to last; an out one takes them away last to first.
+    /// A typewriter types every character, spaces too, in an even beat.
     #[must_use]
     pub fn pose(&self, letter: Letter) -> LetterPose {
         let at = match self.kind {
             AnimType::Out => 1.0 - self.along,
             _ => self.along,
         };
-        let (unit, units) = if self.motion == LetterMotion::Rise {
-            (letter.word, letter.words)
-        } else {
-            (letter.index, letter.count)
+        let (unit, units) = match self.motion {
+            LetterMotion::Rise => (letter.word, letter.words),
+            LetterMotion::Typewriter => (letter.character, letter.characters),
+            _ => (letter.index, letter.count),
         };
         let units = units.max(1);
         if self.motion == LetterMotion::Typewriter {
@@ -170,9 +187,22 @@ impl LetterStep {
                 dy: 0.6 * (1.0 - eased),
                 ..LetterPose::REST
             },
+            // The pen runs round the letter over the first part of its
+            // window, at an even pace, and the fill comes up over the last.
+            LetterMotion::WriteOn => LetterPose {
+                trace: (t / WRITE_TRACE).min(1.0),
+                fill: ((t - WRITE_FILL) / (1.0 - WRITE_FILL)).clamp(0.0, 1.0),
+                ..LetterPose::REST
+            },
         }
     }
 }
+
+/// The share of a written letter's window its pen takes to trace it.
+const WRITE_TRACE: f64 = 0.75;
+
+/// Where in a written letter's window its fill starts to come up.
+const WRITE_FILL: f64 = 0.6;
 
 /// The letter animations of a title at `time`, in the order stored.
 #[must_use]
@@ -292,6 +322,13 @@ pub const ANIMATION_PRESETS: &[AnimationPreset] = &[
         duration: Micros(1_000_000),
     },
     AnimationPreset {
+        name: "Write On",
+        kind: AnimType::In,
+        resource_id: "cutlass-anim-in-write-on",
+        motion: Motion::Letters(LetterMotion::WriteOn),
+        duration: Micros(2_000_000),
+    },
+    AnimationPreset {
         name: "Fade Out",
         kind: AnimType::Out,
         resource_id: "6798320902548230669",
@@ -367,6 +404,13 @@ pub const ANIMATION_PRESETS: &[AnimationPreset] = &[
         resource_id: "cutlass-anim-out-word-sink",
         motion: Motion::Letters(LetterMotion::Rise),
         duration: Micros(1_000_000),
+    },
+    AnimationPreset {
+        name: "Write Off",
+        kind: AnimType::Out,
+        resource_id: "cutlass-anim-out-write-off",
+        motion: Motion::Letters(LetterMotion::WriteOn),
+        duration: Micros(2_000_000),
     },
     AnimationPreset {
         name: "Pulse",
@@ -477,14 +521,43 @@ pub fn animated_at(draft: &Draft, segment: &Segment, time: Micros) -> Option<(Cl
     if segment.blend_off {
         clip.alpha = 1.0;
     }
+    let offset = time.0.saturating_sub(segment.target.start.0);
+    let length = segment.target.duration.0;
+    clip.alpha *= fade_at(draft, segment, offset, length);
     if let Some(group) = segment_animations(draft, segment) {
-        let offset = time.0.saturating_sub(segment.target.start.0);
-        let length = segment.target.duration.0;
         for (animation, preset) in played(group) {
             animate(&mut clip, &mut uniform, animation, preset, offset, length);
         }
     }
     Some((clip, uniform))
+}
+
+/// How far the clip's stored fade lets its picture through at `offset` from
+/// its start, `length` long: a straight ramp up over its fade in and down
+/// over its fade out, 1 between them and for a clip with no fade. The same
+/// record fades the clip's sound.
+fn fade_at(draft: &Draft, segment: &Segment, offset: i64, length: i64) -> f64 {
+    let Some((fade_in, fade_out)) =
+        segment
+            .extra_material_refs
+            .iter()
+            .find_map(|id| match draft.materials.get(id.as_str()) {
+                Some(MaterialRef::Fade(fade)) => {
+                    Some((fade.fade_in_duration.0, fade.fade_out_duration.0))
+                }
+                _ => None,
+            })
+    else {
+        return 1.0;
+    };
+    let ramp = |into: i64, over: i64| {
+        if over <= 0 {
+            1.0
+        } else {
+            (into as f64 / over as f64).clamp(0.0, 1.0)
+        }
+    };
+    ramp(offset, fade_in) * ramp(length.saturating_sub(offset), fade_out)
 }
 
 /// Move `clip` by one animation at `offset` from the segment's start. An
@@ -710,6 +783,42 @@ mod tests {
     }
 
     #[test]
+    fn a_clips_fade_in_and_fade_out_fade_its_picture() {
+        let mut draft = Draft::empty("D");
+        draft
+            .materials
+            .audio_fades
+            .push(crate::materials::MaterialAudioFade {
+                id: "fade".into(),
+                fade_type: 2,
+                fade_in_duration: Micros(800_000),
+                fade_out_duration: Micros(400_000),
+                ..crate::materials::MaterialAudioFade::default()
+            });
+        let mut segment = Segment::new(
+            "still",
+            "photo",
+            crate::TimeRange::new(1_000_000, 4_000_000),
+        );
+        segment.extra_material_refs.push("fade".into());
+        let alpha = |segment: &Segment, time: i64| {
+            animated_at(&draft, segment, Micros(time))
+                .expect("clip")
+                .0
+                .alpha
+        };
+        assert_eq!(alpha(&segment, 1_000_000), 0.0);
+        assert!((alpha(&segment, 1_400_000) - 0.5).abs() < 1e-9);
+        assert_eq!(alpha(&segment, 1_800_000), 1.0);
+        assert_eq!(alpha(&segment, 3_000_000), 1.0);
+        assert!((alpha(&segment, 4_800_000) - 0.5).abs() < 1e-9);
+        assert_eq!(alpha(&segment, 5_000_000), 0.0);
+        // The fade multiplies the clip's own opacity.
+        segment.clip.alpha = 0.5;
+        assert!((alpha(&segment, 1_400_000) - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
     fn a_caption_package_we_do_not_have_still_clears_the_others() {
         let rows = group(vec![
             stored(by("Fade In", AnimType::In), 0, 500),
@@ -814,7 +923,44 @@ mod tests {
             count,
             word: index / 2,
             words: count.div_ceil(2),
+            character: index,
+            characters: count,
         }
+    }
+
+    #[test]
+    fn a_typewriter_gives_every_character_the_same_beat_spaces_too() {
+        // "a b": three characters, two drawn letters.
+        let first = Letter {
+            index: 0,
+            count: 2,
+            word: 0,
+            words: 2,
+            character: 0,
+            characters: 3,
+        };
+        let second = Letter {
+            index: 1,
+            character: 2,
+            word: 1,
+            ..first
+        };
+        let at = |along: f64, letter: Letter| {
+            LetterStep {
+                motion: LetterMotion::Typewriter,
+                kind: AnimType::In,
+                along,
+            }
+            .pose(letter)
+            .alpha
+        };
+        // A third of the way the first is typed, two thirds the space, and
+        // the b at the end: the space takes its third like a letter.
+        assert_eq!(at(0.32, first), 0.0);
+        assert_eq!(at(0.34, first), 1.0);
+        assert_eq!(at(0.67, second), 0.0);
+        assert_eq!(at(0.99, second), 0.0);
+        assert_eq!(at(1.0, second), 1.0);
     }
 
     #[test]
@@ -863,6 +1009,50 @@ mod tests {
             along: 0.1,
         };
         assert!(rise.pose(letter(0, 4)).dy > 0.0);
+    }
+
+    #[test]
+    fn a_letter_is_traced_then_filled_and_written_off_from_the_end() {
+        let at = |kind, along, index| {
+            LetterStep {
+                motion: LetterMotion::WriteOn,
+                kind,
+                along,
+            }
+            .pose(letter(index, 4))
+        };
+        // Nothing yet; at the end every letter rests whole.
+        let start = at(AnimType::In, 0.0, 0);
+        assert_eq!((start.trace, start.fill, start.alpha), (0.0, 0.0, 1.0));
+        assert_eq!(at(AnimType::In, 1.0, 3), LetterPose::REST);
+        // The first letter's pen runs at an even pace before any fill.
+        let window = 3.0 / 6.0;
+        let early = at(AnimType::In, window * 0.3, 0);
+        assert!((early.trace - 0.4).abs() < 1e-9, "{early:?}");
+        assert_eq!(early.fill, 0.0);
+        // Traced whole, then filled; the last letter not begun.
+        let late = at(AnimType::In, window * 0.9, 0);
+        assert!(late.trace == 1.0 && late.fill > 0.5 && late.fill < 1.0);
+        assert_eq!(at(AnimType::In, window * 0.9, 3).trace, 0.0);
+        // Written off, the last letter goes first.
+        let off = |index| at(AnimType::Out, 0.3, index);
+        assert_eq!(off(0), LetterPose::REST);
+        assert!(off(3).trace < 1.0);
+        // A pose on a pose multiplies the trace and the fill.
+        let half = LetterPose {
+            trace: 0.5,
+            fill: 0.5,
+            ..LetterPose::REST
+        };
+        assert_eq!(half.then(half).trace, 0.25);
+        assert_eq!(
+            by("Write On", AnimType::In).resource_id,
+            "cutlass-anim-in-write-on"
+        );
+        assert_eq!(
+            by("Write Off", AnimType::Out).resource_id,
+            "cutlass-anim-out-write-off"
+        );
     }
 
     #[test]

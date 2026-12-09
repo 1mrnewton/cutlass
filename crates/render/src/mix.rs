@@ -15,6 +15,15 @@ const SHADER: &str = include_str!("../shaders/mix.wgsl");
 /// below, past every [`cutlass_effects::BlendMode`]'s code.
 pub(crate) const ERASE: u32 = 255;
 
+/// The first of the four track matte codes, below [`ERASE`]: one more
+/// for luma, two more for inverted.
+pub(crate) const MATTE: u32 = 250;
+
+/// The code that keeps what is below as much as a track matte keeps.
+pub(crate) const fn matte(luma: bool, invert: bool) -> u32 {
+    MATTE + if luma { 1 } else { 0 } + if invert { 2 } else { 0 }
+}
+
 /// Bytes in the uniform block: the mode, padded to sixteen.
 const PARAMS: u64 = 16;
 
@@ -26,7 +35,9 @@ pub(crate) struct Mix {
 
 impl Mix {
     pub(crate) fn new(device: &wgpu::Device, pool: std::sync::Arc<crate::pool::Pool>) -> Self {
-        let source = format!("const ERASE: u32 = {ERASE}u;\n{SHADER}\n{BLEND_WGSL}");
+        let source = format!(
+            "const ERASE: u32 = {ERASE}u;\nconst MATTE: u32 = {MATTE}u;\n{SHADER}\n{BLEND_WGSL}"
+        );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cutlass-render mix"),
             source: wgpu::ShaderSource::Wgsl(source.into()),

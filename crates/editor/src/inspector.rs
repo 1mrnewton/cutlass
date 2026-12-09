@@ -102,6 +102,10 @@ pub struct TextLook {
     /// The lines bend along an arc `curve` degrees wide.
     pub curve_on: bool,
     pub curve: f64,
+    /// The curve rings the lines round a whole circle, `curve_radius` ems
+    /// from its middle; 0 keeps the letters' own spacing.
+    pub curve_fit: bool,
+    pub curve_radius: f64,
 }
 
 /// What a part takes when its color is first picked and its numbers are
@@ -252,6 +256,8 @@ fn look_of(
         bubble: text.bubble.clone(),
         curve_on: text.curve_on,
         curve: text.curve,
+        curve_fit: text.curve_fit,
+        curve_radius: text.curve_radius,
     })
 }
 

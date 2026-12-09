@@ -11,6 +11,7 @@ cutlass-model = { path = "../model", version = "0.8.0" }
 cutlass-motion = { path = "../motion", version = "0.8.0" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+sha2 = "0.10.9"
 
 [lints]
 workspace = true

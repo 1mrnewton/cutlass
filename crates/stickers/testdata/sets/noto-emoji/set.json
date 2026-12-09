@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "noto-emoji",
+  "name": "Noto Emoji",
+  "version": "1",
+  "author": "Google",
+  "license": "Apache-2.0",
+  "link": "https://github.com/googlefonts/noto-emoji",
+  "license_file": "LICENSE",
+  "stickers": [
+    {
+      "id": "noto-1f525",
+      "name": "Fire",
+      "tags": "lit hot flame emoji",
+      "kind": "picture",
+      "file": "emoji_u1f525.png",
+      "source": "https://raw.githubusercontent.com/googlefonts/noto-emoji/41e31b110b4eb929dffb410264694a06205b7ad7/png/512/emoji_u1f525.png"
+    }
+  ],
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "bytes": 11357
+    },
+    {
+      "path": "emoji_u1f525.png",
+      "sha256": "961bd999ffe3518f728f675091812a7f601941c49260b67d480f31794cbf0dd2",
+      "bytes": 35332
+    }
+  ]
+}

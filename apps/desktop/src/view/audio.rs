@@ -1,72 +1,19 @@
 //! The audio clip's inspector: Basic, Voice changer and Speed.
 //!
-//! Volume, fades, speed and pitch already edit the clip. Every other
-//! control is laid out where it will live and drawn dimmed with a "Later"
-//! mark, so the panel can be filled in one feature at a time.
+//! Volume, fades, speed and pitch, Normalize loudness, Fill channel and
+//! the Voice changer edit the clip. Every other control is laid out where
+//! it will live and drawn dimmed with a "Later" mark, so the panel can be
+//! filled in one feature at a time.
 
-use egui::{Align, Align2, CornerRadius, FontId, Layout, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{Align, Align2, CornerRadius, FontId, RichText, Sense, Stroke, Ui, Vec2};
 
 use crate::shell::{Inspection, Shell};
 use crate::{tokens, ui};
 
 use super::inspector::{
     BOX, CATALOG_TILE, InspectorState, LATER, ROW_GAP, ROW_HEIGHT, body, check_box, chevron,
-    divider, later_badge, pages, row_label, sound_section, tile_frame, value_box,
+    divider, later_badge, row_label, sound_section, tile_frame, value_box,
 };
-
-/// The parts Separate audio can pull out of a clip.
-const STEMS: [&str; 7] = [
-    "Vocals",
-    "Instruments",
-    "Drums",
-    "Guitar",
-    "Bass",
-    "Strings",
-    "Others",
-];
-
-/// Voice filters: a sound put over the voice.
-const FILTERS: &[&str] = &[
-    "Deep",
-    "High",
-    "Echo",
-    "Bass boost",
-    "Full voice",
-    "Studio",
-    "Radio",
-    "Phone",
-    "Megaphone",
-    "Hall",
-    "Church",
-    "Underwater",
-    "Whisper",
-    "Robot",
-    "Glitch",
-    "Low battery",
-    "Left ear",
-    "Right ear",
-    "No bass",
-    "Crisp",
-    "Bleep",
-];
-
-/// Voice characters: the voice made into someone else's.
-const CHARACTERS: &[&str] = &[
-    "Chipmunk",
-    "Giant",
-    "Elf",
-    "Robot",
-    "Alien",
-    "Monster",
-    "Announcer",
-    "Narrator",
-    "Child",
-    "Elder",
-    "Villain",
-    "Ghost",
-    "Doll",
-    "Kitten",
-];
 
 pub(super) fn audio_panel(
     shell: &mut Shell,
@@ -76,7 +23,7 @@ pub(super) fn audio_panel(
 ) {
     match state.tab {
         0 => basic_tab(shell, ui, state, inspection),
-        1 => voice_tab(ui, state),
+        1 => super::clip_sound::voice_tab(shell, ui, state),
         _ => super::speed::audio_speed_tab(shell, ui, state, inspection),
     }
 }
@@ -84,83 +31,11 @@ pub(super) fn audio_panel(
 fn basic_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection: &Inspection) {
     sound_section(shell, ui, state, inspection);
     super::template::template_section(shell, ui, state, super::template::MarkKind::Sound);
-    later_section(
-        ui,
-        state,
-        "normalize",
-        "Normalize loudness",
-        Some("Bring the clip, or every selected clip, to one loudness."),
-        None,
-    );
-    later_section(
-        ui,
-        state,
-        "enhance-voice",
-        "Enhance voice",
-        Some("Make speech clearer and fuller."),
-        Some(&mut |ui: &mut Ui| later_slider(ui, "Intensity", 75.0)),
-    );
-    later_section(
-        ui,
-        state,
-        "reduce-noise",
-        "Reduce noise",
-        Some("Take out hum, hiss and background noise."),
-        None,
-    );
-    later_section(
-        ui,
-        state,
-        "separate",
-        "Separate audio",
-        Some("Pull the voice, or any instrument, out onto its own clip."),
-        Some(&mut |ui: &mut Ui| {
-            stem_grid(ui);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(ui::Button::new("Separate").text_size(12.0));
-                    check_box(ui, true, "Keep remaining audio");
-                    ui.label(RichText::new("Keep remaining audio").size(12.0));
-                });
-            });
-            ui.add_space(ROW_GAP);
-        }),
-    );
-    later_section(
-        ui,
-        state,
-        "fill-channel",
-        "Fill channel",
-        Some("Play a sound heard in one ear in both."),
-        None,
-    );
-}
-
-fn voice_tab(ui: &mut Ui, state: &mut InspectorState) {
-    // Speech to song, a generative voice, waits for the next version.
-    pages(ui, &["Voice filters", "Voice characters"], &mut state.page);
-    ui.add_enabled_ui(false, |ui| {
-        ui.horizontal(|ui| {
-            check_box(ui, false, "Apply to all");
-            ui.label(RichText::new("Apply to all").size(12.0));
-            later_badge(ui);
-        });
-        ui.add_space(ROW_GAP);
-        let names = if state.page == 0 { FILTERS } else { CHARACTERS };
-        search_box(ui, "Search voices");
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("The voices are laid out; none changes the sound yet.")
-                    .size(12.0)
-                    .color(tokens::MUTED),
-            );
-            later_badge(ui);
-        });
-        ui.add_space(ROW_GAP);
-        voice_tiles(ui, names);
-    })
-    .response
-    .on_disabled_hover_text(LATER);
+    super::clip_sound::normalize_section(shell, ui, state);
+    super::clean_voice::enhance_voice(shell, ui, state);
+    super::clean_voice::reduce_noise(shell, ui, state);
+    super::clean_voice::isolate_voice(shell, ui, state, true);
+    super::clip_sound::fill_channel_section(shell, ui, state);
 }
 
 /// A section for a feature with no edit yet: a dimmed on box, its name,
@@ -277,58 +152,6 @@ pub(super) fn choice_row(ui: &mut Ui, label: Option<&str>, text: &str) {
     ui.add_space(ROW_GAP);
 }
 
-/// The parts to separate, two to a row.
-fn stem_grid(ui: &mut Ui) {
-    let gap = 8.0;
-    let width = ((ui.available_width() - gap) / 2.0).max(40.0);
-    for pair in STEMS.chunks(2) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for stem in pair {
-                ui.add(
-                    ui::Button::new(*stem)
-                        .text_size(12.0)
-                        .min_size(Vec2::new(width, 30.0)),
-                );
-            }
-        });
-        ui.add_space(gap);
-    }
-}
-
-fn search_box(ui: &mut Ui, hint: &str) {
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), ROW_HEIGHT + 2.0),
-        Sense::hover(),
-    );
-    ui.painter().rect_filled(rect, CornerRadius::same(8), BOX);
-    let lens = rect.left_center() + Vec2::new(16.0, -1.0);
-    let stroke = Stroke::new(1.3, tokens::FAINT);
-    ui.painter().circle_stroke(lens, 4.5, stroke);
-    ui.painter()
-        .line_segment([lens + Vec2::splat(3.2), lens + Vec2::splat(6.5)], stroke);
-    ui.painter().text(
-        rect.left_center() + Vec2::new(30.0, 0.0),
-        Align2::LEFT_CENTER,
-        hint,
-        FontId::proportional(12.0),
-        tokens::FAINT,
-    );
-    ui.add_space(ROW_GAP * 2.0);
-}
-
-/// A grid of named tiles, led by "Original", the clip as it is, worn.
-fn voice_tiles(ui: &mut Ui, names: &[&str]) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-        name_tile(ui, "Original", true);
-        for name in names {
-            name_tile(ui, name, false);
-        }
-    });
-    ui.add_space(ROW_GAP);
-}
-
 pub(super) fn name_tile(ui: &mut Ui, name: &str, on: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(CATALOG_TILE), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, name));
@@ -363,17 +186,4 @@ pub(super) fn name_tile(ui: &mut Ui, name: &str, on: bool) -> egui::Response {
         .with_clip_rect(rect.shrink(2.0))
         .galley(top, galley, tokens::TEXT);
     response
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_lists_have_no_repeats() {
-        for list in [super::FILTERS, super::CHARACTERS] {
-            let mut seen = std::collections::HashSet::new();
-            for name in list {
-                assert!(seen.insert(*name), "{name} twice");
-            }
-        }
-    }
 }

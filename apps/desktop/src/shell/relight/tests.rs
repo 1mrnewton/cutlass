@@ -45,7 +45,7 @@ fn open(name: &str, movie: Option<&[u8]>) -> (Shell, PathBuf) {
 }
 
 /// Keep clip `v`'s depth, as a finished job would.
-fn keep_depth(shell: &Shell, temp: &std::path::Path) {
+fn keep_depth(shell: &Shell, temp: &Path) {
     let ask = relight_ask(shell.draft().unwrap(), Some(temp), &"v".into()).unwrap();
     let file = relight_file(temp, &ask.key(), &ask.range).unwrap();
     std::fs::write(file, b"a depth movie").unwrap();
@@ -150,5 +150,62 @@ fn a_relight_strength_keys_without_its_color_or_angle() {
         .toggle_setting_key(KeyedSetting::RelightColor)
         .unwrap();
     assert_eq!(shell.relight().unwrap().color, "#0088ff");
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+/// Wait for the running job to land, a minute at most.
+fn land(shell: &mut Shell) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while shell.poll_job() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Light clip `v` as the assistant and `cutlass mcp` do: a request, not
+/// the inspector.
+fn light_by_request(shell: &mut Shell, strength: f64) {
+    shell
+        .apply(Request::SetRelight {
+            segment_id: "v".into(),
+            preset: "warm_key".into(),
+            strength,
+            color: String::new(),
+            angle: 135.0,
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_light_set_by_a_request_has_its_depth_guessed_by_the_next_poll_once() {
+    let (mut shell, temp) = open("sweep", Some(b"a movie"));
+    light_by_request(&mut shell, 0.6);
+    assert!(shell.job().is_none(), "a request starts no job itself");
+    let started = shell.poll_job();
+    let model = ai_model_dir(AiModel::Depth)
+        .join(cutlass_vision::DEPTH_WEIGHTS)
+        .is_file();
+    assert_eq!(
+        started, model,
+        "the depth is guessed when the model is here"
+    );
+    if started {
+        assert!(shell.relight_progress().is_some());
+        // The movie is not one, so the job fails.
+        land(&mut shell);
+    }
+    assert!(shell.job().is_none());
+    // A depth that failed, or could not start, waits for the user.
+    light_by_request(&mut shell, 0.8);
+    assert!(!shell.poll_job(), "a failed depth is not tried again");
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn a_light_set_by_a_request_on_a_clip_with_its_depth_starts_nothing() {
+    let (mut shell, temp) = open("sweep-kept", Some(b"a movie"));
+    keep_depth(&shell, &temp);
+    light_by_request(&mut shell, 0.6);
+    assert!(!shell.poll_job(), "nothing is missing");
+    assert!(shell.job().is_none());
     let _ = std::fs::remove_dir_all(&temp);
 }

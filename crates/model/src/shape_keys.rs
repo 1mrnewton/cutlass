@@ -1,9 +1,9 @@
 //! A shape's settings that key on their own: its size, fill and stroke
-//! opacity, stroke width, round corners and shadow. Each is keyed on the
+//! opacity, stroke width, round corners, shadow, stroke trim and frost. Each is keyed on the
 //! segment under a Cutlass name and played onto a copy of the shape.
 
 use crate::keyframe::{KeyframeGraph, sample};
-use crate::materials::MaterialShape;
+use crate::materials::{MaterialShape, ShapeTrim};
 use crate::segment::Segment;
 use crate::time::Micros;
 
@@ -13,11 +13,15 @@ pub const MAX_SHAPE_SIZE: f64 = 8_192.0;
 pub const MAX_SHAPE_STROKE: f64 = 256.0;
 /// The farthest shadow, in canvas pixels.
 pub const MAX_SHAPE_SHADOW_DISTANCE: f64 = 1_024.0;
-/// The softest edge, in canvas pixels.
-pub const MAX_SHAPE_SOFTNESS: f64 = 512.0;
+/// The most a shape frosts what is behind it; 1 is the Frosted effect's
+/// own blur.
+pub const MAX_SHAPE_FROST: f64 = 3.0;
+/// The softest edge, in canvas pixels: a glow as wide as a large canvas.
+/// A shape that soft is drawn at a lower density, which its blur hides.
+pub const MAX_SHAPE_SOFTNESS: f64 = 2_048.0;
 
 /// The key names. Size keys its width and height, the first two.
-pub static SHAPE_STYLE_KEYS: [&str; 9] = [
+pub static SHAPE_STYLE_KEYS: [&str; 13] = [
     "KFTypeShapeWidth",
     "KFTypeShapeHeight",
     "KFTypeShapeFillAlpha",
@@ -27,6 +31,10 @@ pub static SHAPE_STYLE_KEYS: [&str; 9] = [
     "KFTypeShapeShadowDistance",
     "KFTypeShapeShadowAngle",
     "KFTypeShapeShadowAlpha",
+    "KFTypeShapeTrimStart",
+    "KFTypeShapeTrimEnd",
+    "KFTypeShapeTrimOffset",
+    "KFTypeShapeFrost",
 ];
 
 /// One keyed shape setting.
@@ -42,11 +50,19 @@ pub enum ShapeStyleKey {
     ShadowDistance,
     ShadowAngle,
     ShadowOpacity,
+    /// Where the drawn part of the stroke starts, 0 to 1 along the outline.
+    TrimStart,
+    /// Where the drawn part of the stroke ends, 0 to 1 along the outline.
+    TrimEnd,
+    /// How far the drawn part is moved along, in outline lengths.
+    TrimOffset,
+    /// How much the shape blurs what is behind it.
+    Frost,
 }
 
 impl ShapeStyleKey {
     /// Every setting.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 12] = [
         Self::Size,
         Self::FillOpacity,
         Self::StrokeWidth,
@@ -55,6 +71,10 @@ impl ShapeStyleKey {
         Self::ShadowDistance,
         Self::ShadowAngle,
         Self::ShadowOpacity,
+        Self::TrimStart,
+        Self::TrimEnd,
+        Self::TrimOffset,
+        Self::Frost,
     ];
 
     /// The key names the setting is stored under: width then height for
@@ -70,6 +90,10 @@ impl ShapeStyleKey {
             Self::ShadowDistance => &SHAPE_STYLE_KEYS[6..7],
             Self::ShadowAngle => &SHAPE_STYLE_KEYS[7..8],
             Self::ShadowOpacity => &SHAPE_STYLE_KEYS[8..9],
+            Self::TrimStart => &SHAPE_STYLE_KEYS[9..10],
+            Self::TrimEnd => &SHAPE_STYLE_KEYS[10..11],
+            Self::TrimOffset => &SHAPE_STYLE_KEYS[11..12],
+            Self::Frost => &SHAPE_STYLE_KEYS[12..13],
         }
     }
 
@@ -90,13 +114,34 @@ impl ShapeStyleKey {
         match self {
             // A line keys a height of 0.
             Self::Size => (0.0..=MAX_SHAPE_SIZE).contains(&value),
-            Self::FillOpacity | Self::StrokeOpacity | Self::ShadowOpacity => {
-                (0.0..=1.0).contains(&value)
-            }
+            Self::FillOpacity
+            | Self::StrokeOpacity
+            | Self::ShadowOpacity
+            | Self::TrimStart
+            | Self::TrimEnd => (0.0..=1.0).contains(&value),
             Self::StrokeWidth => (0.0..=MAX_SHAPE_STROKE).contains(&value),
             Self::Corners => (0.0..=MAX_SHAPE_SIZE).contains(&value),
             Self::ShadowDistance => (0.0..=MAX_SHAPE_SHADOW_DISTANCE).contains(&value),
-            Self::ShadowAngle => true,
+            Self::Frost => (0.0..=MAX_SHAPE_FROST).contains(&value),
+            // An angle turns and an offset wraps, so any amount is one.
+            Self::ShadowAngle | Self::TrimOffset => true,
+        }
+    }
+
+    /// What [`Self::takes`] takes, in words, with the unit.
+    #[must_use]
+    pub fn range(self) -> &'static str {
+        match self {
+            Self::Size | Self::Corners => "0 to 8192 (canvas pixels)",
+            Self::FillOpacity
+            | Self::StrokeOpacity
+            | Self::ShadowOpacity
+            | Self::TrimStart
+            | Self::TrimEnd => "0 to 1",
+            Self::StrokeWidth => "0 to 256 (canvas pixels)",
+            Self::ShadowDistance => "0 to 1024 (canvas pixels)",
+            Self::Frost => "0 to 3",
+            Self::ShadowAngle | Self::TrimOffset => "any finite number",
         }
     }
 
@@ -115,6 +160,10 @@ impl ShapeStyleKey {
             Self::ShadowDistance => vec![shape.shadow_distance],
             Self::ShadowAngle => vec![shape.shadow_angle],
             Self::ShadowOpacity => vec![shape.shadow_alpha],
+            Self::TrimStart => vec![shape.stroke_trim().start],
+            Self::TrimEnd => vec![shape.stroke_trim().end],
+            Self::TrimOffset => vec![shape.stroke_trim().offset],
+            Self::Frost => vec![shape.frost],
         }
     }
 }
@@ -178,6 +227,22 @@ pub fn shape_style_at(
     if let Some(value) = keyed(SHAPE_STYLE_KEYS[8]) {
         out.shadow_alpha = unit(value);
     }
+    let (start, end, offset) = (
+        keyed(SHAPE_STYLE_KEYS[9]),
+        keyed(SHAPE_STYLE_KEYS[10]),
+        keyed(SHAPE_STYLE_KEYS[11]),
+    );
+    if start.is_some() || end.is_some() || offset.is_some() {
+        let stored = shape.stroke_trim();
+        out.trim = Some(ShapeTrim {
+            start: start.map_or(stored.start, unit),
+            end: end.map_or(stored.end, unit),
+            offset: offset.unwrap_or(stored.offset),
+        });
+    }
+    if let Some(value) = keyed(SHAPE_STYLE_KEYS[12]) {
+        out.frost = value.clamp(0.0, MAX_SHAPE_FROST);
+    }
     Some(out)
 }
 
@@ -186,6 +251,37 @@ mod tests {
     use super::*;
     use crate::keyframe::{is_keyable, put_key};
     use crate::time::TimeRange;
+
+    /// `range` as [`ShapeStyleKey::range`]
+    /// words it, checked against `takes`: "lo to hi" takes both ends and
+    /// nothing past them, "above lo, up to hi" takes hi but not lo, and
+    /// "any finite number" takes large values either way.
+    fn says_what_it_takes(range: &str, takes: impl Fn(f64) -> bool) {
+        let number =
+            |text: &str| -> f64 { text.trim().parse().unwrap_or_else(|_| panic!("{range}")) };
+        let past = |value: f64| value.abs().max(1.0) * 1e-6;
+        let words = range.split(" (").next().unwrap();
+        if words.starts_with("any finite number") {
+            assert!(takes(-1e6) && takes(1e6) && !takes(f64::NAN), "{range}");
+        } else if let Some(rest) = words.strip_prefix("above ") {
+            let (low, high) = rest.split_once(", up to ").unwrap();
+            let (low, high) = (number(low), number(high));
+            assert!(!takes(low) && takes(low + past(low)), "{range}");
+            assert!(takes(high) && !takes(high + past(high)), "{range}");
+        } else {
+            let (low, high) = words.split_once(" to ").unwrap();
+            let (low, high) = (number(low), number(high));
+            assert!(takes(low) && !takes(low - past(low)), "{range}");
+            assert!(takes(high) && !takes(high + past(high)), "{range}");
+        }
+    }
+
+    #[test]
+    fn each_setting_says_the_range_it_takes() {
+        for key in ShapeStyleKey::ALL {
+            says_what_it_takes(key.range(), |value| key.takes(value));
+        }
+    }
 
     fn square() -> MaterialShape {
         let mut shape = MaterialShape {
@@ -226,6 +322,41 @@ mod tests {
         let keyed = shape_style_at(&shape, &segment, &[], Micros(1_000)).unwrap();
         assert_eq!(keyed.size(), (40.0, 100.0));
         assert_eq!(keyed.roundness, vec![20.0; 4]);
+    }
+
+    #[test]
+    fn a_keyed_trim_end_draws_the_stroke_on_and_keeps_the_stored_start() {
+        let mut shape = square();
+        assert_eq!(shape.stroke_trim(), ShapeTrim::WHOLE);
+        shape.trim = Some(ShapeTrim {
+            start: 0.1,
+            end: 1.0,
+            offset: 0.25,
+        });
+        let mut segment = Segment::new("s", "m", TimeRange::new(0, 2_000));
+        let end = ShapeStyleKey::TrimEnd.names()[0];
+        put_key(&mut segment, end, Micros(0), 0.0);
+        put_key(&mut segment, end, Micros(2_000), 1.0);
+        let keyed = shape_style_at(&shape, &segment, &[], Micros(500)).unwrap();
+        let trim = keyed.stroke_trim();
+        assert!((trim.end - 0.25).abs() < 1e-9);
+        assert_eq!((trim.start, trim.offset), (0.1, 0.25));
+        // A key past the outline's ends is held to them.
+        put_key(&mut segment, end, Micros(2_000), 3.0);
+        let keyed = shape_style_at(&shape, &segment, &[], Micros(2_000)).unwrap();
+        assert_eq!(keyed.stroke_trim().end, 1.0);
+        assert_eq!(ShapeStyleKey::TrimStart.get(&shape), vec![0.1]);
+        // Frost keys the same way, held to its most.
+        let frost = ShapeStyleKey::Frost.names()[0];
+        put_key(&mut segment, frost, Micros(0), 0.0);
+        put_key(&mut segment, frost, Micros(2_000), 8.0);
+        let keyed = shape_style_at(&shape, &segment, &[], Micros(500)).unwrap();
+        assert!((keyed.frost - 2.0).abs() < 1e-9);
+        let keyed = shape_style_at(&shape, &segment, &[], Micros(2_000)).unwrap();
+        assert_eq!(keyed.frost, MAX_SHAPE_FROST);
+        assert!(!ShapeStyleKey::Frost.takes(3.5));
+        assert!(!ShapeStyleKey::TrimEnd.takes(1.5));
+        assert!(ShapeStyleKey::TrimOffset.takes(-2.5));
     }
 
     #[test]

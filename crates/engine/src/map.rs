@@ -30,7 +30,10 @@ pub enum MapError {
 
 /// Constant speed, or curve points `(x, y)`.
 ///
-/// `x` is the fraction of the source duration. `y` is speed and is linear in `x`.
+/// `x` is the share of the clip's time on the timeline. `y` is speed and is
+/// linear in `x`. The source plays by the area under `y`, spread over the
+/// clip's own length, so a clip whose stored length was rounded, or laid
+/// out by another rule, still plays its whole source from start to end.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MapSpeed {
     Constant(f64),
@@ -76,10 +79,13 @@ pub fn speed_at(map: &TimelineMap, time: Micros) -> Result<f64, MapError> {
     match &map.speed {
         MapSpeed::Constant(speed) => positive(*speed),
         MapSpeed::Curve(points) => {
-            let elapsed = elapsed_in(map, time)?;
-            let duration = finite_f64(map.source.duration.0)?;
-            let fraction = source_fraction(points, finite_f64(elapsed)? / duration)?;
-            speed_y(points, fraction)
+            let share = clip_share(map, elapsed_in(map, time)?)?;
+            let mean = cutlass_model::curve_mean_speed(points).map_err(curve_error)?;
+            // The speed the curve names there, scaled so the clip's length
+            // plays its source: 1 when the length is the source over the mean.
+            let fit =
+                finite_f64(map.source.duration.0)? / (finite_f64(map.target.duration.0)? * mean);
+            positive(cutlass_model::curve_speed_at(points, share) * fit)
         }
     }
 }
@@ -108,8 +114,8 @@ pub fn mean_speed(map: &TimelineMap, from: Micros, to: Micros) -> Result<f64, Ma
         return speed_at(map, from);
     }
     let duration = finite_f64(map.source.duration.0)?;
-    let read = source_fraction(points, finite_f64(end)? / duration)?
-        - source_fraction(points, finite_f64(start)? / duration)?;
+    let read = source_share(points, clip_share(map, end)?)?
+        - source_share(points, clip_share(map, start)?)?;
     positive(read * duration / finite_f64(end - start)?)
 }
 
@@ -192,7 +198,7 @@ pub fn placement_of(draft: &Draft, segment: &Segment) -> Result<TimelineMap, Map
         source,
         freeze: freeze_timestamp(draft, segment),
         speed: speed_of(draft, segment)?,
-        reverse: reverse_flag(draft, segment),
+        reverse: segment.plays_backward(&draft.materials),
     })
 }
 
@@ -310,16 +316,6 @@ fn freeze_timestamp(draft: &Draft, segment: &Segment) -> Option<Micros> {
     }
 }
 
-fn reverse_flag(draft: &Draft, segment: &Segment) -> bool {
-    if !segment.reverse {
-        return false;
-    }
-    match material(draft, segment) {
-        Some(MaterialRef::Video(video)) => video.reverse_path.is_empty(),
-        _ => true,
-    }
-}
-
 fn speed_of(draft: &Draft, segment: &Segment) -> Result<MapSpeed, MapError> {
     for id in &segment.extra_material_refs {
         if let Some(MaterialRef::Speed(speed)) = draft.materials.get(id.as_str()) {
@@ -338,7 +334,7 @@ fn speed_law(speed: &MaterialSpeed) -> Result<MapSpeed, MapError> {
         .as_ref()
         .map(|curve| curve.speed_points.clone())
         .unwrap_or_default();
-    match prepare(&points) {
+    match cutlass_model::curve_mean_speed(&points).map_err(curve_error) {
         Ok(_) => Ok(MapSpeed::Curve(points)),
         Err(MapError::UnusedCurve) => Ok(MapSpeed::Constant(speed.speed)),
         Err(error) => Err(error),
@@ -385,13 +381,35 @@ fn finite_f64(value: i64) -> Result<f64, MapError> {
 
 fn curve_position(map: &TimelineMap, elapsed: i64, points: &[SpeedPoint]) -> Result<i64, MapError> {
     let duration = finite_f64(map.source.duration.0)?;
-    let fraction = source_fraction(points, finite_f64(elapsed)? / duration)?;
+    let fraction = source_share(points, clip_share(map, elapsed)?)?;
     let offset = round_i64(fraction * duration)?;
     map.source
         .start
         .0
         .checked_add(offset)
         .ok_or(MapError::Overflow)
+}
+
+/// How far into the clip's time `elapsed` is, 0 to 1.
+fn clip_share(map: &TimelineMap, elapsed: i64) -> Result<f64, MapError> {
+    if elapsed < 0 {
+        return Err(MapError::Outside);
+    }
+    Ok((finite_f64(elapsed)? / finite_f64(map.target.duration.0)?).min(1.0))
+}
+
+fn source_share(points: &[SpeedPoint], share: f64) -> Result<f64, MapError> {
+    cutlass_model::curve_source_share(points, share).map_err(curve_error)
+}
+
+fn curve_error(error: cutlass_model::ConstantSpeedError) -> MapError {
+    match error {
+        cutlass_model::ConstantSpeedError::TooFewPoints => MapError::UnusedCurve,
+        cutlass_model::ConstantSpeedError::NonPositiveSpeed => MapError::NonPositiveSpeed,
+        cutlass_model::ConstantSpeedError::Unrepresentable => MapError::Overflow,
+        cutlass_model::ConstantSpeedError::NonPositiveDuration
+        | cutlass_model::ConstantSpeedError::Curve => MapError::Outside,
+    }
 }
 
 fn inside(start: i64, duration: i64, position: i64) -> Result<i64, MapError> {
@@ -440,183 +458,12 @@ fn round_i64(value: f64) -> Result<i64, MapError> {
     Ok(value.round() as i64)
 }
 
-fn speed_y(points: &[SpeedPoint], x: f64) -> Result<f64, MapError> {
-    let prepared = prepare(points)?;
-    let (first_x, first_y) = prepared[0];
-    if x <= first_x {
-        return positive(first_y);
-    }
-    let (last_x, last_y) = prepared[prepared.len() - 1];
-    if x >= last_x {
-        return positive(last_y);
-    }
-    for pair in prepared.windows(2) {
-        if x >= pair[0].0 && x <= pair[1].0 {
-            return positive(interpolate(pair[0].0, pair[0].1, pair[1].0, pair[1].1, x));
-        }
-    }
-    positive(last_y)
-}
-
-struct Piece {
-    x0: f64,
-    x1: f64,
-    y0: f64,
-    y1: f64,
-}
-
-fn source_fraction(points: &[SpeedPoint], need: f64) -> Result<f64, MapError> {
-    if !need.is_finite() || need < 0.0 {
-        return Err(MapError::Outside);
-    }
-    let pieces = curve_pieces(points)?;
-    let mut total = 0.0;
-    for piece in &pieces {
-        total += piece_factor(piece)?;
-    }
-    if need >= total {
-        return Ok(1.0);
-    }
-    let mut cursor = 0.0;
-    for piece in &pieces {
-        let span = piece_factor(piece)?;
-        if need <= cursor + span {
-            return invert_piece(piece, need - cursor);
-        }
-        cursor += span;
-    }
-    Ok(1.0)
-}
-
-fn curve_pieces(points: &[SpeedPoint]) -> Result<Vec<Piece>, MapError> {
-    let prepared = prepare(points)?;
-    let (first_x, first_y) = prepared[0];
-    let (last_x, last_y) = prepared[prepared.len() - 1];
-    let mut pieces = Vec::new();
-    if first_x > 0.0 {
-        let end = first_x.min(1.0);
-        if end > 0.0 {
-            pieces.push(Piece {
-                x0: 0.0,
-                x1: end,
-                y0: first_y,
-                y1: first_y,
-            });
-        }
-    }
-    for pair in prepared.windows(2) {
-        let (left_x, left_y) = pair[0];
-        let (right_x, right_y) = pair[1];
-        let start = left_x.max(0.0);
-        let end = right_x.min(1.0);
-        if end <= start {
-            continue;
-        }
-        pieces.push(Piece {
-            x0: start,
-            x1: end,
-            y0: interpolate(left_x, left_y, right_x, right_y, start),
-            y1: interpolate(left_x, left_y, right_x, right_y, end),
-        });
-    }
-    if last_x < 1.0 {
-        let start = last_x.max(0.0);
-        if start < 1.0 {
-            pieces.push(Piece {
-                x0: start,
-                x1: 1.0,
-                y0: last_y,
-                y1: last_y,
-            });
-        }
-    }
-    Ok(pieces)
-}
-
-fn prepare(points: &[SpeedPoint]) -> Result<Vec<(f64, f64)>, MapError> {
-    let mut indexed = Vec::with_capacity(points.len());
-    for (index, point) in points.iter().enumerate() {
-        if !point.x.is_finite() {
-            return Err(MapError::Overflow);
-        }
-        if !point.y.is_finite() || point.y <= 0.0 {
-            return Err(MapError::NonPositiveSpeed);
-        }
-        indexed.push((index, point.x, point.y));
-    }
-    indexed.sort_by(|left, right| left.1.total_cmp(&right.1).then(left.0.cmp(&right.0)));
-    let mut prepared: Vec<(f64, f64)> = Vec::new();
-    for (_, x, y) in indexed {
-        if let Some(last) = prepared.last_mut()
-            && last.0 == x
-        {
-            last.1 = y;
-            continue;
-        }
-        prepared.push((x, y));
-    }
-    if prepared.len() < 2 {
-        return Err(MapError::UnusedCurve);
-    }
-    Ok(prepared)
-}
-
-fn interpolate(x0: f64, y0: f64, x1: f64, y1: f64, x: f64) -> f64 {
-    let span = x1 - x0;
-    if span == 0.0 {
-        return y1;
-    }
-    let t = (x - x0) / span;
-    y0 + (y1 - y0) * t
-}
-
-fn piece_factor(piece: &Piece) -> Result<f64, MapError> {
-    if piece.y0 <= 0.0 || piece.y1 <= 0.0 || !piece.y0.is_finite() || !piece.y1.is_finite() {
-        return Err(MapError::NonPositiveSpeed);
-    }
-    let width = piece.x1 - piece.x0;
-    if width <= 0.0 {
-        return Ok(0.0);
-    }
-    let value = if (piece.y0 - piece.y1).abs() <= f64::EPSILON * piece.y0.abs().max(1.0) {
-        width / piece.y0
-    } else {
-        width * (piece.y1 / piece.y0).ln() / (piece.y1 - piece.y0)
-    };
-    if !value.is_finite() || value < 0.0 {
-        return Err(MapError::Overflow);
-    }
-    Ok(value)
-}
-
-fn invert_piece(piece: &Piece, local: f64) -> Result<f64, MapError> {
-    if local <= 0.0 {
-        return Ok(piece.x0);
-    }
-    let width = piece.x1 - piece.x0;
-    if width <= 0.0 {
-        return Ok(piece.x0);
-    }
-    let close = (piece.y0 - piece.y1).abs() <= f64::EPSILON * piece.y0.abs().max(1.0);
-    let x = if close {
-        piece.x0 + local * piece.y0
-    } else {
-        let y = piece.y0 * (local * (piece.y1 - piece.y0) / width).exp();
-        let t = (y - piece.y0) / (piece.y1 - piece.y0);
-        piece.x0 + t * width
-    };
-    if !x.is_finite() {
-        return Err(MapError::Overflow);
-    }
-    Ok(x.clamp(piece.x0, piece.x1))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use cutlass_model::{
         Draft, FreezeInfo, MaterialId, MaterialSpeed, MaterialVideo, Micros, Segment, SpeedMode,
-        SpeedPoint, TimeRange, curve_speed_factor, curve_target_duration,
+        SpeedPoint, TimeRange, curve_target_duration,
     };
     use serde_json::Map;
 
@@ -731,7 +578,7 @@ mod tests {
         let ramp = vec![point(0.0, 1.0), point(1.0, 2.0)];
         for reverse in [false, true] {
             let map = TimelineMap {
-                target: TimeRange::new(0, 693_147),
+                target: TimeRange::new(0, 666_667),
                 source: TimeRange::new(0, 1_000_000),
                 freeze: None,
                 speed: MapSpeed::Curve(ramp.clone()),
@@ -756,13 +603,13 @@ mod tests {
         // A window past the clip's end is cut at the end; a constant speed is
         // itself; a freeze plays at one.
         let map = TimelineMap {
-            target: TimeRange::new(0, 693_147),
+            target: TimeRange::new(0, 666_667),
             source: TimeRange::new(0, 1_000_000),
             freeze: None,
             speed: MapSpeed::Curve(ramp),
             reverse: false,
         };
-        let tail = mean_speed(&map, Micros(693_000), Micros(800_000)).unwrap();
+        let tail = mean_speed(&map, Micros(666_500), Micros(800_000)).unwrap();
         assert!((tail - 2.0).abs() < 0.01, "{tail}");
         let constant = TimelineMap {
             speed: MapSpeed::Constant(1.5),
@@ -777,42 +624,34 @@ mod tests {
     }
 
     #[test]
-    fn a_curve_seek_inverts_the_integral() {
+    fn a_curve_plays_the_area_under_its_speed_over_the_clips_time() {
+        // 1x to 2x averages 1.5x: a second of source plays in 2/3 s.
         let ramp = vec![point(0.0, 1.0), point(1.0, 2.0)];
         assert_eq!(
             curve_target_duration(Micros(1_000_000), &ramp),
-            Ok(Micros(693_147))
+            Ok(Micros(666_667))
         );
+        // By a share u of the clip's time it has played u + u^2/2 of the
+        // 1.5 the whole clip plays.
+        let played = |time: i64| {
+            let u = time as f64 / 666_667.0;
+            ((u + u * u / 2.0) / 1.5 * 1_000_000.0).round() as i64
+        };
+        for time in [0, 166_667, 333_333, 500_000, 666_666] {
+            assert_eq!(
+                mapped(
+                    1_000_000,
+                    666_667,
+                    MapSpeed::Curve(ramp.clone()),
+                    false,
+                    time
+                ),
+                Ok(played(time)),
+                "{time}"
+            );
+        }
         assert_eq!(
-            mapped(1_000_000, 693_147, MapSpeed::Curve(ramp.clone()), false, 0),
-            Ok(0)
-        );
-        let need: f64 = 346_574.0 / 1_000_000.0;
-        let expected = ((need.exp() - 1.0) * 1_000_000.0).round() as i64;
-        assert_eq!(
-            mapped(
-                1_000_000,
-                693_147,
-                MapSpeed::Curve(ramp.clone()),
-                false,
-                346_574
-            ),
-            Ok(expected)
-        );
-        let end_need: f64 = 693_146.0 / 1_000_000.0;
-        let end_expected = ((end_need.exp() - 1.0) * 1_000_000.0).round() as i64;
-        assert_eq!(
-            mapped(1_000_000, 693_147, MapSpeed::Curve(ramp), false, 693_146),
-            Ok(end_expected)
-        );
-        assert_eq!(
-            mapped(
-                1_000_000,
-                693_147,
-                MapSpeed::Curve(vec![point(0.0, 1.0), point(1.0, 2.0)]),
-                false,
-                693_147
-            ),
+            mapped(1_000_000, 666_667, MapSpeed::Curve(ramp), false, 666_667),
             Err(MapError::Outside)
         );
 
@@ -832,32 +671,37 @@ mod tests {
             Ok(500_000)
         );
         assert_eq!(
-            source_fraction(&[point(0.0, 0.0), point(1.0, 1.0)], 0.1),
+            source_share(&[point(0.0, 0.0), point(1.0, 1.0)], 0.1),
             Err(MapError::NonPositiveSpeed)
         );
         assert_eq!(
-            source_fraction(&[point(0.0, 1.0)], 0.1),
+            source_share(&[point(0.0, 1.0)], 0.1),
             Err(MapError::UnusedCurve)
         );
     }
 
     #[test]
-    fn the_piece_integral_matches_the_model_including_a_held_tail() {
-        let cases = [
-            vec![point(0.0, 1.0), point(1.0, 1.0)],
-            vec![point(0.0, 1.0), point(1.0, 2.0)],
-            vec![point(0.25, 2.0), point(0.75, 2.0)],
-            vec![point(-0.2, 1.0), point(1.2, 3.0)],
-            vec![point(0.0, 1.0), point(0.0, 4.0), point(1.0, 4.0)],
-        ];
-        for points in cases {
-            let mut total = 0.0;
-            for piece in curve_pieces(&points).expect("pieces") {
-                total += piece_factor(&piece).expect("piece");
-            }
-            let model = curve_speed_factor(&points).expect("model");
-            assert!((total - model).abs() < 1e-12, "{total} vs {model}");
-        }
+    fn a_curved_clip_stored_at_another_length_still_plays_its_whole_source() {
+        // Saved by the earlier rule (693 147 for this ramp), or rounded to a
+        // frame: the curve spreads over the length the clip has.
+        let ramp = vec![point(0.0, 1.0), point(1.0, 2.0)];
+        let map = TimelineMap {
+            target: TimeRange::new(0, 693_147),
+            source: TimeRange::new(0, 1_000_000),
+            freeze: None,
+            speed: MapSpeed::Curve(ramp),
+            reverse: false,
+        };
+        assert_eq!(map_timeline(&map, Micros(0)), Ok(Micros(0)));
+        let last = map_timeline(&map, Micros(693_146)).unwrap().0;
+        assert!(last >= 999_990, "{last}");
+        // Its speeds keep the curve's shape, scaled to fit: twice as fast at
+        // the end as at the start, averaging source over length.
+        let start = speed_at(&map, Micros(0)).unwrap();
+        let end = speed_at(&map, Micros(693_146)).unwrap();
+        assert!((end / start - 2.0).abs() < 1e-3, "{start} {end}");
+        let mean = mean_speed(&map, Micros(0), Micros(693_147)).unwrap();
+        assert!((mean - 1_000_000.0 / 693_147.0).abs() < 1e-6, "{mean}");
     }
 
     fn video(path: &str, reverse_path: &str, freeze: Option<i64>) -> MaterialVideo {

@@ -152,6 +152,7 @@ impl PhoneHost {
                 segment_id: segment_id.clone(),
                 speed_id,
                 points: points(curve),
+                ease: false,
             }],
         )?;
         Ok(())

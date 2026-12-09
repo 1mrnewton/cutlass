@@ -1,10 +1,9 @@
-import AVFoundation
 import SwiftUI
 import UIKit
 
 /// Video effects: a search, the shelf's categories with your own under
-/// Yours, and a grid of the effects Rust lists, each shipped tile looping
-/// its short preview video. Tapping one adds it at the playhead, over every
+/// Yours, and a grid of the effects Rust lists, each tile playing
+/// the effect live over its scene. Tapping one adds it at the playhead, over every
 /// clip below it. A long press on one of yours deletes it.
 struct EffectsPanel: View {
     let model: EditorModel
@@ -17,6 +16,7 @@ struct EffectsPanel: View {
     @State private var category = ""
     /// Bumped when one of yours is deleted, so the grid reads again.
     @State private var shelf = 0
+    @State private var live = LiveTiles()
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
 
@@ -73,6 +73,7 @@ struct EffectsPanel: View {
         .padding(.top, 10)
         .padding(.bottom, 12)
         .background(Color(white: 0.11))
+        .onDisappear { live.stop() }
     }
 
     private func chip(_ label: String, _ value: String) -> some View {
@@ -91,17 +92,15 @@ struct EffectsPanel: View {
             close()
         } label: {
             VStack(spacing: 5) {
-                Group {
-                    if effect.mine {
-                        ZStack {
-                            Color(white: 0.17)
-                            HugeIcon("plugin", size: 22).foregroundStyle(Palette.accent)
+                LiveTile(id: effect.id, tiles: live)
+                    .overlay(alignment: .topTrailing) {
+                        if effect.mine {
+                            HugeIcon("plugin", size: 12)
+                                .foregroundStyle(Palette.accent)
+                                .padding(4)
                         }
-                    } else {
-                        LoopingVideo(name: effect.preview)
                     }
-                }
-                .aspectRatio(1, contentMode: .fit)
+                    .aspectRatio(1, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 Text(effect.name)
                     .font(.caption2)
@@ -119,57 +118,6 @@ struct EffectsPanel: View {
             }
         } else {
             button
-        }
-    }
-}
-
-struct LoopingVideo: UIViewRepresentable {
-    let name: String
-
-    func makeUIView(context: Context) -> PlayerView {
-        let view = PlayerView()
-        view.backgroundColor = UIColor(white: 0.18, alpha: 1)
-        guard let url = Self.url(of: name) else { return view }
-        let player = AVQueuePlayer()
-        player.isMuted = true
-        // The preview is decoration: it must not stop other sound.
-        player.preventsDisplaySleepDuringVideoPlayback = false
-        context.coordinator.looper = AVPlayerLooper(
-            player: player, templateItem: AVPlayerItem(url: url))
-        view.playerLayer.player = player
-        view.playerLayer.videoGravity = .resizeAspectFill
-        player.play()
-        return view
-    }
-
-    func updateUIView(_ view: PlayerView, context: Context) {}
-
-    static func dismantleUIView(_ view: PlayerView, coordinator: Coordinator) {
-        view.playerLayer.player?.pause()
-        view.playerLayer.player = nil
-        coordinator.looper = nil
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    final class Coordinator {
-        var looper: AVPlayerLooper?
-    }
-
-    /// Xcode may copy the folders' files to the bundle's top level or keep
-    /// the folders; look in each.
-    static func url(of name: String) -> URL? {
-        Bundle.main.url(forResource: name, withExtension: nil)
-            ?? Bundle.main.url(forResource: name, withExtension: nil, subdirectory: "EffectPreviews")
-            ?? Bundle.main.url(
-                forResource: name, withExtension: nil, subdirectory: "TransitionPreviews")
-    }
-
-    final class PlayerView: UIView {
-        override static var layerClass: AnyClass { AVPlayerLayer.self }
-        var playerLayer: AVPlayerLayer {
-            // The layer class above makes this cast always succeed.
-            layer as? AVPlayerLayer ?? AVPlayerLayer()
         }
     }
 }

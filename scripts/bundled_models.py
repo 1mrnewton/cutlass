@@ -32,6 +32,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -93,14 +94,25 @@ def fetched(model: dict) -> Path:
     if archive.is_file() and sha256(archive) == model["sha256"]:
         return archive
     part = archive.with_suffix(".part")
-    with urllib.request.urlopen(model["url"], timeout=120) as response, open(part, "wb") as file:
-        shutil.copyfileobj(response, file)
-    got = sha256(part)
-    if got != model["sha256"]:
-        part.unlink()
-        raise SystemExit(f"{model['url']}: hash {got}, expected {model['sha256']}")
-    part.replace(archive)
-    return archive
+    # A slow or far host can cut a download short, which shows as a wrong
+    # hash, so a failed try is made again before packaging gives up.
+    tries = 4
+    for attempt in range(1, tries + 1):
+        try:
+            with urllib.request.urlopen(model["url"], timeout=120) as response, open(part, "wb") as file:
+                shutil.copyfileobj(response, file)
+            got = sha256(part)
+            problem = None if got == model["sha256"] else f"hash {got}, expected {model['sha256']}"
+        except OSError as error:
+            problem = str(error)
+        if problem is None:
+            part.replace(archive)
+            return archive
+        part.unlink(missing_ok=True)
+        print(f"{model['url']}: try {attempt} of {tries}: {problem}", file=sys.stderr)
+        if attempt < tries:
+            time.sleep(5 * attempt)
+    raise SystemExit(f"{model['url']}: {problem}")
 
 
 def make(folder: Path) -> list[Path]:

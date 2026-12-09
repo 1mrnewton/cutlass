@@ -22,5 +22,5 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
     let at = vec2<i32>(in.position.xy);
     let was = textureLoad(before, at, 0);
     let now = textureLoad(after, at, 0);
-    return mix(was, now, mask_stack(stack, atlas, in.position.xy));
+    return mix(was, now, mask_stack(stack, in.position.xy));
 }

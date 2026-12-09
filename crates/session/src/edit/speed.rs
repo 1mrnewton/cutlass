@@ -82,6 +82,13 @@ pub fn set_curve_speed(
     }
     let current = draft.tracks[track_index].segments[segment_index].clone();
     let mut next = current.clone();
+    // Taking a curve away plays the clip at normal speed again: its speed
+    // number held the curve's mean, so the speed it had before is gone.
+    let removing = cutlass_model::curve_speed_factor(points).is_err()
+        && curve_points(draft, &current).is_some();
+    if removing {
+        next.speed = 1.0;
+    }
     if let Some(source) = next.source_range.clone() {
         next.target.duration = match cutlass_model::curve_target_duration(source.duration, points) {
             Ok(duration) => duration,
@@ -97,10 +104,13 @@ pub fn set_curve_speed(
             cutlass_model::RangeError::NonPositiveDuration,
         ));
     }
-    if !super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[track_index])
-        && overlaps_except(&draft.tracks[track_index], &next, segment_id)?
-    {
-        return Err(EditError::Overlap);
+    if !super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[track_index]) {
+        ensure_clear(&draft.tracks[track_index], &next, segment_id)?;
+    }
+    // The format stores a curve's mean speed as its speed, on the clip and
+    // beside the points; a curve too short to play keeps the number it has.
+    if let Ok(mean) = cutlass_model::curve_mean_speed(points) {
+        next.speed = mean;
     }
     draft.tracks[track_index].segments[segment_index] = next;
     write_curve(draft, track_index, segment_index, speed_id, points)
@@ -116,14 +126,24 @@ fn write_curve(
     let refs = draft.tracks[track_index].segments[segment_index]
         .extra_material_refs
         .clone();
+    let segment_speed = draft.tracks[track_index].segments[segment_index].speed;
     if let Some(index) = draft
         .materials
         .speeds
         .iter()
         .position(|speed| refs.iter().any(|material_id| material_id == &speed.id))
     {
-        let material = &mut draft.materials.speeds[index];
+        // A copy or a split points at the same curve; the others keep theirs.
+        let shared = draft.materials.speeds[index].id.clone();
+        let own = super::own::own(draft, track_index, segment_index, &shared)?;
+        let material = draft
+            .materials
+            .speeds
+            .iter_mut()
+            .find(|speed| speed.id == own)
+            .ok_or(EditError::MissingMaterial)?;
         material.mode = SpeedMode::Curve;
+        material.speed = cutlass_model::curve_mean_speed(points).unwrap_or(segment_speed);
         let curve = material.curve_speed.get_or_insert_with(CurveSpeed::default);
         curve.speed_points = points.to_vec();
         return Ok(());
@@ -137,7 +157,7 @@ fn write_curve(
         .iter()
         .any(|speed| &speed.id == speed_id)
     {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(speed_id.as_str()));
     }
     let speed_number = draft.tracks[track_index].segments[segment_index].speed;
     draft.materials.speeds.push(MaterialSpeed {
@@ -177,10 +197,8 @@ pub fn set_constant_speed(
         ));
     }
     next.speed = speed;
-    if !super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[track_index])
-        && overlaps_except(&draft.tracks[track_index], &next, segment_id)?
-    {
-        return Err(EditError::Overlap);
+    if !super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[track_index]) {
+        ensure_clear(&draft.tracks[track_index], &next, segment_id)?;
     }
     let refs = next.extra_material_refs.clone();
     draft.tracks[track_index].segments[segment_index] = next;
@@ -219,17 +237,17 @@ pub fn set_change_pitch(
     Ok(())
 }
 
-/// [`super::overlaps_except`] for a span a speed change made, which must
+/// [`super::ensure_clear`] for a span a speed change made, which must
 /// still have a length.
-fn overlaps_except(
+fn ensure_clear(
     track: &cutlass_model::Track,
     candidate: &Segment,
     ignore: &SegmentId,
-) -> Result<bool, EditError> {
+) -> Result<(), EditError> {
     if candidate.target.duration.0 <= 0 {
         return Err(EditError::Range(
             cutlass_model::RangeError::NonPositiveDuration,
         ));
     }
-    super::overlaps_except(track, candidate, ignore)
+    super::ensure_clear(track, candidate, ignore)
 }

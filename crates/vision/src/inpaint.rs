@@ -174,7 +174,7 @@ pub fn prepare_inpaint(zip: &Path, folder: &Path) -> Result<(), VisionError> {
 
 /// The entry `name` of the zip in `bytes`, stored or deflated, at most
 /// `limit` bytes: found through the central directory.
-fn zip_entry(bytes: &[u8], name: &str, limit: usize) -> Option<Vec<u8>> {
+pub fn zip_entry(bytes: &[u8], name: &str, limit: usize) -> Option<Vec<u8>> {
     let u16_at = |at: usize| -> Option<usize> {
         Some(usize::from(u16::from_le_bytes(
             bytes.get(at..at + 2)?.try_into().ok()?,

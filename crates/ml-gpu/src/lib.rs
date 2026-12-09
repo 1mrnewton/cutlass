@@ -71,6 +71,10 @@ impl std::fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
+/// The GPU [`Gpu::shared`] opens once for the whole process.
+static SHARED: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, GpuError>> =
+    std::sync::OnceLock::new();
+
 /// A GPU opened for the models, with its shaders built.
 pub struct Gpu {
     device: wgpu::Device,
@@ -78,6 +82,11 @@ pub struct Gpu {
     pipelines: Pipelines,
     limits: wgpu::Limits,
     name: String,
+    /// Whether it is a Mali GPU (Arm's vendor id), whose shaders want few
+    /// registers an invocation and gain nothing from shared memory: its
+    /// products and linear layers run as matmul_mali.wgsl and
+    /// graph/linear4.wgsl. The timings set it either way.
+    mali: std::sync::atomic::AtomicBool,
     /// One word, bound where a shader's input goes unread.
     nothing: wgpu::Buffer,
     /// The graph operations' pipelines, built when first asked for: for
@@ -187,6 +196,7 @@ impl Gpu {
             pipelines,
             limits,
             name: format!("{} ({:?})", info.name, info.backend),
+            mali: std::sync::atomic::AtomicBool::new(info.vendor == 0x13B5),
             nothing,
             graph: std::sync::OnceLock::new(),
             graph_half: std::sync::OnceLock::new(),
@@ -203,11 +213,20 @@ impl Gpu {
     ///
     /// [`GpuError::NoDevice`] as [`Self::open`] gives it.
     pub fn shared() -> Result<std::sync::Arc<Self>, GpuError> {
-        static SHARED: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, GpuError>> =
-            std::sync::OnceLock::new();
         SHARED
             .get_or_init(|| Self::open().map(std::sync::Arc::new))
             .clone()
+    }
+
+    /// Frees the buffers the shared GPU keeps for maps to come, when it
+    /// was opened: for after a model's work, so the next model, or the
+    /// CPU, has that memory. A phone stops an app that holds too much.
+    /// Returns the bytes freed.
+    pub fn release_shared() -> u64 {
+        match SHARED.get() {
+            Some(Ok(gpu)) => gpu.pool.release(),
+            _ => 0,
+        }
     }
 
     /// The most floats one tensor can hold here.
@@ -384,6 +403,71 @@ impl Gpu {
         Ok(values)
     }
 
+    /// `count` marks, for a pass submitted in `count` parts to tell
+    /// whether every part ran to its end ([`Self::submit_marked`]).
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Shape`] when `count` words do not fit one binding.
+    pub fn marks(&self, count: usize) -> Result<Marks, GpuError> {
+        Ok(Marks {
+            words: self.zeros(count)?.buffer,
+            set: self.storage(&MARK.to_le_bytes())?,
+            count,
+        })
+    }
+
+    /// Clear `marks` for the parts of the next pass. Runs before what is
+    /// submitted next.
+    pub fn clear_marks(&self, marks: &Marks) {
+        if marks.count > 0 {
+            self.queue
+                .write_buffer(&marks.words, 0, &vec![0; marks.count * 4]);
+        }
+    }
+
+    /// [`Self::submit`], then set mark `at` once all of it has run. A
+    /// command buffer the system ends before its end, which on Apple's
+    /// GPUs it does to one that runs too long and which wgpu does not
+    /// report, leaves its mark clear.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Shape`] when `at` is not one of `marks`.
+    pub fn submit_marked(
+        &self,
+        recorder: Recorder<'_>,
+        marks: &Marks,
+        at: usize,
+    ) -> Result<(), GpuError> {
+        if at >= marks.count {
+            return Err(GpuError::Shape);
+        }
+        let Recorder {
+            pass, mut encoder, ..
+        } = recorder;
+        drop(pass);
+        let offset = u64::try_from(at * 4).map_err(|_| GpuError::Shape)?;
+        encoder.copy_buffer_to_buffer(&marks.set, 0, &marks.words, offset, 4);
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    /// Whether every part marked since [`Self::clear_marks`] ran to its
+    /// end. Waits for them.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Lost`] when the read back did not finish.
+    pub fn marked(&self, marks: &Marks) -> Result<bool, GpuError> {
+        let bytes = self.read_bytes(&marks.words, marks.count * 4)?;
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|word| u32::from_le_bytes(*word) == MARK))
+    }
+
     /// A new pass to record operations into.
     #[must_use]
     pub fn record(&self) -> Recorder<'_> {
@@ -422,6 +506,16 @@ impl Gpu {
         }
         Ok(count)
     }
+}
+
+/// What a part that ran to its end leaves in its mark.
+const MARK: u32 = 1;
+
+/// Words a pass's parts set as each runs to its end: [`Gpu::marks`].
+pub struct Marks {
+    words: wgpu::Buffer,
+    set: wgpu::Buffer,
+    count: usize,
 }
 
 /// Operations recorded for one submission, every dispatch in one compute

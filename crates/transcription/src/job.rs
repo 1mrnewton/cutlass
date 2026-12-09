@@ -12,7 +12,7 @@ pub struct Job {
 }
 
 /// Why the job did not write words.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobError {
     /// The draft moved after the job recorded its revision.
     StaleRevision {

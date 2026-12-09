@@ -1167,3 +1167,48 @@ fn camera_sized_pictures_pass_the_size_check_and_past_64_megapixels_do_not() {
         cutlass_decode::CodecError::Limit { what: "png image" }
     ));
 }
+
+/// `data` as a zlib stream of stored blocks, however long it is.
+fn stored_zlib_long(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = data.chunks(65_535).collect();
+    for (index, block) in blocks.iter().enumerate() {
+        out.push(u8::from(index + 1 == blocks.len()));
+        let len = u16::try_from(block.len()).unwrap_or(0);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(block);
+    }
+    out.extend_from_slice(&adler(data).to_be_bytes());
+    out
+}
+
+#[test]
+fn one_idat_chunk_may_hold_all_the_image_data_past_the_chunk_cap() {
+    // A grey 4100 by 4100 picture stored uncompressed: one IDAT of about
+    // 16.8 MB, past MAX_CHUNK, as an encoder writing a big photo in one
+    // chunk makes it.
+    let side = 4100_usize;
+    let mut filtered = Vec::with_capacity((side + 1) * side);
+    for y in 0..side {
+        filtered.push(0);
+        filtered.extend((0..side).map(|x| ((x + y) % 251) as u8));
+    }
+    let zlib = stored_zlib_long(&filtered);
+    assert!(zlib.len() > crate::limits::MAX_CHUNK);
+    let mut bytes = SIGNATURE.to_vec();
+    bytes.extend(chunk(b"IHDR", &ihdr(side as u32, side as u32, 8, 0, 0)));
+    bytes.extend(chunk(b"IDAT", &zlib));
+    bytes.extend(chunk(b"IEND", &[]));
+    let image = decode_bytes(&bytes).expect("one long IDAT");
+    assert_eq!((image.width, image.height), (side as u32, side as u32));
+    assert_eq!(image.samples[side + 1], 2);
+
+    // Any other chunk keeps the cap.
+    let mut bytes = SIGNATURE.to_vec();
+    bytes.extend(chunk(b"IHDR", &ihdr(1, 1, 8, 0, 0)));
+    bytes.extend(chunk(b"zzZz", &vec![0; crate::limits::MAX_CHUNK + 1]));
+    bytes.extend(chunk(b"IDAT", &stored_zlib(&[0, 9])));
+    bytes.extend(chunk(b"IEND", &[]));
+    assert!(decode_bytes(&bytes).is_err());
+}

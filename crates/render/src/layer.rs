@@ -118,6 +118,8 @@ impl<'a> Planes<'a> {
 #[derive(Clone, Debug)]
 pub enum Layer<'a> {
     Rgba(Rgba<'a>, Placement),
+    /// A picture kept on the GPU, placed as [`Self::Rgba`] is.
+    Picture(&'a crate::Picture, Placement),
     Yuv(Planes<'a>, Placement),
     /// A 4:2:0 picture over a blurred copy of itself that covers the canvas.
     /// `cover` maps canvas pixels to the picture for the copy; `radius` is the
@@ -167,11 +169,18 @@ pub enum Layer<'a> {
     /// the camera's focus is: each pixel the mean of a disc as wide as the
     /// field says there, for the full canvas.
     Defocus(cutlass_eval::DefocusField),
+    /// Everything drawn before it in the same list, smeared along the path
+    /// each point takes while the shutter is open: a clip's move blur.
+    MoveBlur(&'a cutlass_eval::MoveBlurField),
     /// Everything drawn before it in the same list, lit again from a depth
     /// picture stretched to the canvas. It reads the canvas at the size it
     /// is drawn, so it belongs on a [`Layer::Nested`] canvas, which is
     /// drawn whole.
     Relight(crate::Relit<'a>),
+    /// Everything drawn before it in the same list, its faces' skin
+    /// touched up. Like [`Layer::Relight`] it reads the canvas at the size
+    /// it is drawn, so it belongs on a [`Layer::Nested`] canvas.
+    Retouch(&'a cutlass_effects::Retouch),
     /// Everything drawn before it in the same list, painted by an effect
     /// package's stand-in. A blend package's own pass is only its fade;
     /// [`Layer::Blend`] mixes.
@@ -186,14 +195,23 @@ pub enum Layer<'a> {
     /// from everything drawn before it in the same list where they cover
     /// it.
     Erase(Vec<Layer<'a>>),
+    /// `layers`, a track matte, drawn on a canvas the size of this one;
+    /// everything drawn before it in the same list is kept only as much
+    /// as the matte keeps: by its coverage, or its brightness with
+    /// `luma`; `invert` keeps the rest instead.
+    Matte {
+        layers: Vec<Layer<'a>>,
+        luma: bool,
+        invert: bool,
+    },
     /// Moment `t` of a built-in transition from `outgoing` to `incoming`,
     /// both the size of the canvas, drawn as a picture over the whole
     /// canvas.
     Transition {
         kind: cutlass_effects::TransitionKind,
         t: f32,
-        outgoing: Rgba<'a>,
-        incoming: Rgba<'a>,
+        outgoing: crate::Pixels<'a>,
+        incoming: crate::Pixels<'a>,
     },
     /// One moment of a transition recipe from `outgoing` to `incoming`,
     /// both the size of the canvas: each picture through its own steps,
@@ -236,6 +254,10 @@ pub(crate) struct Pipelines {
 
 pub(crate) struct Bound {
     group: wgpu::BindGroup,
+    /// The picture itself and its size when the layer draws it as it is,
+    /// texel for texel over a canvas its size: an RGBA picture at full
+    /// opacity with nothing moved. Painting such a layer alone only copies.
+    pub(crate) plain: Option<(wgpu::TextureView, (u32, u32))>,
 }
 
 impl Pipelines {
@@ -339,6 +361,29 @@ impl Pipelines {
             tone: YuvTone::NONE,
             interleaved: false,
         })
+    }
+
+    /// A picture drawn as a layer: kept ones as they are, bytes uploaded.
+    pub(crate) fn upload_pixels(
+        pool: &Pool,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pixels: &crate::Pixels<'_>,
+    ) -> Result<Uploaded, RenderError> {
+        match pixels {
+            crate::Pixels::Bytes(rgba) => Self::upload_rgba(pool, device, queue, rgba),
+            crate::Pixels::Kept(picture) => Ok(Uploaded {
+                views: [
+                    picture.view.clone(),
+                    picture.view.clone(),
+                    picture.view.clone(),
+                ],
+                size: picture.size(),
+                yuv: false,
+                tone: YuvTone::NONE,
+                interleaved: false,
+            }),
+        }
     }
 
     /// Upload the three planes of a 4:2:0 picture, or import its surface
@@ -494,7 +539,9 @@ impl Pipelines {
                 (3, Bind::View(t2)),
             ],
         );
-        Bound { group }
+        let plain = (!uploaded.yuv && placement == Placement::canvas(size.0, size.1))
+            .then(|| (uploaded.views[0].clone(), size));
+        Bound { group, plain }
     }
 
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, layer: &Bound) {
@@ -517,22 +564,7 @@ fn upload(
         height,
         bytes,
     } = pixels;
-    let limit = device.limits().max_texture_dimension_2d;
-    if width == 0 || height == 0 || width > limit || height > limit {
-        return Err(RenderError::Size { width, height });
-    }
-    let expected = width as usize * height as usize * texel as usize;
-    if bytes.len() != expected {
-        return Err(RenderError::Bytes {
-            expected,
-            actual: bytes.len(),
-        });
-    }
-    let size = wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    };
+    check(device, width, height, bytes.len(), texel)?;
     let (texture, view) = pool.texture(
         device,
         "cutlass-render layer",
@@ -542,9 +574,45 @@ fn upload(
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         },
     );
+    write(queue, &texture, width, height, bytes, texel);
+    Ok(view)
+}
+
+/// Refuse a picture of no size, past the GPU's limit, or whose `len` bytes
+/// do not fill `width` by `height` at `texel` bytes each.
+pub(crate) fn check(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    len: usize,
+    texel: u32,
+) -> Result<(), RenderError> {
+    let limit = device.limits().max_texture_dimension_2d;
+    if width == 0 || height == 0 || width > limit || height > limit {
+        return Err(RenderError::Size { width, height });
+    }
+    let expected = width as usize * height as usize * texel as usize;
+    if len != expected {
+        return Err(RenderError::Bytes {
+            expected,
+            actual: len,
+        });
+    }
+    Ok(())
+}
+
+/// Copy `bytes`, `width` by `height` at `texel` bytes each, into `texture`.
+pub(crate) fn write(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+    texel: u32,
+) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
-            texture: &texture,
+            texture,
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
@@ -555,7 +623,10 @@ fn upload(
             bytes_per_row: Some(width * texel),
             rows_per_image: Some(height),
         },
-        size,
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
     );
-    Ok(view)
 }

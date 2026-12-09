@@ -51,6 +51,7 @@ mod device;
 mod engine;
 mod enhance;
 mod enhance_job;
+mod faces_job;
 mod follow;
 mod frame;
 mod gpu_check;
@@ -91,10 +92,11 @@ pub use denoise::{
     DENOISE_MAX_SIDE, DENOISE_WEIGHTS, DenoiseStream, Denoiser, MAX_NOISE, MIN_NOISE,
 };
 pub use depth::{DEPTH_MAX_SIDE, DEPTH_SIDE, DEPTH_WEIGHTS, DepthMap, DepthModel};
-pub use detect::{BODY_WEIGHTS, Detector, FACE_WEIGHTS, Found, HAND_WEIGHTS, Part};
-pub use device::{Compute, gpu_available, gpu_trusted, trust_gpu};
+pub use detect::{BODY_WEIGHTS, Detector, FACE_WEIGHTS, FaceFound, Found, HAND_WEIGHTS, Part};
+pub use device::{Compute, gpu_available, gpu_trusted, release_gpu_memory, trust_gpu};
 pub use enhance::{ENHANCE_MAX_SIDE, ENHANCE_WEIGHTS, Enhanced, Enhancer, SCALE};
 pub use enhance_job::{CopyModels, EnhanceJobError, enhance_clip, enhanced_size, noise_for_level};
+pub use faces_job::{find_faces, keep_faces, shares as face_shares};
 pub use follow::{FOLLOW_MODEL, FOLLOW_SIDE, FOLLOW_WEIGHTS, FollowModel, check_follow_weights};
 pub use frame::MAX_SIDE;
 pub use gpu_check::{GpuCheck, check_gpu};
@@ -103,13 +105,17 @@ pub use humanseg::{
 };
 pub use inpaint::{
     INPAINT_MAX_SIDE, INPAINT_SIDE, INPAINT_SOURCE, INPAINT_WEIGHTS, Inpainter, prepare_inpaint,
+    zip_entry,
 };
-pub use interpolate::{INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared};
+pub use interpolate::{
+    INTERPOLATE_ARCHIVE, INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared,
+    prepare_interpolate,
+};
 pub use job::{JobError, SelectJob};
 pub use mask::Mask;
 pub use matte::{Follower, Matte, Matter, Prompt};
 pub use matte_frame::MATTE_MAX_SIDE;
-pub use matte_job::{MATTE_SIDE, follow_clip, matte_clip, matte_size};
+pub use matte_job::{MATTE_SIDE, follow_clip, matte_clip, matte_clip_as, matte_size};
 pub use matting::{MATTING_MODEL, MATTING_MULTIPLE, MATTING_SIDE, MATTING_WEIGHTS, Matting};
 pub use mobile_sam::{MOBILE_SAM_WEIGHTS, MobileSam};
 pub use nanotrack::{
@@ -119,7 +125,7 @@ pub use nanotrack::{
 pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait};
 pub use reframe_job::{REFRAME_SIDE, find_subjects, subject_of};
 pub use relight_job::{RELIGHT_SIDE, relight_clip};
-pub use remove_job::remove_clip;
+pub use remove_job::{Selected, remove_clip, remove_photo};
 
 /// The most clicks one selection takes.
 pub const MAX_CLICKS: usize = 32;

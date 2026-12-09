@@ -1,12 +1,18 @@
 use serde::{Deserialize, Serialize};
 
 use cutlass_model::{
-    AnimType, CommonKeyframeGroup, Cover, Crop, FreezeInfo, MaterialAudio, MaterialDraft,
-    MaterialId, MaterialTransition, MaterialVideo, Micros, Segment, SegmentId, ShapeKind,
-    ShapePoint, SpeedPoint, TemplateMark, TimeRange, TrackId, TrackType, WordColumns,
+    AnimType, CommonKeyframeGroup, Cover, Crop, FillChannel, FreezeInfo, MaterialAudio,
+    MaterialDraft, MaterialId, MaterialTransition, MaterialVideo, MatteMode, Micros, Normalize,
+    Segment, SegmentId, ShapeKind, ShapePoint, SpeedPoint, TemplateMark, TimeRange, TrackId,
+    TrackType, VoiceChange, WordColumns,
 };
 
 /// A media record stored in the library. A segment places it later.
+/// The ceiling a `set_mastering` leaves at the default when it names none.
+fn default_ceiling() -> Option<f32> {
+    Some(cutlass_model::Mastering::DEFAULT_CEILING)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportedMedium {
@@ -31,6 +37,20 @@ pub struct SubtitleCue {
     pub words: WordColumns,
 }
 
+/// One line of a caption translation: the caption it translates and what
+/// it says in the new language.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslatedLine {
+    /// The caption this line translates. The line takes its time, its look,
+    /// its place on the canvas and the clip it follows.
+    pub like: SegmentId,
+    pub segment_id: SegmentId,
+    pub material_id: MaterialId,
+    /// What the line says. A line break breaks the caption's line; the
+    /// words are spread over the caption by their letters.
+    pub text: String,
+}
+
 /// The speech model and the language a caption's words were heard with,
 /// recorded on the caption so hearing it again uses the same ones. An empty
 /// field records nothing.
@@ -50,6 +70,16 @@ impl HeardBy {
     pub fn is_empty(&self) -> bool {
         self.model.is_empty() && self.language.is_empty()
     }
+}
+
+/// How [`Request::SetFit`] frames a picture on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanvasFit {
+    /// Cover the canvas, cutting what lies past its edges.
+    Fill,
+    /// Show all of the picture, with bars where it is not the canvas's shape.
+    Fit,
 }
 
 /// Which edge of a segment a trim moves.
@@ -156,6 +186,23 @@ pub enum Request {
     /// canvas, then takes `cue`'s words. `like` must be a caption on an
     /// unlocked text lane, and the cue must fit beside the lane's clips.
     InsertCaption { like: SegmentId, cue: SubtitleCue },
+    /// Place a translation of captions on a new subtitle lane `track_id`
+    /// named `name`, right after the lane of the first caption it
+    /// translates. Each line copies the look, canvas place, time and link
+    /// of the caption it translates and says its own text, so the captions
+    /// it came from stay as they are. No lines, a blank or overlong line, a
+    /// `like` that is not a caption, and an existing `track_id` are refused.
+    TranslateCaptions {
+        track_id: TrackId,
+        /// The lane's name, such as the language; empty keeps the default.
+        #[serde(default)]
+        name: String,
+        /// The language the lines are in, by name, which the lane keeps so
+        /// a re-run translates into it again; empty takes `name`.
+        #[serde(default)]
+        language: String,
+        lines: Vec<TranslatedLine>,
+    },
     /// Give the clip `source_id` was heard from new caption lines: every
     /// caption linked to it on `like`'s lane comes off, and each line is
     /// placed there looking like `like`, linked to `source_id`. `like` must
@@ -194,10 +241,14 @@ pub enum Request {
     /// Set a constant speed. Target duration becomes the source duration mapped by `speed`.
     SetConstantSpeed { segment_id: SegmentId, speed: f64 },
     /// Store a curve. `y` is speed and is linear in `x`. Target duration is the integral.
+    /// With `ease`, points are put between each two at different speeds
+    /// first, so the speed changes along an S ([`cutlass_model::eased_curve`]).
     SetCurveSpeed {
         segment_id: SegmentId,
         speed_id: MaterialId,
         points: Vec<SpeedPoint>,
+        #[serde(default)]
+        ease: bool,
     },
     /// Let the clip's pitch follow its speed (`on`), or keep the pitch as
     /// the speed changes.
@@ -297,8 +348,62 @@ pub enum Request {
     },
     /// Store the picture opacity. `1` is solid and `0` is clear.
     SetOpacity { segment_id: SegmentId, opacity: f64 },
+    /// Blur the clip along its own movement: `frames` of its travel are
+    /// smeared at each frame, 0 for none, up to 4. A clip that stands
+    /// still stays sharp.
+    SetMoveBlur { segment_id: SegmentId, frames: f64 },
+    /// Show the clip only where another picture clip of the same timeline,
+    /// `source_id`, is drawn: by its coverage or its brightness, inverted
+    /// with `invert`. That clip is then not drawn on its own. `None` takes
+    /// the matte off.
+    SetMatte {
+        segment_id: SegmentId,
+        #[serde(default)]
+        source_id: Option<SegmentId>,
+        #[serde(default)]
+        mode: MatteMode,
+        #[serde(default)]
+        invert: bool,
+    },
+    /// Draw compound clip `segment_id` as a group when `on`: its clips
+    /// straight onto the canvas through its pose, so nothing is cut at its
+    /// canvas's edge and, in 3D, its clips keep their depth and turn about
+    /// its pivot. Off draws it as one picture of its own canvas.
+    SetFrameless { segment_id: SegmentId, on: bool },
     /// Set the segment gain. This is not mute, solo, or a fade.
     SetVolume { segment_id: SegmentId, volume: f64 },
+    /// Store the loudness a sound clip was brought to and the gain, in dB,
+    /// a measure of its sound found for it; `None` takes it off. The gain
+    /// plays under the clip's volume.
+    SetNormalize {
+        segment_id: SegmentId,
+        #[serde(default)]
+        normalize: Option<Normalize>,
+    },
+    /// Play one side of a stereo clip in both ears; `None` plays each side
+    /// where it is.
+    SetFillChannel {
+        segment_id: SegmentId,
+        #[serde(default)]
+        side: Option<FillChannel>,
+    },
+    /// Change a clip's voice with a voice filter or character, by id, and
+    /// an amount from 0 to 1; `None` is the original voice.
+    SetVoice {
+        segment_id: SegmentId,
+        #[serde(default)]
+        voice: Option<VoiceChange>,
+    },
+    /// Clean a clip's sound: Reduce noise on or off, and Enhance voice at
+    /// `enhance` (0 to 100) or off with `None`. Both off plays its file
+    /// again. The cleaned copy is made apart from the draft.
+    SetCleanVoice {
+        segment_id: SegmentId,
+        #[serde(default)]
+        reduce_noise: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enhance: Option<f64>,
+    },
     /// Store fade-in and fade-out durations. The segment volume stays.
     SetFade {
         segment_id: SegmentId,
@@ -311,6 +416,14 @@ pub enum Request {
     },
     /// Store the crop quad. Ratio and scale stay.
     SetCrop { segment_id: SegmentId, crop: Crop },
+    /// Frame a picture clip on the canvas: `fill` crops its media to the
+    /// canvas's shape about the middle, so at scale 1 it covers the canvas
+    /// and nothing is letterboxed; `fit` takes the crop off, so all of it
+    /// shows inside the canvas. Scale and keys stay.
+    SetFit {
+        segment_id: SegmentId,
+        fit: CanvasFit,
+    },
     /// Steady a video clip at `level` (1 cuts least, 2 recommended, 3 most
     /// stable), or stop at 0 or below. The kept camera path stays.
     SetStable { segment_id: SegmentId, level: i64 },
@@ -418,6 +531,19 @@ pub enum Request {
         #[serde(default)]
         face: String,
     },
+    /// Paint the letters from `start` up to `end`, which count characters
+    /// of the words, solid `color` ("#rrggbb"); an empty color gives them
+    /// back the title's own. A plain title becomes a rich one; a caption
+    /// is refused. Setting or keying the title's color repaints every
+    /// range. An empty face path is filled.
+    SetTextRangeColor {
+        segment_id: SegmentId,
+        start: usize,
+        end: usize,
+        color: String,
+        #[serde(default)]
+        face: String,
+    },
     /// Store extra space between letters, as a fraction of the text size.
     SetLetterSpacing {
         segment_id: SegmentId,
@@ -445,6 +571,13 @@ pub enum Request {
     /// `wght=650,wdth=80`: each axis by its tag and a value in the axis's
     /// own units. Empty leaves the face as its file has it.
     SetTextFontAxes { segment_id: SegmentId, axes: String },
+    /// Turn OpenType features on or off on a text clip, written as
+    /// `tnum=1,liga=0`: each feature by its tag, 1 on and 0 off. Empty
+    /// leaves the face's own defaults.
+    SetTextFontFeatures {
+        segment_id: SegmentId,
+        features: String,
+    },
     /// Ring the letters in `color`, `width` ems wide. An empty color
     /// takes the outline off.
     SetTextOutline {
@@ -471,6 +604,57 @@ pub enum Request {
         segment_id: SegmentId,
         on: bool,
         degrees: f64,
+    },
+    /// Fill a text clip's letters drawn in its text color with a gradient
+    /// of 2 to 8 stops, each `#rrggbb` or `#rrggbbaa` at 0 to 1, across the
+    /// letters at `angle` degrees clockwise from left to right, or out from
+    /// their middle when `radial`. No stops takes the gradient off.
+    SetTextGradient {
+        segment_id: SegmentId,
+        #[serde(default)]
+        stops: Vec<cutlass_model::GradientStop>,
+        #[serde(default)]
+        angle: f64,
+        #[serde(default)]
+        radial: bool,
+    },
+    /// Ring a text clip's lines round a whole circle, the letters spread
+    /// evenly with the seam at the bottom, or take the ring off. `radius`
+    /// is how far the first line's baseline lies from the circle's middle,
+    /// in ems of the text size, up to 100; 0 keeps the letters' own
+    /// spacing. Ringing turns the curve on; the curve's sign stands the
+    /// letters outside (zero and above) or inside.
+    SetTextCurveFit {
+        segment_id: SegmentId,
+        fit: bool,
+        #[serde(default)]
+        radius: f64,
+    },
+    /// Type a title in evenly, one character after another, spaces and
+    /// line breaks too: `rate` characters a second, up to 1000, or over
+    /// `duration` microseconds when the rate is 0 (0 is the rest of the
+    /// clip), from `delay` microseconds after the clip starts. `caret`
+    /// draws a bar where the next character goes, `caret_color` (empty is
+    /// the text color) and `caret_width` ems wide (left out 0.06, at most
+    /// 0.5), blinking `caret_blink` times a second, at most 10, while
+    /// nothing is typed (0 stays lit). `on` false takes typing off.
+    SetTextTyping {
+        segment_id: SegmentId,
+        on: bool,
+        #[serde(default)]
+        rate: f64,
+        #[serde(default)]
+        duration: i64,
+        #[serde(default)]
+        delay: i64,
+        #[serde(default)]
+        caret: bool,
+        #[serde(default)]
+        caret_color: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caret_width: Option<f64>,
+        #[serde(default)]
+        caret_blink: f64,
     },
     /// Make the letters glow in `color`, `strength` and `range` from 0 to 1.
     /// The glow is a bloom effect the clip points at; `glow_id` names a new
@@ -540,6 +724,12 @@ pub enum Request {
     /// Start each letter of a caption word `millis` after the one before
     /// it, from 0 to [`crate::MAX_CAPTION_STAGGER_MS`].
     SetCaptionStagger { segment_id: SegmentId, millis: i64 },
+    /// Draw the caption style's marking colour as `color`, `#rrggbb`, or as
+    /// the style's own again when it is empty.
+    SetCaptionAccent {
+        segment_id: SegmentId,
+        color: String,
+    },
     /// Place a new text clip saying `content` in `face`, from `start` for
     /// `duration`. `track_id` is created as a text row when it is missing.
     AddText {
@@ -616,6 +806,13 @@ pub enum Request {
         opacity: f64,
         style: i32,
     },
+    /// Draw the shape's stroke with `cap` ends (a line's two ends, a
+    /// trimmed stroke's ends and each dash) and `join` corners.
+    SetShapeStrokeEnds {
+        segment_id: SegmentId,
+        cap: cutlass_model::StrokeCap,
+        join: cutlass_model::StrokeJoin,
+    },
     /// Round the shape's corners by `radius` canvas pixels: one value for
     /// every corner, or one per corner. Zeros take the rounding off.
     SetShapeCorners {
@@ -631,11 +828,34 @@ pub enum Request {
         angle: f64,
         opacity: f64,
     },
-    /// Fade the shape's edge out over `softness` canvas pixels, 0 to 512;
+    /// Fade the shape's edge out over `softness` canvas pixels, 0 to 2048;
     /// a soft circle is a glow. 0 makes the edge hard again.
     SetShapeSoftness {
         segment_id: SegmentId,
         softness: f64,
+    },
+    /// Light the outside of the shape with a `color` glow, its filled
+    /// outline blurred `radius` canvas pixels (0 to 2048) at `opacity`,
+    /// kept outside the outline. A radius or an opacity of 0 takes it off.
+    SetShapeGlow {
+        segment_id: SegmentId,
+        color: String,
+        radius: f64,
+        opacity: f64,
+    },
+    /// Blur what is drawn behind the shape, inside its outline, as frosted
+    /// glass does: `frost` 0 for none, 1 as the Frosted effect blurs, up
+    /// to 3.
+    SetShapeFrost { segment_id: SegmentId, frost: f64 },
+    /// Draw only the part of the shape's stroke from `start` to `end` of
+    /// its outline, each 0 to 1 from the outline's first point, moved
+    /// along by `offset` outline lengths. 0 to 1 draws all of it.
+    SetShapeTrim {
+        segment_id: SegmentId,
+        start: f64,
+        end: f64,
+        #[serde(default)]
+        offset: f64,
     },
     /// Place the bundled effect `effect_id`, such as `recipe/shake`, from
     /// `start` for `duration`. `track_id` is created as an effect row when
@@ -745,8 +965,36 @@ pub enum Request {
     /// Put the point a clip in 3D tilts and turns about `depth` toward the
     /// viewer from the card, in half canvas widths: 0 is the card's own
     /// pivot, and a negative depth a point behind it, round which a turn
-    /// swings the card as a carousel's cards go round. Not on a camera.
+    /// swings the card as a carousel's cards go round. On a camera it is
+    /// the point it turns about, `depth` along z from it before it turns
+    /// (negative ahead of it), so it orbits that point instead of turning
+    /// about its eye.
     SetPivotDepth { segment_id: SegmentId, depth: f64 },
+    /// Make a clip in 3D a slab `thickness` half canvas widths deep at its
+    /// scale 1, from 0 (a flat card, the default) to 1, its sides (and its
+    /// back when that is hidden) `edge`, `#rrggbb`, or a mid grey when
+    /// empty. Not on a camera.
+    SetThickness {
+        segment_id: SegmentId,
+        thickness: f64,
+        #[serde(default)]
+        edge: String,
+    },
+    /// Curl a clip in 3D `bend` degrees across its width (positive takes
+    /// its sides away from the viewer) and push it toward the viewer by a
+    /// wave across the canvas, `wave` half canvas widths high and
+    /// `wave_length` long (0 reads as 1) starting at `wave_phase` degrees,
+    /// so a row of cards with one wave is one ribbon. Not on a camera.
+    SetBend {
+        segment_id: SegmentId,
+        bend: f64,
+        #[serde(default)]
+        wave: f64,
+        #[serde(default)]
+        wave_length: f64,
+        #[serde(default)]
+        wave_phase: f64,
+    },
     /// Leave a clip in 3D out while the camera sees its back (`hide`), or
     /// draw its back mirrored as before. Not on a camera.
     SetHideBack { segment_id: SegmentId, hide: bool },
@@ -990,6 +1238,17 @@ pub enum Request {
         key: String,
         value: f64,
     },
+    /// Set Retouch's skin slider `key` on a video or photo clip, such as
+    /// `skin_smooth`, to `value` from 0 to 1, stored as the adjust sliders
+    /// are. Zero takes it off. `material_id` names a new slider material.
+    /// The faces it touches up are found by a job and kept with the
+    /// project; a clip whose faces are not found yet is drawn as it is.
+    SetSkin {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        key: String,
+        value: f64,
+    },
     /// Store `value`, from 0 to 1, as the strength of the effect, filter,
     /// or adjustment the clip uses. When another clip uses that material too,
     /// a copy named `material_id` takes its place on this clip only.
@@ -1007,6 +1266,16 @@ pub enum Request {
         material_id: MaterialId,
         control: String,
         value: f64,
+    },
+    /// Run the recipe effect the clip uses over the clip's whole length
+    /// (`fit` on) or on the recipe's own clock (off). Only a recipe whose
+    /// keys end, such as an in, out or reveal, can fit. When another clip
+    /// uses that material too, a copy named `material_id` takes its place
+    /// on this clip only.
+    SetEffectFit {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        fit: bool,
     },
     /// Replace the segment's keyframe groups.
     SetKeyframes {
@@ -1192,6 +1461,16 @@ pub enum Request {
     SetDropFrame { on: bool },
     /// Store the project color space. The preview is not retinted.
     SetColorSpace { space: i32 },
+    /// Store how the project's sound is mastered: a true-peak ceiling in
+    /// dBTP (-24 to 0; `null` turns the limiter off, and left out it is
+    /// -1) and a loudness target in LUFS (-40 to -5; `null` or left out
+    /// keeps the mix's own). Playback and exports follow it.
+    SetMastering {
+        #[serde(default = "default_ceiling")]
+        ceiling: Option<f32>,
+        #[serde(default)]
+        loudness: Option<f32>,
+    },
     /// Store the project name. Surrounding whitespace is dropped.
     SetProjectName { name: String },
     /// Store the project's cover, or take it away with `None`. The cover's

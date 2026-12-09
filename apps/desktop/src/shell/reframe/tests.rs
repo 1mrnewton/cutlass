@@ -53,7 +53,7 @@ fn keep_track(shell: &Shell, temp: &std::path::Path) {
         height: 180,
         subjects: vec![Subject::NONE; 10],
     };
-    save_subject_path(temp, &ask.key(), &path).unwrap();
+    cutlass_store::save_subject_path(temp, &ask.key(), &path).unwrap();
 }
 
 #[test]

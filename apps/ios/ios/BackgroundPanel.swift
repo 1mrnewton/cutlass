@@ -61,6 +61,9 @@ struct BackgroundPanel: View {
                 .padding(4)
             }
         }
+        // The blur tiles show the still at the playhead.
+        .onAppear { model.holdStill() }
+        .onDisappear { model.releaseStill() }
     }
 }
 

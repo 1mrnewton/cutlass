@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use cutlass_model::TimeRange;
 
 use crate::StoreError;
-use crate::enhance::{copy_file, find_copy, source_stem};
+use crate::enhance::{copy_file, find_copy, source_stems};
 
 const RELIGHT_DIR: &str = "video_relight";
 
@@ -29,12 +29,12 @@ pub struct RelightKey {
 }
 
 impl RelightKey {
-    fn stem(&self) -> Result<String, StoreError> {
+    fn stems(&self, project: &Path) -> Result<Vec<String>, StoreError> {
         let mut bytes = b"relight\0".to_vec();
         bytes.extend_from_slice(self.model.as_bytes());
         bytes.push(0);
         bytes.extend_from_slice(&self.rate.to_bits().to_le_bytes());
-        source_stem(&self.source, &bytes)
+        source_stems(project, &self.source, &bytes)
     }
 }
 
@@ -45,7 +45,7 @@ pub fn relight_file(
     key: &RelightKey,
     range: &TimeRange,
 ) -> Result<PathBuf, StoreError> {
-    copy_file(project, &key.stem()?, RELIGHT_DIR, range)
+    copy_file(project, &key.stems(project)?, RELIGHT_DIR, range)
 }
 
 /// The shortest depth video made as `key` says whose stretch covers
@@ -57,7 +57,7 @@ pub fn find_relight(
     key: &RelightKey,
     range: &TimeRange,
 ) -> Option<(PathBuf, TimeRange)> {
-    find_copy(project, &key.stem().ok()?, RELIGHT_DIR, range)
+    find_copy(project, &key.stems(project).ok()?, RELIGHT_DIR, range)
 }
 
 #[cfg(test)]

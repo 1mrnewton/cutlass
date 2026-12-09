@@ -130,6 +130,32 @@ pub fn set_opacity(
     Ok(())
 }
 
+/// Blur the clip along its own movement, `frames` of travel at each
+/// frame; 0 takes it off. A sound, an effect or a filter has no picture
+/// to move.
+pub fn set_move_blur(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    frames: f64,
+) -> Result<(), EditError> {
+    if !(0.0..=cutlass_model::MAX_MOVE_BLUR).contains(&frames) {
+        return Err(EditError::MoveBlur);
+    }
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    let track = &draft.tracks[track_index];
+    ensure_unlocked(track.attribute)?;
+    if matches!(
+        track.kind,
+        cutlass_model::TrackType::Audio
+            | cutlass_model::TrackType::Effect
+            | cutlass_model::TrackType::Filter
+    ) {
+        return Err(EditError::MoveBlurTarget);
+    }
+    draft.tracks[track_index].segments[segment_index].move_blur = frames;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use cutlass_model::{Draft, Segment, TimeRange, TrackAttribute, TrackId};
@@ -401,6 +427,26 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, EditError::LockedTrack);
         assert_eq!(session.draft(), &locked);
+    }
+
+    #[test]
+    fn a_move_blur_is_stored_in_range_and_undone_in_one_step() {
+        let (mut session, _) = open();
+        let blur = |frames: f64| Request::SetMoveBlur {
+            segment_id: "a".into(),
+            frames,
+        };
+        session.apply(1, &[blur(1.5)]).unwrap();
+        assert_eq!(session.draft().tracks[0].segments[0].move_blur, 1.5);
+        for wrong in [-0.5, 4.5, f64::NAN] {
+            assert_eq!(
+                session.apply(2, &[blur(wrong)]).unwrap_err(),
+                EditError::MoveBlur
+            );
+        }
+        assert_eq!(session.draft().tracks[0].segments[0].move_blur, 1.5);
+        session.undo().unwrap();
+        assert_eq!(session.draft().tracks[0].segments[0].move_blur, 0.0);
     }
 
     #[test]

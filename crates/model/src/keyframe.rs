@@ -90,6 +90,15 @@ pub fn clip_at(
     if let Some(value) = sample(groups, graphs, &[ROTATION_Y_KEY], offset)? {
         clip.space.rotation_y = value;
     }
+    if let Some(value) = sample(groups, graphs, &[BEND_KEY], offset)? {
+        clip.space.bend = value;
+    }
+    if let Some(value) = sample(groups, graphs, &[WAVE_KEY], offset)? {
+        clip.space.wave = value;
+    }
+    if let Some(value) = sample(groups, graphs, &[WAVE_PHASE_KEY], offset)? {
+        clip.space.wave_phase = value;
+    }
     let both = sample(groups, graphs, &["KFTypeScale"], offset)?;
     if uniform.on {
         let value = match both {
@@ -387,8 +396,10 @@ impl KeyframeGraph {
 /// The share of the change at `along`, the share of the span's time, on a
 /// chain of cubic Béziers: anchor, handle, handle, anchor, and so on. The
 /// piece whose anchors hold `along` is solved in x, by bisection, for its
-/// y; a piece with no width is passed over. Points that are not such a
-/// chain, or not finite, have none.
+/// y; a piece with no width is passed over. At or past the last anchor's
+/// x the share is that anchor's y, so a chain that ends in a piece with no
+/// width (the hold curve's jump) lands on its last value at the key.
+/// Points that are not such a chain, or not finite, have none.
 fn graph_ease(points: &[GraphPoint], along: f64) -> Option<f64> {
     if points.len() < 4 || !(points.len() - 1).is_multiple_of(3) {
         return None;
@@ -399,6 +410,10 @@ fn graph_ease(points: &[GraphPoint], along: f64) -> Option<f64> {
         .any(|point| !(point.point.x.is_finite() && point.point.y.is_finite()))
     {
         return None;
+    }
+    let last = at(points.len() - 1);
+    if along >= last.0 {
+        return Some(last.1);
     }
     let pieces = (points.len() - 1) / 3;
     let mut chosen = None;
@@ -457,6 +472,14 @@ pub const ROTATION_X_KEY: &str = "KFTypeRotationX";
 pub const ROTATION_Y_KEY: &str = "KFTypeRotationY";
 /// Each part of a 3D pose that keys on its own.
 pub const SPACE_KEYS: [&str; 3] = [POSITION_Z_KEY, ROTATION_X_KEY, ROTATION_Y_KEY];
+/// A card's curl across its width ([`crate::Space::bend`]).
+pub const BEND_KEY: &str = "KFTypeBend";
+/// How far the canvas wave pushes a card ([`crate::Space::wave`]).
+pub const WAVE_KEY: &str = "KFTypeWave";
+/// Where the canvas wave starts ([`crate::Space::wave_phase`]).
+pub const WAVE_PHASE_KEY: &str = "KFTypeWavePhase";
+/// Each part of a card's bend and wave that keys on its own.
+pub const BEND_KEYS: [&str; 3] = [BEND_KEY, WAVE_KEY, WAVE_PHASE_KEY];
 
 /// Whether `segment` has a key on any of `names`.
 #[must_use]
@@ -529,6 +552,7 @@ pub const MASK_ROUND_KEYS: [&str; 1] = ["KFTypeCommonMaskRoundCorner"];
 pub fn is_pose_key(property: &str) -> bool {
     POSE_KEYS.contains(&property)
         || SPACE_KEYS.contains(&property)
+        || BEND_KEYS.contains(&property)
         || matches!(property, ALPHA_KEY | "alpha" | "rotation" | "KFTypeScale")
 }
 
@@ -558,6 +582,19 @@ pub static ADJUST_KEYS: [&str; 17] = [
     "KFTypeAdjustSharpen",
     "KFTypeAdjustVignette",
     "KFTypeAdjustGrain",
+];
+
+/// The Retouch page's skin sliders, from 0 to 1, in the order the
+/// inspector shows them. These are Cutlass's own names.
+pub static SKIN_KEYS: [&str; 8] = [
+    "KFTypeSkinClear",
+    "KFTypeSkinSmooth",
+    "KFTypeSkinWhiten",
+    "KFTypeSkinBlemishes",
+    "KFTypeSkinDewrinkle",
+    "KFTypeSkinEven",
+    "KFTypeSkinSmileLines",
+    "KFTypeSkinDarkCircles",
 ];
 
 /// A filter's Amount, from 0 to 1. A Cutlass name.
@@ -757,7 +794,7 @@ pub fn effect_control_id(property: &str) -> Option<&str> {
 }
 
 /// Whether a key on `property` is played: the pose, the volume, the mask,
-/// a text's color, an Adjust slider, or a filter, LUT or chroma key's
+/// a text's color, an Adjust or skin slider, or a filter, LUT or chroma key's
 /// strength, a recipe effect's control, or a text's or shape's style.
 #[must_use]
 pub fn is_keyable(property: &str) -> bool {
@@ -766,6 +803,7 @@ pub fn is_keyable(property: &str) -> bool {
         || mask_key_parts(property).is_some()
         || TEXT_COLOR_KEYS.contains(&property)
         || ADJUST_KEYS.contains(&property)
+        || SKIN_KEYS.contains(&property)
         || HSL_KEYS.contains(&property)
         || CANVAS_COLOR_KEYS.contains(&property)
         || MOTION_BLUR_LENGTH_KEYS.contains(&property)
@@ -777,6 +815,7 @@ pub fn is_keyable(property: &str) -> bool {
         || is_unit_colour_key(property)
         || effect_control_id(property).is_some()
         || crate::text_keys::TEXT_STYLE_KEYS.contains(&property)
+        || crate::typing::TEXT_TYPED_KEYS.contains(&property)
         || crate::text_keys::GLOW_STRENGTH_KEYS.contains(&property)
         || crate::text_keys::GLOW_RANGE_KEYS.contains(&property)
         || crate::shape_keys::SHAPE_STYLE_KEYS.contains(&property)
@@ -1069,6 +1108,41 @@ mod tests {
     }
 
     #[test]
+    fn the_skin_sliders_are_played_and_named_once_each() {
+        for name in SKIN_KEYS {
+            assert!(is_keyable(name), "{name}");
+            assert!(!is_pose_key(name), "{name}");
+        }
+        let mut names = SKIN_KEYS.to_vec();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), SKIN_KEYS.len());
+    }
+
+    #[test]
+    fn a_card_keys_its_bend_and_wave_and_keeps_its_thickness() {
+        let mut segment = segment();
+        segment.clip.space.thickness = 0.04;
+        segment.clip.space.wave_length = 0.5;
+        put_key(&mut segment, BEND_KEY, Micros(0), 0.0);
+        put_key(&mut segment, BEND_KEY, Micros(2_000), 90.0);
+        put_key(&mut segment, WAVE_KEY, Micros(0), 0.2);
+        put_key(&mut segment, WAVE_PHASE_KEY, Micros(0), 0.0);
+        put_key(&mut segment, WAVE_PHASE_KEY, Micros(2_000), 360.0);
+        // Halfway: the segment starts at 1 000.
+        let (clip, _) = clip_at(&segment, &[], Micros(2_000)).unwrap();
+        assert_eq!(clip.space.bend, 45.0);
+        assert_eq!(clip.space.wave, 0.2);
+        assert_eq!(clip.space.wave_phase, 180.0);
+        assert_eq!(clip.space.thickness, 0.04, "unkeyed: the stored value");
+        assert_eq!(clip.space.wave_length, 0.5);
+        assert!(clip.space.is_solid());
+        for name in BEND_KEYS {
+            assert!(is_keyable(name), "{name}");
+        }
+    }
+
+    #[test]
     fn a_clip_in_space_keys_and_samples_its_depth_and_tilt() {
         let mut segment = segment();
         put_key(&mut segment, POSITION_Z_KEY, Micros(0), 0.0);
@@ -1235,7 +1309,7 @@ mod tests {
 
     #[test]
     fn every_preset_is_a_chain_from_the_first_key_to_the_second() {
-        assert_eq!(crate::GRAPH_PRESETS.len(), 26);
+        assert_eq!(crate::GRAPH_PRESETS.len(), 27);
         for preset in crate::GRAPH_PRESETS {
             let graph = KeyframeGraph::of("g", preset);
             let points = &graph.graph_points;
@@ -1251,6 +1325,41 @@ mod tests {
                 preset.name
             );
         }
+    }
+
+    #[test]
+    fn a_hold_graph_keeps_the_earlier_value_until_its_key_then_jumps() {
+        let mut segment = segment();
+        put_key(&mut segment, "KFTypePositionX", Micros(0), 0.0);
+        put_key(&mut segment, "KFTypePositionX", Micros(1_000), 1.0);
+        put_key(&mut segment, "KFTypePositionX", Micros(3_000), -1.0);
+        let hold = crate::GRAPH_PRESETS
+            .iter()
+            .find(|preset| preset.name == crate::HOLD)
+            .unwrap();
+        let graphs = [KeyframeGraph::of("hold", hold)];
+        segment.common_keyframes[0].keyframe_list[1].graph_id = "hold".to_owned();
+        segment.common_keyframes[0].keyframe_list[2].graph_id = "hold".to_owned();
+        // Times are on the timeline; the clip starts at 1000.
+        let x = |offset: i64| {
+            clip_at(&segment, &graphs, Micros(1_000 + offset))
+                .unwrap()
+                .0
+                .transform
+                .x
+        };
+        assert_eq!(x(0), 0.0);
+        assert_eq!(x(500), 0.0);
+        assert_eq!(x(999), 0.0);
+        // On the key it is the key's value, and it holds to the next.
+        assert_eq!(x(1_000), 1.0);
+        assert_eq!(x(2_000), 1.0);
+        assert_eq!(x(2_999), 1.0);
+        assert_eq!(x(3_000), -1.0);
+        assert_eq!(x(3_500), -1.0);
+        // The hold's chain ends on its last value, so the key lands.
+        assert_eq!(graph_ease(&graphs[0].graph_points, 0.999_999), Some(0.0));
+        assert_eq!(graph_ease(&graphs[0].graph_points, 1.0), Some(1.0));
     }
 
     #[test]

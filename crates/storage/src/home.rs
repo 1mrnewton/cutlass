@@ -15,6 +15,8 @@ use crate::StorageError;
 const PROJECTS: &str = "Projects";
 const TEMPLATES: &str = "Templates";
 const CACHE: &str = "Cache";
+/// Filmstrip thumbnails kept between runs, inside the cache.
+pub const THUMBNAILS: &str = "Thumbnails";
 const RENDERS: &str = "Renders";
 const UPDATES: &str = "Updates";
 const DOWNLOADS: &str = "Downloads";
@@ -28,6 +30,7 @@ const COLOUR_PRESETS: &str = "colour.json";
 const EFFECT_PRESETS: &str = "Effects";
 const FONTS: &str = "Fonts";
 const STICKERS: &str = "Stickers";
+const CONTENT: &str = "Content";
 const ASSISTANT: &str = "Assistant";
 const NOTES: &str = "notes.md";
 
@@ -96,6 +99,21 @@ impl Home {
     #[must_use]
     pub fn cache(&self) -> PathBuf {
         self.root.join(CACHE)
+    }
+
+    /// Filmstrip thumbnails kept between runs, inside the cache, so a
+    /// project opened again shows its filmstrips without decoding them.
+    #[must_use]
+    pub fn thumbnails(&self) -> PathBuf {
+        self.cache().join(THUMBNAILS)
+    }
+
+    /// Marks of GPU pipeline builds under way, kept across launches so a
+    /// build that kills the process is not tried forever (under the cache,
+    /// so clearing it tries every one again).
+    #[must_use]
+    pub fn gpu_checks(&self) -> PathBuf {
+        self.cache().join("GPU")
     }
 
     /// Timeline stretches drawn ahead for the preview, inside the cache.
@@ -195,6 +213,13 @@ impl Home {
     #[must_use]
     pub fn fonts(&self) -> PathBuf {
         self.root.join(FONTS)
+    }
+
+    /// What was downloaded from Cutlass's content: the last index that
+    /// checked, and each sticker set.
+    #[must_use]
+    pub fn content(&self) -> PathBuf {
+        self.root.join(CONTENT)
     }
 
     /// The stickers the person imports for every project, one file each.
@@ -337,6 +362,7 @@ mod tests {
         assert_eq!(home.effect_presets(), root.join("Presets").join("Effects"));
         assert_eq!(home.fonts(), root.join("Fonts"));
         assert_eq!(home.stickers(), root.join("Stickers"));
+        assert_eq!(home.content(), root.join("Content"));
         assert_eq!(home.templates(), root.join("Templates"));
     }
 

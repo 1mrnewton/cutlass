@@ -8,7 +8,9 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use cutlass_decode::{CodecError, CodecId, CodecParams, Packet, VideoDecoder, VideoOutput};
+use cutlass_decode::{
+    CodecError, CodecId, CodecParams, Packet, PixelFormat, VideoDecoder, VideoOutput,
+};
 
 use crate::H264Decoder;
 use crate::nal::annex_b_nal;
@@ -34,6 +36,12 @@ fn bit_depths_9_through_14_reconstruct_420() {
             let annex = annex(depth, picture);
             let decoded = decode_one(&annex, depth);
             let (y, u, v) = planes(&decoded, depth as u8);
+            let pixel = if depth <= 10 {
+                PixelFormat::Yuv420p10
+            } else {
+                PixelFormat::Yuv420p12
+            };
+            crate::native::assert_engine_samples(&annex, depth, pixel, [&y, &u, &v]);
             let shift = depth - 8;
             assert_eq!(
                 decoded.picture.y()[0],

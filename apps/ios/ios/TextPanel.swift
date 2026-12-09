@@ -13,6 +13,11 @@ struct TextPanel: View {
     let clip: String?
     /// The clip the words go into: `clip`, or the one the first letter added.
     @State private var typed: String?
+    /// The same clip as the Rust queue knows it, so letters typed before
+    /// the first one's clip comes back still go into that clip.
+    @State private var target: TypingTarget
+    /// The words are being filled in from the clip, not typed.
+    @State private var seeding = false
     let close: () -> Void
     @State private var words: String
     @State private var face: String
@@ -43,7 +48,10 @@ struct TextPanel: View {
         self.clip = clip
         self.close = close
         _typed = State(initialValue: clip)
-        let text = clip.flatMap { model.text(of: $0) }
+        _target = State(initialValue: TypingTarget(clip))
+        // The selection's read, when it is this clip; else it is read on
+        // appear.
+        let text = clip != nil && clip == model.selectionRead ? model.selectionText : nil
         _words = State(initialValue: text?.content ?? "")
         _face = State(initialValue: text?.face ?? model.fonts.first?.name ?? "")
         _found = State(initialValue: model.fonts)
@@ -99,10 +107,22 @@ struct TextPanel: View {
         .background(Color(white: 0.11))
         .onAppear {
             typing = clip == nil
+            if let clip, words.isEmpty {
+                model.text(of: clip) { text in
+                    guard let text, words.isEmpty, !text.content.isEmpty else { return }
+                    seeding = true
+                    words = text.content
+                    face = text.face
+                }
+            }
             read()
         }
         .onChange(of: words) { _, words in
-            typed = model.typeText(into: typed, words, face: face)
+            if seeding {
+                seeding = false
+                return
+            }
+            model.typeText(into: target, words, face: face) { typed = $0 }
         }
         .onChange(of: tab) { _, tab in
             if tab != .fonts {
@@ -110,7 +130,12 @@ struct TextPanel: View {
                 searching = false
             }
         }
-        .onChange(of: query) { _, query in found = model.fontsMatching(query) }
+        .onChange(of: query) { _, query in
+            model.fontsMatching(query) { matched in
+                // An older search that lands late is dropped.
+                if query == self.query { found = matched }
+            }
+        }
         .onChange(of: marked) { _, _ in read() }
         .onChange(of: typing) { _, _ in read() }
         .onChange(of: model.edits) { _, _ in read() }
@@ -123,14 +148,23 @@ struct TextPanel: View {
 
     /// Read what the buttons and the sliders show from the clip.
     private func read() {
-        guard let typed, let style = model.text(of: typed)?.style else {
+        guard let typed else {
             pattern = nil
             axes = []
             return
         }
-        pattern = selected.flatMap { model.textPattern(of: typed, letters: $0) }
-            ?? TextPattern(bold: style.bold, italic: style.italic, underline: style.underline)
-        axes = model.fontAxes(of: typed)
+        let letters = selected
+        model.readText(typed, letters: letters) { read in
+            guard typed == self.typed, letters == selected else { return }
+            guard let read else {
+                pattern = nil
+                axes = []
+                return
+            }
+            pattern = read.pattern
+                ?? TextPattern(bold: read.style.bold, italic: read.style.italic, underline: read.style.underline)
+            axes = read.axes
+        }
     }
 
     private var fonts: some View {
@@ -357,7 +391,8 @@ private struct StylesTab: View {
     }
 
     private func read() {
-        style = model.text(of: clip)?.style
+        if style == nil, model.selectionRead == clip { style = model.selectionText?.style }
+        model.text(of: clip) { style = $0?.style }
     }
 
     private func swatches(_ style: TextStyle) -> some View {

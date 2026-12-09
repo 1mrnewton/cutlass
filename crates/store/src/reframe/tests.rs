@@ -107,3 +107,18 @@ fn a_broken_sample_is_kept_as_nothing_found_and_a_damaged_file_reads_as_none() {
     fs::remove_file(&key.source).unwrap();
     assert!(save_subject_path(&temp.0, &key, &path()).is_err());
 }
+
+#[test]
+fn a_project_keeps_its_subject_paths_when_its_folder_moves() {
+    let (temp, key) = project();
+    save_subject_path(&temp.0, &key, &path()).unwrap();
+    let moved = Temp::new();
+    let to = moved.0.join("Project");
+    fs::rename(&temp.0, &to).unwrap();
+    let key = ReframeKey {
+        source: to.join("walk.mp4"),
+        ..key
+    };
+    assert_eq!(load_subject_path(&to, &key), Some(path()));
+    let _ = fs::rename(&to, &temp.0);
+}

@@ -61,6 +61,7 @@ class ClipEditsTest {
             withContext(Dispatchers.Main) {
                 val model = opened(scope)
                 model.importFile(still.path)
+                model.settled()
                 val picture = model.selectedClip
                 assertNotNull(model.notice?.text ?: "", picture)
                 picture!!
@@ -69,33 +70,44 @@ class ClipEditsTest {
                 assertFalse("a still is not moving", can.canFreeze || can.canExtract)
 
                 model.toggleMirror(picture)
+                model.settled()
                 assertTrue(model.clipState(picture)!!.mirrored)
                 model.turn(picture)
+                model.settled()
                 model.toggleCrop(picture)
+                model.settled()
                 assertTrue(model.clipState(picture)!!.crop.isNotEmpty())
                 model.setFade(picture, 300_000, 500_000)
+                model.settled()
                 assertEquals(300_000L, model.fade(picture).inUs)
                 assertEquals(500_000L, model.fade(picture).outUs)
                 repeat(4) { model.undo() }
+                model.settled()
                 assertFalse(model.clipState(picture)!!.mirrored)
                 assertFalse(model.clipState(picture)!!.crop.isNotEmpty())
                 assertEquals(0L, model.fade(picture).inUs)
 
                 model.setOpacity(picture, 0.4)
+                model.settled()
                 assertEquals(0.4, model.opacity(picture), 1e-6)
                 model.undo()
+                model.settled()
                 assertEquals(1.0, model.opacity(picture), 1e-6)
 
                 val mainBeforeCopy = model.lanes.first { it.main }.clips.size
                 model.duplicate(picture)
+                model.settled()
                 val copy = model.selectedClip!!
                 assertNotEquals(picture, copy)
                 assertEquals(mainBeforeCopy + 1, model.lanes.first { it.main }.clips.size)
                 model.undo()
+                model.settled()
                 model.selectedClip = picture
 
                 model.clearNotice()
+                model.settled()
                 model.extractAudio(picture)
+                model.settled()
                 assertNotNull("a still has no sound to extract", model.notice)
 
                 // A movie with a sound track, written by the phone's encoder.
@@ -111,36 +123,47 @@ class ClipEditsTest {
                     )
                 }
                 model.endExport()
+                model.settled()
 
                 val again = opened(scope)
                 again.importFile(movie.path)
+                again.settled()
                 val video = again.selectedClip!!
                 assertTrue(again.clipState(video)!!.canFreeze)
 
                 again.extractAudio(video)
+                again.settled()
                 val sound = again.clipsOn(LaneKind.AUDIO, main = false).singleOrNull()
                 assertNotNull(again.notice?.text ?: "", sound)
                 assertEquals(sound!!.id, again.selectedClip)
                 assertTrue(again.clipState(sound.id)!!.canBeat)
 
                 again.seek(again.durationUs / 2)
+                again.settled()
                 again.toggleBeat(sound.id)
+                again.settled()
                 assertEquals(1, again.beats[sound.id]?.size)
                 again.toggleBeat(sound.id)
+                again.settled()
                 assertNull(again.beats[sound.id])
 
                 val mainBefore = again.clipsOn(LaneKind.VIDEO, main = true).size
                 again.freeze(video)
+                again.settled()
                 assertEquals("Frame held", again.notice?.text)
                 assertTrue(again.clipsOn(LaneKind.VIDEO, main = true).size > mainBefore)
                 again.undo()
+                again.settled()
                 assertEquals(mainBefore, again.clipsOn(LaneKind.VIDEO, main = true).size)
 
                 again.seek(0)
+                again.settled()
                 again.importOverlay(still.path)
+                again.settled()
                 val overlay = again.selectedClip!!
                 assertTrue(again.clipsOn(LaneKind.VIDEO, main = false).any { it.id == overlay })
                 again.toMain(overlay)
+                again.settled()
                 assertTrue(again.clipsOn(LaneKind.VIDEO, main = true).any { it.id == overlay })
             }
         } finally {

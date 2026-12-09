@@ -28,8 +28,9 @@ use serde::{Deserialize, Serialize};
 /// blocks or fields this app does not have. Version 2 added eased keys,
 /// version 3 kept pictures and [`Block::Blend`], version 4 the clock curve,
 /// version 5 the noise blocks ([`Block::Fractal`] and those that read a
-/// map).
-pub const RECIPE_VERSION: u32 = 5;
+/// map), version 6 the blocks that lay copies ([`Block::Pattern`] and
+/// [`Block::Emitter`]) and colour controls.
+pub const RECIPE_VERSION: u32 = 6;
 /// The first version whose keys may name an [`Ease`].
 pub const EASE_VERSION: u32 = 2;
 /// The first version whose passes may save and blend pictures.
@@ -38,6 +39,9 @@ pub const PICTURE_VERSION: u32 = 3;
 pub const CLOCK_VERSION: u32 = 4;
 /// The first version whose passes may run the noise blocks.
 pub const NOISE_VERSION: u32 = 5;
+/// The first version whose passes may run the blocks that lay copies,
+/// and whose controls may be colours.
+pub const COPIES_VERSION: u32 = 6;
 /// The most names one list of passes may save pictures under.
 pub const MAX_SAVED: usize = 3;
 /// The picture as it entered the effect, which a blend may always read.
@@ -54,13 +58,13 @@ pub const MAX_KEYS: usize = 64;
 /// The largest recipe file read.
 pub const MAX_RECIPE_BYTES: usize = 64 * 1024;
 /// The most values one block takes.
-pub const MAX_VALUES: usize = 16;
+pub const MAX_VALUES: usize = 20;
 /// The fastest a held random value may change, in steps per second.
 pub const MAX_JITTER_RATE: f32 = 120.0;
 /// The effect id a recipe is stored under on a draft's effect material.
 pub const RECIPE_PREFIX: &str = "recipe/";
 /// The most controls one recipe may show.
-pub const MAX_CONTROLS: usize = 6;
+pub const MAX_CONTROLS: usize = 16;
 
 /// One building block the GPU runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -255,6 +259,16 @@ pub enum Block {
     /// The picture slid across and down, what leaves one side coming back
     /// on the other.
     Offset,
+    /// One square of the picture repeated over the whole frame in a grid,
+    /// each copy optionally turned a random quarter: a pattern or a
+    /// Truchet tiling from one tile.
+    Pattern,
+    /// Particles thrown from one point, in a steady stream or in bursts:
+    /// dots, streaks, tumbling confetti or copies of the picture round the
+    /// point, each with its own random direction, speed and life, pulled
+    /// by gravity and slowed by the air, changing size and colour as it
+    /// ages. The same seed and time always draw the same particles.
+    Emitter,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -294,11 +308,15 @@ const GRADE: &[Param] = &[
     param("contrast", 1.0, 0.0, 3.0),
     param("saturation", 1.0, 0.0, 3.0),
 ];
+/// `cover` 1 mixes see-through parts toward the colour too, so a flash
+/// over an empty canvas still shows; 0 colours only what is drawn and
+/// keeps its alpha, as an effect bound to one clip does.
 const FLASH: &[Param] = &[
     param("amount", 0.0, 0.0, 1.0),
     param("red", 1.0, 0.0, 1.0),
     param("green", 1.0, 0.0, 1.0),
     param("blue", 1.0, 0.0, 1.0),
+    param("cover", 1.0, 0.0, 1.0),
 ];
 /// `round` 0 darkens in the frame's own shape, 1 in a true circle.
 const VIGNETTE: &[Param] = &[
@@ -700,7 +718,9 @@ const RAIN: &[Param] = &[
 /// `x` and `y` are where they fly from, as shares of the frame from its
 /// top left. `aim` is the middle of the throw and `fan` its width, in
 /// turns (aim 0 right, -0.25 up). `every` above 0 throws a new burst
-/// that many seconds apart.
+/// that many seconds apart. `hue` turns their colours round the colour
+/// wheel, in degrees: 0 cools from white to red, 120 to green, -120 to
+/// blue.
 const SPARKS: &[Param] = &[
     param("amount", 0.0, 0.0, 2.0),
     param("time", 0.0, 0.0, 86_400.0),
@@ -714,6 +734,7 @@ const SPARKS: &[Param] = &[
     param("aim", -0.25, -1.0, 1.0),
     param("fan", 0.5, 0.0, 1.0),
     param("every", 0.0, 0.0, 10.0),
+    param("hue", 0.0, -180.0, 180.0),
 ];
 
 /// `fill` is how much of the frame the fog covers, `scale` the size of
@@ -1035,6 +1056,63 @@ const OFFSET: &[Param] = &[
     param("y", 0.0, -1000.0, 1000.0),
 ];
 
+/// `x` and `y` are the middle of the square repeated, as shares of the
+/// frame from its top left, and `cell` its side in shorter sides. Each
+/// copy is `scale` times that size, the grid slid by `offset_x` and
+/// `offset_y` tiles and turned `angle` degrees about the frame's middle.
+/// `turn` 1 turns each tile a random quarter, picked by `seed`. `amount`
+/// mixes from the picture (0) to the pattern (1).
+const PATTERN: &[Param] = &[
+    param("amount", 1.0, 0.0, 1.0),
+    param("x", 0.5, -0.5, 1.5),
+    param("y", 0.5, -0.5, 1.5),
+    param("cell", 0.2, 0.005, 1.0),
+    param("scale", 1.0, 0.05, 8.0),
+    param("offset_x", 0.0, -1000.0, 1000.0),
+    param("offset_y", 0.0, -1000.0, 1000.0),
+    param("turn", 0.0, 0.0, 1.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("angle", 0.0, -180.0, 180.0),
+];
+
+/// The largest colour a colour value packs, `0xRRGGBB` as a whole number.
+pub const PACKED_WHITE: f32 = 16_777_215.0;
+
+/// `x` and `y` are where particles are thrown from, as shares of the
+/// frame from its top left. `every` 0 throws a steady stream with about
+/// `count` alive at once; above 0, a burst of `count` that many seconds
+/// apart. `aim` is the middle of the throw and `fan` its width, in turns
+/// (aim 0 right, -0.25 up); `speed` in shorter sides a second, `gravity`
+/// pulls down in shorter sides a second squared, and `drag` slows them.
+/// Each lives up to `life` seconds, `size` (shorter sides) at birth
+/// growing to `grow` times that, `from` colour to `to` (each `0xRRGGBB` as
+/// a whole number), the last `fade` of its life fading out. `shape` 0 is a
+/// dot, 1 a streak, 2 tumbling confetti, 3 a copy of the picture's square
+/// round the point `size` out each way laid over the picture, 4 the same
+/// copies alone; `spin` turns confetti and copies, in turns a second.
+const EMITTER: &[Param] = &[
+    param("amount", 1.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("x", 0.5, -0.5, 1.5),
+    param("y", 0.5, -0.5, 1.5),
+    param("count", 60.0, 1.0, 300.0),
+    param("every", 0.0, 0.0, 10.0),
+    param("speed", 0.5, 0.0, 4.0),
+    param("aim", -0.25, -1.0, 1.0),
+    param("fan", 0.25, 0.0, 1.0),
+    param("gravity", 0.5, -3.0, 3.0),
+    param("drag", 0.5, 0.0, 5.0),
+    param("life", 1.5, 0.05, 10.0),
+    param("size", 0.01, 0.001, 0.5),
+    param("grow", 0.5, 0.0, 4.0),
+    param("shape", 0.0, 0.0, 4.0),
+    param("from", PACKED_WHITE, 0.0, PACKED_WHITE),
+    param("to", PACKED_WHITE, 0.0, PACKED_WHITE),
+    param("spin", 0.0, -4.0, 4.0),
+    param("fade", 0.3, 0.0, 1.0),
+];
+
 /// `distance` is how far the copies sway apart, in shorter sides, and
 /// `speed` how many times a second they sway.
 const SUBJECT_ECHO: &[Param] = &[
@@ -1052,7 +1130,7 @@ const SUBJECT_ECHO: &[Param] = &[
 
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 68] = [
+    pub const ALL: [Self; 70] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1121,6 +1199,8 @@ impl Block {
         Self::Dissolve,
         Self::Polar,
         Self::Offset,
+        Self::Pattern,
+        Self::Emitter,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1195,6 +1275,8 @@ impl Block {
             Self::Dissolve => DISSOLVE,
             Self::Polar => POLAR,
             Self::Offset => OFFSET,
+            Self::Pattern => PATTERN,
+            Self::Emitter => EMITTER,
         }
     }
 
@@ -1228,6 +1310,7 @@ impl Block {
             Self::Fractal | Self::Displace | Self::Dissolve | Self::Polar | Self::Offset => {
                 NOISE_VERSION
             }
+            Self::Pattern | Self::Emitter => COPIES_VERSION,
             _ => 1,
         }
     }
@@ -1304,6 +1387,8 @@ impl Block {
             Self::Dissolve => 65,
             Self::Polar => 66,
             Self::Offset => 67,
+            Self::Pattern => 68,
+            Self::Emitter => 69,
         }
     }
 }
@@ -1526,6 +1611,8 @@ pub enum ControlUnit {
     Percent,
     /// An angle in degrees.
     Degrees,
+    /// A colour, `0xRRGGBB` as a whole number.
+    Colour,
 }
 
 /// A pass's parameter a control acts on: the pass's place in the recipe
@@ -1564,20 +1651,27 @@ pub struct Control {
 impl Control {
     /// Whether the control can be keyed. A speed control cannot: it
     /// multiplies the effect's own time, so a key on it would jump the
-    /// effect back and forth rather than speed it up.
+    /// effect back and forth rather than speed it up. Nor can a colour:
+    /// between two colours packed as whole numbers a key would pass
+    /// through unrelated ones.
     #[must_use]
     pub fn keyable(&self) -> bool {
-        !self.speed
+        !self.speed && self.unit != ControlUnit::Colour
     }
 
     /// `value` kept inside this control's range; the default when it is
     /// not a number.
     #[must_use]
     pub fn clamp(&self, value: f32) -> f32 {
-        if value.is_finite() {
-            value.clamp(self.min, self.max)
+        if !value.is_finite() {
+            return self.default;
+        }
+        let value = value.clamp(self.min, self.max);
+        // A colour is a whole number; one between is no colour.
+        if self.unit == ControlUnit::Colour {
+            value.round()
         } else {
-            self.default
+            value
         }
     }
 }
@@ -1903,9 +1997,19 @@ impl Recipe {
         } else {
             1
         };
+        let colours = if self
+            .controls
+            .iter()
+            .any(|control| control.unit == ControlUnit::Colour)
+        {
+            COPIES_VERSION
+        } else {
+            1
+        };
         least_version(self.passes.iter().flat_map(|pass| pass.params.values()))
             .max(passes_version(&self.passes))
             .max(leaves)
+            .max(colours)
     }
 
     /// The slot the picture it leaves is kept in, as [`Step::save`] counts
@@ -1951,7 +2055,20 @@ impl Recipe {
                 && control.min <= control.default
                 && control.default <= control.max;
             let name_ok = !control.name.trim().is_empty() && control.name.chars().count() <= 32;
-            if !id_ok || repeated || !range_ok || !name_ok || (control.speed && control.min <= 0.0)
+            // A colour is a whole number from black to white, and only
+            // ever set: scaled, it would be another colour.
+            let colour_ok = control.unit != ControlUnit::Colour
+                || (control.min >= 0.0
+                    && control.max <= PACKED_WHITE
+                    && control.default.fract() == 0.0
+                    && control.scale.is_empty()
+                    && !control.speed);
+            if !id_ok
+                || repeated
+                || !range_ok
+                || !name_ok
+                || !colour_ok
+                || (control.speed && control.min <= 0.0)
             {
                 return refuse();
             }
@@ -2012,22 +2129,66 @@ impl Recipe {
     /// kept to it; each parameter stays in its own range.
     #[must_use]
     pub fn steps_with(&self, time: Micros, controls: &BTreeMap<String, f32>) -> Vec<Step> {
-        let value_of = |control: &Control| {
-            control.clamp(
-                controls
-                    .get(&control.id)
-                    .copied()
-                    .unwrap_or(control.default),
-            )
-        };
         let speed: f64 = self
             .controls
             .iter()
             .filter(|control| control.speed)
-            .map(|control| f64::from(value_of(control)))
+            .map(|control| f64::from(control_value(control, controls)))
             .product();
         // Seconds as f64 first: a long timeline keeps its fraction.
         let seconds = (time.0.max(0) as f64 / 1_000_000.0 * speed) as f32;
+        self.steps_in(seconds, controls)
+    }
+
+    /// How long the recipe's keyed animation runs on its own clock, in
+    /// seconds at speed 1: until the last key at which any keyed value
+    /// still changes, and no further than a repeating curve's period.
+    /// `None` when nothing keyed changes: an effect that holds, waves,
+    /// jitters or drifts without end has no run to fit.
+    #[must_use]
+    pub fn run(&self) -> Option<f32> {
+        let mut run: Option<f32> = None;
+        for curve in self.passes.iter().flat_map(|pass| pass.params.values()) {
+            let Curve::Keys { keys, repeat, .. } = curve else {
+                continue;
+            };
+            let changes = keys
+                .windows(2)
+                .filter(|pair| pair[0][1] != pair[1][1])
+                .map(|pair| pair[1][0])
+                .fold(0.0_f32, f32::max);
+            let ends = repeat.map_or(changes, |period| changes.min(period));
+            if ends > 0.0 {
+                run = Some(run.map_or(ends, |run| run.max(ends)));
+            }
+        }
+        run
+    }
+
+    /// Every pass at `time` from the start of an effect clip `length`
+    /// long, with the recipe's keyed [`Self::run`] stretched or squeezed
+    /// to the clip's length: it starts at the clip's start and ends at its
+    /// end whatever the clip's length, and the speed controls are set
+    /// aside. A recipe with no run, or a clip with no length, plays on its
+    /// own clock as [`Self::steps_with`] plays it.
+    #[must_use]
+    pub fn steps_fitted(
+        &self,
+        time: Micros,
+        length: Micros,
+        controls: &BTreeMap<String, f32>,
+    ) -> Vec<Step> {
+        let Some(run) = self.run().filter(|_| length.0 > 0) else {
+            return self.steps_with(time, controls);
+        };
+        let share = time.0.clamp(0, length.0) as f64 / length.0 as f64;
+        self.steps_in((share * f64::from(run)) as f32, controls)
+    }
+
+    /// Every pass at `seconds` on the recipe's own clock, the speed
+    /// already counted, with the controls set to `controls`.
+    fn steps_in(&self, seconds: f32, controls: &BTreeMap<String, f32>) -> Vec<Step> {
+        let value_of = |control: &Control| control_value(control, controls);
         let mut kept = Kept::default();
         self.passes
             .iter()
@@ -2064,6 +2225,17 @@ impl Recipe {
             })
             .collect()
     }
+}
+
+/// `control`'s value in `controls`, kept to its range; its default when
+/// it is left out.
+fn control_value(control: &Control, controls: &BTreeMap<String, f32>) -> f32 {
+    control.clamp(
+        controls
+            .get(&control.id)
+            .copied()
+            .unwrap_or(control.default),
+    )
 }
 
 pub(crate) fn check_curve(block: Block, param: &Param, curve: &Curve) -> Result<(), RecipeError> {
@@ -2366,13 +2538,14 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 270] = [
+const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
     include_str!("../recipes/fade-in.json"),
     include_str!("../recipes/invert.json"),
     include_str!("../recipes/duotone.json"),
+    include_str!("../recipes/tint.json"),
     include_str!("../recipes/golden-duotone.json"),
     include_str!("../recipes/ocean-duotone.json"),
     include_str!("../recipes/warm.json"),
@@ -2549,6 +2722,7 @@ const BUNDLED_FILES: [&str; 270] = [
     include_str!("../recipes/wavy.json"),
     include_str!("../recipes/heat-haze.json"),
     include_str!("../recipes/fisheye.json"),
+    include_str!("../recipes/lens.json"),
     include_str!("../recipes/pinch.json"),
     include_str!("../recipes/bulge-pulse.json"),
     include_str!("../recipes/split-screen.json"),
@@ -2557,6 +2731,7 @@ const BUNDLED_FILES: [&str; 270] = [
     include_str!("../recipes/side-by-side.json"),
     include_str!("../recipes/six-grid.json"),
     include_str!("../recipes/nine-grid.json"),
+    include_str!("../recipes/pattern.json"),
     include_str!("../recipes/prism.json"),
     include_str!("../recipes/mandala.json"),
     include_str!("../recipes/lens-fringe.json"),
@@ -2587,6 +2762,9 @@ const BUNDLED_FILES: [&str; 270] = [
     include_str!("../recipes/rain.json"),
     include_str!("../recipes/downpour.json"),
     include_str!("../recipes/sparks.json"),
+    include_str!("../recipes/particles.json"),
+    include_str!("../recipes/fireworks.json"),
+    include_str!("../recipes/confetti.json"),
     include_str!("../recipes/fog.json"),
     include_str!("../recipes/ground-mist.json"),
     include_str!("../recipes/smoke.json"),
@@ -2662,8 +2840,9 @@ pub fn bundled_recipe(effect_id: &str) -> Option<&'static Recipe> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BUNDLED_FILES, Block, EFFECT_CATEGORIES, MAX_PASSES, MAX_RECIPE_BYTES, Recipe, RecipeError,
-        bundled, bundled_recipe, unit_hash,
+        BUNDLED_FILES, Block, COPIES_VERSION, EFFECT_CATEGORIES, MAX_PASSES, MAX_RECIPE_BYTES,
+        MAX_VALUES, PACKED_WHITE, RECIPE_VERSION, Recipe, RecipeError, bundled, bundled_recipe,
+        unit_hash,
     };
     use cutlass_model::Micros;
 
@@ -2711,7 +2890,7 @@ mod tests {
     #[test]
     fn every_block_fits_the_values_a_step_carries_and_its_code_is_its_place() {
         for (index, block) in Block::ALL.iter().enumerate() {
-            assert!(block.params().len() <= super::MAX_VALUES, "{block:?}");
+            assert!(block.params().len() <= MAX_VALUES, "{block:?}");
             assert_eq!(block.code() as usize, index, "{block:?}");
             for param in block.params() {
                 assert!(
@@ -3188,6 +3367,51 @@ mod tests {
     }
 
     #[test]
+    fn the_copying_blocks_and_colour_controls_need_version_six() {
+        let emitter = |version: u32| {
+            read(&format!(
+                r#"{{"version":{version},"id":"a","name":"A","passes":[{{"block":"emitter","params":{{"from":16711680}}}},{{"block":"pattern","params":{{"turn":1}}}}]}}"#
+            ))
+        };
+        assert!(matches!(emitter(5), Err(RecipeError::Shape(_))));
+        let recipe = emitter(6).unwrap();
+        assert_eq!(recipe.least_version(), COPIES_VERSION);
+        assert_eq!(Block::Emitter.params().len(), MAX_VALUES);
+        assert!(Block::Pattern.params().len() <= MAX_VALUES);
+        // A colour control is a whole number from black to white, set and
+        // never scaled; it needs version six, as the blocks do.
+        let control = |unit: &str, default: &str, max: &str, how: &str| {
+            read(&format!(
+                r#"{{"version":6,"id":"a","name":"A","controls":[{{"id":"c","name":"C","default":{default},"min":0,"max":{max},"unit":"{unit}","{how}":[[0,"from"]]}}],"passes":[{{"block":"emitter"}}]}}"#
+            ))
+        };
+        let colour = control("colour", "255", "16777215", "set").unwrap();
+        assert_eq!(colour.least_version(), COPIES_VERSION);
+        assert!(!colour.controls[0].keyable());
+        assert_eq!(colour.controls[0].clamp(65_280.4), 65_280.0);
+        assert_eq!(colour.controls[0].clamp(f32::NAN), 255.0);
+        assert_eq!(colour.controls[0].clamp(2.0e7), PACKED_WHITE);
+        for refused in [
+            control("colour", "255.5", "16777215", "set"),
+            control("colour", "255", "16777216", "set"),
+            control("colour", "255", "16777215", "scale"),
+        ] {
+            assert!(
+                matches!(refused, Err(RecipeError::Control(_))),
+                "{refused:?}"
+            );
+        }
+        // As a plain number the same control may be scaled and keyed.
+        assert!(control("", "255", "16777215", "scale").is_err());
+        let plain = read(
+            r#"{"version":6,"id":"a","name":"A","controls":[{"id":"c","name":"C","default":2,"min":0,"max":4,"scale":[[0,"grow"]]}],"passes":[{"block":"emitter"}]}"#,
+        )
+        .unwrap();
+        assert!(plain.controls[0].keyable());
+        assert_eq!(plain.least_version(), COPIES_VERSION);
+    }
+
+    #[test]
     fn a_noise_block_needs_version_five_and_a_newer_one_reads_as_newer() {
         let noise = |version: u32| {
             read(&format!(
@@ -3200,7 +3424,8 @@ mod tests {
         let json = recipe.to_json().unwrap();
         assert!(json.contains("\"version\": 5"), "{json}");
         assert_eq!(read(&json).unwrap(), recipe);
-        assert_eq!(noise(6), Err(RecipeError::Newer(6)));
+        let newer = RECIPE_VERSION + 1;
+        assert_eq!(noise(newer), Err(RecipeError::Newer(newer)));
         // A plain recipe still names the version it always did.
         let plain = read(r#"{"version":1,"id":"a","name":"A","passes":[{"block":"blur"}]}"#);
         assert_eq!(plain.unwrap().least_version(), 1);
@@ -3278,7 +3503,7 @@ mod tests {
 
     #[test]
     fn a_newer_recipe_asks_for_an_update_even_with_blocks_this_app_lacks() {
-        let newer = super::RECIPE_VERSION + 1;
+        let newer = RECIPE_VERSION + 1;
         assert_eq!(
             read(&format!(
                 r#"{{"version":{newer},"id":"a","name":"A","passes":[{{"block":"bloom"}}]}}"#
@@ -3347,6 +3572,109 @@ mod tests {
         assert!((at(0.5, &[("strength", 2.0)])[0] - 0.5).abs() < 1e-5);
         assert!((at(1.0, &[("strength", 4.0)])[0] - 1.0).abs() < 1e-5);
         assert!((at(0.5, &[("green", 0.1)])[2] - 0.1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_recipe_runs_until_its_last_changing_key_and_a_loop_or_a_hold_has_no_run() {
+        let run = |id: &str| bundled_recipe(&format!("recipe/{id}")).and_then(Recipe::run);
+        // Blur In keys 0.04 to 0 over 1 s, then holds 0 to 2 s and repeats.
+        assert_eq!(run("blur-in"), Some(1.0));
+        assert_eq!(run("blur-out"), Some(0.8));
+        assert_eq!(run("pixel-reveal"), Some(0.8));
+        // Shake only jitters and Golden Hour holds: nothing to fit.
+        assert_eq!(run("shake"), None);
+        assert_eq!(run("golden-hour"), None);
+    }
+
+    #[test]
+    fn a_fitted_recipe_runs_its_keys_over_the_clip_whatever_its_speed() {
+        let recipe = bundled_recipe("recipe/blur-in").unwrap();
+        let radius = |steps: Vec<super::Step>| steps[0].values[0];
+        let none = std::collections::BTreeMap::new();
+        let length = Micros(250_000);
+        // A quarter-second clip: blurred at its start, sharp at its end,
+        // half way between at its middle.
+        assert!((radius(recipe.steps_fitted(Micros(0), length, &none)) - 0.04).abs() < 1e-6);
+        assert!((radius(recipe.steps_fitted(Micros(125_000), length, &none)) - 0.02).abs() < 1e-6);
+        assert!(radius(recipe.steps_fitted(length, length, &none)).abs() < 1e-6);
+        // Past the end holds the end; speed is set aside.
+        let fast = std::collections::BTreeMap::from([("speed".to_owned(), 3.0)]);
+        assert_eq!(
+            recipe.steps_fitted(Micros(125_000), length, &fast),
+            recipe.steps_fitted(Micros(125_000), length, &none)
+        );
+        assert!(radius(recipe.steps_fitted(Micros(900_000), length, &none)).abs() < 1e-6);
+        // Unfitted, the same clip cuts the run off still blurred.
+        assert!(radius(recipe.steps_with(Micros(240_000), &none)) > 0.02);
+        // With no run or no length it plays on its own clock.
+        let shake = bundled_recipe("recipe/shake").unwrap();
+        assert_eq!(
+            shake.steps_fitted(Micros(70_000), length, &none),
+            shake.steps_with(Micros(70_000), &none)
+        );
+        assert_eq!(
+            recipe.steps_fitted(Micros(70_000), Micros(0), &none),
+            recipe.steps_with(Micros(70_000), &none)
+        );
+    }
+
+    fn with(recipe: &Recipe, set: &[(&str, f32)], seconds: f64) -> Vec<super::Step> {
+        let controls = set
+            .iter()
+            .map(|(id, value)| ((*id).to_owned(), *value))
+            .collect();
+        recipe.steps_with(Micros((seconds * 1_000_000.0) as i64), &controls)
+    }
+
+    #[test]
+    fn black_and_white_film_stays_grey_by_default_and_keeps_colour_when_asked() {
+        let film = bundled_recipe("recipe/film-grain").unwrap();
+        // Pass 0 is the grade; its saturation is value 2.
+        assert_eq!(with(film, &[], 0.5)[0].values[2], 0.0);
+        assert_eq!(with(film, &[("colour", 1.0)], 0.5)[0].values[2], 1.0);
+        // Real Grain keeps colour on its own: it has no grade at all.
+        let real = bundled_recipe("recipe/real-grain").unwrap();
+        assert!(real.passes.iter().all(|pass| pass.block != Block::Grade));
+    }
+
+    #[test]
+    fn halftone_prints_grey_by_default_and_in_the_picture_colours_when_asked() {
+        let halftone = bundled_recipe("recipe/halftone").unwrap();
+        // The halftone block's colour is value 2.
+        assert_eq!(with(halftone, &[], 0.0)[0].values[2], 0.0);
+        assert_eq!(with(halftone, &[("colour", 1.0)], 0.0)[0].values[2], 1.0);
+    }
+
+    #[test]
+    fn vhs_shifts_its_bands_a_little_by_default_and_more_with_jitter() {
+        let vhs = bundled_recipe("recipe/vhs").unwrap();
+        let most = |set: &[(&str, f32)]| {
+            (0..200)
+                .map(|step| with(vhs, set, f64::from(step) * 0.05)[0].values[1])
+                .fold(0.0_f32, f32::max)
+        };
+        // At most 0.6% of the frame's width: a few pixels, so type reads.
+        let gentle = most(&[]);
+        assert!(gentle > 0.003 && gentle <= 0.006 + 1e-6, "{gentle}");
+        // Jitter 2.5 is the old, heavier tear.
+        assert!(most(&[("jitter", 2.5)]) > 0.0135);
+    }
+
+    #[test]
+    fn a_tint_washes_toward_its_colour_by_its_amount_and_keys_both() {
+        let tint = bundled_recipe("recipe/tint").unwrap();
+        // amount, palette 0, low black, high the tint colour.
+        let plain = &with(tint, &[], 0.0)[0].values;
+        assert_eq!(plain[..8], [0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.62, 0.25]);
+        let teal = &with(
+            tint,
+            &[("amount", 1.0), ("red", 0.0), ("green", 0.5), ("blue", 0.5)],
+            0.0,
+        )[0]
+        .values;
+        assert_eq!(teal[..8], [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5]);
+        // Nothing but speed is unkeyable, and the tint has no speed.
+        assert!(tint.controls.iter().all(|control| control.keyable()));
     }
 
     #[test]

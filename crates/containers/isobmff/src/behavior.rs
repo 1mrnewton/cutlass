@@ -1529,6 +1529,27 @@ fn without_mfra(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
+/// Cut every `sidx` and the trailing `mfra`, so only the `moof` boxes say
+/// where samples are, as in a CMAF file a phone app wrote.
+fn without_index(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0usize;
+    while at + 8 <= bytes.len() {
+        let size = usize::try_from(u32::from_be_bytes([
+            bytes[at],
+            bytes[at + 1],
+            bytes[at + 2],
+            bytes[at + 3],
+        ]))
+        .expect("size");
+        if !matches!(&bytes[at + 4..at + 8], b"sidx" | b"mfra") {
+            out.extend_from_slice(&bytes[at..at + size]);
+        }
+        at += size;
+    }
+    out
+}
+
 #[test]
 fn a_fragmented_file_without_sidx_or_mfra_seeks_through_its_moof_boxes() {
     let options = MuxOptions {
@@ -1570,6 +1591,141 @@ fn a_fragmented_file_without_sidx_or_mfra_seeks_through_its_moof_boxes() {
         rest.push(packet.payload);
     }
     assert_eq!(rest, [b"S3", b"S4", b"S5", b"S6", b"S7", b"S8"]);
+}
+
+/// `bytes` with an empty `stss` added to the first track's `stbl`, as a
+/// CMAF writer leaves in a `moov` that lists no samples. Sizes up the tree
+/// grow with it; a `moof` reads its data from its own start, so moving it
+/// is safe.
+fn with_empty_stss(bytes: &[u8]) -> Vec<u8> {
+    fn rebuild(level: &[u8], path: &[&[u8; 4]], add: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut at = 0usize;
+        let mut done = false;
+        while at + 8 <= level.len() {
+            let size = usize::try_from(u32::from_be_bytes([
+                level[at],
+                level[at + 1],
+                level[at + 2],
+                level[at + 3],
+            ]))
+            .unwrap();
+            let kind: [u8; 4] = level[at + 4..at + 8].try_into().unwrap();
+            let payload = &level[at + 8..at + size];
+            match path.split_first() {
+                Some((first, rest)) if !done && kind == **first => {
+                    done = true;
+                    let mut inner = if rest.is_empty() {
+                        payload.to_vec()
+                    } else {
+                        rebuild(payload, rest, add)
+                    };
+                    if rest.is_empty() {
+                        inner.extend_from_slice(add);
+                    }
+                    out.extend(box_of(&kind, &inner));
+                }
+                _ => out.extend_from_slice(&level[at..at + size]),
+            }
+            at += size;
+        }
+        out
+    }
+    let stss = box_of(b"stss", &fullbox(&u32_bytes(0)));
+    rebuild(bytes, &[b"moov", b"trak", b"mdia", b"minf", b"stbl"], &stss)
+}
+
+/// A CMAF file's `moov` lists no samples, and its writer may still leave an
+/// empty `stss` there. That table speaks only of the `moov`'s own samples;
+/// the fragments mark their keyframes in their own sample flags, so a seek
+/// still lands on one. Read as "no keyframes", every seek was refused and
+/// the player drew the clip black.
+#[test]
+fn an_empty_sync_table_beside_fragments_does_not_stop_a_seek() {
+    let options = MuxOptions {
+        fragmented: true,
+        samples_per_fragment: 2,
+        ..MuxOptions::default()
+    };
+    let names: Vec<String> = (0..9).map(|index| format!("S{index}")).collect();
+    let packets = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let dts = i64::try_from(index).unwrap() * 10;
+            packet(dts, dts, 10, name.as_bytes(), index % 3 == 0, 30)
+        })
+        .collect();
+    let plain = without_index(&write_movie(options, vec![(video(), packets)]));
+    let bytes = with_empty_stss(&plain);
+    assert_eq!(bytes.len(), plain.len() + 16, "the stss went in");
+    for (target, landing, first) in [(0, 0, b"S0"), (35, 30, b"S3"), (85, 60, b"S6")] {
+        let mut movie = open(&bytes);
+        let mut source = SliceSource::new(&bytes);
+        let at = movie.seek(&mut source, 1, target).expect("seek");
+        assert_eq!(at.dts, landing, "target {target}");
+        assert!(at.keyframe);
+        let read = movie.read_packet(&mut source).unwrap().unwrap();
+        assert_eq!(read.payload, first, "target {target}");
+    }
+    // The shared demuxer the player reads through lands the same way.
+    let mut file = IsoBmffFile::open(Cursor::new(bytes)).expect("open");
+    let landed = cutlass_container::Demux::seek(
+        &mut file,
+        cutlass_container::SeekTo {
+            track: 1,
+            time: 35,
+            end: None,
+        },
+    )
+    .expect("seek");
+    assert!(matches!(
+        landed.landing,
+        cutlass_container::Landing::Packet {
+            time: 30,
+            keyframe: true,
+            ..
+        }
+    ));
+}
+
+/// With no `mfra`, a fragmented file ends in a sample's bytes. Read as the
+/// index's size they pointed into the media, at bytes that are no box, and
+/// every seek past the first fragment failed. Only an `mfro` names an index.
+#[test]
+fn a_last_sample_that_looks_like_an_index_size_is_not_one() {
+    let options = MuxOptions {
+        fragmented: true,
+        samples_per_fragment: 2,
+        ..MuxOptions::default()
+    };
+    // The last sample ends in 0xFF bytes then the number 20: "the index is
+    // the last 20 bytes", whose first four read as a size past the file.
+    let mut last = b"S5".to_vec();
+    last.extend([0xFF; 16]);
+    last.extend(20u32.to_be_bytes());
+    let payloads: Vec<Vec<u8>> = (0..5)
+        .map(|index| format!("S{index}").into_bytes())
+        .chain([last])
+        .collect();
+    let packets = payloads
+        .iter()
+        .enumerate()
+        .map(|(index, payload)| {
+            let dts = i64::try_from(index).unwrap() * 10;
+            packet(dts, dts, 10, payload, index % 3 == 0, 30)
+        })
+        .collect();
+    let bytes = without_index(&write_movie(options, vec![(video(), packets)]));
+    assert_eq!(bytes[bytes.len() - 4..], 20u32.to_be_bytes());
+    for (target, landing, first) in [(0, 0, b"S0"), (35, 30, b"S3"), (55, 30, b"S3")] {
+        let mut movie = open(&bytes);
+        let mut source = SliceSource::new(&bytes);
+        let at = movie.seek(&mut source, 1, target).expect("seek");
+        assert_eq!(at.dts, landing, "target {target}");
+        let read = movie.read_packet(&mut source).unwrap().unwrap();
+        assert_eq!(read.payload, first, "target {target}");
+    }
 }
 
 #[test]

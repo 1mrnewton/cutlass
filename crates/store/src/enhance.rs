@@ -10,6 +10,11 @@
 //! holds one stretch of one source file. Its name is a hash of the file as
 //! it was on disk (path, size, last change), the levels, the model and the
 //! copy's frame rate, then the stretch: `<hash>-<start>-<duration>.mp4`.
+//! A source inside the project is named by its path from the project's
+//! folder, so the project keeps its copies when that folder moves: an
+//! iPhone moves an app's folder when the app is updated, and a project
+//! goes from one machine to another. Copies named by the whole path, as
+//! they were before, are still found.
 //! A copy whose stretch covers a clip's serves it, so trimming or splitting
 //! an enhanced clip keeps its copy, and a changed source finds none.
 
@@ -56,9 +61,16 @@ pub struct EnhanceKey {
 }
 
 impl EnhanceKey {
-    /// The name every copy of this key starts with, or an error when the
-    /// source cannot be read.
+    /// The name every copy of this key started with before copies were
+    /// named by their path from the project, or an error when the source
+    /// cannot be read.
+    #[cfg(test)]
     fn stem(&self) -> Result<String, StoreError> {
+        source_stem(&self.source, &self.extra())
+    }
+
+    /// What names a copy besides its source.
+    fn extra(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&self.level.to_le_bytes());
         // Only when on, so a copy that is only enhanced keeps the name it
@@ -82,7 +94,14 @@ impl EnhanceKey {
         bytes.extend_from_slice(self.model.as_bytes());
         bytes.push(0);
         bytes.extend_from_slice(&self.rate.to_bits().to_le_bytes());
-        source_stem(&self.source, &bytes)
+        bytes
+    }
+
+    /// The names every copy of this key may start with in the project at
+    /// `project`, the one new copies take first ([`source_stems`]), or an
+    /// error when the source cannot be read.
+    fn stems(&self, project: &Path) -> Result<Vec<String>, StoreError> {
+        source_stems(project, &self.source, &self.extra())
     }
 
     /// The folder its copies go in.
@@ -108,7 +127,7 @@ pub fn enhanced_file(
     key: &EnhanceKey,
     range: &TimeRange,
 ) -> Result<PathBuf, StoreError> {
-    copy_file(project, &key.stem()?, key.folder(), range)
+    copy_file(project, &key.stems(project)?, key.folder(), range)
 }
 
 /// The shortest copy made as `key` says whose stretch covers `range`, and
@@ -120,16 +139,28 @@ pub fn find_enhanced(
     key: &EnhanceKey,
     range: &TimeRange,
 ) -> Option<(PathBuf, TimeRange)> {
-    find_copy(project, &key.stem().ok()?, key.folder(), range)
+    find_copy(project, &key.stems(project).ok()?, key.folder(), range)
 }
 
-/// Where a file named `stem` holding `range` goes in `folder` of the
-/// project's resources. The folder is made; the file is not.
+/// Where a file named the first of `stems` holding `range` goes in
+/// `folder` of the project's resources. The folder is made; the file is
+/// not.
 pub(crate) fn copy_file(
     project: &Path,
-    stem: &str,
+    stems: &[String],
     folder: &str,
     range: &TimeRange,
+) -> Result<PathBuf, StoreError> {
+    copy_file_as(project, stems, folder, range, "mp4")
+}
+
+/// [`copy_file`] for a file with the extension `extension`.
+pub(crate) fn copy_file_as(
+    project: &Path,
+    stems: &[String],
+    folder: &str,
+    range: &TimeRange,
+    extension: &str,
 ) -> Result<PathBuf, StoreError> {
     if range.start.0 < 0 || range.duration.0 <= 0 {
         return Err(StoreError::PathEscapes {
@@ -143,7 +174,13 @@ pub(crate) fn copy_file(
     stay_inside(&project, &folder)?;
     fs::create_dir_all(&folder).map_err(|error| io_error(&folder, error))?;
     stay_inside(&project, &folder)?;
-    let file = folder.join(format!("{stem}-{}-{}.mp4", range.start.0, range.duration.0));
+    let stem = stems.first().ok_or_else(|| StoreError::PathEscapes {
+        name: String::new(),
+    })?;
+    let file = folder.join(format!(
+        "{stem}-{}-{}.{extension}",
+        range.start.0, range.duration.0
+    ));
     stay_inside(&project, &file)?;
     Ok(file)
 }
@@ -152,9 +189,33 @@ pub(crate) fn copy_file(
 /// `range`, and that stretch.
 pub(crate) fn find_copy(
     project: &Path,
+    stems: &[String],
+    folder: &str,
+    range: &TimeRange,
+) -> Option<(PathBuf, TimeRange)> {
+    find_copy_as(project, stems, folder, range, "mp4")
+}
+
+/// [`find_copy`] for files with the extension `extension`.
+pub(crate) fn find_copy_as(
+    project: &Path,
+    stems: &[String],
+    folder: &str,
+    range: &TimeRange,
+    extension: &str,
+) -> Option<(PathBuf, TimeRange)> {
+    stems
+        .iter()
+        .find_map(|stem| find_named(project, stem, folder, range, extension))
+}
+
+/// [`find_copy`] for the files named `stem`.
+fn find_named(
+    project: &Path,
     stem: &str,
     folder: &str,
     range: &TimeRange,
+    extension: &str,
 ) -> Option<(PathBuf, TimeRange)> {
     let project = project.canonicalize().ok()?;
     let folder = project.join(RESOURCES_DIR).join(folder);
@@ -163,7 +224,10 @@ pub(crate) fn find_copy(
     let mut best: Option<(PathBuf, TimeRange)> = None;
     for entry in fs::read_dir(&folder).ok()?.take(MAX_LISTED).flatten() {
         let name = entry.file_name();
-        let Some(held) = name.to_str().and_then(|name| stretch(name, stem)) else {
+        let Some(held) = name
+            .to_str()
+            .and_then(|name| stretch(name, stem, extension))
+        else {
             continue;
         };
         let held_end = held.start.0.saturating_add(held.duration.0);
@@ -184,9 +248,43 @@ pub(crate) fn find_copy(
     best
 }
 
-/// A name for `source` as it is on disk (path, size, last change) and
-/// `extra`, or an error when the source cannot be read.
+/// The names for `source` as it is on disk (path, size, last change) and
+/// `extra` in the project at `project`: for a source inside the project,
+/// first the one by its path from the project's folder, which new files
+/// take, then the one by its whole path, which files took before. An
+/// error when the source cannot be read.
+pub(crate) fn source_stems(
+    project: &Path,
+    source: &Path,
+    extra: &[u8],
+) -> Result<Vec<String>, StoreError> {
+    let whole = source_stem(source, extra)?;
+    let within = match (project.canonicalize(), source.canonicalize()) {
+        (Ok(project), Ok(source)) => source.strip_prefix(&project).ok().map(|inside| {
+            // The same on every system: the folders joined by '/'.
+            let parts: Vec<String> = inside
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            parts.join("/")
+        }),
+        _ => None,
+    };
+    Ok(match within {
+        Some(inside) => vec![named(source, Path::new(&inside), extra)?, whole],
+        None => vec![whole],
+    })
+}
+
+/// A name for `source` as it is on disk (its whole path, size, last
+/// change) and `extra`, or an error when the source cannot be read.
 pub(crate) fn source_stem(source: &Path, extra: &[u8]) -> Result<String, StoreError> {
+    named(source, source, extra)
+}
+
+/// A name for the file at `source`, by its size and last change, called
+/// `called`, and `extra`.
+fn named(source: &Path, called: &Path, extra: &[u8]) -> Result<String, StoreError> {
     let meta = fs::metadata(source).map_err(|error| io_error(source, error))?;
     let modified = meta
         .modified()
@@ -195,7 +293,7 @@ pub(crate) fn source_stem(source: &Path, extra: &[u8]) -> Result<String, StoreEr
         .and_then(|since| i64::try_from(since.as_millis()).ok())
         .unwrap_or(i64::MIN);
     let mut bytes = Vec::new();
-    bytes.extend_from_slice(source.to_string_lossy().as_bytes());
+    bytes.extend_from_slice(called.to_string_lossy().as_bytes());
     bytes.push(0);
     bytes.extend_from_slice(&meta.len().to_le_bytes());
     bytes.extend_from_slice(&modified.to_le_bytes());
@@ -208,9 +306,9 @@ pub(crate) fn source_stem(source: &Path, extra: &[u8]) -> Result<String, StoreEr
 }
 
 /// The stretch a copy named `name` holds, when it starts with `stem`.
-fn stretch(name: &str, stem: &str) -> Option<TimeRange> {
+fn stretch(name: &str, stem: &str, extension: &str) -> Option<TimeRange> {
     let rest = name.strip_prefix(stem)?.strip_prefix('-')?;
-    let rest = rest.strip_suffix(".mp4")?;
+    let rest = rest.strip_suffix(extension)?.strip_suffix('.')?;
     let (start, duration) = rest.split_once('-')?;
     let start = start.parse::<i64>().ok()?;
     let duration = duration.parse::<i64>().ok()?;

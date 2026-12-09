@@ -49,10 +49,11 @@ android {
     }
 
     buildTypes {
-        // A debug build installs beside the store build instead of replacing
-        // it, so testing on a phone never wipes its projects.
+        // Every build is the one app, com.scytheralpha.cutlassapp: a phone
+        // holds one Cutlass at a time, and a build signed with another key
+        // replaces the one there only after it is uninstalled.
         debug {
-            applicationIdSuffix = ".dev"
+            buildConfigField("boolean", "BENCH", "true")
         }
         release {
             signingConfig = signingConfigs.findByName("release")
@@ -61,6 +62,17 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            buildConfigField("boolean", "BENCH", "false")
+        }
+        // For speed numbers: release code (not debuggable, so the runtime
+        // compiles it as it does for users), the debug key, and the bench
+        // mode (Bench.kt) on.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            matchingFallbacks += listOf("release")
+            buildConfigField("boolean", "BENCH", "true")
         }
     }
     compileOptions {
@@ -69,6 +81,8 @@ android {
     }
     buildFeatures {
         compose = true
+        // BuildConfig.DEBUG turns on the debug build's watch on Rust calls made on the main thread.
+        buildConfig = true
     }
     // The device tests read the engine's small test pictures.
     sourceSets.getByName("androidTest").assets.srcDir("../../../crates/engine/fixtures")

@@ -22,7 +22,7 @@ pub fn split(
             .iter()
             .any(|track| track.segments.iter().any(|segment| &segment.id == right_id))
     {
-        return Err(EditError::DuplicateSegment);
+        return Err(EditError::duplicate_segment(right_id.as_str()));
     }
     if window_contains(draft, track_index, at) {
         return Err(EditError::TransitionWindow);
@@ -44,6 +44,7 @@ pub fn split(
         ));
     }
     let speed = timeline_speed(draft, &current);
+    let backward = current.plays_backward(&draft.materials);
     let mut left = current.clone();
     let mut right = current.clone();
     right.id = right_id.clone();
@@ -56,11 +57,11 @@ pub fn split(
         Some((_, points)) => {
             let share = left_duration as f64 / current.target.duration.0 as f64;
             let cut = cutlass_model::split_curve(points, share).map_err(EditError::Speed)?;
-            split_curve_source(&mut left, &mut right, &current, cut.0)?;
+            split_curve_source(&mut left, &mut right, &current, cut.0, backward)?;
             Some(cut)
         }
         None => {
-            split_source(&mut left, &mut right, &current, speed)?;
+            split_source(&mut left, &mut right, &current, speed, backward)?;
             None
         }
     };
@@ -98,6 +99,7 @@ fn split_curve_source(
     right: &mut Segment,
     original: &Segment,
     x: f64,
+    backward: bool,
 ) -> Result<(), EditError> {
     let Some(source) = original.source_range.clone() else {
         return Ok(());
@@ -109,9 +111,7 @@ fn split_curve_source(
             cutlass_model::RangeError::NonPositiveDuration,
         ));
     }
-    left.source_range = Some(TimeRange::new(source.start.0, left_source));
-    right.source_range = Some(TimeRange::new(source.start.0 + left_source, right_source));
-    Ok(())
+    share_source(left, right, &source, left_source, right_source, backward)
 }
 
 fn split_source(
@@ -119,6 +119,7 @@ fn split_source(
     right: &mut Segment,
     original: &Segment,
     speed: f64,
+    backward: bool,
 ) -> Result<(), EditError> {
     let Some(source) = original.source_range.clone() else {
         return Ok(());
@@ -130,12 +131,32 @@ fn split_source(
             cutlass_model::RangeError::NonPositiveDuration,
         ));
     }
-    let right_start = source
-        .start
-        .0
-        .checked_add(left_source)
-        .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
-    left.source_range = Some(TimeRange::new(source.start.0, left_source));
+    share_source(left, right, &source, left_source, right_source, backward)
+}
+
+/// Give each piece the stretch of `source` it was playing. A clip that
+/// plays `backward` meets the end of its source first, so its left piece
+/// takes the end.
+fn share_source(
+    left: &mut Segment,
+    right: &mut Segment,
+    source: &TimeRange,
+    left_source: i64,
+    right_source: i64,
+    backward: bool,
+) -> Result<(), EditError> {
+    let overflow = EditError::Range(cutlass_model::RangeError::EndOverflow);
+    let start = source.start.0;
+    let (left_start, right_start) = if backward {
+        // From the source's own end, so a rounded length leaves the left
+        // piece on the frame the clip started on.
+        let end = start.checked_add(source.duration.0);
+        let left_start = end.and_then(|end| end.checked_sub(left_source));
+        (left_start.ok_or(overflow)?, start)
+    } else {
+        (start, start.checked_add(left_source).ok_or(overflow)?)
+    };
+    left.source_range = Some(TimeRange::new(left_start, left_source));
     right.source_range = Some(TimeRange::new(right_start, right_source));
     Ok(())
 }

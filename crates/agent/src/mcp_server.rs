@@ -44,8 +44,10 @@ fn project_description(tool: &str) -> &'static str {
         }
         "project.delete" => {
             "Delete a project for good, with everything in its folder; it cannot be undone. \
-             For a build that failed part-way or a probe. The project open here and one the \
-             Cutlass window has open are refused. input: its id or its exact name, from \
+             For a build that failed part-way or a probe. The project open here and one \
+             another Cutlass holds (the window, or another cutlass mcp) are refused, and the \
+             refusal names the holding process and its lock file. A name no project has \
+             answers \"nothing deleted\", not an error. input: its id or its exact name, from \
              project_list."
         }
         _ => {
@@ -461,17 +463,26 @@ pub(crate) fn input_hint(tool: &str) -> &'static str {
         "draft.query" => {
             "project | full | track <id> | segment <id> | range <start_us> <end_us> | materials | material <id> | ops | ops <kind> ..."
         }
-        "draft.undo" | "draft.redo" => "<revision>: the revision draft_query returned",
+        "draft.undo" | "draft.redo" | "draft.clear_history" => {
+            "<revision>: the revision draft_query returned"
+        }
         "player.seek" => "<time_us>",
-        "player.look" => "<time_us>, or nothing for the playhead",
+        "player.look" => {
+            "[<time_us>] [size=<short side px>|size=canvas]; nothing is a small look at the playhead"
+        }
         "media.probe" => "A file path.",
         "speech.start" => "<start_us> <duration_us> [model=<id>] [language=<code>]",
         "speech.poll" => "The job id speech_start returned.",
+        "voice.start" => "[voice=<id>] [speed=<0.5 to 2>] <text>",
+        "voice.poll" => "The job id voice_start returned.",
         "beats.mark" => "The audio clip's id.",
+        "audio.normalize" => "<clip id> [<clip id> ...] [lufs=<target>]",
         "track.poll" => "The job id track_start returned.",
         "catalog.search" => "Words to search for.",
         "package.ensure" => "A package id.",
-        "export.start" => "new <path> | replace <path> | loudness",
+        "export.start" => {
+            "new <path> [size=<short side>] [lufs=<target>|off] [ceiling=<dBTP>|off] | replace <path> [...] | loudness [lufs=...] [ceiling=...]"
+        }
         "export.poll" => "The job id export_start returned.",
         "skill.load" => "A skill name, or what the skill is for, or list.",
         "agent.delegate" => "The task in full, as the helper sees nothing of this chat.",

@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "id": "cutlass",
+  "name": "Cutlass",
+  "version": "1",
+  "author": "Cutlass",
+  "license": "Made for Cutlass; free to use in anything you make",
+  "link": "https://cutlass.sh",
+  "stickers": [
+    {
+      "id": "cutlass-anim-fire",
+      "name": "Flickering fire",
+      "tags": "lit hot flame animated moving",
+      "kind": "animated-picture",
+      "file": "fire.webp",
+      "source": "Cutlass"
+    }
+  ],
+  "files": [
+    {
+      "path": "fire.webp",
+      "sha256": "f296642dfff58e024dd828f76a1b8f83df6f9eb564b7649b4b30c23d21d8bbf0",
+      "bytes": 301638
+    }
+  ]
+}

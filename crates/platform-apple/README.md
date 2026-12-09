@@ -1,6 +1,6 @@
 # cutlass-platform-apple
 
-Apple's system codecs behind the workspace `Decoder` and `Encoder` traits: VideoToolbox for video, AudioToolbox for sound, ImageIO for stills. It decodes and encodes. The crate also holds the Core Audio output queue that preview playback writes to, the import of a decoded picture into Metal without a copy, and three macOS helpers for the menu bar, Finder documents and thread priority.
+Apple's system codecs behind the workspace `Decoder` and `Encoder` traits: VideoToolbox for video, AudioToolbox for sound, ImageIO for stills. It decodes and encodes. It also runs a converted Core ML model (`CoreMlModel`), which is how Whisper's encoder reaches the Neural Engine. The crate also holds the Core Audio output queue that preview playback writes to, the import of a decoded picture into Metal without a copy, and three macOS helpers for the menu bar, Finder documents and thread priority.
 
 The crate is not `#![forbid(unsafe_code)]`. Its lints deny `unsafe` everywhere except the module `src/apple/imp`, which is the only place that calls the frameworks. On a target that is not Apple the crate still builds, `src/apple/imp` is left out, and every opener declines with `CodecError::Unsupported` so the factory moves on to a Rust codec.
 
@@ -19,6 +19,7 @@ The desktop app registers these codecs on macOS and uses the Metal import and th
 | AudioToolbox | `AudioConverter` for sound codecs, `AudioQueue` for the output queue |
 | ImageIO, CoreGraphics | Reading and writing stills |
 | CoreFoundation | The retained values the others take and return |
+| Core ML, through `objc2-core-ml` | `CoreMlModel`: a compiled `.mlmodelc` with one float input and one float output, on the compute units the caller names |
 | Metal, through `objc2-metal` and `wgpu` | Wrapping a decoded picture's planes as textures |
 | AppKit and Foundation classes, through `objc2` | The menu and open-document helpers (macOS only) |
 
@@ -80,6 +81,7 @@ Apple targets only:
 - `to_cpu`, `with_pixel_buffer`, `release_buffer` work on platform tokens.
 - `decode_file`, `encode_file` for stills by ImageIO type name.
 - `run_at_interface_priority` moves the calling thread to the user-interactive class.
+- `CoreMlModel::load(path, units, input, output)` loads a compiled model for `ComputeUnits::Cpu`, `CpuAndGpu`, `CpuAndNeuralEngine` or `All`; `predict(values, shape)` takes and returns 32-bit floats, first axis outermost, whatever strides Core ML uses inside. Predictions go one at a time through a mutex, as Apple asks, each in its own autorelease pool. The first load on a device can take many seconds while Core ML compiles for the Neural Engine; call it off the interface's thread. `os_version` names the system, for a record of a check made on it.
 
 macOS only:
 
@@ -98,6 +100,7 @@ All tests are unit tests inside `src/`. `nal.rs`, `reorder.rs`, `status.rs` and 
 - Sound: PCM and AAC round trips, HE-AAC configurations, E-AC-3 frame counts, and refusal of empty, non-finite and out-of-range input.
 - Stills: PNG, JPEG and GIF round trips; a translucent PNG kept as RGBA and an opaque one returned as RGB; WebP and HEIC when ImageIO can write them; a 16-bit still declined; random bytes refused.
 - Limits: photo sizes up to 9504 by 6336 inside the still caps and outside the picture caps, 8192 by 8193 refused, and a 128 MiB still file.
+- Core ML: a tiny model (`tests/fixtures/affine.mlmodelc`, `y = 2x + 1`, made with coremltools 9.0) predicts on every compute unit and from another thread; a short input, a wrong shape and a wrong output name are refused; a folder that is not a model does not load.
 - The output queue's copy and append logic. The test that opens a real output device is `#[ignore]`d.
 
 What has not been done: no output is compared with FFmpeg or any other decoder, there is no fuzz campaign (one test pushes 32 random H.264 packets), AVIF has no test, and nothing has been run on an iOS device. Results depend on the hardware of the machine that runs the tests.

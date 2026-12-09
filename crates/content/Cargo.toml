@@ -1,0 +1,17 @@
+[package]
+name = "cutlass-content"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Cutlass's downloadable content: the signed index at assets.cutlass.sh and the sets it names, installed into the Cutlass folder."
+
+[dependencies]
+cutlass-download = { path = "../download", version = "0.8.0" }
+# Ed25519 for the index's signature; already in the tree under rustls.
+ring = "0.17.14"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

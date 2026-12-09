@@ -1,6 +1,7 @@
 //! A camera's inspector: its Move, its Lens, its Focus (how soft it draws
 //! what is off the depth it keeps sharp, and the iris that shapes it), and its own pose, Position
-//! (across, up and depth) and Turn (tilt, pan and roll). The move plays on
+//! (across, up and depth) and Turn (tilt, pan and roll, and Orbit, which
+//! turns it round a point ahead instead of its eye). The move plays on
 //! top of the pose, so the rows show the camera as it is set, not where the
 //! move has taken it. Each number row keys on its own; with the playhead
 //! between two keys of one, a Graphs row eases them.
@@ -12,6 +13,7 @@ use crate::ui;
 
 use super::inspector::{
     InspectorState, body, ease_rows, label_row, pair_row, section, send, setting_row, slider,
+    switch_row,
 };
 
 /// Sections that start open.
@@ -311,6 +313,38 @@ fn turn_section(
                     KeyedSetting::CameraPan => shell.set_camera_pan(value),
                     _ => shell.set_camera_roll(value),
                 });
+            }
+        }
+        // A camera turns about its eye, so a pan slides the scene across;
+        // orbiting, it turns round a point ahead of it, at first where the
+        // canvas plane is, which stays in the middle of the picture.
+        let orbiting = camera.orbit > 0.0;
+        if switch_row(ui, "Orbit", orbiting, true).clicked() {
+            send(shell, |shell| {
+                shell.set_camera_orbit(if orbiting {
+                    0.0
+                } else {
+                    cutlass_model::CAMERA_REACH + pose.z
+                })
+            });
+        }
+        if orbiting {
+            let canvas = shell.draft().map_or((0, 0), |draft| {
+                (draft.canvas_config.width, draft.canvas_config.height)
+            });
+            let half_width = cutlass_editor::canvas_pixels((1.0, 0.0), canvas).0;
+            let reach = 2.0 * (DEPTH_REACH + cutlass_model::CAMERA_REACH) * half_width;
+            let moved = slider(
+                ui,
+                state,
+                "camera-orbit",
+                "Distance",
+                (camera.orbit * half_width).round(),
+                0.0..=reach,
+                |px| format!("{px:.0}"),
+            );
+            if let Some(px) = moved.filter(|_| half_width > 0.0) {
+                send(shell, |shell| shell.set_camera_orbit(px / half_width));
             }
         }
     });

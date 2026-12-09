@@ -3,8 +3,14 @@
 //! Split hands both halves the same materials, and a draft may point two
 //! clips at one material. An edit that changes a material in place first
 //! takes the clip's own copy, so the other clips keep theirs.
+//!
+//! The library shows one card per file, the first picture or sound
+//! material with that path, and a clip placed from the card points at that
+//! material. An edit on it takes a copy too, even when one clip uses it, so
+//! the card stays as imported: the next clip placed from it does not start
+//! with the first one's optical flow, crop or reverse.
 
-use cutlass_model::{Draft, MaterialId};
+use cutlass_model::{Draft, MaterialId, MaterialRef};
 
 use super::EditError;
 
@@ -25,17 +31,36 @@ pub(super) fn users(draft: &Draft, id: &MaterialId) -> usize {
         .sum()
 }
 
+/// Whether `id` is the material the library shows for its file: the first
+/// picture or sound material with that path.
+fn library_card(draft: &Draft, id: &MaterialId) -> bool {
+    let materials = &draft.materials;
+    match materials.get(id.as_str()) {
+        Some(MaterialRef::Video(video)) if !video.path.is_empty() => materials
+            .videos
+            .iter()
+            .find(|other| other.path == video.path)
+            .is_some_and(|first| &first.id == id),
+        Some(MaterialRef::Audio(audio)) if !audio.path.is_empty() => materials
+            .audios
+            .iter()
+            .find(|other| other.path == audio.path)
+            .is_some_and(|first| &first.id == id),
+        _ => false,
+    }
+}
+
 /// The id the segment at `track_index`, `segment_index` may change for
-/// `id`: `id` itself when no other segment points at it, else a copy made
-/// for this segment and pointed at in `id`'s place. An empty `id` is
-/// returned as it is.
+/// `id`: `id` itself when no other segment points at it and the library
+/// does not show it, else a copy made for this segment and pointed at in
+/// `id`'s place. An empty `id` is returned as it is.
 pub(super) fn own(
     draft: &mut Draft,
     track_index: usize,
     segment_index: usize,
     id: &MaterialId,
 ) -> Result<MaterialId, EditError> {
-    if id.is_empty() || users(draft, id) <= 1 {
+    if id.is_empty() || (users(draft, id) <= 1 && !library_card(draft, id)) {
         return Ok(id.clone());
     }
     let segment_id = draft.tracks[track_index].segments[segment_index].id.clone();
@@ -49,7 +74,7 @@ pub(super) fn own(
     // A material the pools do not hold gets no copy; the edit then makes
     // one under the new id, so it still lands on this segment alone.
     if draft.materials.get(id.as_str()).is_some() && !draft.materials.copy_as(id.as_str(), &copy) {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(id.as_str()));
     }
     let segment = &mut draft.tracks[track_index].segments[segment_index];
     if &segment.material_id == id {

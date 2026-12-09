@@ -94,14 +94,19 @@ pub fn segment_beats<'a>(materials: &'a Materials, segment: &Segment) -> Option<
 ///
 /// `source` is a source time. With no source range it is an offset from zero
 /// across the target duration. A beat outside that window is `None`. Speed
-/// other than 1 divides the source offset, toward zero.
+/// other than 1 divides the source offset, toward zero. A clip played
+/// backward meets the end of its window first.
 #[must_use]
 pub fn beat_timeline_time(segment: &Segment, source: i64) -> Option<Micros> {
     let (source_start, source_end) = source_window(segment)?;
     if source < source_start || source >= source_end {
         return None;
     }
-    let delta = source.checked_sub(source_start)?;
+    let delta = if segment.reverse {
+        source_end.checked_sub(1)?.checked_sub(source)?
+    } else {
+        source.checked_sub(source_start)?
+    };
     let delta_target = timeline_offset(delta, segment.speed)?;
     segment.target.start.0.checked_add(delta_target).map(Micros)
 }
@@ -120,7 +125,11 @@ pub fn source_time_at(segment: &Segment, at: Micros) -> Option<i64> {
     }
     let offset = at.0.checked_sub(start)?;
     let delta = source_offset(offset, segment.speed)?;
-    let source = source_start.checked_add(delta)?;
+    let source = if segment.reverse {
+        source_end.checked_sub(1)?.checked_sub(delta)?
+    } else {
+        source_start.checked_add(delta)?
+    };
     if source < source_start || source >= source_end {
         return None;
     }
@@ -246,6 +255,29 @@ mod tests {
             [2_000_000, 3_000_000, 3_000_000 + BEAT_NEAR]
         );
         assert!(beats_to_mark(&segment, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_reversed_clip_meets_its_last_beat_first() {
+        let mut clip = Segment::new("clip", "media", TimeRange::new(1_000_000, 500_000));
+        clip.speed = 2.0;
+        clip.reverse = true;
+        clip.source_range = Some(TimeRange::new(3_000_000, 1_000_000));
+        assert_eq!(
+            beat_timeline_time(&clip, 3_999_999),
+            Some(Micros(1_000_000))
+        );
+        assert_eq!(
+            beat_timeline_time(&clip, 3_199_999),
+            Some(Micros(1_400_000))
+        );
+        assert!(beat_timeline_time(&clip, 4_000_000).is_none());
+        assert!(beat_timeline_time(&clip, 2_999_999).is_none());
+        for at in [1_000_000, 1_123_457, 1_499_999] {
+            let source = source_time_at(&clip, Micros(at)).expect("inside");
+            assert_eq!(beat_timeline_time(&clip, source), Some(Micros(at)));
+        }
+        assert!(source_time_at(&clip, Micros(1_500_000)).is_none());
     }
 
     #[test]

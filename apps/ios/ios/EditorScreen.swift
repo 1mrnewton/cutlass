@@ -11,6 +11,8 @@ struct EditorScreen: View {
     @State private var panel: Panel?
     /// The bar shown while nothing is selected.
     @State private var openBar: ToolBar = .root
+    /// The bar a tool on the selected clip's bar opened, such as Sound.
+    @State private var clipBar: ToolBar?
     @State private var exporting = false
     /// The overlay picker is open, and what it picked.
     @State private var pickingOverlay = false
@@ -21,6 +23,7 @@ struct EditorScreen: View {
     @State private var pickingCaptions = false
     /// The captions choices are showing.
     @State private var choosingCaptions = false
+    @State private var choosingSpeechModel = false
     /// The picker for what replaces the selected clip is open.
     @State private var pickingReplace = false
     @State private var replacePicked: [PhotosPickerItem] = []
@@ -41,6 +44,7 @@ struct EditorScreen: View {
     /// The preview's height when the grip's drag began.
     @State private var resizeFrom: CGFloat?
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.scenePhase) private var scenePhase
 
     /// The height last dragged to, kept while the app runs, so the next
     /// project opens with it, as the desktop keeps its split.
@@ -55,7 +59,11 @@ struct EditorScreen: View {
         case filters, adjust, clipEffects
         case stickers, draw, transitions, shapeStyle
         case basic, layers, effectSettings, chromaKey, stabilize, template, templateMark
-        case captionList, captionPresets
+        case deflicker, reframe
+        case removeBg, aiRemove, tracking, retouch
+        case captionList, captionPresets, textToSpeech
+        case slip, frameless
+        case normalize, fillChannel, voiceChanger, reduceNoise, enhanceVoice, isolateVoice
         /// Add text, or change the text clip with this id.
         case text(String?)
     }
@@ -67,6 +75,18 @@ struct EditorScreen: View {
     }
 
     var body: some View {
+        editor
+            .task { if PicksBench.steps != nil { await PicksBench.run(model) } }
+        #if DEBUG
+            .task {
+                if Bench.project != nil { await Bench.run(model) }
+                if AIBench.steps != nil { await AIBench.run(model) }
+                if GapsBench.steps != nil { await GapsBench.run(model) }
+            }
+        #endif
+    }
+
+    private var editor: some View {
         VStack(spacing: 0) {
             TitleBar(title: name, background: Color(white: 0.06)) {
                 Button {
@@ -107,21 +127,30 @@ struct EditorScreen: View {
         .animation(.easeOut(duration: 0.2), value: panel)
         .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
         .animation(.easeOut(duration: 0.15), value: openBar)
+        .animation(.easeOut(duration: 0.15), value: clipBar)
         .background(Color(white: 0.06))
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
                 SpeechBanner(model: model)
+                if panel != .textToSpeech { VoiceBanner(model: model) }
+                AIBanner(model: model)
                 notice
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.speech?.stage)
+        .animation(.easeOut(duration: 0.2), value: model.ai?.stage)
+        .animation(.easeOut(duration: 0.2), value: model.voiceWork?.stage)
+        .modifier(AIModelAlert(model: model))
+        .modifier(PicksModelAlert(model: model))
         .confirmationDialog("Captions", isPresented: $choosingCaptions, titleVisibility: .visible) {
             Button("Auto captions") { model.autoCaptions() }
+            Button("Speech model: \(model.chosenSpeechModel.short)") { choosingSpeechModel = true }
             Button("Import captions") { pickingCaptions = true }
         } message: {
             Text("Hear the speech in a clip, or bring in an SRT or LRC file.")
         }
-        .alert("Download the speech model?", isPresented: Binding(
+        .sheet(isPresented: $choosingSpeechModel) { SpeechModelSheet() }
+        .alert(model.speechTitle, isPresented: Binding(
             get: { model.askSpeechModel },
             set: { if !$0 { model.askSpeechModel = false } }
         )) {
@@ -176,17 +205,30 @@ struct EditorScreen: View {
                 }
         }
         .onChange(of: model.selectedClip) { _, id in
+            clipBar = nil
             let stays: [Panel] = [
                 .text(nil), .effects, .ratio, .background, .filters, .stickers, .draw, .transitions,
             ]
             if id == nil, let open = panel, !stays.contains(open) { panel = nil }
-            if id != nil, panel == .transitions { panel = nil }
-            if panel == .shapeStyle, id.flatMap(model.shapeStyle(of:)) == nil { panel = nil }
+            if id != nil, panel == .transitions || panel == .slip { panel = nil }
+        }
+        // The selection is read off the main thread: close Shape style
+        // once it says the clip is no shape.
+        .onChange(of: model.selectionRead) { _, _ in
+            if panel == .shapeStyle, model.selectionShape == nil { panel = nil }
         }
         .onChange(of: panel) { _, open in
             if open != .transitions { model.selectedCut = nil }
         }
         .onDisappear { model.pause() }
+        .onChange(of: scenePhase) { _, phase in
+            // iOS refuses GPU work in the background: let the layer go.
+            if phase == .background {
+                model.inBackground(true)
+            } else if phase == .active {
+                model.inBackground(false)
+            }
+        }
         .sheet(isPresented: $exporting) {
             ExportSheet(model: model, name: name)
         }
@@ -222,21 +264,19 @@ struct EditorScreen: View {
             Color(white: 0.06)
             Color.black
                 .aspectRatio(model.canvasAspect, contentMode: .fit)
-            if let picture = model.picture {
-                Image(decorative: picture, scale: 1)
-                    .resizable()
-                    .aspectRatio(model.canvasAspect, contentMode: .fit)
-            }
+            PreviewLayer(model: model)
+                .aspectRatio(model.canvasAspect, contentMode: .fit)
             if panel == .draw {
                 DrawOverlay(model: model)
             } else if panel == .mask, model.selectedClip != nil {
                 MaskOverlay(model: model)
+            } else if model.picks.finger != nil, model.selectedClip != nil,
+                      panel == .removeBg || panel == .aiRemove || panel == .tracking {
+                PicksOverlay(model: model)
             } else if !model.isPlaying {
                 StageOverlay(model: model) { panel = .text($0) }
             }
-            if model.isOpening || model.isImporting {
-                ProgressView().tint(.white)
-            }
+            WaitSpinner(busy: model.isOpening || model.isImporting)
         }
         .frame(maxWidth: .infinity)
         .modifier(PreviewBox(height: previewHeight))
@@ -331,6 +371,7 @@ struct EditorScreen: View {
             }
             Button { model.undo() } label: { HugeIcon("undo") }
                 .accessibilityLabel("Undo")
+                .modifier(ClearUndoMenu(model: model))
             Button { model.redo() } label: { HugeIcon("redo") }
                 .accessibilityLabel("Redo")
                 .padding(.leading, 16)
@@ -388,7 +429,7 @@ struct EditorScreen: View {
             DrawPanel(model: model) { self.panel = nil }
                 .transition(.move(edge: .bottom))
         } else if panel == .shapeStyle, let clip = model.selectedClip,
-                  model.shapeStyle(of: clip) != nil {
+                  model.selectionShape != nil {
             ShapeStylePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
@@ -400,6 +441,14 @@ struct EditorScreen: View {
             BasicPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .slip, let clip = model.selection {
+            SlipPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip.id)
+                .transition(.move(edge: .bottom))
+        } else if panel == .frameless, let clip = model.selectedClip {
+            FramelessPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .layers, let clip = model.selectedClip {
             LayersPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
@@ -408,12 +457,63 @@ struct EditorScreen: View {
             StabilizePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .deflicker, let clip = model.selectedClip {
+            DeflickerPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .normalize, let clip = model.selectedClip {
+            NormalizePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .fillChannel, let clip = model.selectedClip {
+            FillChannelPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .voiceChanger, let clip = model.selectedClip {
+            VoiceChangerPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .reduceNoise, let clip = model.selectedClip {
+            ReduceNoisePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .enhanceVoice, let clip = model.selectedClip {
+            EnhanceVoicePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .isolateVoice, let clip = model.selectedClip {
+            IsolateVoicePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .reframe, let clip = model.selectedClip {
+            ReframePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .removeBg, let clip = model.selectedClip {
+            RemoveBgPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .aiRemove, let clip = model.selectedClip {
+            AiRemovePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .retouch, let clip = model.selectedClip {
+            RetouchPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .tracking, let clip = model.selectedClip {
+            TrackingPanel(model: model, item: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .template, let clip = model.selectedClip {
             TemplatePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
         } else if panel == .captionList, let clip = model.selectedClip {
             CaptionListPanel(model: model, clip: clip) { self.panel = nil }
+                .transition(.move(edge: .bottom))
+        } else if panel == .textToSpeech, let clip = model.selectedClip {
+            TextToSpeechPanel(model: model, clip: clip) { self.panel = nil }
                 .transition(.move(edge: .bottom))
         } else if panel == .captionPresets, let clip = model.selectedClip {
             CaptionPresetsPanel(model: model, clip: clip) { self.panel = nil }
@@ -448,7 +548,10 @@ struct EditorScreen: View {
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
                      .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
-                     .templateMark, .captionList, .captionPresets:
+                     .templateMark, .captionList, .captionPresets, .textToSpeech, .deflicker,
+                     .reframe, .removeBg, .aiRemove, .tracking, .retouch, .slip, .frameless,
+                     .normalize, .fillChannel, .voiceChanger, .reduceNoise, .enhanceVoice,
+                     .isolateVoice:
                     EmptyView()
                 }
             }
@@ -464,10 +567,16 @@ struct EditorScreen: View {
                 tap: use
             )
             .id("picked")
+        } else if model.selectionBar != nil, let bar = clipBar {
+            ToolBarView(tools: toolBar(bar: bar), back: { clipBar = nil }, tap: use)
+                .id(bar)
         } else if let bar = model.selectionBar {
-            let linked = model.selectedClip.map(model.clipLinked) ?? false
+            let linked = model.selectionLinked
+            // AI remove shows on a photo only: filling every frame of a
+            // video is too heavy for a phone.
+            let photo = model.selectionRead == model.selectedClip && model.clipState?.canAiRemove == true
             ToolBarView(
-                tools: toolBar(bar: bar).map { tool in
+                tools: toolBar(bar: bar).filter { photo || $0.kind != .aiRemove }.map { tool in
                     var tool = tool
                     if tool.kind == .unlink, linked { tool.label = "Unlink" }
                     return tool
@@ -488,7 +597,8 @@ struct EditorScreen: View {
     /// Open a bar, act, or say the tool is not ready yet.
     private func use(_ tool: ToolItem) {
         if let bar = tool.opens {
-            openBar = bar
+            // A clip's bar opens a bar of its own, and goes back to it.
+            if model.selectionBar != nil { clipBar = bar } else { openBar = bar }
             return
         }
         guard tool.ready else {
@@ -508,6 +618,16 @@ struct EditorScreen: View {
         case .compound: model.compoundPicked()
         case .openCompound: model.openCompound()
         case .ungroup: model.ungroupSelected()
+        case .slip:
+            guard let clip = model.selectedClip else { break }
+            model.ask({ try $0.canSlip(clipId: clip) }) { can in
+                if (try? can.get()) == true, model.selectedClip == clip {
+                    panel = .slip
+                } else {
+                    model.say("Only a video or sound clip slips")
+                }
+            }
+        case .frameless: panel = .frameless
         case .addText: panel = .text(nil)
         case .editText: panel = .text(model.selectedClip)
         case .videoEffects: panel = .effects
@@ -554,10 +674,34 @@ struct EditorScreen: View {
         case .effectSettings: panel = .effectSettings
         case .chromaKey: panel = .chromaKey
         case .stabilize: panel = .stabilize
+        case .deflicker: panel = .deflicker
+        case .autoReframe: panel = .reframe
+        case .removeBg:
+            model.pause()
+            panel = .removeBg
+        case .aiRemove:
+            model.pause()
+            panel = .aiRemove
+        case .retouch:
+            model.pause()
+            panel = .retouch
+        case .tracking:
+            model.pause()
+            panel = .tracking
+        case .autoBeats: model.autoBeats()
+        case .normalize: panel = .normalize
+        case .fillChannel: panel = .fillChannel
+        case .voiceChanger: panel = .voiceChanger
+        case .reduceNoise: panel = .reduceNoise
+        case .enhanceVoice: panel = .enhanceVoice
+        case .isolateVoice: panel = .isolateVoice
         case .template: panel = .template
         case .templateMark: panel = .templateMark
         case .captionList: panel = .captionList
         case .captionPresets: panel = .captionPresets
+        case .textToSpeech:
+            model.pause()
+            panel = .textToSpeech
         case .replace:
             if model.selectionBar == .audioClip { pickingReplaceSound = true } else { pickingReplace = true }
         default: model.say("\(tool.label) is coming soon")
@@ -598,11 +742,12 @@ struct EditorScreen: View {
             do {
                 let file = try await PickedFile.load(item)
                 use(file)
-                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                // Rust reads the copy off the main thread: drop it after.
+                model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
             } catch {
                 model.show(error)
             }
-            model.endImport()
+            model.afterSent { model.endImport() }
         }
     }
 
@@ -616,12 +761,12 @@ struct EditorScreen: View {
                 do {
                     let file = try await PickedFile.load(item)
                     model.addOverlay(at: file)
-                    try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                    model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
                 } catch {
                     model.show(error)
                 }
             }
-            model.endImport()
+            model.afterSent { model.endImport() }
         }
     }
 
@@ -634,12 +779,12 @@ struct EditorScreen: View {
                 do {
                     let file = try await PickedFile.load(item)
                     model.importFile(at: file)
-                    try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                    model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
                 } catch {
                     model.show(error)
                 }
             }
-            model.endImport()
+            model.afterSent { model.endImport() }
         }
     }
 }
@@ -653,6 +798,30 @@ private struct PreviewBox: ViewModifier {
             content.frame(height: height)
         } else {
             content.aspectRatio(16 / 10, contentMode: .fit)
+        }
+    }
+}
+
+/// A spinner shown once a wait that is still `busy` has lasted 0.3 s: a
+/// project opens in about 0.1 s, and a spinner shown for that long only
+/// flashes.
+private struct WaitSpinner: View {
+    let busy: Bool
+    @State private var waited = false
+
+    var body: some View {
+        ZStack {
+            Color.clear
+            if busy && waited {
+                ProgressView().tint(.white)
+            }
+        }
+        .allowsHitTesting(false)
+        .task(id: busy) {
+            waited = false
+            guard busy else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { waited = true }
         }
     }
 }

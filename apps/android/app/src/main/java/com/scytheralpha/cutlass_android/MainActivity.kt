@@ -1,5 +1,6 @@
 package com.scytheralpha.cutlass_android
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Bundle
 import android.util.Log
@@ -24,6 +25,7 @@ import androidx.compose.runtime.setValue
 import java.io.File
 import uniffi.cutlass_ffi_bindings.ProjectSummary
 import uniffi.cutlass_ffi_bindings.listProjects
+import uniffi.cutlass_ffi_bindings.setAiDevice
 import uniffi.cutlass_ffi_bindings.start
 
 /**
@@ -45,7 +47,17 @@ object Places {
     /** Where the system keeps the faces text can be set in. */
     val fontFolders = listOf("/system/fonts")
 
+    /**
+     * The memory the system says this phone has, in bytes; 0 until it is
+     * read. Rust decides with it what the phone can run.
+     */
+    var memory: ULong = 0uL
+        private set
+
     fun set(context: Context) {
+        val info = ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info)
+        memory = info.totalMem.coerceAtLeast(0L).toULong()
         val root = File(context.filesDir, "Cutlass").apply { mkdirs() }
         val bundle = File(context.noBackupFilesDir, "bundle").apply { mkdirs() }
         this.root = root.path
@@ -57,8 +69,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Places.set(this)
+        Bench.read(this, intent)
+        PicksBench.read(this, intent)
+        AIBench.read(this, intent)
+        GapsBench.read(this, intent)
         try {
             start(Places.root)
+            setAiDevice(aiDeviceName)
+            GapsBenchB.read(this, intent)
+            GapsBenchB.run()
+            PreviewBench.run(intent)
         } catch (error: Exception) {
             Log.e("cutlass", error.message ?: "start failed")
         }
@@ -88,7 +108,9 @@ class MainActivity : ComponentActivity() {
  */
 @Composable
 fun AppScreen() {
-    var openPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var openPath by rememberSaveable {
+        mutableStateOf(PicksBench.openPath() ?: Bench.openPath() ?: AIBench.openPath() ?: GapsBench.openPath())
+    }
     AnimatedContent(
         targetState = openPath,
         transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },

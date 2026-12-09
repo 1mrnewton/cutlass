@@ -64,6 +64,69 @@ impl CanvasConfig {
     }
 }
 
+fn default_ceiling() -> Option<f32> {
+    Some(Mastering::DEFAULT_CEILING)
+}
+
+/// How the project's sound is mastered, in playback and in an export that
+/// names no other: one gain to a loudness target, then a true-peak
+/// limiter. The app's own; stored as `cutlass_mastering`, and left out
+/// while it is the default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mastering {
+    /// The true peak, in dBTP, the sound is held under; `null` turns the
+    /// limiter off. A missing value is [`Mastering::DEFAULT_CEILING`].
+    #[serde(default = "default_ceiling")]
+    pub ceiling: Option<f32>,
+    /// The integrated loudness, in LUFS, the whole mix is brought to;
+    /// `None` keeps its own.
+    #[serde(default)]
+    pub loudness: Option<f32>,
+    /// Keys this model does not name.
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+impl Mastering {
+    /// The ceiling unless one is set: the usual delivery ceiling.
+    pub const DEFAULT_CEILING: f32 = -1.0;
+    /// The lowest and highest ceilings, in dBTP.
+    pub const MIN_CEILING: f32 = -24.0;
+    pub const MAX_CEILING: f32 = 0.0;
+    /// The quietest and loudest loudness targets, in LUFS.
+    pub const MIN_LOUDNESS: f32 = -40.0;
+    pub const MAX_LOUDNESS: f32 = -5.0;
+
+    /// Whether the ceiling and the target are in range.
+    #[must_use]
+    pub fn in_range(&self) -> bool {
+        let ceiling = self
+            .ceiling
+            .is_none_or(|level| (Self::MIN_CEILING..=Self::MAX_CEILING).contains(&level));
+        let loudness = self
+            .loudness
+            .is_none_or(|level| (Self::MIN_LOUDNESS..=Self::MAX_LOUDNESS).contains(&level));
+        ceiling && loudness
+    }
+
+    /// Whether this is the default, which is not stored.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for Mastering {
+    /// The limiter at [`Mastering::DEFAULT_CEILING`] and no loudness target.
+    fn default() -> Self {
+        Self {
+            ceiling: default_ceiling(),
+            loudness: None,
+            rest: Map::new(),
+        }
+    }
+}
+
 /// Switches that change the edit. The rest of `config` is kept and not interpreted.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct DraftConfig {
@@ -177,6 +240,18 @@ pub struct Draft {
         skip_serializing_if = "Option::is_none"
     )]
     pub cover: Option<Cover>,
+    /// How the sound is mastered.
+    #[serde(
+        default,
+        rename = "cutlass_mastering",
+        skip_serializing_if = "Mastering::is_default"
+    )]
+    pub mastering: Mastering,
+    /// Where a frameless compound puts this draft's clips while it is
+    /// drawn as a group: lent to a copy of the compound's child draft for
+    /// one frame, never stored or read from a file.
+    #[serde(skip)]
+    pub group_pose: Option<crate::GroupPose>,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -212,6 +287,8 @@ impl Draft {
             source: "default".to_owned(),
             keyframe_graph_list: Vec::new(),
             cover: None,
+            mastering: Mastering::default(),
+            group_pose: None,
             rest: Map::new(),
         }
     }
@@ -328,5 +405,49 @@ mod tests {
                 path: "/a.png".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn mastering_is_left_out_while_default_and_round_trips_when_set() {
+        // An older draft has none: the limiter at -1 dBTP, no target.
+        let mut draft = Draft::empty("d");
+        let bare = serde_json::to_value(&draft).unwrap();
+        assert!(bare.get("cutlass_mastering").is_none());
+        let back: Draft = serde_json::from_value(bare).unwrap();
+        assert_eq!(back.mastering, Mastering::default());
+        assert_eq!(back.mastering.ceiling, Some(-1.0));
+        // A set one is stored, the limiter turned off as null, and a key
+        // this model does not name survives.
+        draft.mastering = Mastering {
+            ceiling: None,
+            loudness: Some(-14.0),
+            rest: Map::new(),
+        };
+        draft
+            .mastering
+            .rest
+            .insert("later".to_owned(), Value::from(3));
+        let json = serde_json::to_value(&draft).unwrap();
+        assert_eq!(
+            json["cutlass_mastering"],
+            serde_json::json!({ "ceiling": null, "loudness": -14.0, "later": 3 })
+        );
+        let back: Draft = serde_json::from_value(json).unwrap();
+        assert_eq!(back, draft);
+        // A stored one naming only a target keeps the default ceiling.
+        let partial: Mastering =
+            serde_json::from_value(serde_json::json!({ "loudness": -16.0 })).unwrap();
+        assert_eq!(partial.ceiling, Some(Mastering::DEFAULT_CEILING));
+        assert_eq!(partial.loudness, Some(-16.0));
+    }
+
+    #[test]
+    fn a_lent_group_pose_is_not_written_or_read() {
+        let mut draft = Draft::empty("d");
+        draft.group_pose = Some(crate::GroupPose::IDENTITY);
+        let stored = serde_json::to_value(&draft).unwrap();
+        assert!(stored.get("group_pose").is_none());
+        let read: Draft = serde_json::from_value(stored).unwrap();
+        assert_eq!(read.group_pose, None);
     }
 }

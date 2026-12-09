@@ -1,7 +1,7 @@
 use cutlass_model::{Draft, Micros, SegmentId, TrackId};
 
 use super::{EditError, ensure_unlocked};
-use super::{locate, overlaps_except};
+use super::{ensure_clear, locate};
 
 pub fn move_segment(
     draft: &mut Draft,
@@ -28,8 +28,8 @@ pub fn move_segment(
     let mut moved = segment;
     moved.target.start = start;
     let packed = super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[to_index]);
-    if !packed && overlaps_except(&draft.tracks[to_index], &moved, segment_id)? {
-        return Err(EditError::Overlap);
+    if !packed {
+        ensure_clear(&draft.tracks[to_index], &moved, segment_id)?;
     }
 
     draft.tracks[from_index].segments.remove(segment_index);

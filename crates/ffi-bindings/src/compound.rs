@@ -42,6 +42,18 @@ impl Editor {
         self.edit(move |host| host.ungroup(&SegmentId::new(clip_id)))
     }
 
+    /// Whether the compound clip is drawn frameless, so a clip past its
+    /// frame shows uncut; nil for any other clip.
+    pub fn frameless(&self, clip_id: String) -> Result<Option<bool>, EditorError> {
+        self.run(move |host| host.frameless(&SegmentId::new(clip_id)))
+    }
+
+    /// Draw the compound clip frameless, or as one picture of its own
+    /// canvas. One undo step.
+    pub fn set_frameless(&self, clip_id: String, on: bool) -> Result<(), EditorError> {
+        self.edit(move |host| host.set_frameless(&SegmentId::new(clip_id), on))
+    }
+
     /// The titles inside the compound clip, first first.
     pub fn compound_texts(&self, clip_id: String) -> Result<Vec<CompoundWords>, EditorError> {
         self.run(move |host| {

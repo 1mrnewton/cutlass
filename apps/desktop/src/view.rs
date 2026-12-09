@@ -22,8 +22,11 @@ mod ai_remove;
 mod assistant;
 mod audio;
 mod camera;
+mod clean_voice;
+mod clip_sound;
 mod cover;
 mod follow;
+mod frameless;
 mod grade;
 mod inspector;
 mod markdown;
@@ -38,6 +41,7 @@ mod shape;
 mod space;
 mod speed;
 mod template;
+mod track_matte;
 
 pub(crate) use markdown::install_fonts;
 
@@ -61,6 +65,7 @@ enum Shelf {
     Audio,
     Text,
     Stickers,
+    Shapes,
     Effects,
     Transitions,
     Filters,
@@ -70,11 +75,12 @@ enum Shelf {
 }
 
 impl Shelf {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Media,
         Self::Audio,
         Self::Text,
         Self::Stickers,
+        Self::Shapes,
         Self::Effects,
         Self::Transitions,
         Self::Filters,
@@ -89,6 +95,7 @@ impl Shelf {
             Self::Audio => "Audio",
             Self::Text => "Text",
             Self::Stickers => "Stickers",
+            Self::Shapes => "Shapes",
             Self::Effects => "Effects",
             Self::Transitions => "Transitions",
             Self::Filters => "Filters",
@@ -104,6 +111,7 @@ impl Shelf {
             Self::Audio => "Search audio",
             Self::Text => "Search text",
             Self::Stickers => "Search stickers",
+            Self::Shapes => "Search shapes",
             Self::Effects => "Search effects",
             Self::Transitions => "Search transitions",
             Self::Filters => "Search filters",
@@ -119,6 +127,7 @@ impl Shelf {
             Self::Audio => "audio",
             Self::Text => "text",
             Self::Stickers => "stickers",
+            Self::Shapes => "shapes",
             Self::Effects => "effects",
             Self::Transitions => "transitions",
             Self::Filters => "filters",
@@ -134,6 +143,7 @@ impl Shelf {
             Self::Audio => "No audio yet. Use File › Import.",
             Self::Text => "No title matches the search.",
             Self::Stickers => "No stickers.",
+            Self::Shapes => "No shapes.",
             Self::Effects => "No effect matches the search.",
             Self::Transitions => "No transitions in this project.",
             Self::Filters => "No filters in this project.",
@@ -202,6 +212,8 @@ pub struct ViewState {
     cover: Option<cover::CoverDialog>,
     /// "Do not ask again" is ticked in the replace-transition question.
     never_ask_transition: bool,
+    /// Clear undo history was picked and waits for the user's OK.
+    clearing_history: bool,
     /// The project dialog shows its Performance tab, not Details.
     project_performance: bool,
     /// The project dialog's proxy switch, once it has been flipped.
@@ -300,8 +312,7 @@ pub struct ViewState {
     library_sort: cutlass_editor::LibrarySort,
     /// The media shelf shows free stock instead of the project's files.
     library_stock: bool,
-    /// Which part of the sticker shelf shows: Yours, Stickers, Shapes or
-    /// GIPHY.
+    /// Which part of the sticker shelf shows: Yours, Stickers or GIPHY.
     sticker_group: usize,
     /// Which part of the effects shelf shows: Video effects or Body
     /// effects.
@@ -365,6 +376,7 @@ impl Default for ViewState {
             project_dialog: None,
             cover: None,
             never_ask_transition: false,
+            clearing_history: false,
             project_performance: false,
             project_proxies: None,
             project_proxy_side: None,
@@ -492,6 +504,10 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(200));
     }
+    if shell.poll_content() || shell.content_refreshing() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(200));
+    }
     if shell.serve_forwarded() {
         ui.ctx().request_repaint();
     }
@@ -550,6 +566,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         if shell.asked_transition().is_some() {
             transition_prompt(shell, ui, view);
         }
+        if view.clearing_history {
+            clear_history_prompt(shell, ui, view);
+        }
         if view.project_dialog.is_some() {
             project_dialog(shell, ui, view);
         }
@@ -597,6 +616,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     if shell.wants_speech_model() {
         speech_model_dialog(shell, ui);
+    }
+    if shell.wants_voice_model() {
+        voice_model_dialog(shell, ui);
     }
     if shell.update_offer().is_some() {
         update_dialog(shell, ui);
@@ -1615,8 +1637,8 @@ fn to_text_field(ctx: &egui::Context, id: &str) -> bool {
 /// Run the menu bar item `id`: a window command, or a shortcut action.
 pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe::Frame>, id: &str) {
     use crate::menubar::{
-        CHECK_UPDATES, EXPORT, EXPORT_LOG, IMPORT, IMPORT_CAPTIONS, LICENSES, OPEN, PROJECTS, SAVE,
-        SAVE_TEMPLATE, SETTINGS,
+        CHECK_UPDATES, CLEAR_HISTORY, EXPORT, EXPORT_LOG, IMPORT, IMPORT_CAPTIONS, LICENSES, OPEN,
+        PROJECTS, SAVE, SAVE_TEMPLATE, SETTINGS,
     };
 
     let open = shell.draft().is_some();
@@ -1641,8 +1663,14 @@ pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe:
             shell.check_for_updates();
             Ok(())
         }
-        SAVE | SAVE_TEMPLATE | IMPORT | IMPORT_CAPTIONS | EXPORT | PROJECTS if !open => {
+        SAVE | SAVE_TEMPLATE | IMPORT | IMPORT_CAPTIONS | EXPORT | PROJECTS | CLEAR_HISTORY
+            if !open =>
+        {
             Err(ShellError::NoProject)
+        }
+        CLEAR_HISTORY => {
+            view.clearing_history = true;
+            Ok(())
         }
         SAVE => shell.save(),
         SAVE_TEMPLATE => {
@@ -1735,11 +1763,11 @@ fn licenses_window(ui: &mut Ui, view: &mut ViewState) {
     }
 }
 
-/// The open sticker sets the app ships: each set, who made it, its license
+/// The open sticker sets downloaded: each set, who made it, its license
 /// and its home, and the license text under it.
 fn sticker_credits(ui: &mut Ui) {
     ui.label(RichText::new("Stickers").strong());
-    for credit in cutlass_stickers::CREDITS {
+    for credit in cutlass_stickers::credits() {
         ui.label(format!(
             "{} by {}, licensed {}.",
             credit.set, credit.author, credit.license
@@ -1770,9 +1798,9 @@ fn word_list_credits(ui: &mut Ui) {
         });
 }
 
-/// The models the packages carry, each on one row that opens: whose it
-/// is, its license and its home, and the notice and license text the
-/// package puts beside it.
+/// The models the packages carry, and the voice model the app downloads,
+/// each on one row that opens: whose it is, its license and its home, and
+/// the notice and license text put beside it.
 fn model_credits(ui: &mut Ui) {
     for (title, salt, model) in [
         (
@@ -1784,6 +1812,11 @@ fn model_credits(ui: &mut Ui) {
             "Box finder for tracking",
             "track model license",
             cutlass_vision::NANOTRACK_CREDIT,
+        ),
+        (
+            "Voice model for Reduce noise, Enhance voice and Isolate voice",
+            "voice model license",
+            cutlass_ai::models::VOICE_CREDIT,
         ),
     ] {
         egui::CollapsingHeader::new(title)
@@ -1814,6 +1847,19 @@ fn font_credits(ui: &mut Ui, shown: &mut bool) {
             .id_salt(("font license", face.name))
             .show(ui, |ui| {
                 ui.label(RichText::new(face.text).monospace().size(10.0));
+            });
+    }
+    // The faces signs no other face draws are found in.
+    for family in cutlass_fonts::SYMBOLS {
+        ui.label(format!(
+            "{} by {}, licensed under the {}.",
+            family.name, family.author, family.license
+        ));
+        ui.label(RichText::new(family.link).color(tokens::FAINT));
+        egui::CollapsingHeader::new(format!("{} license", family.name))
+            .id_salt(("symbol font license", family.name))
+            .show(ui, |ui| {
+                ui.label(RichText::new(family.text).monospace().size(10.0));
             });
     }
     let families = cutlass_fonts::FAMILIES;
@@ -2281,7 +2327,8 @@ fn restart_for_update(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
 /// A transcript or hearing found no speech model: offer to download it.
 fn speech_model_dialog(shell: &mut Shell, ui: &mut Ui) {
     let mut answer = None;
-    let ((), closed) = widgets::dialog(ui, "Download the speech model?", |ui| {
+    let title = shell.speech_model_title();
+    let ((), closed) = widgets::dialog(ui, title, |ui| {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.vertical(|ui| {
@@ -2308,6 +2355,40 @@ fn speech_model_dialog(shell: &mut Shell, ui: &mut Ui) {
         }
         Some(false) => shell.decline_speech_model(),
         None if declined => shell.decline_speech_model(),
+        None => {}
+    }
+}
+
+/// Text to speech found no voice model: offer to download it.
+fn voice_model_dialog(shell: &mut Shell, ui: &mut Ui) {
+    let mut answer = None;
+    let ((), closed) = widgets::dialog(ui, "Download the voice model?", |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(372.0);
+                ui.label(shell.voice_model_question());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.add(ui::Button::primary("Download")).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.add(ui::Button::new("Not now")).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        });
+    });
+    let declined = closed || ui.input(|input| input.key_pressed(egui::Key::Escape));
+    match answer {
+        Some(true) => {
+            if let Err(error) = shell.download_voice_model() {
+                shell.notice_error(&error);
+            }
+        }
+        Some(false) => shell.decline_voice_model(),
+        None if declined => shell.decline_voice_model(),
         None => {}
     }
 }
@@ -3061,9 +3142,6 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                         }),
                 );
             }
-            if shelf == Shelf::Stickers && group == SHAPES {
-                cards = shape_cards(&query);
-            }
             if shelf == Shelf::Effects {
                 // Body effects in their group, the rest by the picked
                 // category in theirs.
@@ -3150,8 +3228,104 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                     shell.notice_error(&error);
                 }
             }
+            if shelf == Shelf::Stickers && query.trim().is_empty() {
+                sticker_sets(shell, ui);
+            }
         });
     library_menu(shell, &column, view);
+}
+
+/// A size in bytes as the shelf shows it: KB under a megabyte, else MB.
+fn size_label(bytes: u64) -> String {
+    if bytes < 1_000_000 {
+        format!("{} KB", bytes.div_ceil(1000))
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    }
+}
+
+/// Under the sticker shelf's cards: the sticker sets Cutlass offers, each
+/// with Download, Update or Remove. With none listed it says why, and
+/// offers to look again.
+fn sticker_sets(shell: &mut Shell, ui: &mut Ui) {
+    ui.add_space(16.0);
+    ui.label(RichText::new("Sticker sets").strong());
+    ui.add_space(4.0);
+    let sets = shell.sticker_sets();
+    if sets.is_empty() {
+        let (message, retry) = if shell.content_refreshing() {
+            ("Looking for sticker sets…", false)
+        } else if shell.content_failed().is_some() {
+            (
+                "Sticker sets download from cutlass.sh. Connect to the internet and try again.",
+                true,
+            )
+        } else {
+            ("No sticker sets are offered yet.", true)
+        };
+        ui.label(
+            RichText::new(message)
+                .size(tokens::TYPE_SIZE)
+                .color(tokens::MUTED),
+        );
+        if retry
+            && ui
+                .add(ui::Button::new("Try again").min_size(Vec2::new(0.0, 28.0)))
+                .clicked()
+        {
+            shell.refresh_content();
+        }
+        return;
+    }
+    let busy = shell.job().is_some();
+    let mut picked: Option<(String, bool)> = None;
+    for set in &sets {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(&set.name).size(tokens::TYPE_SIZE));
+                let mut meta = Vec::new();
+                if set.stickers > 0 {
+                    meta.push(format!("{} stickers", set.stickers));
+                }
+                if set.bytes > 0 && set.installed.is_none() {
+                    meta.push(size_label(set.bytes));
+                }
+                if !set.license.is_empty() {
+                    meta.push(set.license.clone());
+                }
+                ui.label(
+                    RichText::new(meta.join(" · "))
+                        .size(tokens::TYPE_SIZE - 1.0)
+                        .color(tokens::MUTED),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (label, download) = match (&set.installed, set.update) {
+                    (None, _) => ("Download", true),
+                    (Some(_), true) => ("Update", true),
+                    (Some(_), false) => ("Remove", false),
+                };
+                let button = ui.add_enabled(
+                    !busy || !download,
+                    ui::Button::new(label).min_size(Vec2::new(0.0, 26.0)),
+                );
+                if button.clicked() {
+                    picked = Some((set.id.clone(), download));
+                }
+            });
+        });
+    }
+    if let Some((id, download)) = picked {
+        let done = if download {
+            shell.download_sticker_set(&id)
+        } else {
+            shell.remove_sticker_set(&id)
+        };
+        if let Err(error) = done {
+            shell.notice_error(&error);
+        }
+    }
 }
 
 /// Project or Free stock, over the media shelf.
@@ -3250,11 +3424,10 @@ fn own_sticker_menu(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
 }
 
 /// The parts of the sticker shelf, in switch order.
-const STICKER_GROUPS: [&str; 4] = ["Yours", "Stickers", "Shapes", "GIPHY"];
+const STICKER_GROUPS: [&str; 3] = ["Yours", "Stickers", "GIPHY"];
 const YOURS: usize = 0;
 const STICKERS: usize = 1;
-const SHAPES: usize = 2;
-const GIPHY: usize = 3;
+const GIPHY: usize = 2;
 
 /// A shelf's categories as a row of chips, All first, that scrolls
 /// sideways when there are more than fit; the mouse wheel scrolls it too.
@@ -4641,6 +4814,7 @@ fn bin_cards(
                 });
             }
         }
+        Shelf::Shapes => cards.extend(shape_cards(&query)),
         Shelf::Camera => {
             for (id, preset) in cutlass_editor::camera_cards() {
                 if !query.is_empty() && !preset.name.to_lowercase().contains(&query) {
@@ -11217,11 +11391,21 @@ fn export_dialog(
     view: &mut ViewState,
     parent: Option<&eframe::Frame>,
 ) {
+    // The Limiter and Loudness rows show and set the project's own
+    // mastering, which playback follows too.
+    if let Some(draft) = shell.draft() {
+        view.export.audio.ceiling = draft.mastering.ceiling;
+        view.export.audio.loudness = draft.mastering.loudness;
+    }
     let ((), closed) = widgets::dialog(ui, "Export", |ui| {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 export_choices(shell, ui, view);
+                let audio = view.export.audio;
+                if let Err(error) = shell.set_mastering(audio.ceiling, audio.loudness) {
+                    shell.notice_error(&error);
+                }
                 ui.add_space(8.0);
                 if view.replace_prompt {
                     ui.label("Replace the existing file?");
@@ -11503,6 +11687,43 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                 }
             });
         }
+        // A true-peak limiter holds the mix under its ceiling instead of
+        // letting the file clip; on at -1 dBTP unless turned off.
+        choices_row(ui, "Limiter", |ui| {
+            for ceiling in SoundFormat::CEILINGS {
+                let name = format!("{ceiling} dBTP");
+                if ui
+                    .add(ui::Choice::new(audio.ceiling == Some(ceiling), name))
+                    .clicked()
+                {
+                    audio.ceiling = Some(ceiling);
+                }
+            }
+            if ui
+                .add(ui::Choice::new(audio.ceiling.is_none(), "No limiter"))
+                .clicked()
+            {
+                audio.ceiling = None;
+            }
+        });
+        // One gain brings the whole mix to a set loudness, before the limiter.
+        choices_row(ui, "Loudness", |ui| {
+            if ui
+                .add(ui::Choice::new(audio.loudness.is_none(), "As mixed"))
+                .clicked()
+            {
+                audio.loudness = None;
+            }
+            for target in SoundFormat::LOUDNESS_TARGETS {
+                let name = format!("{target} LUFS");
+                if ui
+                    .add(ui::Choice::new(audio.loudness == Some(target), name))
+                    .clicked()
+                {
+                    audio.loudness = Some(target);
+                }
+            }
+        });
     }
     let mut gif_on = export.gif.is_some();
     if ui.add(ui::Check::new(&mut gif_on, "GIF")).changed() {
@@ -11580,6 +11801,32 @@ fn export_extension(view: &ViewState) -> &'static str {
         view.export.gif.map_or("gif", |gif| gif.extension())
     }
 }
+
+/// The question Clear undo history asks before it forgets every step.
+fn clear_history_prompt(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
+    let ((), end) = widgets::sheet(ui, "Clear undo history", 420.0, "Clear", |ui| {
+        ui.label(
+            RichText::new(CLEAR_HISTORY_QUESTION)
+                .size(tokens::TYPE_SIZE + 1.0)
+                .color(tokens::TEXT),
+        );
+    });
+    match end {
+        widgets::SheetEnd::Open => {}
+        widgets::SheetEnd::Cancel => view.clearing_history = false,
+        widgets::SheetEnd::Confirm => {
+            view.clearing_history = false;
+            match shell.clear_undo_history() {
+                Ok(()) => shell.set_notice("Undo history cleared".to_owned()),
+                Err(error) => shell.notice_error(&error),
+            }
+        }
+    }
+}
+
+/// What Clear undo history asks.
+const CLEAR_HISTORY_QUESTION: &str = "Undo and Redo forget every step, the ones saved with the \
+    project too, and what was deleted from it leaves its folder. This cannot be undone.";
 
 /// The question a transition dropped on a cut that has one asks: replace
 /// it or leave it, with a tick that stops the question from then on.
@@ -12816,7 +13063,7 @@ mod tests {
                     "Enhance voice",
                     "Reduce noise",
                     "Separate audio",
-                    "Vocals",
+                    "Voice",
                     "Keep remaining audio",
                     "Fill channel",
                     "Later",
@@ -12856,15 +13103,26 @@ mod tests {
                     "Glow",
                     "Shadow",
                     "Hello",
+                    "Text to speech",
                 ],
-                &["Volume", "Rotate", "Mode", "Text to speech", "AI avatars"],
+                &["Volume", "Rotate", "Mode", "AI avatars"],
             ),
             (
                 "said",
                 &[
-                    "Captions", "Text", "Tracking", "Search", "Replace", "Re-run", "?", "1", "+",
+                    "Captions",
+                    "Text",
+                    "Tracking",
+                    "Search",
+                    "Replace",
+                    "Re-run",
+                    "Translate",
+                    "?",
+                    "1",
+                    "+",
+                    "Text to speech",
                 ],
-                &["Volume", "Font size", "Text to speech", "AI avatars"],
+                &["Volume", "Font size", "AI avatars"],
             ),
             (
                 "look",
@@ -13605,12 +13863,18 @@ mod tests {
             "Eyes",
             "Makeup",
             "Natural",
-            "Manual",
             "Protect face",
             "Later",
         ] {
             assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
         }
+        // Manual sits at the foot of the page, under the panel's edge when
+        // Skin asks to download the face detector, as it does wherever the
+        // detector is not on disk: with Skin shut, it is in view.
+        view.inspector.open.remove("retouch-skin");
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        assert!(lines.iter().any(|line| line == "Manual"), "{lines:?}");
         shell.set_chroma("", 0.0, 0.0).unwrap();
         assert!(shell.inspection().unwrap().chroma.is_none());
         assert!(shell.set_chroma("#00ff00", 2.0, 0.0).is_err());
@@ -15089,6 +15353,34 @@ mod tests {
     }
 
     #[test]
+    fn the_shape_shelf_lists_every_shape_then_the_pen_and_the_brush() {
+        let draft = cutlass_model::Draft::empty("draft");
+        let kinds = cutlass_model::ShapeKind::ALL;
+        let cards = top_cards(&draft, Shelf::Shapes, "");
+        assert_eq!(cards.len(), kinds.len() + 2);
+        for (card, kind) in cards.iter().zip(kinds) {
+            assert_eq!(card.name, kind.name());
+            assert_eq!(card.look, CardLook::Shape(kind));
+            assert_eq!(cutlass_editor::shape_of_card(&card.id), Some(kind));
+        }
+        assert_eq!(cards[kinds.len()].id, cutlass_editor::PEN_CARD);
+        assert_eq!(cards[kinds.len()].look, CardLook::Pen);
+        assert_eq!(cards[kinds.len() + 1].id, cutlass_editor::DRAW_CARD);
+        assert_eq!(cards[kinds.len() + 1].look, CardLook::Brush);
+        // A search finds a shape or a tool in whatever case it is typed.
+        let found = top_cards(&draft, Shelf::Shapes, " Rect ");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Rectangle");
+        let pen = top_cards(&draft, Shelf::Shapes, "PEN");
+        assert_eq!(pen.len(), 1);
+        assert_eq!(pen[0].id, cutlass_editor::PEN_CARD);
+        let brush = top_cards(&draft, Shelf::Shapes, "Draw");
+        assert_eq!(brush.len(), 1);
+        assert_eq!(brush[0].id, cutlass_editor::DRAW_CARD);
+        assert!(top_cards(&draft, Shelf::Shapes, "nope").is_empty());
+    }
+
+    #[test]
     fn a_video_on_the_main_lane_is_a_media_card() {
         let mut draft = cutlass_model::Draft::empty("draft");
         let mut video = cutlass_model::MaterialVideo::new("mat");
@@ -15539,6 +15831,12 @@ mod tests {
 
     #[test]
     fn the_licenses_window_lists_the_crates_and_the_log_exports() {
+        // Sticker sets are credited once downloaded: read the few the
+        // stickers crate keeps for tests, as a download would.
+        let sets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/stickers/testdata/sets");
+        let problems = cutlass_stickers::load_sets(&sets);
+        assert!(problems.is_empty(), "{problems:?}");
         let (decoders, encoders) = crate::register_codecs();
         let mut shell = Shell::new(decoders, encoders, Settings::default());
         let mut view = ViewState::new();
@@ -15548,7 +15846,7 @@ mod tests {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     // Tall enough for the credits and the first crates under them.
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1000.0))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1400.0))),
                     events,
                     ..Default::default()
                 },
@@ -15606,10 +15904,14 @@ mod tests {
         assert!(model.text.starts_with("pphumanseg-lite.safetensors holds"));
         assert!(model.text.contains("Apache License"));
         assert!(painted.contains("Box finder for tracking"), "{painted}");
+        assert!(
+            painted.contains("Voice model for Reduce noise, Enhance voice and Isolate voice"),
+            "{painted}"
+        );
         // The title families are counted, and listed when asked for,
         // each with who made it and its license.
         assert!(
-            painted.contains("24 title families by other makers ship with the app"),
+            painted.contains("25 title families by other makers ship with the app"),
             "{painted}"
         );
         assert!(painted.contains("Show the title families"), "{painted}");
@@ -17209,7 +17511,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shapes_on_the_sticker_shelf_add_a_shape_on_a_sticker_row() {
+    fn the_shape_shelf_adds_a_shape_on_a_sticker_row() {
         let temp = std::env::temp_dir().join(format!("cutlass-shapes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
         cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
@@ -17245,9 +17547,14 @@ mod tests {
             frame(shell, view, vec![press(true), press(false)]);
         };
         let output = frame(&mut shell, &mut view, Vec::new());
-        for label in ["Yours", "Stickers", "Shapes", "GIPHY"] {
-            assert!(text_pos(&output, label).is_some(), "{label}");
-        }
+        // The sticker shelf's parts. Stickers is also the shelf's own name
+        // on the rail, and Shapes is only there: a shelf of its own.
+        let lines = galleys(&output);
+        let shown = |label: &str| lines.iter().filter(|line| *line == label).count();
+        assert_eq!(shown("Yours"), 1);
+        assert_eq!(shown("Stickers"), 2);
+        assert_eq!(shown("GIPHY"), 1);
+        assert_eq!(shown("Shapes"), 1);
         // GIPHY waits on its client.
         let giphy = text_pos(&output, "GIPHY").unwrap() + Vec2::new(4.0, 4.0);
         click(&mut shell, &mut view, giphy);
@@ -17259,8 +17566,10 @@ mod tests {
         );
         assert!(lines.iter().any(|line| line == "Later"));
         let output = frame(&mut shell, &mut view, Vec::new());
+        // The rail's Shapes button opens the shape shelf.
         let shapes = text_pos(&output, "Shapes").unwrap() + Vec2::new(4.0, 4.0);
         click(&mut shell, &mut view, shapes);
+        assert!(view.library_shelf == Shelf::Shapes);
         let output = frame(&mut shell, &mut view, Vec::new());
         for kind in cutlass_model::ShapeKind::ALL {
             assert!(text_pos(&output, kind.name()).is_some(), "{}", kind.name());
@@ -17493,8 +17802,7 @@ mod tests {
         let mut shell = Shell::new(decoders, encoders, Settings::default());
         shell.open_folder(&temp).unwrap();
         let mut view = ViewState::new();
-        view.library_shelf = Shelf::Stickers;
-        view.sticker_group = SHAPES;
+        view.library_shelf = Shelf::Shapes;
         let ctx = egui::Context::default();
         let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0)));
         let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
@@ -17602,8 +17910,7 @@ mod tests {
         let mut shell = Shell::new(decoders, encoders, Settings::default());
         shell.open_folder(&temp).unwrap();
         let mut view = ViewState::new();
-        view.library_shelf = Shelf::Stickers;
-        view.sticker_group = SHAPES;
+        view.library_shelf = Shelf::Shapes;
         let ctx = egui::Context::default();
         let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0)));
         let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
@@ -22228,6 +22535,68 @@ mod tests {
         }
     }
 
+    /// The dialog's Audio rows choose the project's limiter ceiling and
+    /// loudness target, as one undo step each: the limiter on at -1 dBTP
+    /// and the mix as mixed until a user picks otherwise.
+    #[test]
+    fn the_export_dialog_chooses_the_limiter_and_a_loudness_target() {
+        let (mut shell, temp) = open_span("mastering", 1_000_000);
+        let mut view = ViewState::new();
+        view.export_open = true;
+        view.export_path = temp.join("cut.mp4").display().to_string();
+        assert_eq!(view.export.audio.ceiling, Some(-1.0));
+        assert_eq!(view.export.audio.loudness, None);
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let pick = |shell: &mut Shell, view: &mut ViewState, name: &str| {
+            let output = frame(shell, view, Vec::new());
+            let pos = last_text_pos(&output, name)
+                .unwrap_or_else(|| panic!("no {name} in the dialog: {}", painted_text(&output)));
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            frame(
+                shell,
+                view,
+                vec![egui::Event::PointerMoved(pos), press(true)],
+            );
+            frame(shell, view, vec![press(false)]);
+        };
+        pick(&mut shell, &mut view, "-14 LUFS");
+        assert_eq!(view.export.audio.loudness, Some(-14.0));
+        pick(&mut shell, &mut view, "-2 dBTP");
+        assert_eq!(view.export.audio.ceiling, Some(-2.0));
+        pick(&mut shell, &mut view, "No limiter");
+        assert_eq!(view.export.audio.ceiling, None);
+        pick(&mut shell, &mut view, "As mixed");
+        assert_eq!(view.export.audio.loudness, None);
+        pick(&mut shell, &mut view, "-1 dBTP");
+        assert_eq!(view.export.audio.ceiling, Some(-1.0));
+        assert_eq!(shell.draft().unwrap().mastering.ceiling, Some(-1.0));
+        pick(&mut shell, &mut view, "-16 LUFS");
+        assert_eq!(shell.draft().unwrap().mastering.loudness, Some(-16.0));
+        // Undo takes the project back, and the dialog follows it.
+        shell.undo().unwrap();
+        frame(&mut shell, &mut view, Vec::new());
+        assert_eq!(shell.draft().unwrap().mastering.loudness, None);
+        assert_eq!(view.export.audio.loudness, None);
+    }
+
     #[test]
     fn the_export_dialog_writes_a_movie_as_a_job_and_offers_its_folder() {
         let (mut shell, temp) = open_span("movie", 1_000_000);
@@ -22280,6 +22649,26 @@ mod tests {
         ] {
             assert!(text.contains(label), "the dialog has no {label}");
         }
+        // On a window this short the dialog's foot, with its Export
+        // button, is scrolled into view.
+        let middle = Pos2::new(640.0, 500.0);
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(middle)],
+        );
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -2000.0),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }],
+        );
+        let output = frame(&mut shell, &mut view, Vec::new());
         let export = last_text_pos(&output, "Export").expect("an Export button");
         for events in click(export) {
             frame(&mut shell, &mut view, events);
@@ -23831,6 +24220,10 @@ mod tests {
             picture(&mut harness, name);
         }
         harness.state_mut().1.library_query.clear();
+        // The shape shelf: the shapes, the pen and the brush.
+        harness.state_mut().1.library_shelf = Shelf::Shapes;
+        harness.run_steps(4);
+        picture(&mut harness, "shapes");
         // A search with no match: the empty shelf's line has a glyph the
         // test fonts lack.
         harness.state_mut().1.library_shelf = Shelf::Media;
@@ -24217,6 +24610,60 @@ mod tests {
         shell
     }
 
+    /// Translate on the caption list opens its choice: the model it uses,
+    /// a language search, the captions to send, and the button; with no
+    /// model set up it says how to set one up instead.
+    #[test]
+    fn translate_opens_a_choice_of_language_and_captions_or_says_how_to_set_up() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-translate-row-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("said")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1000.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Filters;
+                    view
+                }),
+            );
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Search languages").is_none());
+        harness.get_by_label("Translate").click();
+        harness.run_steps(2);
+        assert!(
+            harness
+                .query_by_label_contains("on this machine. The captions stay on this computer")
+                .is_some()
+        );
+        assert!(harness.query_by_label("All 1 caption").is_some());
+        assert!(harness.query_by_label("Selected 1").is_some());
+        assert!(harness.query_by_label("Choose a language").is_some());
+        harness.get_by_label("Search languages").click();
+        harness.run_steps(1);
+        harness.get_by_label("Search languages").type_text("fren");
+        harness.run_steps(2);
+        assert!(harness.query_by_label("German").is_none());
+        harness.get_by_label("French").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Translate into French").is_some());
+        // Both models off: the row says how to set one up and offers nothing to press.
+        harness
+            .state_mut()
+            .0
+            .update_settings(|settings| settings.model.local = false);
+        harness.run_steps(2);
+        assert!(harness.query_by_label_contains("both are off").is_some());
+        assert!(harness.query_by_label("Search languages").is_none());
+        assert!(harness.query_by_label("Translate into French").is_none());
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     /// A title in a face that varies has a slider for each of its axes,
     /// which moves the title's own setting of the face.
     #[test]
@@ -24421,6 +24868,224 @@ mod tests {
         harness.get_by_label("shaping").click();
         harness.run_steps(3);
         assert_eq!(harness.state().0.inspection().unwrap().font, "shaping.ttf");
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// The Gradient switch fills the letters from their color to dark;
+    /// the end color, the angle and Radial change it, and off takes it
+    /// away.
+    #[test]
+    fn a_title_takes_a_gradient_from_the_inspector() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-gradient-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1600.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness.run_steps(4);
+        assert!(harness.state().0.text_gradient().is_none());
+        assert_eq!(harness.query_all_by_label("Radial").count(), 0);
+        harness.get_by_label("Gradient").click();
+        harness.run_steps(3);
+        let gradient = harness.state().0.text_gradient().unwrap();
+        assert_eq!(gradient.stops.len(), 2);
+        assert_eq!(gradient.stops[1].color, "#000000");
+        // The end color picked in its row.
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .colors
+            .insert("gradient-end".to_owned(), egui::Color32::BLUE);
+        harness.run_steps(4);
+        let gradient = harness.state().0.text_gradient().unwrap();
+        assert_eq!(gradient.stops[1].color, "#0000FF");
+        assert!(harness.query_all_by_label("Angle").count() > 0);
+        harness.get_by_label("Radial").click();
+        harness.run_steps(3);
+        assert!(harness.state().0.text_gradient().unwrap().radial);
+        harness.get_by_label("Gradient").click();
+        harness.run_steps(3);
+        assert!(harness.state().0.text_gradient().is_none());
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// The Typing section types a title in with a blinking caret, takes
+    /// the caret off, and takes typing off.
+    #[test]
+    fn a_title_is_typed_in_from_the_inspector() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-typing-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 3200.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .open
+            .insert("typing".to_owned());
+        harness.run_steps(4);
+        assert!(harness.state().0.text_typing().is_none());
+        assert_eq!(harness.query_all_by_label("Caret").count(), 0);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "Typing")
+            .click();
+        harness.run_steps(4);
+        let typing = harness.state().0.text_typing().unwrap();
+        assert_eq!(typing.rate, 12.0);
+        assert_eq!(typing.caret.as_ref().map(|caret| caret.blink), Some(2.0));
+        // The caret's color picked in its row.
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .colors
+            .insert("caret-color".to_owned(), egui::Color32::RED);
+        harness.run_steps(4);
+        let typing = harness.state().0.text_typing().unwrap();
+        assert_eq!(typing.caret.unwrap().color, "#FF0000");
+        harness.get_by_label("Caret").click();
+        harness.run_steps(4);
+        let typing = harness.state().0.text_typing().unwrap();
+        assert!(typing.caret.is_none() && typing.rate == 12.0);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "Typing")
+            .click();
+        harness.run_steps(4);
+        assert!(harness.state().0.text_typing().is_none());
+        harness.state_mut().0.undo().unwrap();
+        harness.run_steps(2);
+        assert!(harness.state().0.text_typing().is_some());
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// The Even-width digits switch turns tabular figures on and off, and
+    /// the Features field takes any list of features.
+    #[test]
+    fn a_title_turns_font_features_on_from_the_inspector() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-features-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1600.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness.run_steps(4);
+        assert_eq!(harness.state().0.text_font_features(), "");
+        harness.get_by_label("Even-width digits").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.text_font_features(), "tnum=1");
+        // Typed features join; the switch keeps them when it goes off.
+        let field = harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Features");
+        field.click();
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, "Features")
+            .type_text("tnum=1,liga=0");
+        harness.run_steps(1);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.text_font_features(), "tnum=1,liga=0");
+        harness.get_by_label("Even-width digits").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.text_font_features(), "liga=0");
+        // What does not read is refused and changes nothing.
+        assert!(
+            harness
+                .state_mut()
+                .0
+                .set_text_font_features("tnum=yes")
+                .is_err()
+        );
+        assert_eq!(harness.state().0.text_font_features(), "liga=0");
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Letters selected in a title's text box take a color of their own
+    /// from the Color row, and keep their selection for more.
+    #[test]
+    fn selected_letters_of_a_title_take_a_color_of_their_own() {
+        use cutlass_model::SegmentId;
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-range-color-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        shell.set_text("Hello world".to_owned()).unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1600.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness.run_steps(4);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, "Text")
+            .click();
+        harness.run_steps(3);
+        harness.key_press(Key::Home);
+        harness.run_steps(2);
+        for _ in 0..5 {
+            harness.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+            harness.run_steps(1);
+        }
+        assert_eq!(harness.state().1.inspector.text_selection, Some((0, 5)));
+        assert_eq!(harness.state().0.text_range_color(0, 5), None);
+        // A color picked in the row while the letters are selected.
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .colors
+            .insert("text-range-color".to_owned(), egui::Color32::RED);
+        harness.run_steps(4);
+        let shell = &harness.state().0;
+        assert_eq!(shell.text_range_color(0, 5).as_deref(), Some("#FF0000"));
+        assert_eq!(shell.text_range_color(5, 11), None);
+        assert_eq!(shell.text_words().unwrap(), "Hello world");
+        assert_eq!(harness.state().1.inspector.text_selection, Some((0, 5)));
+        // One step back.
+        harness.state_mut().0.undo().unwrap();
+        harness.run_steps(2);
+        assert_eq!(harness.state().0.text_range_color(0, 5), None);
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }
@@ -24798,6 +25463,15 @@ mod tests {
         harness.run_steps(4);
         assert!(look(&harness).curve_on);
         assert_eq!(look(&harness).curve, cutlass_editor::CURVE_START);
+        // Fit to circle rings the lines, and shows the ring's radius.
+        assert_eq!(harness.query_all_by_label("Radius").count(), 0);
+        harness.get_by_label("Fit to circle").click();
+        harness.run_steps(4);
+        assert!(look(&harness).curve_fit && look(&harness).curve_on);
+        assert!(harness.query_all_by_label("Radius").count() > 0);
+        harness.get_by_label("Fit to circle").click();
+        harness.run_steps(4);
+        assert!(!look(&harness).curve_fit && look(&harness).curve_on);
         picture(&mut harness, "title-parts-styled");
         switch(&harness, "Curve");
         harness.run_steps(4);

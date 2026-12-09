@@ -60,6 +60,7 @@ class GesturesTest {
             model.selectedClip = null
             model.seek(0)
         }
+        compose.waitUntil(30_000) { model.lanes.firstOrNull { it.main }?.clips?.size == 2 }
     }
 
     @After

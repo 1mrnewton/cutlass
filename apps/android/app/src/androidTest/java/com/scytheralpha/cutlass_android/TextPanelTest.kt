@@ -129,7 +129,7 @@ class TextPanelTest {
         show()
         // Nothing selected is the title itself, which starts plain.
         compose.onNodeWithContentDescription("Bold").assertIsOff()
-        compose.onNodeWithContentDescription("Words").performTextInputSelection(TextRange(0, 5))
+        compose.onNodeWithContentDescription("Enter text").performTextInputSelection(TextRange(0, 5))
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Bold").performClick()
         compose.waitForIdle()
@@ -141,7 +141,7 @@ class TextPanelTest {
         compose.onNodeWithContentDescription("Italic").assertIsOff()
 
         // The other word shows its own pattern, and takes an underline.
-        compose.onNodeWithContentDescription("Words").performTextInputSelection(TextRange(11, 6))
+        compose.onNodeWithContentDescription("Enter text").performTextInputSelection(TextRange(11, 6))
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Bold").assertIsOff()
         compose.onNodeWithContentDescription("Underline").performClick()
@@ -152,7 +152,7 @@ class TextPanelTest {
 
         // A caret alone is the title itself again: italic becomes its own
         // pattern, as on the desktop and the iPhone, and every letter has it.
-        compose.onNodeWithContentDescription("Words").performTextInputSelection(TextRange(3))
+        compose.onNodeWithContentDescription("Enter text").performTextInputSelection(TextRange(3))
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Bold").assertIsOff()
         compose.onNodeWithContentDescription("Italic").performClick()

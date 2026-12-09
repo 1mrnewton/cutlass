@@ -50,26 +50,34 @@ class MasksTest {
                 val model = EditorModel(createProject(Places.root), scope)
                 until("the project opens") { !model.isOpening }
                 model.importFile(still.path)
+                model.settled()
                 assertNotNull(model.notice?.text ?: "", model.selectedClip)
                 assertTrue(model.maskShapeList.any { it.key == "brush" })
 
                 model.addMask("circle")
+                model.settled()
                 model.addMask("rectangle")
+                model.settled()
                 assertEquals(listOf("circle", "rectangle"), model.masks.map { it.shape })
                 assertEquals("the new mask is in hand", 1, model.maskIndex)
                 assertNotNull(model.maskHandles)
 
                 model.editMask(model.maskInHand!!.copy(mode = "subtract"), live = false)
+                model.settled()
                 assertEquals("subtract", model.masks[1].mode)
                 assertEquals("add", model.masks[0].mode)
 
                 // A slider drag: live steps, then the release, are one undo step.
                 val before = model.maskInHand!!
                 model.editMask(before.copy(feather = 0.2), live = true)
+                model.settled()
                 model.editMask(before.copy(feather = 0.4), live = true)
+                model.settled()
                 model.editMask(before.copy(feather = 0.5), live = false)
+                model.settled()
                 assertEquals(0.5, model.maskInHand!!.feather, 1e-6)
                 model.undo()
+                model.settled()
                 assertEquals(0.0, model.maskInHand!!.feather, 1e-6)
 
                 // The middle knob moves the mask; the drag is one undo step.
@@ -78,25 +86,34 @@ class MasksTest {
                 var refused = false
                 assertTrue(model.beginMaskDrag(middle) { refused = true })
                 model.dragMask(middle + Offset(10f, 0f))
+                model.settled()
                 model.dragMask(middle + Offset(40f, 0f))
+                model.settled()
                 model.endMaskDrag()
+                model.settled()
                 // The drag runs on the Rust queue; its answer lands after.
                 until("the mask moves") { refused || model.maskInHand!!.x > before.x }
                 assertFalse("Rust took the drag", refused)
                 model.undo()
+                model.settled()
                 assertEquals(before.x, model.maskInHand!!.x, 1e-6)
 
                 model.moveMask(up = true)
+                model.settled()
                 assertEquals(listOf("rectangle", "circle"), model.masks.map { it.shape })
                 assertEquals(0, model.maskIndex)
                 model.undo()
+                model.settled()
 
                 model.addMask("text")
+                model.settled()
                 model.setMaskText("Hi")
+                model.settled()
                 assertEquals("Hi", model.maskInHand!!.text)
 
                 val (width, height) = model.canvasSize!!
                 model.addMask("brush")
+                model.settled()
                 model.maskBrushSize = width / 10
                 model.paintMask(
                     listOf(
@@ -109,6 +126,7 @@ class MasksTest {
                 assertEquals("brush", brushed.shape)
 
                 model.addMask("pen")
+                model.settled()
                 val pen = model.maskIndex
                 model.penPoints = listOf(
                     Offset((width * 0.5).toFloat(), (height * 0.2).toFloat()),
@@ -116,12 +134,14 @@ class MasksTest {
                     Offset((width * 0.2).toFloat(), (height * 0.8).toFloat()),
                 )
                 model.finishOutline()
+                model.settled()
                 assertEquals(MaskTool.HANDLES, model.maskTool)
                 assertTrue(model.penPoints.isEmpty())
                 assertNotEquals(0.0, model.masks[pen].width)
 
                 val count = model.masks.size
                 model.removeMask()
+                model.settled()
                 assertEquals(count - 1, model.masks.size)
             }
         } finally {

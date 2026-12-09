@@ -53,13 +53,20 @@ class EditorFlowTest {
             withContext(Dispatchers.Main) {
                 val model = opened(scope)
                 model.importFile(still.path)
+                model.settled()
                 assertTrue(model.notice?.text ?: "", model.hasClips)
                 assertTrue("a still lasts", model.durationUs > 0)
+                // With no screen, the picture is read only while a still is held.
+                model.holdStill()
                 until("the picture draws") { model.picture != null }
+                model.releaseStill()
                 model.seek(model.durationUs / 2)
+                model.settled()
                 model.split()
+                model.settled()
                 assertEquals(2, model.lanes.first { it.main }.clips.size)
                 model.undo()
+                model.settled()
                 assertEquals(1, model.lanes.first { it.main }.clips.size)
 
                 val editor = model.beginExport()
@@ -84,8 +91,12 @@ class EditorFlowTest {
 
                 val again = opened(scope)
                 again.importFile(movie.path)
+                again.settled()
                 assertTrue(again.notice?.text ?: "", again.hasClips)
+                // With no screen, the picture is read only while a still is held.
+                again.holdStill()
                 until("the movie draws") { again.picture != null }
+                again.releaseStill()
                 assertTrue(again.durationUs > 0)
             }
         } finally {

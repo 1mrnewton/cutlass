@@ -69,6 +69,19 @@ class TextPanelTest {
         scope.cancel()
     }
 
+    /**
+     * Wait for every call sent to Rust so far, and the reads its answers
+     * send, then for the screen: a tap's edit lands after Compose is idle.
+     */
+    private fun settle() {
+        repeat(3) {
+            val done = java.util.concurrent.atomic.AtomicBoolean(false)
+            compose.runOnUiThread { model.afterSent { done.set(true) } }
+            compose.waitUntil(10_000) { done.get() }
+        }
+        compose.waitForIdle()
+    }
+
     /** Read Rust in turn on the queue, after every call sent before, and wait for the answer. */
     private fun <T> read(work: (EditorInterface) -> T): T {
         var answer: Result<T>? = null
@@ -85,7 +98,7 @@ class TextPanelTest {
 
     private fun show() {
         compose.setContent { TextPanel(model, title) {} }
-        compose.waitForIdle()
+        settle()
     }
 
     @Test
@@ -100,7 +113,7 @@ class TextPanelTest {
         compose.onAllNodesWithText(last.label).assertCountEquals(0)
 
         compose.onNodeWithContentDescription("Search fonts").performTextInput(last.label.uppercase())
-        compose.waitForIdle()
+        settle()
         var matched: List<Font>? = null
         compose.runOnUiThread { model.fontsMatching(last.label) { matched = it } }
         compose.waitUntil(5_000) { matched != null }
@@ -112,11 +125,11 @@ class TextPanelTest {
         }
 
         compose.onNodeWithContentDescription("Search fonts").performTextInput(" qqzzxx")
-        compose.waitForIdle()
+        settle()
         compose.onNodeWithText("No fonts match.").assertIsDisplayed()
 
         compose.onNodeWithContentDescription("Clear search").performClick()
-        compose.waitForIdle()
+        settle()
         compose.onAllNodesWithText(first.label).onFirst().assertIsDisplayed()
         var all: List<Font>? = null
         compose.runOnUiThread { model.fontsMatching("") { all = it } }
@@ -130,9 +143,9 @@ class TextPanelTest {
         // Nothing selected is the title itself, which starts plain.
         compose.onNodeWithContentDescription("Bold").assertIsOff()
         compose.onNodeWithContentDescription("Enter text").performTextInputSelection(TextRange(0, 5))
-        compose.waitForIdle()
+        settle()
         compose.onNodeWithContentDescription("Bold").performClick()
-        compose.waitForIdle()
+        settle()
 
         assertTrue(model.notice?.text ?: "", pattern(0, 5).bold)
         assertFalse("the second word stays plain", pattern(6, 11).bold)
@@ -142,10 +155,10 @@ class TextPanelTest {
 
         // The other word shows its own pattern, and takes an underline.
         compose.onNodeWithContentDescription("Enter text").performTextInputSelection(TextRange(11, 6))
-        compose.waitForIdle()
+        settle()
         compose.onNodeWithContentDescription("Bold").assertIsOff()
         compose.onNodeWithContentDescription("Underline").performClick()
-        compose.waitForIdle()
+        settle()
         compose.onNodeWithContentDescription("Underline").assertIsOn()
         assertTrue(pattern(6, 11).underline)
         assertFalse(pattern(0, 5).underline)
@@ -153,19 +166,21 @@ class TextPanelTest {
         // A caret alone is the title itself again: italic becomes its own
         // pattern, as on the desktop and the iPhone, and every letter has it.
         compose.onNodeWithContentDescription("Enter text").performTextInputSelection(TextRange(3))
-        compose.waitForIdle()
+        settle()
         compose.onNodeWithContentDescription("Bold").assertIsOff()
         compose.onNodeWithContentDescription("Italic").performClick()
-        compose.waitForIdle()
+        settle()
         compose.onNodeWithContentDescription("Italic").assertIsOn()
         assertTrue(pattern(0, 11).italic)
         assertTrue(style().italic)
         assertFalse(style().bold)
         // Each tap was one undo step.
         compose.runOnUiThread { model.undo() }
+        settle()
         assertFalse(pattern(0, 11).italic)
         assertTrue(pattern(6, 11).underline)
         compose.runOnUiThread { model.undo() }
+        settle()
         assertFalse(pattern(6, 11).underline)
         assertTrue(pattern(0, 5).bold)
     }
@@ -182,18 +197,20 @@ class TextPanelTest {
         // Moving the thumb and letting go is one undo step.
         compose.onNodeWithContentDescription("Weight")
             .performSemanticsAction(SemanticsActions.SetProgress) { it(700f) }
-        compose.waitForIdle()
+        settle()
         assertEquals(model.notice?.text ?: "", 700.0, weight(), 0.5)
         compose.runOnUiThread { model.undo() }
+        settle()
         assertEquals(400.0, weight(), 0.0)
 
         // A face with one fixed design has no axes, so no sliders.
         val fixed = model.fonts.map { it.name }.filter { '[' !in it && '@' !in it }.firstOrNull { face ->
             compose.runOnUiThread { model.setTextFont(title, face) }
+            settle()
             axes().isEmpty()
         }
         assertNotNull("no face without axes was found", fixed)
-        compose.waitForIdle()
+        settle()
         compose.onAllNodesWithContentDescription("Weight").assertCountEquals(0)
         compose.onAllNodesWithContentDescription("Optical size").assertCountEquals(0)
     }

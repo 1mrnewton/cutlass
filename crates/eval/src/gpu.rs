@@ -54,6 +54,13 @@ pub enum GpuSource {
         seed: u32,
         mask: Option<CanvasMasks>,
     },
+    /// A glass shape over every layer before it: those layers, run through
+    /// `steps` (its frost) when it has any, bent through the shape's
+    /// rounded edge and lit on its rim, inside the shape only.
+    Glass {
+        steps: Vec<Step>,
+        glass: Box<crate::GlassPass>,
+    },
     /// Every layer before it, kept as much as a clip's masks keep.
     Cut(CanvasMasks),
     /// Every layer before it, kept only where a clip's selection is.
@@ -388,6 +395,24 @@ impl GpuLayer {
         Self {
             source: GpuSource::Rgba(picture),
             placement,
+            backdrop: None,
+        }
+    }
+
+    /// A glass shape over everything below it on a `width` by `height`
+    /// canvas, frosted by `steps` first.
+    pub(crate) fn glass(
+        steps: Vec<Step>,
+        glass: crate::GlassPass,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        Self {
+            source: GpuSource::Glass {
+                steps,
+                glass: Box::new(glass),
+            },
+            placement: Placement::canvas(width, height),
             backdrop: None,
         }
     }

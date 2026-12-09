@@ -72,6 +72,7 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                     .map(|backdrop| (backdrop.cover, backdrop.radius)),
             },
             GpuSource::Effect(steps, mask) => Layer::Effect(steps, mask.as_ref()),
+            GpuSource::Glass { steps, glass } => Layer::Glass { steps, glass },
             GpuSource::BodyEffect {
                 steps,
                 subject,
@@ -428,6 +429,104 @@ mod tests {
             }
             assert!(inside > 0 && inside < drawn.len() / 4, "{shape:?} splits");
         }
+    }
+
+    /// A 100 by 100 glass square in the middle of a 200 by 200 canvas over
+    /// `backdrop`, with `look` as (bend, shine, split), lit from the upper
+    /// left; what the canvas shows.
+    fn through_glass(renderer: &Renderer, backdrop: &[u8], look: (f32, f32, f32)) -> Vec<u8> {
+        let shape = cutlass_model::MaterialShape::preset(
+            "pane".into(),
+            cutlass_model::ShapeKind::Rectangle,
+            100.0,
+            100.0,
+        );
+        let glass = cutlass_eval::GlassPass {
+            field: cutlass_eval::glass_field(&shape).expect("a field"),
+            // Canvas pixels to the square's box: -1 to 1 across, y up.
+            frame: cutlass_effects::flat_frame([0.02, 0.0, -2.0, 0.0, -0.02, 2.0]),
+            half: [50.0, 50.0],
+            edge: 0.4,
+            bend: look.0,
+            shine: look.1,
+            split: look.2,
+            light: 135.0,
+        };
+        let frame = FrameLayers {
+            width: 200,
+            height: 200,
+            layers: vec![
+                picture_layer(200, 200, backdrop.to_vec()),
+                GpuLayer {
+                    source: GpuSource::Glass {
+                        steps: Vec::new(),
+                        glass: Box::new(glass),
+                    },
+                    placement: Placement::canvas(200, 200),
+                    backdrop: None,
+                },
+            ],
+        };
+        let canvas = renderer.canvas(200, 200).expect("canvas");
+        renderer.draw_frame(&canvas, &frame).expect("draw");
+        renderer.read(&canvas).expect("read")
+    }
+
+    #[test]
+    fn glass_bends_only_near_its_edge_and_lights_the_rim_facing_the_light() {
+        let Some(renderer) = renderer() else {
+            return;
+        };
+        let at = |x: usize, y: usize| (y * 200 + x) * 4;
+        // Upright stripes 6 pixels wide, black and white.
+        let stripes: Vec<u8> = (0..200 * 200)
+            .flat_map(|index| {
+                let value = if (index % 200) / 6 % 2 == 0 { 0 } else { 255 };
+                [value, value, value, 255]
+            })
+            .collect();
+        // Glass that does nothing leaves the picture as it was.
+        let none = through_glass(&renderer, &stripes, (0.0, 0.0, 0.0));
+        let off = none
+            .iter()
+            .zip(&stripes)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(off <= 2, "nothing changed, but {off}");
+
+        let bent = through_glass(&renderer, &stripes, (1.0, 0.0, 0.0));
+        let differs = |x: usize, y: usize| bent[at(x, y)].abs_diff(stripes[at(x, y)]) > 40;
+        // Outside the square, and in its flat middle, the stripes are where
+        // they were.
+        for x in (0..48).chain(152..200) {
+            assert!(!differs(x, 100), "outside, at {x}");
+        }
+        for x in 80..120 {
+            assert!(!differs(x, 100), "flat middle, at {x}");
+        }
+        // On the curved rim they are read from further in.
+        let moved = (51..65).filter(|&x| differs(x, 100)).count();
+        assert!(moved >= 4, "only {moved} of the rim's pixels moved");
+
+        // Shine on a grey picture: the rim lights, the top edge (facing
+        // the light at the upper left) more than the bottom one, and the
+        // middle stays grey.
+        let grey: Vec<u8> = [120, 120, 120, 255].repeat(200 * 200);
+        let lit = through_glass(&renderer, &grey, (0.0, 1.0, 0.0));
+        let top = lit[at(100, 50)];
+        let bottom = lit[at(100, 149)];
+        assert!(top > 200, "the lit rim is bright, not {top}");
+        assert!(
+            bottom > 120 && bottom < top,
+            "the far rim {bottom} is dimmer than {top}"
+        );
+        assert!(
+            lit[at(100, 100)].abs_diff(120) <= 2,
+            "the middle is {}",
+            lit[at(100, 100)]
+        );
+        assert!(lit[at(20, 20)].abs_diff(120) <= 1);
     }
 
     #[test]

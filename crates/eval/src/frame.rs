@@ -274,8 +274,10 @@ fn gpu_layers(
     let mut out = Vec::new();
     let (bound, effects): (Vec<RecipeMark>, Vec<RecipeMark>) =
         effects.into_iter().partition(|mark| mark.bound.is_some());
-    let effect =
-        |mark: RecipeMark| GpuLayer::effect(mark.steps, mark.mask, extent.width, extent.height);
+    let effect = |mark: RecipeMark| match mark.glass {
+        Some(glass) => GpuLayer::glass(mark.steps, glass, extent.width, extent.height),
+        None => GpuLayer::effect(mark.steps, mark.mask, extent.width, extent.height),
+    };
     // Each with whether it runs just under its own clip: a shape's frost.
     let mut marks: Vec<((i32, usize, usize), bool, GpuLayer)> = effects
         .into_iter()
@@ -3166,6 +3168,95 @@ mod recipe_tests {
         // A hidden tile frosts nothing.
         draft.tracks[0].segments[0].visible = false;
         assert!(effects(&layers(&draft, 600_000)).is_empty());
+    }
+
+    #[test]
+    fn a_glass_shape_bends_what_is_under_it_frosted_or_clear() {
+        let glass_at = |frame: &FrameLayers| {
+            frame
+                .layers
+                .iter()
+                .enumerate()
+                .filter_map(|(at, layer)| match &layer.source {
+                    GpuSource::Glass { steps, glass } => {
+                        Some((at, steps.clone(), (**glass).clone()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let plain = layers(&with_frosted_tile(0.0), 600_000);
+        let mut draft = with_frosted_tile(0.0);
+        draft.materials.shapes[0].glass = Some(cutlass_model::ShapeGlass::default());
+        let frame = layers(&draft, 600_000);
+        // Clear glass: no frost steps, and the layer sits just under the
+        // tile, which is drawn on it.
+        assert_eq!(frame.layers.len(), plain.layers.len() + 1);
+        let found = glass_at(&frame);
+        assert_eq!(found.len(), 1);
+        let (at, steps, glass) = &found[0];
+        assert_eq!(*at, frame.layers.len() - 2);
+        assert!(steps.is_empty());
+        assert_eq!(glass.half, [50.0, 50.0]);
+        let (edge, bend, shine, split, light) = cutlass_model::SHAPE_GLASS;
+        #[allow(clippy::cast_possible_truncation)]
+        let expected = [
+            edge as f32,
+            bend as f32,
+            shine as f32,
+            split as f32,
+            light as f32,
+        ];
+        assert_eq!(
+            [
+                glass.edge,
+                glass.bend,
+                glass.shine,
+                glass.split,
+                glass.light
+            ],
+            expected
+        );
+        // The frame takes the canvas's middle to the box's middle.
+        let middle = cutlass_effects::frame_point(glass.frame, 200.0, 100.0).unwrap();
+        assert!(middle.0.abs() < 1e-3 && middle.1.abs() < 1e-3, "{middle:?}");
+        assert!(
+            effects(&frame).is_empty(),
+            "the glass is the only layer under the tile"
+        );
+
+        // Frosted glass runs the frost's steps, then bends them; faded to
+        // half, it bends half as much.
+        draft.materials.shapes[0].frost = 1.0;
+        draft.tracks[0].segments[0].clip.alpha = 0.5;
+        let found = glass_at(&layers(&draft, 600_000));
+        let (_, steps, glass) = &found[0];
+        let recipe = crate::effect::frost_recipe().expect("the frost recipe");
+        let half = [("blur".to_owned(), 0.5), ("grain".to_owned(), 0.5)]
+            .into_iter()
+            .collect();
+        assert_eq!(*steps, recipe.steps_with(Micros(0), &half));
+        assert!((glass.bend - bend as f32 * 0.5).abs() < 1e-6);
+
+        // Glass that bends, shines and splits nothing leaves the frost.
+        draft.materials.shapes[0].glass = Some(cutlass_model::ShapeGlass {
+            bend: 0.0,
+            shine: 0.0,
+            split: 0.0,
+            ..cutlass_model::ShapeGlass::default()
+        });
+        let frame = layers(&draft, 600_000);
+        assert!(glass_at(&frame).is_empty());
+        assert_eq!(effects(&frame).len(), 1);
+
+        // A hidden or fully faded tile has no glass.
+        draft.materials.shapes[0].frost = 0.0;
+        draft.materials.shapes[0].glass = Some(cutlass_model::ShapeGlass::default());
+        draft.tracks[0].segments[0].clip.alpha = 0.0;
+        assert!(glass_at(&layers(&draft, 600_000)).is_empty());
+        draft.tracks[0].segments[0].clip.alpha = 1.0;
+        draft.tracks[0].segments[0].visible = false;
+        assert!(glass_at(&layers(&draft, 600_000)).is_empty());
     }
 
     /// A compound clip is drawn as one picture from its own rows, so a

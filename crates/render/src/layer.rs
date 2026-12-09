@@ -142,6 +142,13 @@ pub enum Layer<'a> {
     },
     /// An effect over everything drawn before it in the same list.
     Effect(&'a [Step], Option<&'a cutlass_effects::CanvasMasks>),
+    /// A glass shape over everything drawn before it in the same list:
+    /// that picture, through `steps` (its frost) when there are any, bent
+    /// through the shape's edge inside its outline.
+    Glass {
+        steps: &'a [Step],
+        glass: &'a cutlass_eval::GlassPass,
+    },
     /// A body effect over everything drawn before it in the same list: its
     /// steps read `subject`, layers drawn on a canvas the size of this one
     /// whose alpha is the subject of the clip the effect is bound to,

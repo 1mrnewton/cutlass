@@ -482,6 +482,9 @@ jobs:
             rm -rf "$dir"
           fi
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+          # The bundled models' downloads too, which the checkout's own
+          # target folder would lose each run.
+          echo "CUTLASS_MODEL_CACHE=${RUNNER_WORKSPACE}-models" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools
@@ -536,6 +539,9 @@ jobs:
             rm -rf "$dir"
           fi
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+          # The bundled models' downloads too, which the checkout's own
+          # target folder would lose each run.
+          echo "CUTLASS_MODEL_CACHE=${RUNNER_WORKSPACE}-models" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools

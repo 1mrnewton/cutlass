@@ -13863,12 +13863,18 @@ mod tests {
             "Eyes",
             "Makeup",
             "Natural",
-            "Manual",
             "Protect face",
             "Later",
         ] {
             assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
         }
+        // Manual sits at the foot of the page, under the panel's edge when
+        // Skin asks to download the face detector, as it does wherever the
+        // detector is not on disk: with Skin shut, it is in view.
+        view.inspector.open.remove("retouch-skin");
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        assert!(lines.iter().any(|line| line == "Manual"), "{lines:?}");
         shell.set_chroma("", 0.0, 0.0).unwrap();
         assert!(shell.inspection().unwrap().chroma.is_none());
         assert!(shell.set_chroma("#00ff00", 2.0, 0.0).is_err());

@@ -23,6 +23,7 @@ mod effect;
 mod enhance;
 mod frame;
 mod freeze;
+mod glass;
 mod gpu;
 mod heard;
 mod lottie;
@@ -66,6 +67,7 @@ pub use freeze::{
     FREEZE_DURATION, FREEZE_EDGE, FreezeMiss, FreezePoint, FrozenImage, freeze_image, freeze_point,
     media_poster,
 };
+pub use glass::{GlassField, GlassPass, MAX_FIELD_EDGE, glass_field};
 pub use gpu::{
     DefocusField, FrameLayers, GpuBackdrop, GpuLayer, GpuSource, IRIS_ONE, Iris, MOVE_BLUR_STEPS,
     MOVE_BLUR_TAPS, MoveBlurField, SelectionCut, YuvSamples,

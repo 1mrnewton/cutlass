@@ -1164,8 +1164,13 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         refreshMaskHandles()
     }
 
-    private fun refreshMaskHandles() {
-        if (masks.isNotEmpty() && maskIndex >= masks.size) maskIndex = masks.size - 1
+    /**
+     * Read the knobs of the mask in hand. `clamp` keeps the index inside the
+     * masks shown; a mask just added is not among them until the selection
+     * is read again, which clamps then.
+     */
+    private fun refreshMaskHandles(clamp: Boolean = true) {
+        if (clamp && masks.isNotEmpty() && maskIndex >= masks.size) maskIndex = masks.size - 1
         val clip = selectedClip
         val index = maskIndex.coerceAtLeast(0).toUInt()
         val at = playheadUs
@@ -1184,7 +1189,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val clip = selectedClip ?: return
         pause()
         val at = playheadUs
-        edit(then = { index -> chooseMask(index.toInt()) }) { it.addMask(clip, false, shape, at) }
+        edit(then = { index ->
+            maskIndex = index.toInt()
+            refreshMaskHandles(clamp = false)
+        }) { it.addMask(clip, false, shape, at) }
     }
 
     /** Make the mask in hand `mask`. Changes while `live` join one undo step; the last, not live, saves. */

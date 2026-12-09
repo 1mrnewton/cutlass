@@ -184,6 +184,11 @@ pub(crate) fn field_of(
             }
         }
     }
+    // The nearest outside pixel jumps from one to the next along a curved
+    // outline, so the raw direction jitters pixel to pixel; the glass
+    // magnifies that into streaks. Averaged over a few pixels it turns as
+    // smoothly as the outline does.
+    let mut directions = smoothed(&directions, &inside, columns, rows, SMOOTH_RADIUS);
     // A pixel the edge only partly covers takes the direction of an inside
     // neighbour, so the rim bends right out to where the shape fades.
     let found = directions.clone();
@@ -222,6 +227,69 @@ pub(crate) fn field_of(
         height: size.1,
         reach,
         texels: texels.into(),
+    }
+}
+
+/// How many pixels each way the inward direction is averaged over.
+const SMOOTH_RADIUS: usize = 3;
+
+/// `directions` averaged over a box `radius` pixels each way, twice,
+/// counting inside pixels only, then made unit length again; outside
+/// pixels stay none.
+fn smoothed(
+    directions: &[[f32; 2]],
+    inside: &[bool],
+    columns: usize,
+    rows: usize,
+    radius: usize,
+) -> Vec<[f32; 2]> {
+    let mut sums: Vec<[f32; 2]> = directions.to_vec();
+    let mut line: Vec<[f32; 2]> = Vec::with_capacity(columns.max(rows));
+    for _ in 0..2 {
+        // Across each row, then down each column, as running sums.
+        for y in 0..rows {
+            line.clear();
+            line.extend_from_slice(&sums[y * columns..(y + 1) * columns]);
+            box_line(&line, radius, |x, value| sums[y * columns + x] = value);
+        }
+        for x in 0..columns {
+            line.clear();
+            line.extend((0..rows).map(|y| sums[y * columns + x]));
+            box_line(&line, radius, |y, value| sums[y * columns + x] = value);
+        }
+    }
+    sums.iter()
+        .zip(inside)
+        .map(|(&[dx, dy], &is)| {
+            let length = dx.hypot(dy);
+            if is && length > 1e-6 {
+                [dx / length, dy / length]
+            } else {
+                [0.0, 0.0]
+            }
+        })
+        .collect()
+}
+
+/// Each place of `line` as the sum of the places `radius` either side of
+/// it, handed to `put`.
+fn box_line(line: &[[f32; 2]], radius: usize, mut put: impl FnMut(usize, [f32; 2])) {
+    let mut sum = [0.0_f32; 2];
+    for value in line.iter().take(radius) {
+        sum[0] += value[0];
+        sum[1] += value[1];
+    }
+    for place in 0..line.len() {
+        if let Some(entering) = line.get(place + radius) {
+            sum[0] += entering[0];
+            sum[1] += entering[1];
+        }
+        put(place, sum);
+        if place >= radius {
+            let leaving = line[place - radius];
+            sum[0] -= leaving[0];
+            sum[1] -= leaving[1];
+        }
     }
 }
 
@@ -397,6 +465,32 @@ mod tests {
         assert!(left[1] > 240 && (120..=136).contains(&left[2]), "{left:?}");
         let top = texel(&field, field.width / 2, 6);
         assert!(top[2] < 15 && (120..=136).contains(&top[1]), "{top:?}");
+    }
+
+    #[test]
+    fn a_circle_rim_points_at_the_middle_without_jitter() {
+        let circle = MaterialShape::preset("o".into(), ShapeKind::Circle, 300.0, 300.0);
+        let field = glass_field(&circle).unwrap();
+        let (w, h) = (field.width as f32, field.height as f32);
+        let mut worst = 0.0_f32;
+        for step in 0..360 {
+            let turn = (step as f32).to_radians();
+            // A little in from the outline, in picture pixels (rows down).
+            let x = w / 2.0 + turn.cos() * w * 0.45;
+            let y = h / 2.0 - turn.sin() * h * 0.45;
+            let [_, gx, gy, cover] = texel(&field, x as u32, y as u32);
+            assert!(cover > 200, "inside at {step}");
+            let got = (f32::from(gy) / 127.5 - 1.0).atan2(f32::from(gx) / 127.5 - 1.0);
+            // Inward is back toward the middle, with y up.
+            let truth = (turn + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU);
+            let off = (got.rem_euclid(std::f32::consts::TAU) - truth).abs();
+            worst = worst.max(off.min(std::f32::consts::TAU - off));
+        }
+        assert!(
+            worst < 4_f32.to_radians(),
+            "{} degrees off",
+            worst.to_degrees()
+        );
     }
 
     #[test]

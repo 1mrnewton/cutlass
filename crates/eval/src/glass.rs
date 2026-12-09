@@ -353,7 +353,6 @@ impl Scratch {
 /// written into `out`: each place's squared distance along one line.
 fn envelope(f: &[f32], step: f32, out: &mut [f32], scratch: &mut Scratch) {
     let far = f32::MAX / 4.0;
-    let length = f.len();
     let step2 = step * step;
     #[allow(clippy::cast_precision_loss)]
     let meet = |q: usize, v: usize| {
@@ -361,8 +360,8 @@ fn envelope(f: &[f32], step: f32, out: &mut [f32], scratch: &mut Scratch) {
         ((f[q] + qf * qf * step2) - (f[v] + vf * vf * step2)) / (2.0 * step2 * (qf - vf))
     };
     let mut count = 0_usize;
-    for q in 0..length {
-        if f[q] >= far {
+    for (q, &value) in f.iter().enumerate() {
+        if value >= far {
             continue;
         }
         if count == 0 {

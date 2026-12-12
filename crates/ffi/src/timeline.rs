@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use cutlass_editor::{
-    GestureError, GestureOutcome, MoveGesture, Pointer, RowGroup, TimelineScale, TrimGesture,
-    lanes, move_gesture, row_group, row_off, trim_gesture,
+    GestureError, MoveGesture, MovePlan, Pointer, RowGroup, TimelineScale, TrimGesture, lanes,
+    plan_move, plan_move_between, row_group, row_off, trim_gesture,
 };
 use cutlass_model::{MaterialRef, Segment, TrackAttribute, TrackType};
 use cutlass_session::{Draft, Micros, Request, SegmentId, TrackId, TrimEdge};
@@ -174,41 +174,97 @@ pub struct Drag {
     pub playhead: Micros,
 }
 
-/// The move request for `segment_id` dropped at `drag`, and where it starts.
+/// What a drag's `row` names: that row, or the gap above it (the row count
+/// is the gap under the last row). Rows count from the top, as
+/// [`phone_lanes`] lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    On,
+    Between,
+}
+
+/// Where a held clip would land: on row `row`, or in a new row opened in the
+/// gap above row `row` when `opens` is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Landing {
+    pub row: u32,
+    pub opens: bool,
+}
+
+/// The requests for `segment_id` dropped at `drag`, and where it starts.
 ///
-/// The shared move gesture places it on the row under the finger, or the
-/// nearest row above of the same kind, and may snap the start. A drop that
-/// would need a new row, or a row that does not exist, is refused.
-pub(crate) fn move_request(
+/// This is the desktop's planner. On a row, the clip lands on that row, or
+/// the nearest row above of its kind, or a new row of its kind when both
+/// are taken. In a gap, it opens a row there when its kind may sit there
+/// and otherwise lands on the nearest row. A new row is inserted in the same
+/// undo step. A drop off the rows is refused.
+pub(crate) fn move_requests(
     draft: &Draft,
     segment_id: &SegmentId,
     drag: Drag,
-) -> Result<(Request, Micros), FfiError> {
-    let outcome = move_gesture(
-        draft,
-        &MoveGesture {
-            segment_id: segment_id.clone(),
-            pointer: Pointer {
-                x: drag.time.0.max(0) as f64,
-                y: f64::from(drag.row) + 0.5,
-            },
-            scale: UNIT,
-            playhead: drag.playhead,
-            snap_threshold: drag.snap,
+    spot: Spot,
+) -> Result<(Vec<Request>, Micros), FfiError> {
+    let new_track = TrackId::new(fresh(&ids(draft), "track"));
+    let moves = plan(draft, segment_id, drag, spot)?.into_moves(segment_id, new_track);
+    let start = moves
+        .iter()
+        .find(|plan| &plan.segment_id == segment_id)
+        .map(|plan| plan.start)
+        .ok_or_else(|| refused("the clip was dropped off the rows"))?;
+    Ok((cutlass_editor::move_requests(draft, &moves), start))
+}
+
+/// Where `segment_id` would land if let go at `drag`, without writing the
+/// draft. `None` when the drop would miss the rows.
+pub(crate) fn landing(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    drag: Drag,
+    spot: Spot,
+) -> Result<Option<Landing>, FfiError> {
+    let rows = lanes(draft);
+    let row_of = |index: usize| u32::try_from(index).unwrap_or(u32::MAX);
+    Ok(match plan(draft, segment_id, drag, spot)? {
+        MovePlan::Miss => None,
+        MovePlan::Moves(moves) => moves
+            .first()
+            .and_then(|lead| rows.iter().position(|row| row.track_id == lead.track_id))
+            .map(|row| Landing {
+                row: row_of(row),
+                opens: false,
+            }),
+        MovePlan::NewLane { lane, .. } => Some(Landing {
+            row: row_of(
+                rows.iter()
+                    .filter(|row| row.track_index < lane.index)
+                    .count(),
+            ),
+            opens: true,
+        }),
+    })
+}
+
+fn plan(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    drag: Drag,
+    spot: Spot,
+) -> Result<MovePlan, FfiError> {
+    let gesture = MoveGesture {
+        segment_id: segment_id.clone(),
+        pointer: Pointer {
+            x: drag.time.0.max(0) as f64,
+            y: f64::from(drag.row) + 0.5,
         },
-    )
-    .map_err(gesture_refused)?;
-    match outcome {
-        GestureOutcome::Edit(request) => {
-            let start = match &request {
-                Request::Move { start, .. } => *start,
-                _ => drag.time,
-            };
-            Ok((request, start))
-        }
-        GestureOutcome::Miss => Err(refused("the clip was dropped off the rows")),
-        GestureOutcome::NewLane { .. } => Err(refused("there is no row there for this clip")),
+        scale: UNIT,
+        playhead: drag.playhead,
+        snap_threshold: drag.snap,
+    };
+    match spot {
+        Spot::On => plan_move(draft, &gesture, &[]),
+        Spot::Between => plan_move_between(draft, &gesture, drag.row as usize, &[]),
     }
+    .map_err(gesture_refused)
 }
 
 /// The trim request for the `start` or end edge of `segment_id` dragged to

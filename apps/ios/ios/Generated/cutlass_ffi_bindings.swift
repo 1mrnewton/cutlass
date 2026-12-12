@@ -15303,6 +15303,11 @@ nonisolated public enum PickBenchModel: Equatable, Hashable {
      * The face detector.
      */
     case face
+    /**
+     * PP-HumanSeg v2 Lite, the person finder, from the `humanseg` folder.
+     * Last, so bindings made before it still name the others alike.
+     */
+    case people
 
 
 
@@ -15338,6 +15343,8 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
         
         case 6: return .face
         
+        case 7: return .people
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -15372,6 +15379,10 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
         
         case .face:
             writeInt(&buf, Int32(6))
+        
+        
+        case .people:
+            writeInt(&buf, Int32(7))
         
         }
     }

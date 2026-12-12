@@ -18,6 +18,8 @@ import SwiftUI
 ///   and says how long each selection took (the first reads the frame).
 /// - `auto`: turns Auto removal on and makes the matte.
 /// - `followbench`: times the follower at several sides and memories.
+/// - `peoplebench`: times the person finder (PP-HumanSeg), MODNet and
+///   Auto removal's model at 512, 768 and 1024, for Remove BG's routing.
 /// - `photoauto`: brings in the photo and turns Auto removal on there.
 /// - `custom`: Custom removal from a tap in the middle at 1 s.
 /// - `custom2`: the same from a tap on another object.
@@ -95,6 +97,7 @@ enum PicksBench {
         if steps.contains("download") { await download(root) }
         if steps.contains("bench") { await bench(root) }
         if steps.contains("followbench") { await bench(root, followBenches) }
+        if steps.contains("peoplebench") { await bench(root, peopleBenches) }
         guard let video = await video(model) else {
             say("no video clip")
             say("DONE")
@@ -181,6 +184,16 @@ enum PicksBench {
         (.follow(side: 640, recent: 3, half: true), 12, 0),
         (.follow(side: 576, recent: 3, half: true), 12, 0),
         (.follow(side: 512, recent: 3, half: true), 12, 0),
+    ]
+
+    /// The models Remove BG's routing would choose between, each run long
+    /// enough for a steady middle.
+    private static let peopleBenches: [(PickBenchModel, UInt32, UInt32)] = [
+        (.people, 12, 8),
+        (.portrait, 8, 3),
+        (.auto(side: 512), 6, 0),
+        (.auto(side: 768), 5, 0),
+        (.auto(side: 1024), 4, 0),
     ]
 
     private static func bench(_ root: String, _ benches: [(PickBenchModel, UInt32, UInt32)] = benches) async {

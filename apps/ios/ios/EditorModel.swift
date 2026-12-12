@@ -750,18 +750,34 @@ final class EditorModel {
         selectedClip = nil
     }
 
-    /// Drop `clip` on `row` near `startUs`. It may snap within `snapUs` and
-    /// packs in on a magnetic row.
+    /// Drop `clip` on `row` near `startUs`, or, with `between`, in the gap
+    /// above `row`, where it opens a row of its own when its kind may sit
+    /// there. It may snap within `snapUs` and packs in on a magnetic row.
     /// `landed` hears when the rows are read back after it, refused or not.
     func moveClip(
-        _ clip: String, row: Int, startUs: Int64, snapUs: Int64, landed: @escaping () -> Void = {}
+        _ clip: String, row: Int, between: Bool, startUs: Int64, snapUs: Int64,
+        landed: @escaping () -> Void = {}
     ) {
         let at = playheadUs
         edit {
             _ = try $0.moveClip(
-                clipId: clip, row: UInt32(max(row, 0)), startUs: max(startUs, 0),
-                snapUs: snapUs, playheadUs: at)
+                clipId: clip, row: UInt32(max(row, 0)), between: between,
+                startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
         } then: { _ in } read: { landed() }
+    }
+
+    /// Where `clip` would land if let go there, as `moveClip` reads it:
+    /// `nil` when it would miss the rows or Rust refused.
+    func moveLanding(
+        _ clip: String, row: Int, between: Bool, startUs: Int64, snapUs: Int64,
+        then: @escaping @MainActor (MoveLanding?) -> Void
+    ) {
+        let at = playheadUs
+        ask({
+            try $0.moveLanding(
+                clipId: clip, row: UInt32(max(row, 0)), between: between,
+                startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
+        }, then: { then((try? $0.get()) ?? nil) })
     }
 
     /// Drag the start or end edge of `clip` to `timeUs`. `landed` hears
@@ -2225,6 +2241,48 @@ extension EditorModel {
             return own
         }
         return lane
+    }
+
+    /// What Rust is told for a clip dropped on drawn `spot`: a lane as
+    /// `laneRow` reads it, or, for the gap above drawn row `spot.row`, a gap
+    /// between lanes (the lanes above it).
+    ///
+    /// Rows are drawn main first and then by kind, while lanes keep the
+    /// desktop's order, so a gap is read by the held clip's kind: under a
+    /// row of its kind it is after that row's last lane, else above a row of
+    /// its kind it is before that row's first lane. A gap by no row of its
+    /// kind is a drop on the row above it. A clip taken from a row of
+    /// several moves in time only.
+    func laneSpot(dropped spot: (row: Int, between: Bool), from start: Int, clip: String) -> (row: Int, between: Bool) {
+        guard spot.between else { return (laneRow(dropped: spot.row, from: start, clip: clip), false) }
+        if rows.indices.contains(start), rows[start].summary {
+            return (laneRow(dropped: start, from: start, clip: clip), false)
+        }
+        guard let own = lanes.firstIndex(where: { $0.clips.contains { $0.id == clip } }) else {
+            return (laneRow(dropped: spot.row, from: start, clip: clip), false)
+        }
+        let kind = lanes[own].group
+        let ofKind = { (drawn: Int) -> Bool in
+            self.rows.indices.contains(drawn) && !self.rows[drawn].lane.main && self.rows[drawn].group == kind
+        }
+        if ofKind(spot.row - 1), let last = rows[spot.row - 1].lanes.max() {
+            return (last + 1, true)
+        }
+        if ofKind(spot.row), let first = rows[spot.row].lanes.min() {
+            return (first, true)
+        }
+        return (laneRow(dropped: max(spot.row - 1, 0), from: start, clip: clip), false)
+    }
+
+    /// The drawn gap, as `laneSpot` reads gaps, where a new lane at `lane`
+    /// (the lanes above it) for a clip of `kind` shows: under the drawn row
+    /// of that kind whose last lane is just above it, else above the drawn
+    /// row that holds it, else under the rows.
+    func drawnGap(lane: Int, kind: RowGroup?) -> Int {
+        if let above = rows.firstIndex(where: { !$0.lane.main && $0.group == kind && $0.lanes.max() == lane - 1 }) {
+            return above + 1
+        }
+        return rows.firstIndex { $0.lanes.contains(lane) } ?? rows.count
     }
 
     /// Turn drawn row `shown` off from its icon, or on again when it is off:

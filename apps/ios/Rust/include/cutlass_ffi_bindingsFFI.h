@@ -612,7 +612,12 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_masks(uint64_t ptr, Rust
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_MOVE_CLIP
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_MOVE_CLIP
-int64_t uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(uint64_t ptr, RustBuffer clip_id, uint32_t row, int64_t start_us, int64_t snap_us, int64_t playhead_us, RustCallStatus *_Nonnull out_status
+int64_t uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(uint64_t ptr, RustBuffer clip_id, uint32_t row, int8_t between, int64_t start_us, int64_t snap_us, int64_t playhead_us, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_MOVE_LANDING
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_MOVE_LANDING
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_move_landing(uint64_t ptr, RustBuffer clip_id, uint32_t row, int8_t between, int64_t start_us, int64_t snap_us, int64_t playhead_us, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_MOVE_MASK
@@ -3681,6 +3686,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_masks(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_MOVE_CLIP
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_MOVE_CLIP
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_MOVE_LANDING
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_MOVE_LANDING
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_move_landing(void
     
 );
 #endif

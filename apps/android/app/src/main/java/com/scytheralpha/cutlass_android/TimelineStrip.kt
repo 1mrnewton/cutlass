@@ -99,6 +99,7 @@ import uniffi.cutlass_ffi_bindings.Clip
 import uniffi.cutlass_ffi_bindings.Cut
 import uniffi.cutlass_ffi_bindings.Lane
 import uniffi.cutlass_ffi_bindings.LaneKind
+import uniffi.cutlass_ffi_bindings.MoveLanding
 import uniffi.cutlass_ffi_bindings.Tile
 import uniffi.cutlass_ffi_bindings.Wave
 
@@ -160,6 +161,12 @@ private class Placed {
 /** What the fingers are doing to the clips, and how the rows sit. */
 private class StripState(val scope: CoroutineScope) {
     var moving by mutableStateOf<StripMove?>(null)
+
+    /** Where the moved clip would land as Rust last read it; a new row it would open shows as a line. */
+    var landing by mutableStateOf<MoveLanding?>(null)
+
+    /** The spot and start the landing was last asked about. */
+    var landingAsked: Pair<Spot, Long>? = null
     var trimming by mutableStateOf<StripTrim?>(null)
 
     /** The clip whose media a slip is sliding, and how far the finger has gone, in dp. */
@@ -303,6 +310,17 @@ fun TimelineStrip(
                     if (addRows(model) > 0 && model.lanes.none { it.kind == LaneKind.TEXT }) {
                         AddRow("Add text", "text", origin, addText)
                     }
+                }
+                val opens = state.landing?.takeIf { it.opens && state.moving != null }
+                if (opens != null) {
+                    Box(
+                        Modifier
+                            .offset { IntOffset(0, (state.scrollY + gapY(model.lanes, opens.row.toInt()) - 1.5f).dp.roundToPx()) }
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(1.5.dp))
+                            .background(Color.White),
+                    )
                 }
             }
             Box(
@@ -1019,7 +1037,10 @@ private suspend fun PointerInputScope.slipDrag(
 
 // Move off main
 
-/** Hold, then drag a clip to another time or row. Held near a side of the strip, time slides under it. */
+/**
+ * Hold, then drag a clip to another time or row, or into the gap between two rows, where it opens a row of its
+ * own. A line shows where such a row would open. Held near a side of the strip, time slides under it.
+ */
 private suspend fun PointerInputScope.move(
     model: EditorModel,
     state: StripState,
@@ -1037,6 +1058,8 @@ private suspend fun PointerInputScope.move(
         model.selectedClip = clip.id
         state.heldAt = model.playheadUs
         state.moving = StripMove(clip.id, Offset.Zero)
+        state.landing = null
+        state.landingAsked = null
         var landed = false
         try {
             while (true) {
@@ -1049,15 +1072,18 @@ private suspend fun PointerInputScope.move(
                 val at = state.inStrip(placed, change.position, density) ?: continue
                 state.moving = StripMove(clip.id, at - start)
                 slideNear(model, state, at.x)
+                askLanding(model, state, clip, row, at - start)
             }
             model.edgeSlide(0.0)
             val offset = state.moving?.takeIf { it.id == clip.id }?.offset
             if (landed && offset != null) {
+                val spot = spot(model.lanes, row, offset.y)
                 // The clip stays where the finger left it until the rows
                 // are read back with it in its new place.
                 model.moveClip(
                     clip.id,
-                    row = targetRow(model.lanes, row, offset.y),
+                    row = spot.row,
+                    between = spot.between,
                     startUs = clip.startUs + model.micros(offset.x + slid(model, state)),
                     snapUs = model.micros(SNAP),
                 )
@@ -1066,22 +1092,56 @@ private suspend fun PointerInputScope.move(
             model.edgeSlide(0.0)
             if (state.moving?.id == clip.id) state.moving = null
             state.heldAt = null
+            state.landing = null
+            state.landingAsked = null
         }
     }
 }
 
-/** The row a vertical drag of `dy` dp from `row` lands on. */
-private fun targetRow(lanes: List<Lane>, row: Int, dy: Float): Int {
-    if (row !in lanes.indices) return row
+/** Ask Rust where the held clip would land, when the spot under it or its start has moved a few dp since the last ask. */
+private fun askLanding(model: EditorModel, state: StripState, clip: Clip, row: Int, offset: Offset) {
+    val spot = spot(model.lanes, row, offset.y)
+    val startUs = clip.startUs + model.micros(offset.x + slid(model, state))
+    val asked = state.landingAsked
+    if (asked != null && asked.first == spot && abs(model.stripX(asked.second) - model.stripX(startUs)) < 4f) return
+    val now = spot to startUs
+    state.landingAsked = now
+    model.moveLanding(clip.id, spot.row, spot.between, startUs, model.micros(SNAP)) { answer ->
+        // A later ask, or a lifted finger, wins over this answer.
+        if (state.moving?.id == clip.id && state.landingAsked == now) state.landing = answer
+    }
+}
+
+/** A row, or the gap above row `row` (the row count is under the last). */
+private data class Spot(val row: Int, val between: Boolean)
+
+/** How far into a row, from its top or bottom, a held clip is between rows, in dp. */
+private const val ROW_EDGE = 8f
+
+/**
+ * What the middle of a clip on `row`, dragged down by `dy` dp, is over: a row, or the gap above a row. The space
+ * above the first row and under the last is between too.
+ */
+private fun spot(lanes: List<Lane>, row: Int, dy: Float): Spot {
+    if (row !in lanes.indices) return Spot(row, false)
     var top = 0f
     for (index in 0 until row) top += rowHeight(lanes[index]) + LANE_GAP
     val finger = top + rowHeight(lanes[row]) / 2 + dy
-    var edge = 0f
+    var rowTop = 0f
     for ((index, lane) in lanes.withIndex()) {
-        edge += rowHeight(lane) + LANE_GAP
-        if (finger < edge) return index
+        val bottom = rowTop + rowHeight(lane)
+        if (finger < rowTop + ROW_EDGE) return Spot(index, true)
+        if (finger <= bottom - ROW_EDGE) return Spot(index, false)
+        if (finger <= bottom) return Spot(index + 1, true)
+        rowTop = bottom + LANE_GAP
     }
-    return lanes.size
+    return Spot(lanes.size, true)
+}
+
+/** The middle of the gap above row `row`, in dp from the top of the rows; the top of the first row for row 0. */
+private fun gapY(lanes: List<Lane>, row: Int): Float {
+    if (row <= 0) return 0f
+    return lanes.take(row).sumOf { (rowHeight(it) + LANE_GAP).toDouble() }.toFloat() - LANE_GAP / 2
 }
 
 // Reorder main

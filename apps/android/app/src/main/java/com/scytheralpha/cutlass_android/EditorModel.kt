@@ -45,6 +45,7 @@ import uniffi.cutlass_ffi_bindings.Keyframes
 import uniffi.cutlass_ffi_bindings.Lane
 import uniffi.cutlass_ffi_bindings.LaneKind
 import uniffi.cutlass_ffi_bindings.MaskHandles
+import uniffi.cutlass_ffi_bindings.MoveLanding
 import uniffi.cutlass_ffi_bindings.PresentStep
 import uniffi.cutlass_ffi_bindings.ShapeStyle
 import uniffi.cutlass_ffi_bindings.Snapshot
@@ -740,10 +741,21 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         selectedClip = null
     }
 
-    /** Drop `clip` on `row` near `startUs`. It may snap within `snapUs` and packs in on a magnetic row. */
-    fun moveClip(clip: String, row: Int, startUs: Long, snapUs: Long) {
+    /**
+     * Drop `clip` on `row` near `startUs`, or, with `between`, in the gap above `row`, where it opens a row of
+     * its own when its kind may sit there. It may snap within `snapUs` and packs in on a magnetic row.
+     */
+    fun moveClip(clip: String, row: Int, between: Boolean, startUs: Long, snapUs: Long) {
         val at = playheadUs
-        edit { it.moveClip(clip, row.coerceAtLeast(0).toUInt(), startUs.coerceAtLeast(0), snapUs, at) }
+        edit { it.moveClip(clip, row.coerceAtLeast(0).toUInt(), between, startUs.coerceAtLeast(0), snapUs, at) }
+    }
+
+    /** Where `clip` would land if let go there, as [moveClip] reads it: null when it would miss the rows or Rust refused. */
+    fun moveLanding(clip: String, row: Int, between: Boolean, startUs: Long, snapUs: Long, then: (MoveLanding?) -> Unit) {
+        val at = playheadUs
+        ask({ it.moveLanding(clip, row.coerceAtLeast(0).toUInt(), between, startUs.coerceAtLeast(0), snapUs, at) }) {
+            then(it.getOrNull())
+        }
     }
 
     /** Drag the start or end edge of `clip` to `timeUs`. */

@@ -1135,6 +1135,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_move_landing(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_move_mask(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_own_sticker_poster(
@@ -1688,8 +1690,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_masks(`ptr`: Long,`clipId`: RustBuffer.ByValue,`color`: Byte,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(`ptr`: Long,`clipId`: RustBuffer.ByValue,`row`: Int,`startUs`: Long,`snapUs`: Long,`playheadUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(`ptr`: Long,`clipId`: RustBuffer.ByValue,`row`: Int,`between`: Byte,`startUs`: Long,`snapUs`: Long,`playheadUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_move_landing(`ptr`: Long,`clipId`: RustBuffer.ByValue,`row`: Int,`between`: Byte,`startUs`: Long,`snapUs`: Long,`playheadUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_move_mask(`ptr`: Long,`clipId`: RustBuffer.ByValue,`color`: Byte,`from`: Int,`to`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_own_sticker_poster(`ptr`: Long,`fileName`: RustBuffer.ByValue,`side`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -2977,7 +2981,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_masks() and 0xFFFF) != 3880) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip() and 0xFFFF) != 64054) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip() and 0xFFFF) != 46451) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_move_landing() and 0xFFFF) != 28958) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_move_mask() and 0xFFFF) != 57008) {
@@ -4814,10 +4821,20 @@ public interface EditorInterface {
     
     /**
      * Move a clip to `row` (top is 0) starting near `start_us`, as one undo
-     * step. It snaps to a cut or the playhead within `snap_us`. Returns the
-     * start it landed on.
+     * step. With `between` set, `row` is the gap above that row (the row
+     * count is under the last) and the clip opens a new row there when its
+     * kind may sit there. A clip with no room on the row under the finger or
+     * the one above of its kind opens a row of its own. It snaps to a cut or
+     * the playhead within `snap_us`. Returns the start it landed on.
      */
-    fun `moveClip`(`clipId`: kotlin.String, `row`: kotlin.UInt, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): kotlin.Long
+    fun `moveClip`(`clipId`: kotlin.String, `row`: kotlin.UInt, `between`: kotlin.Boolean, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): kotlin.Long
+    
+    /**
+     * Where a clip held at `row` (or the gap above it, with `between`) and
+     * `start_us` would land if let go, as `move_clip` reads it. `None` when
+     * it would miss the rows. Nothing changes.
+     */
+    fun `moveLanding`(`clipId`: kotlin.String, `row`: kotlin.UInt, `between`: kotlin.Boolean, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): MoveLanding?
     
     /**
      * Move the mask at `from` to `to` in the list. One undo step.
@@ -7072,10 +7089,13 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     
     /**
      * Move a clip to `row` (top is 0) starting near `start_us`, as one undo
-     * step. It snaps to a cut or the playhead within `snap_us`. Returns the
-     * start it landed on.
+     * step. With `between` set, `row` is the gap above that row (the row
+     * count is under the last) and the clip opens a new row there when its
+     * kind may sit there. A clip with no room on the row under the finger or
+     * the one above of its kind opens a row of its own. It snaps to a cut or
+     * the playhead within `snap_us`. Returns the start it landed on.
      */
-    @Throws(EditorException::class)override fun `moveClip`(`clipId`: kotlin.String, `row`: kotlin.UInt, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): kotlin.Long {
+    @Throws(EditorException::class)override fun `moveClip`(`clipId`: kotlin.String, `row`: kotlin.UInt, `between`: kotlin.Boolean, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): kotlin.Long {
             return FfiConverterLong.lift(
     callWithHandle {
     uniffiRustCallWithError(EditorException) { _status ->
@@ -7084,6 +7104,32 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         
         FfiConverterString.lower(`clipId`),
         FfiConverterUInt.lower(`row`),
+        FfiConverterBoolean.lower(`between`),
+        FfiConverterLong.lower(`startUs`),
+        FfiConverterLong.lower(`snapUs`),
+        FfiConverterLong.lower(`playheadUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Where a clip held at `row` (or the gap above it, with `between`) and
+     * `start_us` would land if let go, as `move_clip` reads it. `None` when
+     * it would miss the rows. Nothing changes.
+     */
+    @Throws(EditorException::class)override fun `moveLanding`(`clipId`: kotlin.String, `row`: kotlin.UInt, `between`: kotlin.Boolean, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): MoveLanding? {
+            return FfiConverterOptionalTypeMoveLanding.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_move_landing(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterUInt.lower(`row`),
+        FfiConverterBoolean.lower(`between`),
         FfiConverterLong.lower(`startUs`),
         FfiConverterLong.lower(`snapUs`),
         FfiConverterLong.lower(`playheadUs`),_status)
@@ -15271,6 +15317,48 @@ public object FfiConverterTypeMixLevels: FfiConverterRustBuffer<MixLevels> {
 
 
 /**
+ * Where a held clip would land: on row `row` (top is 0), or, when `opens`
+ * is set, in a new row opened in the gap above row `row`.
+ */
+data class MoveLanding (
+    var `row`: kotlin.UInt
+    , 
+    var `opens`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMoveLanding: FfiConverterRustBuffer<MoveLanding> {
+    override fun read(buf: ByteBuffer): MoveLanding {
+        return MoveLanding(
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MoveLanding) = (
+            FfiConverterUInt.allocationSize(value.`row`) +
+            FfiConverterBoolean.allocationSize(value.`opens`)
+    )
+
+    override fun write(value: MoveLanding, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`row`, buf)
+            FfiConverterBoolean.write(value.`opens`, buf)
+    }
+}
+
+
+
+/**
  * A filmstrip tile's picture with the name [`Editor::film`] gave it.
  */
 data class NamedFrame (
@@ -20767,6 +20855,38 @@ public object FfiConverterOptionalTypeMaskHandles: FfiConverterRustBuffer<MaskHa
         } else {
             buf.put(1)
             FfiConverterTypeMaskHandles.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeMoveLanding: FfiConverterRustBuffer<MoveLanding?> {
+    override fun read(buf: ByteBuffer): MoveLanding? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeMoveLanding.read(buf)
+    }
+
+    override fun allocationSize(value: MoveLanding?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeMoveLanding.allocationSize(value)
+        }
+    }
+
+    override fun write(value: MoveLanding?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeMoveLanding.write(value, buf)
         }
     }
 }

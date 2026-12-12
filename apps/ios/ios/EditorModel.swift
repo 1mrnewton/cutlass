@@ -728,18 +728,34 @@ final class EditorModel {
         selectedClip = nil
     }
 
-    /// Drop `clip` on `row` near `startUs`. It may snap within `snapUs` and
-    /// packs in on a magnetic row.
+    /// Drop `clip` on `row` near `startUs`, or, with `between`, in the gap
+    /// above `row`, where it opens a row of its own when its kind may sit
+    /// there. It may snap within `snapUs` and packs in on a magnetic row.
     /// `landed` hears when the rows are read back after it, refused or not.
     func moveClip(
-        _ clip: String, row: Int, startUs: Int64, snapUs: Int64, landed: @escaping () -> Void = {}
+        _ clip: String, row: Int, between: Bool, startUs: Int64, snapUs: Int64,
+        landed: @escaping () -> Void = {}
     ) {
         let at = playheadUs
         edit {
             _ = try $0.moveClip(
-                clipId: clip, row: UInt32(max(row, 0)), startUs: max(startUs, 0),
-                snapUs: snapUs, playheadUs: at)
+                clipId: clip, row: UInt32(max(row, 0)), between: between,
+                startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
         } then: { _ in } read: { landed() }
+    }
+
+    /// Where `clip` would land if let go there, as `moveClip` reads it:
+    /// `nil` when it would miss the rows or Rust refused.
+    func moveLanding(
+        _ clip: String, row: Int, between: Bool, startUs: Int64, snapUs: Int64,
+        then: @escaping @MainActor (MoveLanding?) -> Void
+    ) {
+        let at = playheadUs
+        ask({
+            try $0.moveLanding(
+                clipId: clip, row: UInt32(max(row, 0)), between: between,
+                startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
+        }, then: { then((try? $0.get()) ?? nil) })
     }
 
     /// Drag the start or end edge of `clip` to `timeUs`. `landed` hears

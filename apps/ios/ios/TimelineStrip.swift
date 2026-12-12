@@ -26,6 +26,10 @@ struct TimelineStrip: View {
     @State private var pinchStart: Double?
     /// A clip off main being moved, and how far the finger has gone.
     @State private var moving: (id: String, offset: CGSize)?
+    /// Where the moved clip would land as Rust last read it, and the spot
+    /// and start it was asked about. A new row it would open shows as a line.
+    @State private var landing: MoveLanding?
+    @State private var landingAsked: (row: Int, between: Bool, startUs: Int64)?
     /// The edge being trimmed and how far it has gone, in points.
     @State private var trimming: (id: String, startEdge: Bool, dx: CGFloat)?
     /// The clip whose media a slip is sliding, and how far the finger has gone.
@@ -84,6 +88,15 @@ struct TimelineStrip: View {
                         PlayheadSlide(model: model, middle: middle) {
                             addRow("Add text", icon: "text", action: addText)
                         }
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if moving != nil, let landing, landing.opens {
+                        Capsule()
+                            .fill(.white)
+                            .frame(height: 3)
+                            .offset(y: gapY(Int(landing.row)) - 1.5)
+                            .allowsHitTesting(false)
                     }
                 }
                 // The rows scroll up and down under the ruler, which stays.
@@ -564,8 +577,10 @@ struct TimelineStrip: View {
 
     // MARK: Move off main
 
-    /// Hold, then drag a clip to another time or row. Held near a side of
-    /// the strip, time slides under it.
+    /// Hold, then drag a clip to another time or row, or into the gap
+    /// between two rows, where it opens a row of its own. A line shows where
+    /// such a row would open. Held near a side of the strip, time slides
+    /// under it.
     private func move(_ clip: Clip, row: Int) -> some Gesture {
         LongPressGesture(minimumDuration: 0.3)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("strip")))
@@ -575,22 +590,30 @@ struct TimelineStrip: View {
                     model.pause()
                     model.selectedClip = clip.id
                     heldAt = model.playheadUs
+                    landing = nil
+                    landingAsked = nil
                 }
                 moving = (clip.id, drag?.translation ?? .zero)
-                if let drag { slideNear(drag.location.x) }
+                if let drag {
+                    slideNear(drag.location.x)
+                    askLanding(clip, row: row, drag: drag.translation)
+                }
             }
             .onEnded { value in
                 model.edgeSlide(0)
+                landing = nil
+                landingAsked = nil
                 guard case .second(true, let drag?) = value else {
                     moving = nil
                     heldAt = nil
                     return
                 }
                 let ended = moving
+                let spot = spot(from: row, dy: drag.translation.height)
                 // The clip stays where the finger left it until it is read
                 // back in its new place, so it does not jump back.
                 model.moveClip(
-                    clip.id, row: targetRow(from: row, dy: drag.translation.height),
+                    clip.id, row: spot.row, between: spot.between,
                     startUs: clip.startUs + micros(drag.translation.width + slid), snapUs: snapUs
                 ) {
                     if let now = moving, let ended, now == ended {
@@ -601,19 +624,59 @@ struct TimelineStrip: View {
             }
     }
 
-    /// The row a vertical drag of `dy` points from `row` lands on.
-    private func targetRow(from row: Int, dy: CGFloat) -> Int {
+    /// Ask Rust where the held clip would land, when the spot under it or
+    /// its start has moved by a few points since the last ask.
+    private func askLanding(_ clip: Clip, row: Int, drag: CGSize) {
+        let spot = spot(from: row, dy: drag.height)
+        let startUs = clip.startUs + micros(drag.width + slid)
+        if let asked = landingAsked, asked.row == spot.row, asked.between == spot.between,
+           abs(x(asked.startUs) - x(startUs)) < 4
+        {
+            return
+        }
+        landingAsked = (spot.row, spot.between, startUs)
+        model.moveLanding(
+            clip.id, row: spot.row, between: spot.between, startUs: startUs, snapUs: snapUs
+        ) { answer in
+            // A later ask, or a lifted finger, wins over this answer.
+            guard moving?.id == clip.id, let asked = landingAsked, asked.row == spot.row,
+                  asked.between == spot.between, asked.startUs == startUs
+            else { return }
+            landing = answer
+        }
+    }
+
+    /// How far into a row, from its top or bottom, a held clip is between
+    /// rows. With the gap itself, about half of a 40-point row's pitch.
+    private let rowEdge: CGFloat = 8
+
+    /// What the middle of a clip on `row`, dragged down by `dy`, is over: a
+    /// row, or the gap above row `row` (the row count is under the last).
+    /// The space above the first row and under the last is between too.
+    private func spot(from row: Int, dy: CGFloat) -> (row: Int, between: Bool) {
         let lanes = model.lanes
-        guard lanes.indices.contains(row) else { return row }
+        guard lanes.indices.contains(row) else { return (row, false) }
         var top: CGFloat = 0
         for index in 0..<row { top += rowHeight(lanes[index]) + laneGap }
         let finger = top + rowHeight(lanes[row]) / 2 + dy
-        var edge: CGFloat = 0
+        var rowTop: CGFloat = 0
         for (index, lane) in lanes.enumerated() {
-            edge += rowHeight(lane) + laneGap
-            if finger < edge { return index }
+            let bottom = rowTop + rowHeight(lane)
+            if finger < rowTop + rowEdge { return (index, true) }
+            if finger <= bottom - rowEdge { return (index, false) }
+            if finger <= bottom { return (index + 1, true) }
+            rowTop = bottom + laneGap
         }
-        return lanes.count
+        return (lanes.count, true)
+    }
+
+    /// The middle of the gap above row `row`, from the top of the rows; the
+    /// top of the first row for row 0.
+    private func gapY(_ row: Int) -> CGFloat {
+        let lanes = model.lanes
+        guard row > 0 else { return 0 }
+        let above = lanes.prefix(row).reduce(0) { $0 + rowHeight($1) + laneGap }
+        return above - laneGap / 2
     }
 
     // MARK: Reorder main

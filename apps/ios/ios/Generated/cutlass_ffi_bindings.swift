@@ -1212,10 +1212,20 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     
     /**
      * Move a clip to `row` (top is 0) starting near `start_us`, as one undo
-     * step. It snaps to a cut or the playhead within `snap_us`. Returns the
-     * start it landed on.
+     * step. With `between` set, `row` is the gap above that row (the row
+     * count is under the last) and the clip opens a new row there when its
+     * kind may sit there. A clip with no room on the row under the finger or
+     * the one above of its kind opens a row of its own. It snaps to a cut or
+     * the playhead within `snap_us`. Returns the start it landed on.
      */
-    func moveClip(clipId: String, row: UInt32, startUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> Int64
+    func moveClip(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> Int64
+    
+    /**
+     * Where a clip held at `row` (or the gap above it, with `between`) and
+     * `start_us` would land if let go, as `move_clip` reads it. `None` when
+     * it would miss the rows. Nothing changes.
+     */
+    func moveLanding(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> MoveLanding?
     
     /**
      * Move the mask at `from` to `to` in the list. One undo step.
@@ -3195,16 +3205,40 @@ nonisolated open func masks(clipId: String, color: Bool, atUs: Int64)throws  -> 
     
     /**
      * Move a clip to `row` (top is 0) starting near `start_us`, as one undo
-     * step. It snaps to a cut or the playhead within `snap_us`. Returns the
-     * start it landed on.
+     * step. With `between` set, `row` is the gap above that row (the row
+     * count is under the last) and the clip opens a new row there when its
+     * kind may sit there. A clip with no room on the row under the finger or
+     * the one above of its kind opens a row of its own. It snaps to a cut or
+     * the playhead within `snap_us`. Returns the start it landed on.
      */
-nonisolated open func moveClip(clipId: String, row: UInt32, startUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> Int64  {
+nonisolated open func moveClip(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> Int64  {
     return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterUInt32.lower(row),
+        FfiConverterBool.lower(between),
+        FfiConverterInt64.lower(startUs),
+        FfiConverterInt64.lower(snapUs),
+        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Where a clip held at `row` (or the gap above it, with `between`) and
+     * `start_us` would land if let go, as `move_clip` reads it. `None` when
+     * it would miss the rows. Nothing changes.
+     */
+nonisolated open func moveLanding(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> MoveLanding?  {
+    return try  FfiConverterOptionTypeMoveLanding.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_move_landing(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterUInt32.lower(row),
+        FfiConverterBool.lower(between),
         FfiConverterInt64.lower(startUs),
         FfiConverterInt64.lower(snapUs),
         FfiConverterInt64.lower(playheadUs),uniffiCallStatus
@@ -10809,6 +10843,64 @@ nonisolated public func FfiConverterTypeMixLevels_lower(_ value: MixLevels) -> R
 
 
 /**
+ * Where a held clip would land: on row `row` (top is 0), or, when `opens`
+ * is set, in a new row opened in the gap above row `row`.
+ */
+nonisolated public struct MoveLanding: Equatable, Hashable {
+    public var row: UInt32
+    public var opens: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(row: UInt32, opens: Bool) {
+        self.row = row
+        self.opens = opens
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension MoveLanding: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeMoveLanding: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MoveLanding {
+        return
+            try MoveLanding(
+                row: FfiConverterUInt32.read(from: &buf), 
+                opens: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MoveLanding, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.row, into: &buf)
+        FfiConverterBool.write(value.opens, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMoveLanding_lift(_ buf: RustBuffer) throws -> MoveLanding {
+    return try FfiConverterTypeMoveLanding.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMoveLanding_lower(_ value: MoveLanding) -> RustBuffer {
+    return FfiConverterTypeMoveLanding.lower(value)
+}
+
+
+/**
  * A filmstrip tile's picture with the name [`Editor::film`] gave it.
  */
 nonisolated public struct NamedFrame: Equatable, Hashable {
@@ -17888,6 +17980,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeMaskHandles: FfiConverterRu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeMoveLanding: FfiConverterRustBuffer {
+    typealias SwiftType = MoveLanding?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMoveLanding.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMoveLanding.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeRemoveBgState: FfiConverterRustBuffer {
     typealias SwiftType = RemoveBgState?
 
@@ -21455,7 +21571,10 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_masks() != 3880) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip() != 64054) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip() != 46451) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_landing() != 28958) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_mask() != 57008) {

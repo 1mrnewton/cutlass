@@ -12,6 +12,9 @@ use cutlass_vision::{
 
 use crate::PickModel;
 
+/// The folder in `Models` holding PP-HumanSeg, as the desktop keeps it.
+pub const PEOPLE_FOLDER: &str = "humanseg";
+
 /// The picking models a bench can time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bench {
@@ -19,6 +22,9 @@ pub enum Bench {
     Auto(u32),
     /// Portrait matting, MODNet.
     Portrait,
+    /// PP-HumanSeg v2 Lite, the person finder body effects draw with, from
+    /// the `humanseg` folder beside the picking models'.
+    People,
     /// MobileSAM: reading a frame, then a selection from one click.
     Select,
     /// The follower, SAM 2.1 tiny: one frame of a run, reading squares of
@@ -95,6 +101,16 @@ pub fn time_pick_model(
         Bench::Portrait => {
             let mut matter =
                 cutlass_vision::Portrait::load(&dir(PickModel::Portrait), compute).map_err(text)?;
+            load = started.elapsed();
+            for at in 0..runs {
+                let run = Instant::now();
+                matter.matte(&image(at)).map_err(text)?;
+                times.push(run.elapsed());
+            }
+        }
+        Bench::People => {
+            let mut matter = cutlass_vision::HumanSeg::load(&models.join(PEOPLE_FOLDER), compute)
+                .map_err(text)?;
             load = started.elapsed();
             for at in 0..runs {
                 let run = Instant::now();
@@ -272,6 +288,7 @@ mod tests {
         for bench in [
             Bench::Auto(512),
             Bench::Portrait,
+            Bench::People,
             Bench::Select,
             Bench::Follow {
                 side: 1024,

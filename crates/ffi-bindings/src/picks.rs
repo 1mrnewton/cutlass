@@ -694,6 +694,9 @@ pub enum PickBenchModel {
     Inpaint,
     /// The face detector.
     Face,
+    /// PP-HumanSeg v2 Lite, the person finder, from the `humanseg` folder.
+    /// Last, so bindings made before it still name the others alike.
+    People,
 }
 
 /// Time `model` in the Cutlass folder at `root` on this phone's GPU or
@@ -720,6 +723,7 @@ pub fn pick_bench(
     let bench = match model {
         PickBenchModel::Auto { side } => cutlass_ffi::PickBench::Auto(side),
         PickBenchModel::Portrait => cutlass_ffi::PickBench::Portrait,
+        PickBenchModel::People => cutlass_ffi::PickBench::People,
         PickBenchModel::Select => cutlass_ffi::PickBench::Select,
         PickBenchModel::Follow { side, recent, half } => {
             cutlass_ffi::PickBench::Follow { side, recent, half }

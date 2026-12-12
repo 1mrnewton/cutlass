@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
 use std::time::UNIX_EPOCH;
 
-use cutlass_ffi::{Drag, FfiError, Home, PhoneHost};
+use cutlass_ffi::{Drag, FfiError, Home, PhoneHost, Spot};
 use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
@@ -73,6 +73,18 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// Where a held clip would land: on row `row` (top is 0), or, when `opens`
+/// is set, in a new row opened in the gap above row `row`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MoveLanding {
+    pub row: u32,
+    pub opens: bool,
+}
+
+fn spot(between: bool) -> Spot {
+    if between { Spot::Between } else { Spot::On }
 }
 
 /// A filmstrip tile's picture with the name [`Editor::film`] gave it.
@@ -2851,12 +2863,16 @@ impl Editor {
     }
 
     /// Move a clip to `row` (top is 0) starting near `start_us`, as one undo
-    /// step. It snaps to a cut or the playhead within `snap_us`. Returns the
-    /// start it landed on.
+    /// step. With `between` set, `row` is the gap above that row (the row
+    /// count is under the last) and the clip opens a new row there when its
+    /// kind may sit there. A clip with no room on the row under the finger or
+    /// the one above of its kind opens a row of its own. It snaps to a cut or
+    /// the playhead within `snap_us`. Returns the start it landed on.
     pub fn move_clip(
         &self,
         clip_id: String,
         row: u32,
+        between: bool,
         start_us: i64,
         snap_us: i64,
         playhead_us: i64,
@@ -2867,8 +2883,36 @@ impl Editor {
             snap: Micros(snap_us),
             playhead: Micros(playhead_us),
         };
-        self.run(move |host| host.move_clip(&SegmentId::new(clip_id), drag))?
+        self.run(move |host| host.move_clip(&SegmentId::new(clip_id), drag, spot(between)))?
             .map(|start| start.0)
+            .map_err(EditorError::from)
+    }
+
+    /// Where a clip held at `row` (or the gap above it, with `between`) and
+    /// `start_us` would land if let go, as `move_clip` reads it. `None` when
+    /// it would miss the rows. Nothing changes.
+    pub fn move_landing(
+        &self,
+        clip_id: String,
+        row: u32,
+        between: bool,
+        start_us: i64,
+        snap_us: i64,
+        playhead_us: i64,
+    ) -> Result<Option<MoveLanding>, EditorError> {
+        let drag = Drag {
+            row,
+            time: Micros(start_us),
+            snap: Micros(snap_us),
+            playhead: Micros(playhead_us),
+        };
+        self.run(move |host| host.move_landing(&SegmentId::new(clip_id), drag, spot(between)))?
+            .map(|landing| {
+                landing.map(|landing| MoveLanding {
+                    row: landing.row,
+                    opens: landing.opens,
+                })
+            })
             .map_err(EditorError::from)
     }
 
@@ -3747,7 +3791,7 @@ mod tests {
         assert_eq!(edge, length + length / 2);
         assert_eq!(editor.duration_us().unwrap(), length + length / 2);
         let start = editor
-            .move_clip(first.clone(), 0, 10 * length, 0, 0)
+            .move_clip(first.clone(), 0, false, 10 * length, 0, 0)
             .unwrap();
         let clips = &editor.lanes().unwrap()[0].clips;
         assert_eq!(
@@ -3755,7 +3799,7 @@ mod tests {
             start
         );
         let super::EditorError::Failed { message } =
-            editor.move_clip(first, 9, 0, 0, 0).unwrap_err();
+            editor.move_clip(first, 9, false, 0, 0, 0).unwrap_err();
         assert!(!message.is_empty());
     }
 

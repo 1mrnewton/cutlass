@@ -192,7 +192,7 @@ pub use text_catalog::{
     text_presets,
 };
 pub use tile::{TILE_SIDE, draw_tiles, warm_tiles};
-pub use timeline::{Drag, PhoneClip, PhoneLane, phone_lanes};
+pub use timeline::{Drag, Landing, PhoneClip, PhoneLane, Spot, phone_lanes};
 pub use track::{PhoneFinding, PhoneFollowing, PhoneTrackStart, PhoneTracking, load_detector};
 pub use transition::{
     PhoneCut, PhoneTransition, phone_cuts, phone_transition_categories, phone_transitions,
@@ -1529,12 +1529,21 @@ impl PhoneHost {
         Ok(right_id)
     }
 
-    /// Move `segment_id` to the row and start in `drag`, as one undo step.
-    /// Returns where it starts once the session placed it: snapped, and
-    /// packed when the row is magnetic.
-    pub fn move_clip(&mut self, segment_id: &SegmentId, drag: Drag) -> Result<Micros, FfiError> {
-        let (request, asked) = timeline::move_request(self.draft(), segment_id, drag)?;
-        self.apply(self.revision(), &[request])?;
+    /// Move `segment_id` to the row, or the gap, and the start in `drag`, as
+    /// one undo step. A row the move opens is part of that step. Returns
+    /// where it starts once the session placed it: snapped, and packed when
+    /// the row is magnetic.
+    pub fn move_clip(
+        &mut self,
+        segment_id: &SegmentId,
+        drag: Drag,
+        spot: Spot,
+    ) -> Result<Micros, FfiError> {
+        let (requests, asked) = timeline::move_requests(self.draft(), segment_id, drag, spot)?;
+        if requests.is_empty() {
+            return Ok(asked);
+        }
+        self.apply(self.revision(), &requests)?;
         Ok(self
             .draft()
             .tracks
@@ -1542,6 +1551,18 @@ impl PhoneHost {
             .flat_map(|track| &track.segments)
             .find(|segment| &segment.id == segment_id)
             .map_or(asked, |segment| segment.target.start))
+    }
+
+    /// Where `segment_id` would land if let go at `drag`: a row, or a new
+    /// row opened in a gap. `None` when it would miss the rows. Nothing is
+    /// written.
+    pub fn move_landing(
+        &self,
+        segment_id: &SegmentId,
+        drag: Drag,
+        spot: Spot,
+    ) -> Result<Option<Landing>, FfiError> {
+        timeline::landing(self.draft(), segment_id, drag, spot)
     }
 
     /// Drag the start or end edge of `segment_id` to `drag.time`, as one undo
@@ -4135,16 +4156,24 @@ mod tests {
         let (first, second) = two_stills(&mut host);
         let before = host.draft().clone();
         let revision = host.revision();
-        let error = host.move_clip(&second, drag(7, 0)).unwrap_err();
+        let error = host
+            .move_clip(&second, drag(7, 0), crate::Spot::On)
+            .unwrap_err();
         assert!(matches!(error, FfiError::Refused { .. }), "{error:?}");
         let error = host
-            .move_clip(&cutlass_session::SegmentId::new("nope"), drag(0, 0))
+            .move_clip(
+                &cutlass_session::SegmentId::new("nope"),
+                drag(0, 0),
+                crate::Spot::On,
+            )
             .unwrap_err();
         assert!(matches!(error, FfiError::Refused { .. }), "{error:?}");
         assert_eq!(host.draft(), &before);
         assert_eq!(host.revision(), revision);
 
-        let start = host.move_clip(&first, drag(0, 4_000_000)).unwrap();
+        let start = host
+            .move_clip(&first, drag(0, 4_000_000), crate::Spot::On)
+            .unwrap();
         let main = &host.draft().tracks[0];
         let moved = main
             .segments
@@ -4153,6 +4182,131 @@ mod tests {
             .unwrap();
         assert_eq!(moved.target.start, start);
         assert!(host.revision() > revision);
+    }
+
+    /// Rows top first: text, the later overlay, the first overlay, main.
+    fn text_over_two_overlays(
+        host: &mut PhoneHost,
+    ) -> (
+        cutlass_session::SegmentId,
+        cutlass_session::SegmentId,
+        cutlass_session::SegmentId,
+    ) {
+        let source = fixture("pattern.png");
+        let main = host.import_probed(&source, still(4_000_000)).unwrap();
+        host.append(&main).unwrap();
+        let picture = host.import_probed(&source, still(1_000_000)).unwrap();
+        let low = host.add_overlay(&picture, Micros(0)).unwrap();
+        let high = host.add_overlay(&picture, Micros(0)).unwrap();
+        let text = host.add_text("Hi", "", Micros(0)).unwrap();
+        (text, high, low)
+    }
+
+    fn rows(host: &PhoneHost) -> Vec<Vec<cutlass_session::SegmentId>> {
+        host.lanes()
+            .into_iter()
+            .map(|lane| lane.clips.into_iter().map(|clip| clip.id).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_text_dropped_between_two_overlays_opens_its_row_there_in_one_step() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (text, high, low) = text_over_two_overlays(&mut host);
+        let before = rows(&host);
+        assert_eq!(before.len(), 4);
+        assert_eq!(before[0], vec![text.clone()]);
+        assert_eq!(before[1], vec![high.clone()]);
+        assert_eq!(before[2], vec![low.clone()]);
+        let revision = host.revision();
+
+        let between = drag(2, 1_000_000);
+        let landing = host
+            .move_landing(&text, between, crate::Spot::Between)
+            .unwrap();
+        assert_eq!(
+            landing,
+            Some(crate::Landing {
+                row: 2,
+                opens: true
+            })
+        );
+        assert_eq!(host.revision(), revision, "a landing writes nothing");
+
+        let start = host
+            .move_clip(&text, between, crate::Spot::Between)
+            .unwrap();
+        assert_eq!(start, Micros(1_000_000));
+        let after = rows(&host);
+        assert_eq!(after.len(), 4, "the text's old row goes: {after:?}");
+        assert_eq!(after[0], vec![high]);
+        assert_eq!(after[1], vec![text]);
+        assert_eq!(after[2], vec![low]);
+
+        host.undo().unwrap();
+        assert_eq!(rows(&host), before);
+    }
+
+    #[test]
+    fn a_text_dropped_on_a_taken_row_of_its_kind_opens_a_row_of_its_own() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (text, _, _) = text_over_two_overlays(&mut host);
+        let other = host.add_text("Yo", "", Micros(3_000_000)).unwrap();
+        // Both texts share the top row; the first one is dropped on that row
+        // over the second, which leaves no room there or above.
+        let before = rows(&host);
+        assert_eq!(before[0], vec![text.clone(), other.clone()]);
+
+        let over = drag(0, 3_000_000);
+        let landing = host.move_landing(&text, over, crate::Spot::On).unwrap();
+        assert_eq!(
+            landing,
+            Some(crate::Landing {
+                row: 0,
+                opens: true
+            })
+        );
+        host.move_clip(&text, over, crate::Spot::On).unwrap();
+        let after = rows(&host);
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(after[0], vec![text]);
+        assert_eq!(after[1], vec![other]);
+    }
+
+    #[test]
+    fn a_text_dropped_on_an_overlay_row_stays_with_the_texts_and_a_miss_says_so() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (text, _, _) = text_over_two_overlays(&mut host);
+        let landing = host
+            .move_landing(&text, drag(2, 0), crate::Spot::On)
+            .unwrap();
+        assert_eq!(
+            landing,
+            Some(crate::Landing {
+                row: 0,
+                opens: false
+            })
+        );
+        assert_eq!(
+            host.move_landing(&text, drag(9, 0), crate::Spot::On)
+                .unwrap(),
+            None
+        );
+        // A text may not sit under main, so one held in the gap under main
+        // lands on the nearest row instead.
+        let landing = host
+            .move_landing(&text, drag(4, 0), crate::Spot::Between)
+            .unwrap();
+        assert!(
+            matches!(landing, Some(crate::Landing { opens: false, .. })),
+            "{landing:?}"
+        );
     }
 
     #[test]

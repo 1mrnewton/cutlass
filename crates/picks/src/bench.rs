@@ -12,9 +12,6 @@ use cutlass_vision::{
 
 use crate::PickModel;
 
-/// The folder in `Models` holding PP-HumanSeg, as the desktop keeps it.
-pub const PEOPLE_FOLDER: &str = "humanseg";
-
 /// The picking models a bench can time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bench {
@@ -109,8 +106,8 @@ pub fn time_pick_model(
             }
         }
         Bench::People => {
-            let mut matter = cutlass_vision::HumanSeg::load(&models.join(PEOPLE_FOLDER), compute)
-                .map_err(text)?;
+            let mut matter =
+                cutlass_vision::HumanSeg::load(&dir(PickModel::People), compute).map_err(text)?;
             load = started.elapsed();
             for at in 0..runs {
                 let run = Instant::now();

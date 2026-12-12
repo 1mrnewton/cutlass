@@ -54,17 +54,17 @@ fn with_its_model_here_auto_removal_lands_in_one_step_and_asks_for_its_matte() {
         .import_probed(&fixture("pattern.png"), still(2_000_000))
         .unwrap();
     let photo = host.append(&id).unwrap();
-    // A photo is cut by the desktop's model, not the video's portrait one.
-    let dir = home.models().join(PHONE_AUTO.folder());
+    // A photo is cut by the desktop's model, never the person finder.
+    let dir = home.models().join(PickModel::People.folder());
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(cutlass_vision::PORTRAIT_WEIGHTS), b"x").unwrap();
+    std::fs::write(dir.join(cutlass_vision::HUMANSEG_WEIGHTS), b"x").unwrap();
     assert!(host.set_auto_removal(&home, &photo, true).is_err());
     assert!(host.matting_of(&photo).unwrap().mode.is_none());
     assert!(!pick_models_ready(
         &home,
         PhonePickFeature::AutoRemovalPhoto
     ));
-    let dir = home.models().join(PHONE_AUTO_PHOTO.folder());
+    let dir = home.models().join(PickModel::Auto.folder());
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(cutlass_vision::MATTING_WEIGHTS), b"x").unwrap();
     assert!(pick_models_ready(&home, PhonePickFeature::AutoRemovalPhoto));
@@ -384,4 +384,22 @@ fn custom_removal_on_a_video_waits_on_how_fast_this_phone_follows() {
     std::fs::write(follow_record(&home.gpu_checks()), "280.0").unwrap();
     assert!(custom_on_video(&home));
     assert!(pick(&mut host, &movie, 2_500_000).unwrap().is_some());
+}
+
+#[test]
+fn a_phone_video_needs_the_person_finder_and_the_subject_model() {
+    let temp = Temp::new();
+    let home = home(&temp);
+    assert!(!pick_models_ready(&home, PhonePickFeature::AutoRemoval));
+    for (model, file) in [
+        (PickModel::People, cutlass_vision::HUMANSEG_WEIGHTS),
+        (PickModel::Auto, cutlass_vision::MATTING_WEIGHTS),
+    ] {
+        let dir = home.models().join(model.folder());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(file), b"x").unwrap();
+    }
+    assert!(pick_models_ready(&home, PhonePickFeature::AutoRemoval));
+    assert!(PHONE_AUTO.contains(&PickModel::People));
+    assert!(!PHONE_AUTO_PHOTO.contains(&PickModel::People));
 }

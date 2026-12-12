@@ -66,22 +66,33 @@ pub enum PhonePickFeature {
     Retouch,
 }
 
-/// Auto removal's model on a phone for a video: portrait matting, which
-/// runs on every frame there in a fraction of the time the desktop's
-/// model takes (on a Pixel 6 Pro, BiRefNet_lite took 19 s a 720 by 1280
-/// frame on its CPU).
-pub const PHONE_AUTO: PickModel = PickModel::Portrait;
+/// Auto removal's models on a phone for a video, routed as on the
+/// desktop: a clip of only people is cut by the person finder, 17 ms a
+/// frame on an iPhone 16 Pro Max's GPU (MODNet, which cut every phone
+/// video before, took 161); any other by the desktop's own model, about
+/// 0.86 s a frame there, slow but cut right where MODNet cut a pet or a
+/// car as if it were a person.
+pub const PHONE_AUTO: &[PickModel] = &[PickModel::People, PickModel::Auto];
 
 /// Auto removal's model on a phone for a photo: the desktop's own
 /// (BiRefNet_lite), so a photo is cut as the desktop cuts it, any subject
 /// and not only people. One picture is worth its second or so.
-pub const PHONE_AUTO_PHOTO: PickModel = PickModel::Auto;
+pub const PHONE_AUTO_PHOTO: &[PickModel] = &[PickModel::Auto];
 
-/// Auto removal's model on a phone for a clip that is a photo (`still`)
+/// The most frames of a video a phone reads to route it: about 2.6 s on
+/// an iPhone 16 Pro Max.
+pub const PHONE_ROUTE_SAMPLES: usize = 3;
+
+/// Auto removal's models on a phone for a clip that is a photo (`still`)
 /// or not.
 #[must_use]
-pub const fn phone_auto(still: bool) -> PickModel {
+pub const fn phone_auto(still: bool) -> &'static [PickModel] {
     if still { PHONE_AUTO_PHOTO } else { PHONE_AUTO }
+}
+
+/// Whether every model in `models` is in `folder`.
+fn all_ready(models: &[PickModel], folder: &Path) -> bool {
+    models.iter().all(|model| model.ready(folder))
 }
 
 /// The most a phone may take to follow one frame of a video, timed cool
@@ -177,8 +188,8 @@ impl PhonePickFeature {
     pub fn models(self) -> &'static [PickModel] {
         use cutlass_vision::Part;
         match self {
-            Self::AutoRemoval => &[PHONE_AUTO],
-            Self::AutoRemovalPhoto => &[PHONE_AUTO_PHOTO],
+            Self::AutoRemoval => PHONE_AUTO,
+            Self::AutoRemovalPhoto => PHONE_AUTO_PHOTO,
             Self::CustomRemoval => &[PickModel::Select, PickModel::Follow],
             Self::AiRemove => &[PickModel::Select, PickModel::Follow, PickModel::Inpaint],
             Self::Tracking => &[
@@ -388,11 +399,14 @@ impl PhonePickJob {
         release_gpu_memory();
         let made = match &self.making {
             Making::Matte(ask) => cutlass_picks::jobs::make_matte(
-                &dir(phone_auto(ask.still)),
-                if ask.still {
+                &dir(PickModel::Auto),
+                &if ask.still {
                     cutlass_picks::jobs::AutoMatter::Subject
                 } else {
-                    cutlass_picks::jobs::AutoMatter::Portrait
+                    cutlass_picks::jobs::AutoMatter::Routed {
+                        people: dir(PickModel::People),
+                        samples: PHONE_ROUTE_SAMPLES,
+                    }
                 },
                 &dir(PickModel::Follow),
                 if ask.still {
@@ -613,11 +627,11 @@ impl PhoneHost {
         if cutlass_eval::made_matte(self.root(), &ask).is_some() {
             return Ok(None);
         }
-        let model = match ask.matting.mode {
+        let models = match ask.matting.mode {
             MattingMode::Auto => phone_auto(ask.still),
-            MattingMode::Custom => PickModel::Follow,
+            MattingMode::Custom => &[PickModel::Follow],
         };
-        if !model.ready(&home.models()) {
+        if !all_ready(models, &home.models()) {
             return Err(refused("the Remove BG model is not on this phone"));
         }
         Ok(Some(PhonePickJob {
@@ -686,11 +700,11 @@ impl PhoneHost {
                 matting.clone(),
             )
             .map_err(|error| refused(error.to_string()))?;
-            let model = match matting.mode {
+            let models = match matting.mode {
                 MattingMode::Auto => phone_auto(ask.still),
-                MattingMode::Custom => PickModel::Follow,
+                MattingMode::Custom => &[PickModel::Follow],
             };
-            if !model.ready(&home.models()) {
+            if !all_ready(models, &home.models()) {
                 return Err(refused("the Remove BG model is not on this phone"));
             }
             if matting.mode == MattingMode::Custom && !ask.still && !custom_on_video(home) {

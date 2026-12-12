@@ -21,7 +21,7 @@ use crate::{EnhanceJobError, HumanSeg, Image, Matte, Matter, VisionError};
 
 /// The person finder's mattes, as Remove BG keeps them: its soft edge made
 /// firmer ([`steepen`]).
-pub const PEOPLE_MODEL: &str = "pphumanseg-lite-256-firm";
+pub const PEOPLE_MODEL: &str = cutlass_eval::MATTE_PEOPLE_MODEL;
 
 /// Below this share kept, a matte is taken as soft background and cut.
 const FIRM_LOW: f32 = 0.3;

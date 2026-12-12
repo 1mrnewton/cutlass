@@ -64,6 +64,18 @@ fn ms(time: Duration) -> f64 {
 /// # Errors
 ///
 /// Why the model did not load or run.
+/// Where a run of Auto removal's model reading a `side` square goes on
+/// this machine's GPU, as lines of text (see `cutlass_vision::matting_profile`),
+/// its weights from the Cutlass folder's `models`.
+///
+/// # Errors
+///
+/// Why the model or the GPU could not be used.
+pub fn profile_auto(models: &Path, side: u32) -> Result<String, String> {
+    cutlass_vision::matting_profile(&models.join(PickModel::Auto.folder()), side)
+        .map_err(|error| error.to_string())
+}
+
 pub fn time_pick_model(
     models: &Path,
     bench: Bench,

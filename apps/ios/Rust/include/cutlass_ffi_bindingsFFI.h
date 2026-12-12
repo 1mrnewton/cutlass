@@ -2166,6 +2166,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_pick_models_question(RustBuffer r
 int8_t uniffi_cutlass_ffi_bindings_fn_func_pick_models_ready(RustBuffer root, RustBuffer feature, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_PROFILE_AUTO
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_PROFILE_AUTO
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_pick_profile_auto(RustBuffer root, uint32_t side, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_SET_PICKS_ON_CPU
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_SET_PICKS_ON_CPU
 void uniffi_cutlass_ffi_bindings_fn_func_set_picks_on_cpu(int8_t cpu, RustCallStatus *_Nonnull out_status
@@ -3089,6 +3094,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_pick_models_question(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_MODELS_READY
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_MODELS_READY
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_PROFILE_AUTO
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_PROFILE_AUTO
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto(void
     
 );
 #endif

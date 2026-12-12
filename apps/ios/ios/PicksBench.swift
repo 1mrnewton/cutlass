@@ -20,6 +20,8 @@ import SwiftUI
 /// - `followbench`: times the follower at several sides and memories.
 /// - `peoplebench`: times the person finder (PP-HumanSeg), MODNet and
 ///   Auto removal's model at 512, 768 and 1024, for Remove BG's routing.
+/// - `autoprofile`: where Auto removal's model (BiRefNet_lite) spends a
+///   run at 512 and 384, each kind of operation's share.
 /// - `photoauto`: brings in the photo and turns Auto removal on there.
 /// - `custom`: Custom removal from a tap in the middle at 1 s.
 /// - `custom2`: the same from a tap on another object.
@@ -133,6 +135,7 @@ enum PicksBench {
         if steps.contains("bench") { await bench(root) }
         if steps.contains("followbench") { await bench(root, followBenches) }
         if steps.contains("peoplebench") { await bench(root, peopleBenches) }
+        if steps.contains("autoprofile") { await profileAuto(root) }
         guard let video = await video(model) else {
             say("no video clip")
             say("DONE")
@@ -230,6 +233,16 @@ enum PicksBench {
         (.auto(side: 768), 5, 0),
         (.auto(side: 1024), 4, 0),
     ]
+
+    /// Where Auto removal's model spends a run at 512 and 384, kind by kind.
+    private static func profileAuto(_ root: String) async {
+        for side: UInt32 in [512, 384] {
+            let text = await Task.detached { () -> String in
+                do { return try pickProfileAuto(root: root, side: side) } catch { return "failed: \(error)" }
+            }.value
+            for line in text.split(separator: "\n") { say("profile \(line)") }
+        }
+    }
 
     private static func bench(_ root: String, _ benches: [(PickBenchModel, UInt32, UInt32)] = benches) async {
         for (kind, gpuRuns, cpuRuns) in benches {

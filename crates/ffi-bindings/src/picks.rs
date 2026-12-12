@@ -706,6 +706,20 @@ pub fn pick_bench_auto_side(side: u32) {
     cutlass_ffi::set_bench_auto_side(side);
 }
 
+/// Where a run of Auto removal's model reading a `side` square goes on
+/// this phone's GPU, as lines of text for the bench. Slow: call it off
+/// the main thread.
+#[uniffi::export]
+pub fn pick_profile_auto(root: String, side: u32) -> Result<String, EditorError> {
+    let home = open_home(&root)?;
+    let text = cutlass_ffi::profile_auto(&home.models(), side)
+        .map_err(|message| EditorError::Failed { message })?;
+    for line in text.lines() {
+        cutlass_logger::info!("picks: profile {line}");
+    }
+    Ok(text)
+}
+
 /// Time `model` in the Cutlass folder at `root` on this phone's GPU or
 /// CPU, on a `width` by `height` frame, `runs` times: one line for a
 /// bench. Slow: call it off the main thread.

@@ -1278,7 +1278,118 @@ impl Matting {
     }
 }
 
-#[cfg(test)]
+/// Where a run of the model reading at `side` goes on this machine's GPU,
+/// as lines of text: the run unwaited (recording, submitting, the whole),
+/// then how much longer the whole run takes when each kind of operation
+/// runs twice, which is that kind's share without the cost of waiting for
+/// each operation. On a made-up frame; the model's weights from `dir`.
+///
+/// # Errors
+///
+/// Why the weights or the GPU could not be used.
+pub fn profile(dir: &Path, side: u32) -> Result<String, VisionError> {
+    use std::fmt::Write as _;
+    use std::time::{Duration, Instant};
+    check_side(side)?;
+    let weights =
+        read_weights(&dir.join(MATTING_WEIGHTS), "").map_err(|error| VisionError::Model {
+            message: error.to_string(),
+        })?;
+    let gpu = Gpu::shared().map_err(|error| VisionError::Model {
+        message: error.to_string(),
+    })?;
+    let n = side as usize;
+    let rgb: Vec<u8> = (0..n * n * 3).map(|i| ((i * 37) % 251) as u8).collect();
+    let image = Image {
+        width: side,
+        height: side,
+        rgb: &rgb,
+    };
+    let values = matte_frame::pixels(&image, (side, side), MEAN, SPREAD)?;
+    let shape = Shape::image(n, n, 3);
+    let mut out = String::new();
+    {
+        let mut plain = Place::graph(&gpu, Half::ALL);
+        let net = Net::new(&mut plain, &weights).map_err(model_error)?;
+        let mut masks = Masks::new();
+        for run in 0..4 {
+            let started = Instant::now();
+            let x = plain.tensor(&values, shape).map_err(model_error)?;
+            let before = plain.dispatches();
+            let kept = net
+                .forward(&mut plain, &x, &mut masks)
+                .map_err(model_error)?;
+            let recorded = started.elapsed();
+            let dispatches = plain.dispatches() - before;
+            plain.flush();
+            let submitted = started.elapsed();
+            plain.read(&kept).map_err(model_error)?;
+            if run > 0 {
+                let _ = writeln!(
+                    out,
+                    "{side}: {dispatches} dispatches recorded in {recorded:.1?}, submitted in {submitted:.1?}, ran in {:.1?}",
+                    started.elapsed()
+                );
+            }
+        }
+    }
+    let mut graph = Place::graph(&gpu, Half::ALL);
+    let sync = graph
+        .tensor(&[0.0], Shape::image(1, 1, 1))
+        .map_err(model_error)?;
+    let mut b = crate::timed::Timed {
+        b: &mut graph,
+        sync,
+        spent: Default::default(),
+        double: None,
+    };
+    let net = Net::new(&mut b, &weights).map_err(model_error)?;
+    let mut masks = Masks::new();
+    let kinds = [
+        "nothing",
+        "permute",
+        "layer norm",
+        "pad",
+        "roll",
+        "crop",
+        "resize",
+        "softmax",
+        "matmul",
+        "attention",
+        "binary",
+        "mean pool",
+        "concat",
+        "conv 1x1",
+        "conv 3x3",
+        "conv 7x7",
+        "deform",
+    ];
+    let mut plain = Duration::ZERO;
+    for kind in kinds {
+        b.double = Some(kind);
+        let mut fastest = Duration::MAX;
+        for _ in 0..4 {
+            let started = Instant::now();
+            run_on(&mut b, &net, &mut masks, &values, shape).map_err(model_error)?;
+            fastest = fastest.min(started.elapsed());
+        }
+        if kind == "nothing" {
+            plain = fastest;
+            let _ = writeln!(
+                out,
+                "{side}: fastest whole run {plain:.1?}; each kind run twice adds:"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "{side}:   {kind}: {:.1?}",
+                fastest.saturating_sub(plain)
+            );
+        }
+    }
+    Ok(out)
+}
+
 fn run_on<B: Backend>(
     b: &mut B,
     net: &Net<B>,

@@ -20522,6 +20522,20 @@ nonisolated public func pickModelsReady(root: String, feature: PickFeature) -> B
 })
 }
 /**
+ * Where a run of Auto removal's model reading a `side` square goes on
+ * this phone's GPU, as lines of text for the bench. Slow: call it off
+ * the main thread.
+ */
+nonisolated public func pickProfileAuto(root: String, side: UInt32)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_profile_auto(
+        FfiConverterString.lower(root),
+        FfiConverterUInt32.lower(side),uniffiCallStatus
+    )
+})
+}
+/**
  * Hold the picking models to the CPU, or let them run where this phone
  * allows: on its GPU once that passed the check. A selection model
  * already loaded is loaded again.
@@ -21220,6 +21234,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready() != 54100) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto() != 54701) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu() != 28395) {

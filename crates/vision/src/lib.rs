@@ -77,7 +77,6 @@ mod reframe_job;
 mod relight_job;
 mod remove_job;
 mod route;
-#[cfg(test)]
 mod timed;
 mod yunet;
 
@@ -117,7 +116,10 @@ pub use mask::Mask;
 pub use matte::{Follower, Matte, Matter, Prompt};
 pub use matte_frame::MATTE_MAX_SIDE;
 pub use matte_job::{MATTE_SIDE, follow_clip, matte_clip, matte_clip_as, matte_size};
-pub use matting::{MATTING_MODEL, MATTING_MULTIPLE, MATTING_SIDE, MATTING_WEIGHTS, Matting};
+pub use matting::{
+    MATTING_MODEL, MATTING_MULTIPLE, MATTING_SIDE, MATTING_WEIGHTS, Matting,
+    profile as matting_profile,
+};
 pub use mobile_sam::{MOBILE_SAM_WEIGHTS, MobileSam};
 pub use nanotrack::{
     Answer, BoxTracker, Boxed, EXEMPLAR, Frame, INSTANCE, NANOTRACK_CREDIT, NanoFinder, NanoTrack,

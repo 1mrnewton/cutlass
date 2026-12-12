@@ -76,6 +76,7 @@ mod portrait;
 mod reframe_job;
 mod relight_job;
 mod remove_job;
+mod route;
 #[cfg(test)]
 mod timed;
 mod yunet;
@@ -126,6 +127,9 @@ pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait};
 pub use reframe_job::{REFRAME_SIDE, find_subjects, subject_of};
 pub use relight_job::{RELIGHT_SIDE, relight_clip};
 pub use remove_job::{Selected, remove_clip, remove_photo};
+pub use route::{
+    AGREE, PEOPLE_MODEL, People, ROUTE_SAMPLES, Route, route_clip, route_of, sample_frames, steepen,
+};
 
 /// The most clicks one selection takes.
 pub const MAX_CLICKS: usize = 32;

@@ -90,6 +90,16 @@ pub const fn phone_auto(still: bool) -> &'static [PickModel] {
     if still { PHONE_AUTO_PHOTO } else { PHONE_AUTO }
 }
 
+/// When not 0, a phone video's Auto removal is BiRefNet_lite read at this
+/// side, not routed: set by the bench to time smaller reads on a phone.
+static BENCH_AUTO_SIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Make a phone video's Auto removal BiRefNet_lite read at `side`, or
+/// routed again with 0. For the bench only.
+pub fn set_bench_auto_side(side: u32) {
+    BENCH_AUTO_SIDE.store(side, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether every model in `models` is in `folder`.
 fn all_ready(models: &[PickModel], folder: &Path) -> bool {
     models.iter().all(|model| model.ready(folder))
@@ -402,6 +412,10 @@ impl PhonePickJob {
                 &dir(PickModel::Auto),
                 &if ask.still {
                     cutlass_picks::jobs::AutoMatter::Subject
+                } else if let side @ 1.. =
+                    BENCH_AUTO_SIDE.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    cutlass_picks::jobs::AutoMatter::SubjectAt { side }
                 } else {
                     cutlass_picks::jobs::AutoMatter::Routed {
                         people: dir(PickModel::People),

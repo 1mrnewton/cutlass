@@ -105,6 +105,10 @@ pub enum AutoMatter {
     /// both. A photo is always cut by BiRefNet_lite, and so is every clip
     /// when the person finder is not in `people`.
     Routed { people: PathBuf, samples: usize },
+    /// BiRefNet_lite read at `side` instead of its own 1024, whatever the
+    /// clip: for timing smaller reads on a phone. Its mattes are kept under
+    /// that model and size, which eval does not look for yet.
+    SubjectAt { side: u32 },
 }
 
 /// The share of Auto removal's progress bar routing a clip takes.
@@ -145,6 +149,13 @@ pub fn make_matte(
         routed(
             auto_dir, people, *samples, compute, readers, encoders, ask, root, loaded, progress,
         )
+    } else if let AutoMatter::SubjectAt { side } = auto {
+        let mut matter = cutlass_vision::Matting::load_at(auto_dir, compute, *side)
+            .map_err(|error| Some(error.to_string()))?;
+        loaded();
+        let key = ask.key_by(matter.id());
+        cutlass_vision::matte_clip_as(readers, encoders, &mut matter, ask, &key, root, progress)
+            .map_err(stopped_or)
     } else if *auto == AutoMatter::Portrait {
         let mut matter = cutlass_vision::Portrait::load(auto_dir, compute)
             .map_err(|error| Some(error.to_string()))?;

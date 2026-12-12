@@ -157,6 +157,7 @@ pub use picks::{
     FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
     PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, check_follow, custom_on_video,
     download_pick_models, follow_ms, load_select_model, pick_models_question, pick_models_ready,
+    set_bench_auto_side,
 };
 pub use place::{LARGEST_SCALE, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;

@@ -20461,6 +20461,17 @@ nonisolated public func pickBench(root: String, model: PickBenchModel, gpu: Bool
 })
 }
 /**
+ * Make a phone video's Auto removal BiRefNet_lite read at `side` (a
+ * whole number of 32), not routed, for the bench; 0 routes it again.
+ */
+nonisolated public func pickBenchAutoSide(side: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_bench_auto_side(
+        FfiConverterUInt32.lower(side),uniffiCallStatus
+    )
+}
+}
+/**
  * Where the picking models run now in the Cutlass folder at `root`: "gpu"
  * or "cpu". The first call on a device checks its GPU (a few seconds):
  * call it off the main thread.
@@ -21194,6 +21205,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_bench() != 35662) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_bench_auto_side() != 49541) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name() != 41499) {

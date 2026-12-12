@@ -32,6 +32,9 @@ import SwiftUI
 ///   else the box around the shape) and makes the shape follow it.
 /// - `off`: takes Remove BG and AI remove off again.
 ///
+/// `-cutlassPicksAutoSide n` makes `auto` on a video use BiRefNet_lite read
+/// at short side `n` instead of routing.
+///
 /// Every line it prints starts with `PICKS`, and also goes to the Cutlass
 /// log. It does not quit: the app is left open on the project.
 @MainActor
@@ -55,7 +58,35 @@ enum PicksBench {
         return shares.count == 2 ? CGPoint(x: shares[0], y: shares[1]) : nil
     }()
 
-    static let projectName = "AI test picks"
+    /// `-cutlassPicksAutoSide n`: Auto removal on a video is BiRefNet_lite
+    /// read at short side `n`, not routed, to time smaller reads.
+    static let autoSide: UInt32? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassPicksAutoSide"), at + 1 < arguments.count else {
+            return nil
+        }
+        return UInt32(arguments[at + 1])
+    }()
+
+    /// `-cutlassPicksProject name`: the project to use or make, "AI test
+    /// picks" when not given.
+    /// `-cutlassPicksClip name`: the file in Documents a new project brings
+    /// in, `picks-clip.mp4` when not given.
+    static let clipName: String = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassPicksClip"), at + 1 < arguments.count else {
+            return "picks-clip.mp4"
+        }
+        return arguments[at + 1]
+    }()
+
+    static let projectName: String = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassPicksProject"), at + 1 < arguments.count else {
+            return "AI test picks"
+        }
+        return arguments[at + 1]
+    }()
     private static let log = Logger(subsystem: "cutlass", category: "picks")
 
     /// The test project, made the first time.
@@ -77,6 +108,10 @@ enum PicksBench {
 
     static func run(_ model: EditorModel) async {
         guard let steps else { return }
+        if let autoSide {
+            pickBenchAutoSide(side: autoSide)
+            say("auto removal: BiRefNet_lite at \(autoSide)")
+        }
         while model.isOpening {
             try? await Task.sleep(for: .milliseconds(50))
         }
@@ -222,7 +257,7 @@ enum PicksBench {
     /// The project's video, brought in the first time.
     private static func video(_ model: EditorModel) async -> String? {
         if model.lanes.flatMap(\.clips).isEmpty {
-            model.importFile(at: URL.documentsDirectory.appending(path: "picks-clip.mp4"))
+            model.importFile(at: URL.documentsDirectory.appending(path: clipName))
             await wait { !model.lanes.flatMap(\.clips).isEmpty }
         }
         return model.lanes.first(where: \.main)?.clips.first?.id

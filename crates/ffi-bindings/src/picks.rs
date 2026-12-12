@@ -699,6 +699,13 @@ pub enum PickBenchModel {
     People,
 }
 
+/// Make a phone video's Auto removal BiRefNet_lite read at `side` (a
+/// whole number of 32), not routed, for the bench; 0 routes it again.
+#[uniffi::export]
+pub fn pick_bench_auto_side(side: u32) {
+    cutlass_ffi::set_bench_auto_side(side);
+}
+
 /// Time `model` in the Cutlass folder at `root` on this phone's GPU or
 /// CPU, on a `width` by `height` frame, `runs` times: one line for a
 /// bench. Slow: call it off the main thread.

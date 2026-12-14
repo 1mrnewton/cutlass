@@ -59,3 +59,41 @@ nonisolated final class TypingTarget: @unchecked Sendable {
         self.clip = clip
     }
 }
+
+/// Queues for work that blocks, kept off Swift's shared task threads.
+///
+/// Those threads are about one per CPU core and must never wait. A pinch
+/// sent hundreds of strip reads there, each blocking its thread while it
+/// waited its turn on the editor thread, and the preview's draw queued
+/// behind them; on a phone it then did not come back for minutes. Each
+/// queue here runs its work in the order sent, and blocking is fine on it.
+nonisolated enum OffPool {
+    /// The preview's picture, alone, so nothing else holds it up.
+    static let preview = DispatchQueue(label: "cutlass.preview", qos: .userInitiated)
+    /// The strip's ruler, filmstrips and waves.
+    static let reads = DispatchQueue(label: "cutlass.reads", qos: .userInitiated)
+    /// Tile pictures and stored thumbnails.
+    static let pictures = DispatchQueue(label: "cutlass.pictures", qos: .utility)
+
+    /// Run `work` on `queue`, then hand its answer to `then` on the main
+    /// actor.
+    static func run<T>(
+        on queue: DispatchQueue,
+        _ work: @escaping @Sendable () -> T,
+        then: @escaping @MainActor (T) -> Void
+    ) {
+        queue.async {
+            let answer = Handed(work())
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { then(answer.value) }
+            }
+        }
+    }
+}
+
+/// A value handed from a queue to the main queue, read only there after
+/// the queue is done with it.
+nonisolated private struct Handed<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
+}

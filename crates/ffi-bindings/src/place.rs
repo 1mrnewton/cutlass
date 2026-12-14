@@ -40,6 +40,16 @@ pub enum LayerStep {
     Back,
 }
 
+/// One card on the Layers sheet, front first.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct LayerCard {
+    pub id: String,
+    pub name: String,
+    pub kind: crate::LaneKind,
+    /// The clip the sheet was opened for.
+    pub selected: bool,
+}
+
 /// The smallest and largest scale the Basic page sets.
 #[uniffi::export]
 #[must_use]
@@ -87,5 +97,27 @@ impl Editor {
             LayerStep::Back => cutlass_ffi::Arrange::Back,
         };
         self.edit(move |host| host.arrange(&SegmentId::new(clip_id), step))
+    }
+
+    /// Put the clip at `place` among those it overlaps, counted from the
+    /// front: 0 is the front. One undo step.
+    pub fn arrange_to(&self, clip_id: String, place: u32) -> Result<(), EditorError> {
+        self.edit(move |host| {
+            host.arrange(&SegmentId::new(clip_id), cutlass_ffi::Arrange::To(place))
+        })
+    }
+
+    /// The clip and those of its kind it overlaps, front first.
+    pub fn layer_stack(&self, clip_id: String) -> Result<Vec<LayerCard>, EditorError> {
+        let cards = self.run(move |host| host.layer_stack(&SegmentId::new(clip_id)))??;
+        Ok(cards
+            .into_iter()
+            .map(|card| LayerCard {
+                id: card.id.as_str().to_owned(),
+                name: card.name,
+                kind: crate::lane_kind(card.kind),
+                selected: card.selected,
+            })
+            .collect())
     }
 }

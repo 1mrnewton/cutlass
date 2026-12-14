@@ -67,6 +67,7 @@ use crate::request::Request;
 pub use canvas::{CANVAS_SHAPES, CanvasShape, canvas_for, follow_first_picture, ratio_request};
 pub use grade::{GradePart, grade_parts};
 pub use group::ClipAttributes;
+pub use layer::layer_stack;
 pub use lock::{LOCK_BLUR, MAX_FIT_ZOOM, unlocked};
 pub use move_segment::move_segment;
 pub use place::place;

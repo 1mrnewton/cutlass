@@ -6,9 +6,21 @@
 //! and session's; this reads one clip and sends one change at a time.
 
 use cutlass_editor::{canvas_pixels, canvas_size, clip_pose, pose_requests, stored_position};
+use cutlass_model::TrackType;
 use cutlass_session::{Arrange, Micros, Request, SegmentId};
 
 use crate::{FfiError, PhoneHost, clip};
+
+/// One card on the Layers sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhoneLayerCard {
+    pub id: SegmentId,
+    /// The file name, the text, or the sticker's name.
+    pub name: String,
+    pub kind: TrackType,
+    /// The clip the sheet was opened for.
+    pub selected: bool,
+}
 
 /// A clip's placement as the Basic page shows it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -132,10 +144,37 @@ impl PhoneHost {
         self.apply(self.revision(), &requests)?;
         Ok(())
     }
+
+    /// The Layers sheet for the picture or title `segment_id`: it and the
+    /// clips of its kind it overlaps, front first, the order Arrange's
+    /// places count in.
+    pub fn layer_stack(&self, segment_id: &SegmentId) -> Result<Vec<PhoneLayerCard>, FfiError> {
+        if self.animations(segment_id).is_none() {
+            return Err(refused("only a picture or title has a layer"));
+        }
+        let draft = self.draft();
+        let ids = cutlass_session::layer_stack(draft, segment_id)
+            .map_err(|_| refused("only a picture or title has a layer"))?;
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| {
+                draft.tracks.iter().find_map(|track| {
+                    let segment = track.segments.iter().find(|segment| segment.id == id)?;
+                    Some(PhoneLayerCard {
+                        name: crate::timeline::clip_name(draft, segment),
+                        kind: track.kind.clone(),
+                        selected: &id == segment_id,
+                        id: id.clone(),
+                    })
+                })
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use cutlass_model::TrackType;
     use cutlass_session::{Arrange, Micros};
 
     use super::PlaceChange;
@@ -203,5 +242,78 @@ mod tests {
         assert_eq!(host.revision(), revision + 1);
         host.undo().unwrap();
         assert!(!host.draft().config.free_layer);
+    }
+
+    #[test]
+    fn the_layer_sheet_lists_the_titles_a_title_overlaps_and_moves_by_place() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(2_000_000))
+            .unwrap();
+        host.append(&id).unwrap();
+        let low = host.add_text("A", "", Micros(0)).unwrap();
+        let high = host.add_text("B", "", Micros(0)).unwrap();
+        let names = |host: &crate::PhoneHost| {
+            host.layer_stack(&low)
+                .unwrap()
+                .into_iter()
+                .map(|card| (card.name, card.selected))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&host),
+            [("B".to_owned(), false), ("A".to_owned(), true)],
+            "front first, the clip asked about marked"
+        );
+        assert!(
+            host.layer_stack(&low)
+                .unwrap()
+                .iter()
+                .all(|card| card.kind == TrackType::Text)
+        );
+        let revision = host.revision();
+        host.arrange(&low, Arrange::To(0)).unwrap();
+        assert_eq!(
+            host.revision(),
+            revision + 1,
+            "Free layer and the move are one step"
+        );
+        assert_eq!(names(&host)[0].0, "A");
+        host.arrange(&high, Arrange::To(0)).unwrap();
+        assert_eq!(names(&host)[0].0, "B");
+        host.undo().unwrap();
+        assert_eq!(names(&host)[0].0, "A");
+        // The main picture is not a title: it has a stack of its own.
+        let main = host
+            .lanes()
+            .into_iter()
+            .find(|lane| lane.main)
+            .unwrap()
+            .clips[0]
+            .id
+            .clone();
+        assert_eq!(host.layer_stack(&main).unwrap().len(), 1);
+        assert!(host.layer_stack(&"gone".into()).is_err());
+    }
+
+    #[test]
+    fn every_row_carries_its_group() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(2_000_000))
+            .unwrap();
+        host.append(&id).unwrap();
+        host.add_text("A", "", Micros(0)).unwrap();
+        let groups: Vec<_> = host
+            .lanes()
+            .into_iter()
+            .map(|lane| (lane.main, lane.group))
+            .collect();
+        assert!(groups.contains(&(true, None)));
+        assert!(groups.contains(&(false, Some(cutlass_editor::RowGroup::TextAndStickers))));
     }
 }

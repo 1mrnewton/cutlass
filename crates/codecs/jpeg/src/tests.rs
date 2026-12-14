@@ -103,6 +103,21 @@ fn a_zero_block_is_mid_grey() {
 }
 
 #[test]
+fn an_empty_huffman_segment_is_skipped() {
+    let plain = gray(8, 8, &[0x2b]);
+    let empty = segment(0xc4, &[]);
+    let sos_at = plain
+        .windows(2)
+        .position(|pair| pair == [0xff, 0xda])
+        .expect("sos");
+    let mut file = plain[..sos_at].to_vec();
+    file.extend(&empty);
+    file.extend_from_slice(&plain[sos_at..]);
+    let image = decode(&file).expect("decode");
+    assert_flat(&image, 128);
+}
+
+#[test]
 fn a_dc_of_1016_is_white() {
     let image = decode(&gray(8, 8, &[0xfe, 0xfe, 0x2b])).expect("decode");
     assert_flat(&image, 255);

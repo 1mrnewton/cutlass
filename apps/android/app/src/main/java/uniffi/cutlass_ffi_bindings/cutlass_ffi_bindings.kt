@@ -851,11 +851,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_fling_step(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_focus_after_select(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_graph_curves(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_list_projects(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_list_templates(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_log_warning(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes(
     ): Int
@@ -896,6 +900,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_tile_side(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_tool_bar(
     ): Int
@@ -1211,6 +1219,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_row_muted(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_rows_off(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_speed(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_strength(
@@ -1434,6 +1444,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_track_start(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange_to(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_layer_stack(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_place(
     ): Int
@@ -1766,6 +1780,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_row_muted(`ptr`: Long,`rowId`: RustBuffer.ByValue,`muted`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_rows_off(`ptr`: Long,`rowIds`: RustBuffer.ByValue,`off`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_speed(`ptr`: Long,`clipId`: RustBuffer.ByValue,`speed`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_strength(`ptr`: Long,`clipId`: RustBuffer.ByValue,`value`: Double,uniffi_out_err: UniffiRustCallStatus, 
@@ -1990,6 +2006,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_arrange(`ptr`: Long,`clipId`: RustBuffer.ByValue,`step`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_arrange_to(`ptr`: Long,`clipId`: RustBuffer.ByValue,`place`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_layer_stack(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_place(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_place(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,`change`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2186,12 +2206,16 @@ internal object UniffiLib {
     ): Double
     external fun uniffi_cutlass_ffi_bindings_fn_func_fling_step(`velocity`: Double,`elapsed`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_focus_after_select(`lanes`: RustBuffer.ByValue,`previous`: RustBuffer.ByValue,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_graph_curves(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_list_projects(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_list_templates(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_log_warning(`message`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_notice_text(`index`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -2232,6 +2256,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_tile_side(uniffi_out_err: UniffiRustCallStatus, 
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(`lanes`: RustBuffer.ByValue,`focus`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_timeline_rows(`lanes`: RustBuffer.ByValue,`focus`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_tool_bar(`bar`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_transition_categories(uniffi_out_err: UniffiRustCallStatus, 
@@ -2554,6 +2582,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_fling_step() and 0xFFFF) != 37021) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_focus_after_select() and 0xFFFF) != 38696) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_graph_curves() and 0xFFFF) != 9398) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2561,6 +2592,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_list_templates() and 0xFFFF) != 6958) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_log_warning() and 0xFFFF) != 23807) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes() and 0xFFFF) != 62227) {
@@ -2621,6 +2655,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_tile_side() and 0xFFFF) != 59523) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines() and 0xFFFF) != 48026) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows() and 0xFFFF) != 35858) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() and 0xFFFF) != 18374) {
@@ -3094,6 +3134,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_row_muted() and 0xFFFF) != 2982) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_rows_off() and 0xFFFF) != 6972) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_speed() and 0xFFFF) != 10406) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3428,6 +3471,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange() and 0xFFFF) != 45982) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange_to() and 0xFFFF) != 60809) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_layer_stack() and 0xFFFF) != 8090) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_place() and 0xFFFF) != 21645) {
@@ -5032,6 +5081,12 @@ public interface EditorInterface {
     fun `setRowMuted`(`rowId`: kotlin.String, `muted`: kotlin.Boolean)
     
     /**
+     * Turn the rows `row_ids` off or on from their icons, as one undo
+     * step. Main and a row with no icon are refused.
+     */
+    fun `setRowsOff`(`rowIds`: List<kotlin.String>, `off`: kotlin.Boolean)
+    
+    /**
      * Play a clip at a constant speed, as one undo step. Its length follows.
      */
     fun `setSpeed`(`clipId`: kotlin.String, `speed`: kotlin.Double)
@@ -5685,6 +5740,17 @@ public interface EditorInterface {
      * Move the clip up or down among those it overlaps. One undo step.
      */
     fun `arrange`(`clipId`: kotlin.String, `step`: LayerStep)
+    
+    /**
+     * Put the clip at `place` among those it overlaps, counted from the
+     * front: 0 is the front. One undo step.
+     */
+    fun `arrangeTo`(`clipId`: kotlin.String, `place`: kotlin.UInt)
+    
+    /**
+     * The clip and those of its kind it overlaps, front first.
+     */
+    fun `layerStack`(`clipId`: kotlin.String): List<LayerCard>
     
     /**
      * Where the picture or title sits at `at_us`; nil for a clip with no
@@ -7789,6 +7855,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         
         FfiConverterString.lower(`rowId`),
         FfiConverterBoolean.lower(`muted`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Turn the rows `row_ids` off or on from their icons, as one undo
+     * step. Main and a row with no icon are refused.
+     */
+    @Throws(EditorException::class)override fun `setRowsOff`(`rowIds`: List<kotlin.String>, `off`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_rows_off(
+        it,
+        
+        FfiConverterSequenceString.lower(`rowIds`),
+        FfiConverterBoolean.lower(`off`),_status)
 }
     }
     
@@ -9949,6 +10034,43 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 }
     }
     
+    
+
+    
+    /**
+     * Put the clip at `place` among those it overlaps, counted from the
+     * front: 0 is the front. One undo step.
+     */
+    @Throws(EditorException::class)override fun `arrangeTo`(`clipId`: kotlin.String, `place`: kotlin.UInt)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_arrange_to(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterUInt.lower(`place`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The clip and those of its kind it overlaps, front first.
+     */
+    @Throws(EditorException::class)override fun `layerStack`(`clipId`: kotlin.String): List<LayerCard> {
+            return FfiConverterSequenceTypeLayerCard.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_layer_stack(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -14982,12 +15104,24 @@ data class Lane (
     , 
     var `main`: kotlin.Boolean
     , 
+    /**
+     * The kind of row it is grouped with; nil for main and a row no group
+     * takes.
+     */
+    var `group`: RowGroup?
+    , 
     var `locked`: kotlin.Boolean
     , 
     /**
      * Its clips are not heard.
      */
     var `muted`: kotlin.Boolean
+    , 
+    /**
+     * Turned off from its icon: audio muted, overlays hidden and muted,
+     * text, stickers and effects hidden. Never main.
+     */
+    var `off`: kotlin.Boolean
     , 
     var `clips`: List<Clip>
     
@@ -15009,6 +15143,8 @@ public object FfiConverterTypeLane: FfiConverterRustBuffer<Lane> {
             FfiConverterString.read(buf),
             FfiConverterTypeLaneKind.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeRowGroup.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterSequenceTypeClip.read(buf),
@@ -15019,8 +15155,10 @@ public object FfiConverterTypeLane: FfiConverterRustBuffer<Lane> {
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterTypeLaneKind.allocationSize(value.`kind`) +
             FfiConverterBoolean.allocationSize(value.`main`) +
+            FfiConverterOptionalTypeRowGroup.allocationSize(value.`group`) +
             FfiConverterBoolean.allocationSize(value.`locked`) +
             FfiConverterBoolean.allocationSize(value.`muted`) +
+            FfiConverterBoolean.allocationSize(value.`off`) +
             FfiConverterSequenceTypeClip.allocationSize(value.`clips`)
     )
 
@@ -15028,9 +15166,106 @@ public object FfiConverterTypeLane: FfiConverterRustBuffer<Lane> {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterTypeLaneKind.write(value.`kind`, buf)
             FfiConverterBoolean.write(value.`main`, buf)
+            FfiConverterOptionalTypeRowGroup.write(value.`group`, buf)
             FfiConverterBoolean.write(value.`locked`, buf)
             FfiConverterBoolean.write(value.`muted`, buf)
+            FfiConverterBoolean.write(value.`off`, buf)
             FfiConverterSequenceTypeClip.write(value.`clips`, buf)
+    }
+}
+
+
+
+/**
+ * One card on the Layers sheet, front first.
+ */
+data class LayerCard (
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `kind`: LaneKind
+    , 
+    /**
+     * The clip the sheet was opened for.
+     */
+    var `selected`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLayerCard: FfiConverterRustBuffer<LayerCard> {
+    override fun read(buf: ByteBuffer): LayerCard {
+        return LayerCard(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterTypeLaneKind.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LayerCard) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterTypeLaneKind.allocationSize(value.`kind`) +
+            FfiConverterBoolean.allocationSize(value.`selected`)
+    )
+
+    override fun write(value: LayerCard, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterTypeLaneKind.write(value.`kind`, buf)
+            FfiConverterBoolean.write(value.`selected`, buf)
+    }
+}
+
+
+
+/**
+ * Time from `start_us` to `end_us` that a line marks.
+ */
+data class LineSpan (
+    var `startUs`: kotlin.Long
+    , 
+    var `endUs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLineSpan: FfiConverterRustBuffer<LineSpan> {
+    override fun read(buf: ByteBuffer): LineSpan {
+        return LineSpan(
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LineSpan) = (
+            FfiConverterLong.allocationSize(value.`startUs`) +
+            FfiConverterLong.allocationSize(value.`endUs`)
+    )
+
+    override fun write(value: LineSpan, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`startUs`, buf)
+            FfiConverterLong.write(value.`endUs`, buf)
     }
 }
 
@@ -17565,6 +17800,132 @@ public object FfiConverterTypeTile: FfiConverterRustBuffer<Tile> {
 
 
 /**
+ * A kind drawn as a thin line by main while another kind is in focus.
+ */
+data class TimelineLine (
+    var `group`: RowGroup
+    , 
+    /**
+     * Drawn above main; audio is drawn below it.
+     */
+    var `above`: kotlin.Boolean
+    , 
+    /**
+     * The time its clips cover, in time order, as few spans as cover it.
+     */
+    var `spans`: List<LineSpan>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTimelineLine: FfiConverterRustBuffer<TimelineLine> {
+    override fun read(buf: ByteBuffer): TimelineLine {
+        return TimelineLine(
+            FfiConverterTypeRowGroup.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceTypeLineSpan.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TimelineLine) = (
+            FfiConverterTypeRowGroup.allocationSize(value.`group`) +
+            FfiConverterBoolean.allocationSize(value.`above`) +
+            FfiConverterSequenceTypeLineSpan.allocationSize(value.`spans`)
+    )
+
+    override fun write(value: TimelineLine, buf: ByteBuffer) {
+            FfiConverterTypeRowGroup.write(value.`group`, buf)
+            FfiConverterBoolean.write(value.`above`, buf)
+            FfiConverterSequenceTypeLineSpan.write(value.`spans`, buf)
+    }
+}
+
+
+
+/**
+ * A row the timeline draws: one lane, or every lane of a group on one
+ * line.
+ */
+data class TimelineRow (
+    /**
+     * The lanes it draws, by their index in the lane list, top first.
+     */
+    var `lanes`: List<kotlin.UInt>
+    , 
+    /**
+     * The group it stands for; nil for main and a row no group takes.
+     */
+    var `group`: RowGroup?
+    , 
+    /**
+     * More than one lane on one line: a clip on it moves in time only.
+     */
+    var `summary`: kotlin.Boolean
+    , 
+    /**
+     * On a summary row, its clips' ids in the order to draw them, bottom
+     * first; empty on a row of one lane, which draws its clips in place.
+     */
+    var `order`: List<kotlin.String>
+    , 
+    /**
+     * On a summary row, the clips drawn over another of the same start
+     * and end: each shows the edge of a card behind it.
+     */
+    var `stacked`: List<kotlin.String>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTimelineRow: FfiConverterRustBuffer<TimelineRow> {
+    override fun read(buf: ByteBuffer): TimelineRow {
+        return TimelineRow(
+            FfiConverterSequenceUInt.read(buf),
+            FfiConverterOptionalTypeRowGroup.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TimelineRow) = (
+            FfiConverterSequenceUInt.allocationSize(value.`lanes`) +
+            FfiConverterOptionalTypeRowGroup.allocationSize(value.`group`) +
+            FfiConverterBoolean.allocationSize(value.`summary`) +
+            FfiConverterSequenceString.allocationSize(value.`order`) +
+            FfiConverterSequenceString.allocationSize(value.`stacked`)
+    )
+
+    override fun write(value: TimelineRow, buf: ByteBuffer) {
+            FfiConverterSequenceUInt.write(value.`lanes`, buf)
+            FfiConverterOptionalTypeRowGroup.write(value.`group`, buf)
+            FfiConverterBoolean.write(value.`summary`, buf)
+            FfiConverterSequenceString.write(value.`order`, buf)
+            FfiConverterSequenceString.write(value.`stacked`, buf)
+    }
+}
+
+
+
+/**
  * A tool as a bar shows it. `ready` says it works on the phone today;
  * `opens` names the bar it opens instead of acting.
  */
@@ -19071,6 +19432,51 @@ public object FfiConverterTypeRemoveBgMode: FfiConverterRustBuffer<RemoveBgMode>
     override fun allocationSize(value: RemoveBgMode) = 4UL
 
     override fun write(value: RemoveBgMode, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * The kinds of row the timeline groups.
+ */
+
+enum class RowGroup {
+    
+    /**
+     * Video rows other than main.
+     */
+    OVERLAYS,
+    AUDIO,
+    TEXT_AND_STICKERS,
+    /**
+     * Effects, filters, adjustments and cameras.
+     */
+    EFFECTS;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRowGroup: FfiConverterRustBuffer<RowGroup> {
+    override fun read(buf: ByteBuffer) = try {
+        RowGroup.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: RowGroup) = 4UL
+
+    override fun write(value: RowGroup, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -21065,6 +21471,38 @@ public object FfiConverterOptionalTypeProjectCover: FfiConverterRustBuffer<Proje
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeRowGroup: FfiConverterRustBuffer<RowGroup?> {
+    override fun read(buf: ByteBuffer): RowGroup? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRowGroup.read(buf)
+    }
+
+    override fun allocationSize(value: RowGroup?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRowGroup.allocationSize(value)
+        }
+    }
+
+    override fun write(value: RowGroup?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRowGroup.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeToolBar: FfiConverterRustBuffer<ToolBar?> {
     override fun read(buf: ByteBuffer): ToolBar? {
         if (buf.get().toInt() == 0) {
@@ -22033,6 +22471,62 @@ public object FfiConverterSequenceTypeLane: FfiConverterRustBuffer<List<Lane>> {
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeLayerCard: FfiConverterRustBuffer<List<LayerCard>> {
+    override fun read(buf: ByteBuffer): List<LayerCard> {
+        val len = buf.getInt()
+        return List<LayerCard>(len) {
+            FfiConverterTypeLayerCard.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<LayerCard>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeLayerCard.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<LayerCard>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeLayerCard.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeLineSpan: FfiConverterRustBuffer<List<LineSpan>> {
+    override fun read(buf: ByteBuffer): List<LineSpan> {
+        val len = buf.getInt()
+        return List<LineSpan>(len) {
+            FfiConverterTypeLineSpan.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<LineSpan>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeLineSpan.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<LineSpan>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeLineSpan.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeMaskShapeChoice: FfiConverterRustBuffer<List<MaskShapeChoice>> {
     override fun read(buf: ByteBuffer): List<MaskShapeChoice> {
         val len = buf.getInt()
@@ -22621,6 +23115,62 @@ public object FfiConverterSequenceTypeTile: FfiConverterRustBuffer<List<Tile>> {
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeTimelineLine: FfiConverterRustBuffer<List<TimelineLine>> {
+    override fun read(buf: ByteBuffer): List<TimelineLine> {
+        val len = buf.getInt()
+        return List<TimelineLine>(len) {
+            FfiConverterTypeTimelineLine.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<TimelineLine>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeTimelineLine.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<TimelineLine>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeTimelineLine.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeTimelineRow: FfiConverterRustBuffer<List<TimelineRow>> {
+    override fun read(buf: ByteBuffer): List<TimelineRow> {
+        val len = buf.getInt()
+        return List<TimelineRow>(len) {
+            FfiConverterTypeTimelineRow.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<TimelineRow>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeTimelineRow.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<TimelineRow>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeTimelineRow.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeToolItem: FfiConverterRustBuffer<List<ToolItem>> {
     override fun read(buf: ByteBuffer): List<ToolItem> {
         val len = buf.getInt()
@@ -23069,6 +23619,24 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
+         * The focus once `clip_id` is selected, after `previous`: nil with no
+         * clip, kept for a main clip, and the clip's own group otherwise. A clip
+         * no lane holds counts as none.
+         */ fun `focusAfterSelect`(`lanes`: List<Lane>, `previous`: RowGroup?, `clipId`: kotlin.String?): RowGroup? {
+            return FfiConverterOptionalTypeRowGroup.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_focus_after_select(
+    
+        
+        FfiConverterSequenceTypeLane.lower(`lanes`),
+        FfiConverterOptionalTypeRowGroup.lower(`previous`),
+        FfiConverterOptionalString.lower(`clipId`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The Graphs panel's curves, in its order after None.
          */ fun `graphCurves`(): List<GraphCurve> {
             return FfiConverterSequenceTypeGraphCurve.lift(
@@ -23109,6 +23677,20 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
 }
     )
     }
+    
+
+        /**
+         * Write `message` to the app's log as a warning, for something the shell
+         * saw go wrong that Rust cannot, such as a preview draw that stalled.
+         */ fun `logWarning`(`message`: kotlin.String)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_log_warning(
+    
+        
+        FfiConverterString.lower(`message`),_status)
+}
+    
     
 
         /**
@@ -23406,6 +23988,40 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_tile_side(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * The kinds drawn as lines by main for `lanes` with `focus` in focus:
+         * every kind with a lane but the one in focus, none without a focus. The
+         * lines above main come first, top first, then audio's below it.
+         */ fun `timelineLines`(`lanes`: List<Lane>, `focus`: RowGroup?): List<TimelineLine> {
+            return FfiConverterSequenceTypeTimelineLine.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(
+    
+        
+        FfiConverterSequenceTypeLane.lower(`lanes`),
+        FfiConverterOptionalTypeRowGroup.lower(`focus`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The rows to draw for `lanes`, top first, with `focus` in focus: main
+         * and one row per group with none, main and the group's own rows with
+         * one. A focus no lane holds draws as none.
+         */ fun `timelineRows`(`lanes`: List<Lane>, `focus`: RowGroup?): List<TimelineRow> {
+            return FfiConverterSequenceTypeTimelineRow.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_timeline_rows(
+    
+        
+        FfiConverterSequenceTypeLane.lower(`lanes`),
+        FfiConverterOptionalTypeRowGroup.lower(`focus`),_status)
 }
     )
     }

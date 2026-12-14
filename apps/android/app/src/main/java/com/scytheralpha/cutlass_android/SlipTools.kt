@@ -59,9 +59,8 @@ fun EditorModel.endSlipPreview() {
 
 /** Slide the media of `clip` `movedUs` of timeline right, its linked sound with it, as one undo step. */
 fun EditorModel.slip(clip: String, movedUs: Long, landed: () -> Unit = {}) {
-    edit { it.slip(clip, movedUs) }
-    // A refused slip lets go of the drag too.
-    afterSent(landed)
+    // A refused slip lets go of the drag too, in the step that redraws the rows.
+    edit(read = landed) { it.slip(clip, movedUs) }
 }
 
 private fun EditorModel.readSlipLook() {

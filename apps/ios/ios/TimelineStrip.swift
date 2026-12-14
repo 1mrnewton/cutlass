@@ -59,12 +59,13 @@ struct TimelineStrip: View {
                     .frame(height: rulerHeight)
                     .allowsHitTesting(false)
                 VStack(alignment: .leading, spacing: laneGap) {
-                    ForEach(Array(model.lanes.enumerated()), id: \.offset) { index, lane in
+                    ForEach(Array(model.rows.enumerated()), id: \.offset) { index, shownRow in
+                        let lane = shownRow.lane
                         // The held clip's row stays under the squares: it
                         // owns the gesture, which ends only while it is there.
                         let folded = lane.main && reordering != nil
                         PlayheadSlide(model: model, middle: middle) {
-                            row(lane, index: index)
+                            row(lane, index: index, group: shownRow.group)
                         }
                             .opacity(folded ? 0 : 1)
                             .overlay(alignment: .topLeading) {
@@ -75,17 +76,19 @@ struct TimelineStrip: View {
                             }
                             .zIndex(movingIn(lane) ? 1 : 0)
                     }
-                    if addRows > 0, !model.lanes.contains(where: { $0.kind == .audio }) {
+                    if addRows > 0, !focused, !model.lanes.contains(where: { $0.kind == .audio }) {
                         PlayheadSlide(model: model, middle: middle) {
                             addRow("Add audio", icon: "audio", action: addAudio)
                         }
                     }
-                    if addRows > 0, !model.lanes.contains(where: { $0.kind == .text }) {
+                    if addRows > 0, !focused, !model.lanes.contains(where: { $0.kind == .text }) {
                         PlayheadSlide(model: model, middle: middle) {
                             addRow("Add text", icon: "text", action: addText)
                         }
                     }
                 }
+                // One kind's rows come and go together.
+                .animation(.easeInOut(duration: 0.2), value: model.rowFocus)
                 // The rows scroll up and down under the ruler, which stays.
                 .offset(y: scrollY)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -116,7 +119,7 @@ struct TimelineStrip: View {
             .onChange(of: model.pixelSize) { model.refreshStrip(halfWidth: middle) }
             // Time sliding under a held edge moves the edge too.
             .onChange(of: model.playheadUs) { if trimming != nil { askTrimFilm() } }
-            .onChange(of: model.lanes) { before, _ in
+            .onChange(of: model.rows) { before, _ in
                 model.refreshStrip(halfWidth: middle)
                 scrollY = clamped(scrollY, shown: shown)
                 // A project's rows come after the strip shows.
@@ -147,8 +150,14 @@ struct TimelineStrip: View {
 
     /// The rows' whole height, with a gap below the last.
     private var rowsHeight: CGFloat {
-        model.lanes.reduce(0) { $0 + rowHeight($1) + laneGap }
-            + CGFloat(addRows) * (34 + laneGap)
+        model.rows.reduce(0) { $0 + rowHeight($1.lane) + laneGap }
+            + CGFloat(focused ? 0 : addRows) * (34 + laneGap)
+    }
+
+    /// Whether one kind's own rows are shown, rather than every kind.
+    private var focused: Bool {
+        guard let focus = model.rowFocus else { return false }
+        return model.rows.contains { $0.group == focus }
     }
 
     /// How many "+ Add" rows show under the others.
@@ -166,8 +175,9 @@ struct TimelineStrip: View {
 
     /// Scroll just far enough that the main row is in full view.
     private func showMain(shown: CGFloat) {
-        guard let index = model.lanes.firstIndex(where: \.main) else { return }
-        let bottom = model.lanes[...index].reduce(0) { $0 + rowHeight($1) + laneGap }
+        let lanes = model.rows.map(\.lane)
+        guard let index = lanes.firstIndex(where: \.main) else { return }
+        let bottom = lanes[...index].reduce(0) { $0 + rowHeight($1) + laneGap }
         if bottom + scrollY > shown { scrollY = clamped(shown - bottom, shown: shown) }
     }
 
@@ -246,7 +256,7 @@ struct TimelineStrip: View {
 
     // MARK: Rows
 
-    private func row(_ lane: Lane, index: Int) -> some View {
+    private func row(_ lane: Lane, index: Int, group: RowGroup?) -> some View {
         let height = rowHeight(lane)
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: height)
@@ -265,6 +275,10 @@ struct TimelineStrip: View {
                     .offset(x: -96 + lead, y: (height - 40) / 2)
                 muteButton(lane)
                     .offset(x: -50 + lead, y: (height - 40) / 2)
+            }
+            if let group {
+                groupButton(group)
+                    .offset(x: -48, y: (height - 36) / 2)
             }
             if lane.main && lane.clips.isEmpty {
                 Text("Tap + to add a photo or video")
@@ -430,6 +444,22 @@ struct TimelineStrip: View {
         .accessibilityLabel(cut.name.isEmpty ? "Add transition" : "Transition \(cut.name)")
     }
 
+    /// A grouped row's kind, left of time zero: a tap shows that kind's
+    /// own rows, or every kind again while they show.
+    private func groupButton(_ group: RowGroup) -> some View {
+        let shown = model.rowFocus == group
+        return Button {
+            model.stopCoast()
+            withAnimation(.easeInOut(duration: 0.2)) { model.toggleRowFocus(group) }
+        } label: {
+            HugeIcon(group.icon, size: 18)
+                .foregroundStyle(.white.opacity(shown ? 1 : 0.7))
+                .frame(width: 36, height: 36)
+                .background(Color(white: shown ? 0.24 : 0.14), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .accessibilityLabel(shown ? "Show every row" : "Show \(group.label) rows")
+    }
+
     /// The main row's sound switch, left of time zero; it scrolls away with
     /// the rows.
     private func muteButton(_ lane: Lane) -> some View {
@@ -573,6 +603,7 @@ struct TimelineStrip: View {
                 guard case .second(true, let drag) = value else { return }
                 if moving == nil {
                     model.pause()
+                    model.holdingRows = true
                     model.selectedClip = clip.id
                     heldAt = model.playheadUs
                 }
@@ -584,26 +615,32 @@ struct TimelineStrip: View {
                 guard case .second(true, let drag?) = value else {
                     moving = nil
                     heldAt = nil
+                    model.holdingRows = false
                     return
                 }
                 let ended = moving
+                let lane = model.laneRow(
+                    dropped: targetRow(from: row, dy: drag.translation.height), from: row, clip: clip.id
+                )
                 // The clip stays where the finger left it until it is read
                 // back in its new place, so it does not jump back.
                 model.moveClip(
-                    clip.id, row: targetRow(from: row, dy: drag.translation.height),
+                    clip.id, row: lane,
                     startUs: clip.startUs + micros(drag.translation.width + slid), snapUs: snapUs
                 ) {
                     if let now = moving, let ended, now == ended {
                         moving = nil
                         heldAt = nil
                     }
+                    model.holdingRows = false
                 }
             }
     }
 
-    /// The row a vertical drag of `dy` points from `row` lands on.
+    /// The drawn row a vertical drag of `dy` points from drawn row `row`
+    /// lands on; one past the last below them.
     private func targetRow(from row: Int, dy: CGFloat) -> Int {
-        let lanes = model.lanes
+        let lanes = model.rows.map(\.lane)
         guard lanes.indices.contains(row) else { return row }
         var top: CGFloat = 0
         for index in 0..<row { top += rowHeight(lanes[index]) + laneGap }
@@ -1031,3 +1068,26 @@ private struct TimelineRuler: View {
         CGFloat(Double(time) * model.pixelSize)
     }
 }
+
+extension RowGroup {
+    /// The icon a grouped row shows left of time zero.
+    var icon: String {
+        switch self {
+        case .overlays: "overlay"
+        case .audio: "audio"
+        case .textAndStickers: "text"
+        case .effects: "effects"
+        }
+    }
+
+    /// What its rows are called, for VoiceOver.
+    var label: String {
+        switch self {
+        case .overlays: "overlay"
+        case .audio: "audio"
+        case .textAndStickers: "text and sticker"
+        case .effects: "effect"
+        }
+    }
+}
+

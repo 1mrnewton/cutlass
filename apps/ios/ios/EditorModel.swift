@@ -23,6 +23,19 @@ import os
 @Observable
 final class EditorModel {
     private(set) var lanes: [Lane] = []
+    /// The group of rows the timeline shows: nil shows main and one row for
+    /// each kind; a group shows main and that kind's own rows. It follows
+    /// the selection (see `focusAfterSelect`) and a tap on a row's icon.
+    var rowFocus: RowGroup? {
+        didSet { if rowFocus != oldValue { regroup() } }
+    }
+    /// The rows the timeline draws, top first, as Rust groups `lanes`.
+    private(set) var rows: [ShownRow] = []
+    /// While a clip is held to move, the rows stay as they are, so the
+    /// finger keeps its place; the focus catches up when it lets go.
+    var holdingRows = false {
+        didSet { if !holdingRows && oldValue { followSelection() } }
+    }
     /// The cuts between touching main clips, with their transitions.
     private(set) var cuts: [Cut] = []
     /// The cut whose transition the panel edits, by the clip before it.
@@ -51,7 +64,12 @@ final class EditorModel {
     private(set) var isImporting = false
     private(set) var notice: Notice?
     var selectedClip: String? {
-        didSet { if selectedClip != oldValue { refreshStage(now: true) } }
+        didSet {
+            if selectedClip != oldValue {
+                refreshStage(now: true)
+                followSelection()
+            }
+        }
     }
     /// The clips picked with Multi-select, in the order picked; nil when
     /// not picking. A tap on a clip adds or drops it.
@@ -1652,7 +1670,10 @@ final class EditorModel {
         edits += 1
         switch snapshot {
         case let .success(read):
-            if lanes != read.lanes { lanes = read.lanes }
+            if lanes != read.lanes {
+                lanes = read.lanes
+                regroup()
+            }
             if cuts != read.cuts { cuts = read.cuts }
             durationUs = read.durationUs
             if ratios != read.ratios { ratios = read.ratios }
@@ -2096,3 +2117,67 @@ struct ReadStamp: Equatable {
     let playhead: Int64?
     let also: AnyHashable?
 }
+
+/// A row the timeline draws: one lane, or every lane of a kind on one line.
+struct ShownRow: Equatable {
+    /// What it draws: the lane itself, or one holding every clip of its
+    /// lanes, earliest first.
+    let lane: Lane
+    /// The lanes it draws, by their index in `EditorModel.lanes`.
+    let lanes: [Int]
+    let group: RowGroup?
+    /// Several lanes on one line: a clip on it moves in time only.
+    let summary: Bool
+}
+
+extension EditorModel {
+    /// The focus the selection leaves, as Rust decides it.
+    fileprivate func followSelection() {
+        guard !holdingRows else { return }
+        let next = focusAfterSelect(lanes: lanes, previous: rowFocus, clipId: selectedClip)
+        if next != rowFocus { rowFocus = next }
+    }
+
+    /// Group `lanes` into the rows to draw for the focus.
+    fileprivate func regroup() {
+        let lanes = lanes
+        let grouped = timelineRows(lanes: lanes, focus: rowFocus).compactMap { row -> ShownRow? in
+            let indices = row.lanes.map { Int($0) }.filter { lanes.indices.contains($0) }
+            guard let first = indices.first else { return nil }
+            let lane: Lane
+            if row.summary {
+                let members = indices.map { lanes[$0] }
+                lane = Lane(
+                    id: lanes[first].id, kind: lanes[first].kind, main: false, group: row.group,
+                    locked: members.allSatisfy(\.locked), muted: members.allSatisfy(\.muted),
+                    clips: members.flatMap(\.clips).sorted { $0.startUs < $1.startUs }
+                )
+            } else {
+                lane = lanes[first]
+            }
+            return ShownRow(lane: lane, lanes: indices, group: row.group, summary: row.summary)
+        }
+        if grouped != rows { rows = grouped }
+    }
+
+    /// The lane a clip dropped on drawn row `shown` goes to: a row's own
+    /// lane, the clip's own lane when it was taken from a row of several,
+    /// or one past the last lane below the rows.
+    func laneRow(dropped shown: Int, from start: Int, clip: String) -> Int {
+        if rows.indices.contains(start), rows[start].summary {
+            return lanes.firstIndex { $0.clips.contains { $0.id == clip } } ?? lanes.count
+        }
+        guard rows.indices.contains(shown), let lane = rows[shown].lanes.first else {
+            return lanes.count
+        }
+        return lane
+    }
+
+    /// Show one kind's own rows, or every kind again, from a row's icon.
+    func toggleRowFocus(_ group: RowGroup) {
+        let next: RowGroup? = rowFocus == group ? nil : group
+        selectedClip = nil
+        rowFocus = next
+    }
+}
+

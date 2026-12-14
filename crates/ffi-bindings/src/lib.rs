@@ -4539,15 +4539,16 @@ mod tests {
         let rows = timeline_rows(lanes.clone(), None);
         assert_eq!(
             rows.iter().map(|row| row.lanes.clone()).collect::<Vec<_>>(),
-            [vec![0, 3], vec![1], vec![2]]
+            [vec![1], vec![2], vec![0, 3]],
+            "main first, then audio, then text and stickers"
         );
-        assert!(rows[0].summary);
+        assert!(rows[2].summary);
         let focus = focus_after_select(lanes.clone(), None, Some("sticker".to_owned()));
         assert_eq!(focus, Some(TextAndStickers));
         let rows = timeline_rows(lanes.clone(), focus);
         assert_eq!(
             rows.iter().map(|row| row.lanes.clone()).collect::<Vec<_>>(),
-            [vec![0], vec![1], vec![3]]
+            [vec![1], vec![0], vec![3]]
         );
         assert_eq!(
             focus_after_select(lanes.clone(), focus, Some("main".to_owned())),

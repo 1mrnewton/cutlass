@@ -6,6 +6,11 @@
 //! follows the selection: a clip brings its kind into focus, a main clip
 //! keeps the focus there was, and no selection clears it. Focus is a view
 //! of the draft, not part of it, so it is never an undo step.
+//!
+//! Main is always the first row, pinned under the ruler, and nothing is
+//! drawn above it. The other rows follow it by kind: overlays, audio, text
+//! and stickers, effects, then any row no group takes, each kind in lane
+//! order.
 
 use cutlass_model::TrackType;
 
@@ -71,11 +76,39 @@ pub struct GroupedRow {
 /// top first, with `focus` in focus.
 ///
 /// A focus no lane holds draws as no focus. With a focus, main and that
-/// group's lanes are drawn, each on its own row, in lane order. Without
-/// one, main and each row no group takes keep their place, and each group
-/// is one row where its first lane is.
+/// group's lanes are drawn, each on its own row. Without one, main and each
+/// row no group takes have a row of their own, and each group is one row.
+/// Main comes first and the rest by kind ([`row_rank`]), each kind in lane
+/// order.
 #[must_use]
 pub fn grouped_rows(
+    lanes: &[(Option<RowGroup>, bool)],
+    focus: Option<RowGroup>,
+) -> Vec<GroupedRow> {
+    let mut rows = rows_in_lane_order(lanes, focus);
+    // A stable sort, so each kind keeps its lanes' order.
+    rows.sort_by_key(|row| {
+        row.lanes
+            .first()
+            .and_then(|first| lanes.get(*first))
+            .map_or(usize::MAX, |(group, main)| row_rank(*group, *main))
+    });
+    rows
+}
+
+/// Where a row of `group` comes among the rows a phone draws: main first,
+/// then overlays, audio, text and stickers and effects, then rows no group
+/// takes.
+#[must_use]
+pub const fn row_rank(group: Option<RowGroup>, main: bool) -> usize {
+    match (main, group) {
+        (true, _) => 0,
+        (false, Some(group)) => 1 + group.slot(),
+        (false, None) => 5,
+    }
+}
+
+fn rows_in_lane_order(
     lanes: &[(Option<RowGroup>, bool)],
     focus: Option<RowGroup>,
 ) -> Vec<GroupedRow> {
@@ -201,21 +234,21 @@ mod tests {
         let rows = grouped_rows(&lanes, None);
         assert_eq!(
             lanes_of(&rows),
-            [vec![0, 5, 7], vec![1, 3], vec![2], vec![4], vec![6]]
+            [vec![2], vec![1, 3], vec![4], vec![0, 5, 7], vec![6]]
         );
         assert_eq!(
             rows.iter().map(|row| row.group).collect::<Vec<_>>(),
             [
-                Some(RowGroup::TextAndStickers),
-                Some(RowGroup::Overlays),
                 None,
+                Some(RowGroup::Overlays),
                 Some(RowGroup::Audio),
+                Some(RowGroup::TextAndStickers),
                 Some(RowGroup::Effects),
             ]
         );
         assert_eq!(
             rows.iter().map(|row| row.summary).collect::<Vec<_>>(),
-            [true, true, false, false, false],
+            [false, true, false, true, false],
             "a group of one lane is drawn as that lane"
         );
     }
@@ -224,11 +257,31 @@ mod tests {
     fn a_focus_draws_main_and_that_groups_own_rows() {
         let lanes = [TEXT, OVERLAY, MAIN, OVERLAY, AUDIO, TEXT, LONE];
         let rows = grouped_rows(&lanes, Some(RowGroup::TextAndStickers));
-        assert_eq!(lanes_of(&rows), [vec![0], vec![2], vec![5]]);
+        assert_eq!(lanes_of(&rows), [vec![2], vec![0], vec![5]]);
         assert!(rows.iter().all(|row| !row.summary));
         let rows = grouped_rows(&lanes, Some(RowGroup::Overlays));
-        assert_eq!(lanes_of(&rows), [vec![1], vec![2], vec![3]]);
-        assert_eq!(rows[1].group, None, "main has no group");
+        assert_eq!(lanes_of(&rows), [vec![2], vec![1], vec![3]]);
+        assert_eq!(rows[0].group, None, "main has no group");
+    }
+
+    #[test]
+    fn main_is_first_and_nothing_is_above_it() {
+        // Lanes above main in the draft still draw below it.
+        let lanes = [EFFECT, TEXT, AUDIO, OVERLAY, MAIN];
+        for focus in [
+            None,
+            Some(RowGroup::Overlays),
+            Some(RowGroup::Audio),
+            Some(RowGroup::TextAndStickers),
+            Some(RowGroup::Effects),
+        ] {
+            let rows = grouped_rows(&lanes, focus);
+            assert_eq!(rows[0].lanes, [4], "main is first with {focus:?} in focus");
+        }
+        assert_eq!(
+            lanes_of(&grouped_rows(&lanes, None)),
+            [vec![4], vec![3], vec![2], vec![1], vec![0]]
+        );
     }
 
     #[test]
@@ -236,7 +289,7 @@ mod tests {
         let lanes = [MAIN, LONE, AUDIO];
         assert_eq!(
             lanes_of(&grouped_rows(&lanes, None)),
-            [vec![0], vec![1], vec![2]]
+            [vec![0], vec![2], vec![1]]
         );
         assert_eq!(
             lanes_of(&grouped_rows(&lanes, Some(RowGroup::Audio))),

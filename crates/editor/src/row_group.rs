@@ -2,15 +2,16 @@
 //!
 //! With nothing in focus a phone draws main and one row for each kind,
 //! the clips of every row of that kind on one line. With a kind in focus
-//! it draws main and that kind's own rows, and hides the rest. Focus
-//! follows the selection: a clip brings its kind into focus, a main clip
-//! keeps the focus there was, and no selection clears it. Focus is a view
-//! of the draft, not part of it, so it is never an undo step.
+//! it draws main and that kind's own rows, and each other kind as a thin
+//! line by main ([`kind_lines`]). Focus follows the selection: a clip
+//! brings its kind into focus, a main clip keeps the focus there was, and
+//! no selection clears it. Focus is a view of the draft, not part of it,
+//! so it is never an undo step.
 //!
-//! Main is always the first row, pinned under the ruler, and nothing is
-//! drawn above it. The other rows follow it by kind: overlays, audio, text
-//! and stickers, effects, then any row no group takes, each kind in lane
-//! order.
+//! Main is always the first row, pinned under the ruler; only those lines
+//! are drawn above it. The other rows follow it by kind: overlays, audio,
+//! text and stickers, effects, then any row no group takes, each kind in
+//! lane order.
 
 use cutlass_model::TrackType;
 
@@ -208,6 +209,74 @@ pub fn focus_after_select(
         Some((_, true)) => previous,
         Some((group, false)) => group,
     }
+}
+
+/// A kind drawn as a thin line by main while another kind is in focus,
+/// so every kind stays in sight, as in the reference editor: the kinds
+/// seen in the picture above main, audio below it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KindLine {
+    pub group: RowGroup,
+    /// Drawn above main; audio is drawn below it.
+    pub above: bool,
+    /// The lanes whose clips it marks, in lane order.
+    pub lanes: Vec<usize>,
+}
+
+/// The kinds drawn as lines for `lanes`, each its group and whether it is
+/// main, with `focus` in focus: every group with a lane but the one in
+/// focus. None without a focus, or with one no lane holds, as every kind
+/// then has its own row. The lines above main come first, top first, in
+/// the order of the rows they stand for, then audio's below it.
+#[must_use]
+pub fn kind_lines(lanes: &[(Option<RowGroup>, bool)], focus: Option<RowGroup>) -> Vec<KindLine> {
+    let Some(focus) = focus.filter(|group| lanes.iter().any(|(own, _)| *own == Some(*group)))
+    else {
+        return Vec::new();
+    };
+    [
+        RowGroup::Overlays,
+        RowGroup::TextAndStickers,
+        RowGroup::Effects,
+        RowGroup::Audio,
+    ]
+    .into_iter()
+    .filter(|group| *group != focus)
+    .filter_map(|group| {
+        let members: Vec<usize> = lanes
+            .iter()
+            .enumerate()
+            .filter(|(_, (own, main))| !main && *own == Some(group))
+            .map(|(index, _)| index)
+            .collect();
+        (!members.is_empty()).then_some(KindLine {
+            group,
+            above: group != RowGroup::Audio,
+            lanes: members,
+        })
+    })
+    .collect()
+}
+
+/// `spans`, each a start and an end, as the fewest spans covering the
+/// same time, in time order: ones that overlap or touch become one, and
+/// empty ones are left out.
+#[must_use]
+pub fn merge_spans(spans: &[(i64, i64)]) -> Vec<(i64, i64)> {
+    let mut sorted: Vec<(i64, i64)> = spans
+        .iter()
+        .copied()
+        .filter(|(start, end)| end > start)
+        .collect();
+    sorted.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(sorted.len());
+    for (start, end) in sorted {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
 }
 
 #[cfg(test)]
@@ -447,5 +516,49 @@ mod tests {
             ),
             Some(RowGroup::Effects)
         );
+    }
+    #[test]
+    fn with_a_kind_in_focus_every_other_kind_is_a_line() {
+        let lanes = [
+            (None, true),
+            (Some(RowGroup::Audio), false),
+            (Some(RowGroup::Overlays), false),
+            (Some(RowGroup::TextAndStickers), false),
+            (Some(RowGroup::Effects), false),
+            (Some(RowGroup::TextAndStickers), false),
+        ];
+        let lines = kind_lines(&lanes, Some(RowGroup::Effects));
+        let shown: Vec<_> = lines
+            .iter()
+            .map(|line| (line.group, line.above, line.lanes.clone()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (RowGroup::Overlays, true, vec![2]),
+                (RowGroup::TextAndStickers, true, vec![3, 5]),
+                (RowGroup::Audio, false, vec![1]),
+            ]
+        );
+    }
+
+    #[test]
+    fn without_a_focus_or_with_one_no_lane_holds_there_are_no_lines() {
+        let lanes = [
+            (None, true),
+            (Some(RowGroup::Audio), false),
+            (Some(RowGroup::Effects), false),
+        ];
+        assert!(kind_lines(&lanes, None).is_empty());
+        assert!(kind_lines(&lanes, Some(RowGroup::Overlays)).is_empty());
+    }
+
+    #[test]
+    fn spans_that_overlap_or_touch_merge_and_empty_ones_go() {
+        assert_eq!(
+            merge_spans(&[(50, 80), (0, 10), (10, 20), (60, 70), (30, 30), (90, 85)]),
+            [(0, 20), (50, 80)]
+        );
+        assert!(merge_spans(&[]).is_empty());
     }
 }

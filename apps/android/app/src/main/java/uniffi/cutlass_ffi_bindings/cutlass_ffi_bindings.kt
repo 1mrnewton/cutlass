@@ -901,6 +901,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_tile_side(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_tool_bar(
@@ -2250,6 +2252,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_tile_side(uniffi_out_err: UniffiRustCallStatus, 
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(`lanes`: RustBuffer.ByValue,`focus`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_timeline_rows(`lanes`: RustBuffer.ByValue,`focus`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_tool_bar(`bar`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2647,6 +2651,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_tile_side() and 0xFFFF) != 59523) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines() and 0xFFFF) != 48026) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows() and 0xFFFF) != 35858) {
@@ -15183,6 +15190,47 @@ public object FfiConverterTypeLayerCard: FfiConverterRustBuffer<LayerCard> {
 
 
 /**
+ * Time from `start_us` to `end_us` that a line marks.
+ */
+data class LineSpan (
+    var `startUs`: kotlin.Long
+    , 
+    var `endUs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLineSpan: FfiConverterRustBuffer<LineSpan> {
+    override fun read(buf: ByteBuffer): LineSpan {
+        return LineSpan(
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LineSpan) = (
+            FfiConverterLong.allocationSize(value.`startUs`) +
+            FfiConverterLong.allocationSize(value.`endUs`)
+    )
+
+    override fun write(value: LineSpan, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`startUs`, buf)
+            FfiConverterLong.write(value.`endUs`, buf)
+    }
+}
+
+
+
+/**
  * A mask's handles on the canvas, in canvas pixels with y down. `corners`
  * and `line` are x, y pairs; `line` is empty unless the mask is a line or
  * a mirror. `reach` is how far from a knob a finger still takes it.
@@ -17705,6 +17753,58 @@ public object FfiConverterTypeTile: FfiConverterRustBuffer<Tile> {
             FfiConverterDouble.write(value.`width`, buf)
             FfiConverterString.write(value.`key`, buf)
             FfiConverterBoolean.write(value.`ready`, buf)
+    }
+}
+
+
+
+/**
+ * A kind drawn as a thin line by main while another kind is in focus.
+ */
+data class TimelineLine (
+    var `group`: RowGroup
+    , 
+    /**
+     * Drawn above main; audio is drawn below it.
+     */
+    var `above`: kotlin.Boolean
+    , 
+    /**
+     * The time its clips cover, in time order, as few spans as cover it.
+     */
+    var `spans`: List<LineSpan>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTimelineLine: FfiConverterRustBuffer<TimelineLine> {
+    override fun read(buf: ByteBuffer): TimelineLine {
+        return TimelineLine(
+            FfiConverterTypeRowGroup.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceTypeLineSpan.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TimelineLine) = (
+            FfiConverterTypeRowGroup.allocationSize(value.`group`) +
+            FfiConverterBoolean.allocationSize(value.`above`) +
+            FfiConverterSequenceTypeLineSpan.allocationSize(value.`spans`)
+    )
+
+    override fun write(value: TimelineLine, buf: ByteBuffer) {
+            FfiConverterTypeRowGroup.write(value.`group`, buf)
+            FfiConverterBoolean.write(value.`above`, buf)
+            FfiConverterSequenceTypeLineSpan.write(value.`spans`, buf)
     }
 }
 
@@ -22358,6 +22458,34 @@ public object FfiConverterSequenceTypeLayerCard: FfiConverterRustBuffer<List<Lay
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeLineSpan: FfiConverterRustBuffer<List<LineSpan>> {
+    override fun read(buf: ByteBuffer): List<LineSpan> {
+        val len = buf.getInt()
+        return List<LineSpan>(len) {
+            FfiConverterTypeLineSpan.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<LineSpan>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeLineSpan.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<LineSpan>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeLineSpan.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeMaskShapeChoice: FfiConverterRustBuffer<List<MaskShapeChoice>> {
     override fun read(buf: ByteBuffer): List<MaskShapeChoice> {
         val len = buf.getInt()
@@ -22936,6 +23064,34 @@ public object FfiConverterSequenceTypeTile: FfiConverterRustBuffer<List<Tile>> {
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeTile.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeTimelineLine: FfiConverterRustBuffer<List<TimelineLine>> {
+    override fun read(buf: ByteBuffer): List<TimelineLine> {
+        val len = buf.getInt()
+        return List<TimelineLine>(len) {
+            FfiConverterTypeTimelineLine.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<TimelineLine>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeTimelineLine.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<TimelineLine>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeTimelineLine.write(it, buf)
         }
     }
 }
@@ -23791,6 +23947,23 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_tile_side(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * The kinds drawn as lines by main for `lanes` with `focus` in focus:
+         * every kind with a lane but the one in focus, none without a focus. The
+         * lines above main come first, top first, then audio's below it.
+         */ fun `timelineLines`(`lanes`: List<Lane>, `focus`: RowGroup?): List<TimelineLine> {
+            return FfiConverterSequenceTypeTimelineLine.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(
+    
+        
+        FfiConverterSequenceTypeLane.lower(`lanes`),
+        FfiConverterOptionalTypeRowGroup.lower(`focus`),_status)
 }
     )
     }

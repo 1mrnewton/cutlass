@@ -106,7 +106,8 @@ pub use cutlass_editor::{
     volume_at, volume_position,
 };
 pub use cutlass_editor::{
-    GroupedRow, RowGroup, StackClip, focus_after_select, grouped_rows, stack_clips,
+    GroupedRow, KindLine, RowGroup, StackClip, focus_after_select, grouped_rows, kind_lines,
+    merge_spans, stack_clips,
 };
 pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};

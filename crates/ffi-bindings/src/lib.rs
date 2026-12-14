@@ -225,6 +225,60 @@ pub fn timeline_rows(lanes: Vec<Lane>, focus: Option<RowGroup>) -> Vec<TimelineR
         .collect()
 }
 
+/// A kind drawn as a thin line by main while another kind is in focus.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TimelineLine {
+    pub group: RowGroup,
+    /// Drawn above main; audio is drawn below it.
+    pub above: bool,
+    /// The time its clips cover, in time order, as few spans as cover it.
+    pub spans: Vec<LineSpan>,
+}
+
+/// Time from `start_us` to `end_us` that a line marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LineSpan {
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
+/// The kinds drawn as lines by main for `lanes` with `focus` in focus:
+/// every kind with a lane but the one in focus, none without a focus. The
+/// lines above main come first, top first, then audio's below it.
+#[uniffi::export]
+#[must_use]
+pub fn timeline_lines(lanes: Vec<Lane>, focus: Option<RowGroup>) -> Vec<TimelineLine> {
+    let kinds: Vec<_> = lanes
+        .iter()
+        .map(|lane| (lane.group.map(Into::into), lane.main))
+        .collect();
+    cutlass_ffi::kind_lines(&kinds, focus.map(Into::into))
+        .into_iter()
+        .map(|line| {
+            let spans: Vec<(i64, i64)> = line
+                .lanes
+                .iter()
+                .filter_map(|index| lanes.get(*index))
+                .flat_map(|lane| lane.clips.iter())
+                .map(|clip| {
+                    (
+                        clip.start_us,
+                        clip.start_us.saturating_add(clip.duration_us.max(0)),
+                    )
+                })
+                .collect();
+            TimelineLine {
+                group: line.group.into(),
+                above: line.above,
+                spans: cutlass_ffi::merge_spans(&spans)
+                    .into_iter()
+                    .map(|(start_us, end_us)| LineSpan { start_us, end_us })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
 /// The draw order and the stacked clips of the row drawing `rows` of
 /// `lanes`, as [`cutlass_ffi::stack_clips`] decides them.
 fn stack_row(lanes: &[Lane], rows: &[usize]) -> (Vec<String>, Vec<String>) {
@@ -4579,6 +4633,42 @@ mod tests {
                 beats_us: Vec::new(),
             }],
         }
+    }
+
+    #[test]
+    fn the_kinds_not_in_focus_are_lines_by_main() {
+        use super::RowGroup::{Audio, TextAndStickers};
+        use super::{LineSpan, timeline_lines};
+        let mut later = lane("t2", false, Some(TextAndStickers), "sticker");
+        later.clips[0].start_us = 5;
+        let lanes = vec![
+            lane("m", true, None, "main"),
+            lane("a", false, Some(Audio), "song"),
+            lane("t1", false, Some(TextAndStickers), "title"),
+            later,
+        ];
+        assert!(timeline_lines(lanes.clone(), None).is_empty());
+        let lines = timeline_lines(lanes.clone(), Some(Audio));
+        assert_eq!(lines.len(), 1, "audio in focus: text is the one line");
+        assert_eq!(lines[0].group, TextAndStickers);
+        assert!(lines[0].above);
+        assert_eq!(
+            lines[0].spans,
+            [
+                LineSpan {
+                    start_us: 0,
+                    end_us: 1
+                },
+                LineSpan {
+                    start_us: 5,
+                    end_us: 6
+                }
+            ]
+        );
+        let lines = timeline_lines(lanes, Some(TextAndStickers));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].group, Audio);
+        assert!(!lines[0].above, "audio's line is below main");
     }
 
     #[test]

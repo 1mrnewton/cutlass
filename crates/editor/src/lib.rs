@@ -174,8 +174,8 @@ pub use project_choices::{
 pub use reorder::{place_of, reorder_start};
 pub use ripple::{close_gap, gap_at, ripple_delete};
 pub use row_group::{
-    GroupedRow, RowGroup, StackClip, focus_after_select, grouped_rows, row_group, row_rank,
-    stack_clips,
+    GroupedRow, KindLine, RowGroup, StackClip, focus_after_select, grouped_rows, kind_lines,
+    merge_spans, row_group, row_rank, stack_clips,
 };
 pub use ruler::{RulerStep, Tick, clock, ruler_step, ruler_ticks, zoom_ceiling};
 pub use saved_grade::{SavedGrade, grade_request, read_grades, saved_grade, write_grades};

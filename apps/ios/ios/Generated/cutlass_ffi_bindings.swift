@@ -10631,6 +10631,63 @@ nonisolated public func FfiConverterTypeLayerCard_lower(_ value: LayerCard) -> R
 
 
 /**
+ * Time from `start_us` to `end_us` that a line marks.
+ */
+nonisolated public struct LineSpan: Equatable, Hashable {
+    public var startUs: Int64
+    public var endUs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(startUs: Int64, endUs: Int64) {
+        self.startUs = startUs
+        self.endUs = endUs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension LineSpan: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeLineSpan: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LineSpan {
+        return
+            try LineSpan(
+                startUs: FfiConverterInt64.read(from: &buf), 
+                endUs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LineSpan, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.startUs, into: &buf)
+        FfiConverterInt64.write(value.endUs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLineSpan_lift(_ buf: RustBuffer) throws -> LineSpan {
+    return try FfiConverterTypeLineSpan.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLineSpan_lower(_ value: LineSpan) -> RustBuffer {
+    return FfiConverterTypeLineSpan.lower(value)
+}
+
+
+/**
  * A mask's handles on the canvas, in canvas pixels with y down. `corners`
  * and `line` are x, y pairs; `line` is empty unless the mask is a line or
  * a mirror. `reach` is how far from a knob a finger still takes it.
@@ -13838,6 +13895,79 @@ nonisolated public func FfiConverterTypeTile_lift(_ buf: RustBuffer) throws -> T
 #endif
 nonisolated public func FfiConverterTypeTile_lower(_ value: Tile) -> RustBuffer {
     return FfiConverterTypeTile.lower(value)
+}
+
+
+/**
+ * A kind drawn as a thin line by main while another kind is in focus.
+ */
+nonisolated public struct TimelineLine: Equatable, Hashable {
+    public var group: RowGroup
+    /**
+     * Drawn above main; audio is drawn below it.
+     */
+    public var above: Bool
+    /**
+     * The time its clips cover, in time order, as few spans as cover it.
+     */
+    public var spans: [LineSpan]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(group: RowGroup, 
+        /**
+         * Drawn above main; audio is drawn below it.
+         */above: Bool, 
+        /**
+         * The time its clips cover, in time order, as few spans as cover it.
+         */spans: [LineSpan]) {
+        self.group = group
+        self.above = above
+        self.spans = spans
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension TimelineLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeTimelineLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TimelineLine {
+        return
+            try TimelineLine(
+                group: FfiConverterTypeRowGroup.read(from: &buf), 
+                above: FfiConverterBool.read(from: &buf), 
+                spans: FfiConverterSequenceTypeLineSpan.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TimelineLine, into buf: inout [UInt8]) {
+        FfiConverterTypeRowGroup.write(value.group, into: &buf)
+        FfiConverterBool.write(value.above, into: &buf)
+        FfiConverterSequenceTypeLineSpan.write(value.spans, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTimelineLine_lift(_ buf: RustBuffer) throws -> TimelineLine {
+    return try FfiConverterTypeTimelineLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTimelineLine_lower(_ value: TimelineLine) -> RustBuffer {
+    return FfiConverterTypeTimelineLine.lower(value)
 }
 
 
@@ -19313,6 +19443,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeLayerCard: FfiConverterRu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeLineSpan: FfiConverterRustBuffer {
+    typealias SwiftType = [LineSpan]
+
+    public static func write(_ value: [LineSpan], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLineSpan.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LineSpan] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LineSpan]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLineSpan.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeMaskShapeChoice: FfiConverterRustBuffer {
     typealias SwiftType = [MaskShapeChoice]
 
@@ -19830,6 +19985,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeTile: FfiConverterRustBuf
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeTile.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeTimelineLine: FfiConverterRustBuffer {
+    typealias SwiftType = [TimelineLine]
+
+    public static func write(_ value: [TimelineLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTimelineLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TimelineLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TimelineLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTimelineLine.read(from: &buf))
         }
         return seq
     }
@@ -20524,6 +20704,20 @@ nonisolated public func tileSide() -> UInt32  {
     return try!  FfiConverterUInt32.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_tile_side(uniffiCallStatus
+    )
+})
+}
+/**
+ * The kinds drawn as lines by main for `lanes` with `focus` in focus:
+ * every kind with a lane but the one in focus, none without a focus. The
+ * lines above main come first, top first, then audio's below it.
+ */
+nonisolated public func timelineLines(lanes: [Lane], focus: RowGroup?) -> [TimelineLine]  {
+    return try!  FfiConverterSequenceTypeTimelineLine.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(
+        FfiConverterSequenceTypeLane.lower(lanes),
+        FfiConverterOptionTypeRowGroup.lower(focus),uniffiCallStatus
     )
 })
 }
@@ -21533,6 +21727,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_tile_side() != 59523) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines() != 48026) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows() != 35858) {

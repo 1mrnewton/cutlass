@@ -2011,6 +2011,11 @@ uint32_t uniffi_cutlass_ffi_bindings_fn_func_tile_side(RustCallStatus *_Nonnull 
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TIMELINE_LINES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TIMELINE_LINES
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(RustBuffer lanes, RustBuffer focus, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TIMELINE_ROWS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TIMELINE_ROWS
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_timeline_rows(RustBuffer lanes, RustBuffer focus, RustCallStatus *_Nonnull out_status
@@ -2923,6 +2928,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TILE_SIDE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TILE_SIDE
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_tile_side(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TIMELINE_LINES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TIMELINE_LINES
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines(void
     
 );
 #endif

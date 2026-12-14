@@ -2171,6 +2171,35 @@ impl PhoneHost {
         Ok(())
     }
 
+    /// Turn the rows `track_ids` off or on from their icons, as one undo
+    /// step: each by the bits its kind uses (see
+    /// [`cutlass_editor::off_bits`]). A row with no icon is refused.
+    pub fn set_rows_off(&mut self, track_ids: &[TrackId], off: bool) -> Result<(), FfiError> {
+        let lanes = self.lanes();
+        let mut requests = Vec::new();
+        for track_id in track_ids {
+            let bits = lanes
+                .iter()
+                .find(|lane| &lane.track_id == track_id)
+                .map_or(&[][..], |lane| cutlass_editor::off_bits(lane.group));
+            if bits.is_empty() {
+                return Err(FfiError::Refused {
+                    reason: "that row cannot be turned off".to_owned(),
+                });
+            }
+            requests.extend(bits.iter().map(|bit| Request::SetTrackAttribute {
+                track_id: track_id.clone(),
+                bit: *bit,
+                on: off,
+            }));
+        }
+        if requests.is_empty() {
+            return Ok(());
+        }
+        self.apply(self.revision(), &requests)?;
+        Ok(())
+    }
+
     /// Published path for a bundled or cached id. A missing id is an error.
     /// This does not start a transfer.
     pub fn resource(&self, id: &str) -> Result<PathBuf, FfiError> {
@@ -2413,6 +2442,47 @@ mod tests {
                 .contains(TrackAttribute::MUTE)
         );
         assert_eq!(opened.revision(), 0);
+    }
+
+    #[test]
+    fn a_text_row_turned_off_is_hidden_in_one_undo_step() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let text = host.add_text("Hi", "", Micros(0)).unwrap();
+        let row = host
+            .lanes()
+            .into_iter()
+            .find(|lane| lane.clips.iter().any(|clip| clip.id == text))
+            .unwrap();
+        assert!(!row.off);
+        host.set_rows_off(std::slice::from_ref(&row.track_id), true)
+            .unwrap();
+        let track = |host: &PhoneHost| {
+            host.draft()
+                .tracks
+                .iter()
+                .find(|track| track.id == row.track_id)
+                .unwrap()
+                .attribute
+        };
+        assert!(track(&host).contains(TrackAttribute::HIDE));
+        assert!(
+            !track(&host).contains(TrackAttribute::MUTE),
+            "text has nothing to mute"
+        );
+        assert!(
+            host.lanes()
+                .iter()
+                .any(|lane| lane.track_id == row.track_id && lane.off)
+        );
+        host.undo().unwrap();
+        assert!(!track(&host).contains(TrackAttribute::HIDE));
+        let main = host.lanes().into_iter().find(|lane| lane.main).unwrap();
+        assert!(matches!(
+            host.set_rows_off(&[main.track_id], true),
+            Err(FfiError::Refused { .. })
+        ));
     }
 
     #[test]

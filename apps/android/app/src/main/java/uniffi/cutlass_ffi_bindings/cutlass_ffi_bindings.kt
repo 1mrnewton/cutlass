@@ -1219,6 +1219,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_row_muted(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_rows_off(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_speed(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_strength(
@@ -1777,6 +1779,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_ratio(`ptr`: Long,`ratio`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_row_muted(`ptr`: Long,`rowId`: RustBuffer.ByValue,`muted`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_rows_off(`ptr`: Long,`rowIds`: RustBuffer.ByValue,`off`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_speed(`ptr`: Long,`clipId`: RustBuffer.ByValue,`speed`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -3128,6 +3132,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_row_muted() and 0xFFFF) != 2982) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_rows_off() and 0xFFFF) != 6972) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_speed() and 0xFFFF) != 10406) {
@@ -5072,6 +5079,12 @@ public interface EditorInterface {
      * Mute or unmute a row. One undo step.
      */
     fun `setRowMuted`(`rowId`: kotlin.String, `muted`: kotlin.Boolean)
+    
+    /**
+     * Turn the rows `row_ids` off or on from their icons, as one undo
+     * step. Main and a row with no icon are refused.
+     */
+    fun `setRowsOff`(`rowIds`: List<kotlin.String>, `off`: kotlin.Boolean)
     
     /**
      * Play a clip at a constant speed, as one undo step. Its length follows.
@@ -7842,6 +7855,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         
         FfiConverterString.lower(`rowId`),
         FfiConverterBoolean.lower(`muted`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Turn the rows `row_ids` off or on from their icons, as one undo
+     * step. Main and a row with no icon are refused.
+     */
+    @Throws(EditorException::class)override fun `setRowsOff`(`rowIds`: List<kotlin.String>, `off`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_rows_off(
+        it,
+        
+        FfiConverterSequenceString.lower(`rowIds`),
+        FfiConverterBoolean.lower(`off`),_status)
 }
     }
     
@@ -15085,6 +15117,12 @@ data class Lane (
      */
     var `muted`: kotlin.Boolean
     , 
+    /**
+     * Turned off from its icon: audio muted, overlays hidden and muted,
+     * text, stickers and effects hidden. Never main.
+     */
+    var `off`: kotlin.Boolean
+    , 
     var `clips`: List<Clip>
     
 ){
@@ -15108,6 +15146,7 @@ public object FfiConverterTypeLane: FfiConverterRustBuffer<Lane> {
             FfiConverterOptionalTypeRowGroup.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterSequenceTypeClip.read(buf),
         )
     }
@@ -15119,6 +15158,7 @@ public object FfiConverterTypeLane: FfiConverterRustBuffer<Lane> {
             FfiConverterOptionalTypeRowGroup.allocationSize(value.`group`) +
             FfiConverterBoolean.allocationSize(value.`locked`) +
             FfiConverterBoolean.allocationSize(value.`muted`) +
+            FfiConverterBoolean.allocationSize(value.`off`) +
             FfiConverterSequenceTypeClip.allocationSize(value.`clips`)
     )
 
@@ -15129,6 +15169,7 @@ public object FfiConverterTypeLane: FfiConverterRustBuffer<Lane> {
             FfiConverterOptionalTypeRowGroup.write(value.`group`, buf)
             FfiConverterBoolean.write(value.`locked`, buf)
             FfiConverterBoolean.write(value.`muted`, buf)
+            FfiConverterBoolean.write(value.`off`, buf)
             FfiConverterSequenceTypeClip.write(value.`clips`, buf)
     }
 }

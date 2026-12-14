@@ -7,7 +7,7 @@ use std::path::Path;
 
 use cutlass_editor::{
     GestureError, GestureOutcome, MoveGesture, Pointer, RowGroup, TimelineScale, TrimGesture,
-    lanes, move_gesture, row_group, trim_gesture,
+    lanes, move_gesture, row_group, row_off, trim_gesture,
 };
 use cutlass_model::{MaterialRef, Segment, TrackAttribute, TrackType};
 use cutlass_session::{Draft, Micros, Request, SegmentId, TrackId, TrimEdge};
@@ -43,6 +43,9 @@ pub struct PhoneLane {
     pub locked: bool,
     /// Its clips are not heard.
     pub muted: bool,
+    /// Turned off from its icon: not seen or heard, as its kind is turned
+    /// off (see [`cutlass_editor::off_bits`]).
+    pub off: bool,
     pub clips: Vec<PhoneClip>,
 }
 
@@ -54,13 +57,15 @@ pub fn phone_lanes(draft: &Draft) -> Vec<PhoneLane> {
         .into_iter()
         .filter_map(|lane| {
             let track = draft.tracks.get(lane.track_index)?;
+            let group = row_group(&lane.kind, lane.main);
             Some(PhoneLane {
-                group: row_group(&lane.kind, lane.main),
+                group,
                 track_id: lane.track_id,
                 kind: lane.kind,
                 main: lane.main,
                 locked: track.attribute.contains(TrackAttribute::LOCK),
                 muted: track.attribute.contains(TrackAttribute::MUTE),
+                off: row_off(group, track.attribute),
                 clips: track
                     .segments
                     .iter()

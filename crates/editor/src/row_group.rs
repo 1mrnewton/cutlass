@@ -13,7 +13,7 @@
 //! text and stickers, effects, then any row no group takes, each kind in
 //! lane order.
 
-use cutlass_model::TrackType;
+use cutlass_model::{TrackAttribute, TrackType};
 
 /// The kinds of row a phone groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,6 +59,28 @@ pub fn row_group(kind: &TrackType, main: bool) -> Option<RowGroup> {
             return None;
         }
     })
+}
+
+/// The attribute bits that turn a row of `group` off from its icon: audio
+/// is muted; overlays are hidden and muted, as their clips carry sound;
+/// text, stickers and effects are hidden. None for main, which has its own
+/// sound switch, and for a row no group takes, which has no icon.
+#[must_use]
+pub fn off_bits(group: Option<RowGroup>) -> &'static [i32] {
+    match group {
+        Some(RowGroup::Audio) => &[TrackAttribute::MUTE],
+        Some(RowGroup::Overlays) => &[TrackAttribute::HIDE, TrackAttribute::MUTE],
+        Some(RowGroup::TextAndStickers | RowGroup::Effects) => &[TrackAttribute::HIDE],
+        None => &[],
+    }
+}
+
+/// Whether a row of `group` with `attribute` is off: every bit that turns
+/// it off is set.
+#[must_use]
+pub fn row_off(group: Option<RowGroup>, attribute: TrackAttribute) -> bool {
+    let bits = off_bits(group);
+    !bits.is_empty() && bits.iter().all(|bit| attribute.contains(*bit))
 }
 
 /// A row as a phone draws it.
@@ -560,5 +582,24 @@ mod tests {
             [(0, 20), (50, 80)]
         );
         assert!(merge_spans(&[]).is_empty());
+    }
+    #[test]
+    fn a_row_is_off_when_every_bit_its_kind_uses_is_set() {
+        let mute = TrackAttribute(TrackAttribute::MUTE);
+        let hide = TrackAttribute(TrackAttribute::HIDE);
+        let both = TrackAttribute(TrackAttribute::MUTE | TrackAttribute::HIDE);
+        assert!(row_off(Some(RowGroup::Audio), mute));
+        assert!(!row_off(Some(RowGroup::Audio), hide));
+        assert!(row_off(Some(RowGroup::TextAndStickers), hide));
+        assert!(row_off(Some(RowGroup::Effects), hide));
+        assert!(
+            !row_off(Some(RowGroup::Overlays), hide),
+            "an overlay still heard is on"
+        );
+        assert!(row_off(Some(RowGroup::Overlays), both));
+        assert!(
+            !row_off(None, both),
+            "main and rows no group takes have no icon"
+        );
     }
 }

@@ -1430,6 +1430,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func setRowMuted(rowId: String, muted: Bool) throws 
     
     /**
+     * Turn the rows `row_ids` off or on from their icons, as one undo
+     * step. Main and a row with no icon are refused.
+     */
+    func setRowsOff(rowIds: [String], off: Bool) throws 
+    
+    /**
      * Play a clip at a constant speed, as one undo step. Its length follows.
      */
     func setSpeed(clipId: String, speed: Double) throws 
@@ -3732,6 +3738,20 @@ nonisolated open func setRowMuted(rowId: String, muted: Bool)throws   {try rustC
             self.uniffiCloneHandle(),
         FfiConverterString.lower(rowId),
         FfiConverterBool.lower(muted),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Turn the rows `row_ids` off or on from their icons, as one undo
+     * step. Main and a row with no icon are refused.
+     */
+nonisolated open func setRowsOff(rowIds: [String], off: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_rows_off(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(rowIds),
+        FfiConverterBool.lower(off),uniffiCallStatus
     )
 }
 }
@@ -10485,6 +10505,11 @@ nonisolated public struct Lane: Equatable, Hashable {
      * Its clips are not heard.
      */
     public var muted: Bool
+    /**
+     * Turned off from its icon: audio muted, overlays hidden and muted,
+     * text, stickers and effects hidden. Never main.
+     */
+    public var off: Bool
     public var clips: [Clip]
 
     // Default memberwise initializers are never public by default, so we
@@ -10496,13 +10521,18 @@ nonisolated public struct Lane: Equatable, Hashable {
          */group: RowGroup?, locked: Bool, 
         /**
          * Its clips are not heard.
-         */muted: Bool, clips: [Clip]) {
+         */muted: Bool, 
+        /**
+         * Turned off from its icon: audio muted, overlays hidden and muted,
+         * text, stickers and effects hidden. Never main.
+         */off: Bool, clips: [Clip]) {
         self.id = id
         self.kind = kind
         self.main = main
         self.group = group
         self.locked = locked
         self.muted = muted
+        self.off = off
         self.clips = clips
     }
 
@@ -10528,6 +10558,7 @@ nonisolated public struct FfiConverterTypeLane: FfiConverterRustBuffer {
                 group: FfiConverterOptionTypeRowGroup.read(from: &buf), 
                 locked: FfiConverterBool.read(from: &buf), 
                 muted: FfiConverterBool.read(from: &buf), 
+                off: FfiConverterBool.read(from: &buf), 
                 clips: FfiConverterSequenceTypeClip.read(from: &buf)
         )
     }
@@ -10539,6 +10570,7 @@ nonisolated public struct FfiConverterTypeLane: FfiConverterRustBuffer {
         FfiConverterOptionTypeRowGroup.write(value.group, into: &buf)
         FfiConverterBool.write(value.locked, into: &buf)
         FfiConverterBool.write(value.muted, into: &buf)
+        FfiConverterBool.write(value.off, into: &buf)
         FfiConverterSequenceTypeClip.write(value.clips, into: &buf)
     }
 }
@@ -22204,6 +22236,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_row_muted() != 2982) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_rows_off() != 6972) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_speed() != 10406) {

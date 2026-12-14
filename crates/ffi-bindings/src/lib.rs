@@ -363,6 +363,9 @@ pub struct Lane {
     pub locked: bool,
     /// Its clips are not heard.
     pub muted: bool,
+    /// Turned off from its icon: audio muted, overlays hidden and muted,
+    /// text, stickers and effects hidden. Never main.
+    pub off: bool,
     pub clips: Vec<Clip>,
 }
 
@@ -2874,6 +2877,15 @@ impl Editor {
         self.edit(move |host| host.set_row_muted(&cutlass_ffi::TrackId::new(row_id), muted))
     }
 
+    /// Turn the rows `row_ids` off or on from their icons, as one undo
+    /// step. Main and a row with no icon are refused.
+    pub fn set_rows_off(&self, row_ids: Vec<String>, off: bool) -> Result<(), EditorError> {
+        self.edit(move |host| {
+            let ids: Vec<_> = row_ids.into_iter().map(cutlass_ffi::TrackId::new).collect();
+            host.set_rows_off(&ids, off)
+        })
+    }
+
     /// The tool bar for `clip_id` while it is selected, or `None` for an id
     /// no row holds.
     pub fn clip_bar(&self, clip_id: String) -> Result<Option<ToolBar>, EditorError> {
@@ -3756,6 +3768,7 @@ fn lanes_of(host: &PhoneHost) -> Vec<Lane> {
             group: lane.group.map(RowGroup::from),
             locked: lane.locked,
             muted: lane.muted,
+            off: lane.off,
             clips: lane
                 .clips
                 .into_iter()
@@ -4623,6 +4636,7 @@ mod tests {
             group,
             locked: false,
             muted: false,
+            off: false,
             clips: vec![super::Clip {
                 id: clip.to_owned(),
                 name: clip.to_owned(),

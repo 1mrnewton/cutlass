@@ -805,6 +805,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_set_ratio(uint64_t ptr, RustBu
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_row_muted(uint64_t ptr, RustBuffer row_id, int8_t muted, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_ROWS_OFF
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_ROWS_OFF
+void uniffi_cutlass_ffi_bindings_fn_method_editor_set_rows_off(uint64_t ptr, RustBuffer row_ids, int8_t off, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_SPEED
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_SPEED
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_speed(uint64_t ptr, RustBuffer clip_id, double speed, RustCallStatus *_Nonnull out_status
@@ -3882,6 +3887,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_ratio(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_ROW_MUTED
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_ROW_MUTED
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_row_muted(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_ROWS_OFF
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_ROWS_OFF
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_rows_off(void
     
 );
 #endif

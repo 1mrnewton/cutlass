@@ -1,5 +1,27 @@
 package com.scytheralpha.cutlass_android
 
+import android.content.Context
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import uniffi.cutlass_ffi_bindings.LaneKind
+import uniffi.cutlass_ffi_bindings.LayerCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +87,16 @@ fun EditorModel.arrange(clip: String, step: LayerStep) {
     pause()
     edit { it.arrange(clip, step) }
 }
+
+/** Put [clip] at [place] among the clips it overlaps, 0 the front. */
+fun EditorModel.arrangeTo(clip: String, place: Int) {
+    pause()
+    edit { it.arrangeTo(clip, place.coerceAtLeast(0).toUInt()) }
+}
+
+/** The Layers cards for [clip], front first, read again after an edit. */
+fun EditorModel.layerStack(clip: String): List<LayerCard> =
+    reading("layers:$clip", fallback = emptyList()) { it.layerStack(clip) }
 
 /** The smallest and largest size a picture takes, as Rust has them. */
 private val placeScales: List<Double> by lazy { placeScaleRange() }
@@ -251,18 +283,150 @@ private fun NumberField(label: String, value: Double, modifier: Modifier, send: 
 }
 
 /**
- * Layers: move the clip up or down among the clips of its kind it
- * overlaps, a step or all the way. Each is one undo step.
+ * Layers: the clip and the clips of its kind it overlaps, as cards, the
+ * front at the left. Hold a card and drag it to a new place, or send the
+ * clip to the front or the back. Each drop or tap is one undo step.
  */
 @Composable
 fun LayersPanel(model: EditorModel, clip: String, close: () -> Unit) {
-    PanelFrame(title = "Layers", close = close) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LayerButton("Bring to front", "layerFront") { model.arrange(clip, LayerStep.FRONT) }
-            LayerButton("Forward", "layerForward") { model.arrange(clip, LayerStep.FORWARD) }
-            LayerButton("Backward", "layerBackward") { model.arrange(clip, LayerStep.BACKWARD) }
-            LayerButton("Send to back", "layerBack") { model.arrange(clip, LayerStep.BACK) }
+    val cards = model.layerStack(clip)
+    val context = LocalContext.current
+    val hints = remember { context.getSharedPreferences("hints", Context.MODE_PRIVATE) }
+    var hintShown by remember { mutableStateOf(hints.getBoolean("layers", false)) }
+    // The card held, where it started, and how far the finger has gone, in dp.
+    var held by remember { mutableStateOf<Triple<String, Int, Float>?>(null) }
+    val haptics = LocalHapticFeedback.current
+    val step = CARD + CARD_GAP
+    fun landing(): Int? {
+        val (_, from, dx) = held ?: return null
+        return (from + (dx / step).roundToInt()).coerceIn(0, (cards.size - 1).coerceAtLeast(0))
+    }
+    PanelFrame(title = "Arrange layers", close = close) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (!hintShown && cards.size > 1) {
+                Text("Hold a card and drag it", fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f))
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LayerButton("Bring to front", "layerFront") { model.arrange(clip, LayerStep.FRONT) }
+                Row(
+                    Modifier
+                        .weight(3f)
+                        .horizontalScroll(rememberScrollState(), enabled = held == null)
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(CARD_GAP.dp),
+                ) {
+                    cards.forEachIndexed { index, card ->
+                        key(card.id) {
+                            val isHeld = held?.first == card.id
+                            val to = landing()
+                            val from = held?.second
+                            val shift = when {
+                                isHeld || from == null || to == null -> 0f
+                                from < to && index > from && index <= to -> -step
+                                from > to && index < from && index >= to -> step
+                                else -> 0f
+                            }
+                            val slide by animateFloatAsState(shift, tween(150), label = "card")
+                            LayerCardView(
+                                model,
+                                card,
+                                Modifier
+                                    .zIndex(if (isHeld) 1f else 0f)
+                                    .offset { IntOffset(((if (isHeld) held?.third ?: 0f else slide)).dp.roundToPx(), 0) }
+                                    .graphicsLayer {
+                                        val grow = if (isHeld) 1.08f else 1f
+                                        scaleX = grow
+                                        scaleY = grow
+                                    }
+                                    .pointerInput(card.id, index, cards.size) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { held = Triple(card.id, index, 0f) },
+                                            onDragEnd = {
+                                                val now = held
+                                                val target = landing()
+                                                held = null
+                                                if (now != null && target != null && target != now.second) {
+                                                    hintShown = true
+                                                    hints.edit().putBoolean("layers", true).apply()
+                                                    model.arrangeTo(now.first, target)
+                                                }
+                                            },
+                                            onDragCancel = { held = null },
+                                        ) { change, drag ->
+                                            change.consume()
+                                            val now = held ?: return@detectDragGesturesAfterLongPress
+                                            val before = landing()
+                                            held = now.copy(third = now.third + drag.x.toDp().value)
+                                            if (before != landing()) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                    .semantics { contentDescription = "${card.name}, layer ${index + 1} of ${cards.size}" },
+                            )
+                        }
+                    }
+                }
+                LayerButton("Send to back", "layerBack") { model.arrange(clip, LayerStep.BACK) }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 64.dp)) {
+                Text("Front", fontSize = 10.sp, color = Color.White.copy(alpha = 0.45f))
+                Spacer(Modifier.weight(1f))
+                Text("Back", fontSize = 10.sp, color = Color.White.copy(alpha = 0.45f))
+            }
         }
+    }
+}
+
+private const val CARD = 64f
+private const val CARD_GAP = 8f
+
+/**
+ * One clip on the Layers sheet: its picture when the timeline has one, else
+ * its kind's colour, its kind and its name; ringed when it is the clip the
+ * sheet was opened for.
+ */
+@Composable
+private fun LayerCardView(model: EditorModel, card: LayerCard, modifier: Modifier) {
+    val picture = model.films[card.id]?.firstOrNull()?.let { model.thumbs[it.key] }
+    val fill = when (card.kind) {
+        LaneKind.VIDEO -> Color(30, 76, 81)
+        LaneKind.TEXT -> Color(120, 84, 40)
+        else -> Palette.white(0.3)
+    }
+    val kind = when (card.kind) {
+        LaneKind.VIDEO -> "Video"
+        LaneKind.STICKER -> "Sticker"
+        LaneKind.TEXT -> "Text"
+        else -> "Clip"
+    }
+    Column(modifier.width(CARD.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(
+            Modifier
+                .size(CARD.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(fill)
+                .then(if (card.selected) Modifier.border(2.dp, Color.White, RoundedCornerShape(6.dp)) else Modifier),
+        ) {
+            if (picture != null) {
+                Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+            } else {
+                Text(card.name, fontSize = 10.sp, maxLines = 3, color = Color.White, modifier = Modifier.padding(5.dp))
+            }
+            Text(
+                kind,
+                fontSize = 8.sp,
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(3.dp)
+                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(3.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+        }
+        Text(card.name, fontSize = 9.sp, maxLines = 1, color = Color.White.copy(alpha = 0.75f))
     }
 }
 

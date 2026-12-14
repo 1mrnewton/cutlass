@@ -91,7 +91,8 @@ struct TimelineStrip: View {
                                 }
                             }
                             .offset(y: lane.main ? 0 : scrollY)
-                            .zIndex(lane.main ? 2 : movingIn(lane) ? 1 : 0)
+                            // A clip being moved rides over every row, main too.
+                            .zIndex(movingIn(lane) ? 3 : lane.main ? 2 : 0)
                     }
                     if addRows > 0, !focused, !model.lanes.contains(where: { $0.kind == .audio }) {
                         PlayheadSlide(model: model, middle: middle) {
@@ -279,6 +280,8 @@ struct TimelineStrip: View {
                 )
                 // A row turned off from its icon is faded along its length.
                 .opacity(lane.off ? 0.4 : 1)
+                // The clip being moved, then the selected one, over the rest.
+                .zIndex(moving?.id == clip.id ? 2 : model.selectedClip == clip.id ? 1 : 0)
             }
             if lane.main {
                 ForEach(model.cuts.filter { !onSelectedEdge($0, in: lane) }, id: \.outgoingId) { cut in

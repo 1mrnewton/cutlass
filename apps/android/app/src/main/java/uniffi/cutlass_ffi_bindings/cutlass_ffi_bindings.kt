@@ -859,6 +859,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_list_templates(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_log_warning(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_notice_text(
@@ -2206,6 +2208,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_list_templates(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_log_warning(`message`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_notice_text(`index`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -2580,6 +2584,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_list_templates() and 0xFFFF) != 6958) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_log_warning() and 0xFFFF) != 23807) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes() and 0xFFFF) != 62227) {
@@ -23473,6 +23480,20 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
 }
     )
     }
+    
+
+        /**
+         * Write `message` to the app's log as a warning, for something the shell
+         * saw go wrong that Rust cannot, such as a preview draw that stalled.
+         */ fun `logWarning`(`message`: kotlin.String)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_log_warning(
+    
+        
+        FfiConverterString.lower(`message`),_status)
+}
+    
     
 
         /**

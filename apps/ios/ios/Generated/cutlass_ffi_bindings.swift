@@ -20280,6 +20280,17 @@ nonisolated public func listTemplates(root: String) -> [TemplateSummary]  {
 })
 }
 /**
+ * Write `message` to the app's log as a warning, for something the shell
+ * saw go wrong that Rust cannot, such as a preview draw that stalled.
+ */
+nonisolated public func logWarning(message: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_log_warning(
+        FfiConverterString.lower(message),uniffiCallStatus
+    )
+}
+}
+/**
  * Every mask shape in the order the Mask panel shows them.
  */
 nonisolated public func maskShapes() -> [MaskShapeChoice]  {
@@ -21459,6 +21470,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_list_templates() != 6958) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_log_warning() != 23807) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes() != 62227) {

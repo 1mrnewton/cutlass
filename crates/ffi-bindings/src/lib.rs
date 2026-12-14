@@ -493,6 +493,13 @@ impl From<ExportOptions> for cutlass_ffi::PhoneExportOptions {
     }
 }
 
+/// Write `message` to the app's log as a warning, for something the shell
+/// saw go wrong that Rust cannot, such as a preview draw that stalled.
+#[uniffi::export]
+pub fn log_warning(message: String) {
+    cutlass_logger::warn!("{message}");
+}
+
 /// The transport clock at `time_us`: whole seconds as `MM:SS`, or
 /// `HH:MM:SS` from an hour.
 #[uniffi::export]

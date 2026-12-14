@@ -1896,6 +1896,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_list_projects(RustBuffer root, Ru
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_list_templates(RustBuffer root, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_LOG_WARNING
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_LOG_WARNING
+void uniffi_cutlass_ffi_bindings_fn_func_log_warning(RustBuffer message, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_MASK_SHAPES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_MASK_SHAPES
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(RustCallStatus *_Nonnull out_status
@@ -2792,6 +2797,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_list_projects(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_LIST_TEMPLATES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_LIST_TEMPLATES
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_list_templates(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_LOG_WARNING
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_LOG_WARNING
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_log_warning(void
     
 );
 #endif

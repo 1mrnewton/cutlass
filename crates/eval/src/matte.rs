@@ -2,8 +2,9 @@
 //!
 //! [`matte_ask`] names the matte video: the stretch of the clip's file its
 //! timeline shows, at the project's frame rate, made by Auto removal's
-//! model ([`MATTE_AUTO_MODEL`]) or by Custom removal's follower
-//! ([`MATTE_FOLLOW_MODEL`]) from the clip's picks. The job reads that
+//! model ([`MATTE_AUTO_MODEL`]), or by the person finder
+//! ([`MATTE_PEOPLE_MODEL`]) when the clip is only of people, or by Custom
+//! removal's follower ([`MATTE_FOLLOW_MODEL`]) from the clip's picks. The job reads that
 //! stretch through [`crate::EnhanceFrames`] and writes a grey picture a
 //! frame, white kept, where `cutlass_store::matte_file` says. Once it is
 //! there, a clip with matting is cut by it in preview and export alike,
@@ -27,10 +28,15 @@ pub const MATTE_AUTO_MODEL: &str = "birefnet-lite-1024";
 /// The model Custom removal's mattes are made with.
 pub const MATTE_FOLLOW_MODEL: &str = "sam2.1-hiera-tiny-1024";
 
-/// The model the phones' Auto removal makes its mattes with: portrait
-/// matting, lighter than [`MATTE_AUTO_MODEL`]. A matte it made is used
-/// where the Auto removal model's own is not in the project.
+/// The model the phones' Auto removal made its mattes with before Remove
+/// BG was routed: portrait matting. A matte it made is still used where
+/// neither of the others is in the project.
 pub const MATTE_PORTRAIT_MODEL: &str = "modnet-512";
+
+/// The person finder Auto removal cuts a clip of only people with, its
+/// edge made firmer (`cutlass_vision::People`). A matte it made is used
+/// where the Auto removal model's own is not in the project.
+pub const MATTE_PEOPLE_MODEL: &str = "pphumanseg-lite-256-firm";
 
 /// What a matte video is made from: a stretch of one file at a frame rate,
 /// by one model, from Custom removal's picks.
@@ -179,14 +185,17 @@ pub fn subject_ask(
 /// The matte video that finds `segment_id`'s subject and where in the file
 /// it starts, when a body effect is bound to it and that matte is made.
 /// The matte video made for `ask` in the project at `root`, and its
-/// stretch: by its own model, or for Auto removal by the phones' portrait
-/// model when the Auto removal model's is not there.
+/// stretch: by its own model, or for Auto removal by the person finder
+/// when the clip was routed to it, or by the phones' old portrait model.
 #[must_use]
 pub fn made_matte(root: &Path, ask: &MatteAsk) -> Option<(PathBuf, TimeRange)> {
     find_matte(root, &ask.key(), &ask.range).or_else(|| {
-        (ask.matting.mode == MattingMode::Auto)
-            .then(|| find_matte(root, &ask.key_by(MATTE_PORTRAIT_MODEL), &ask.range))
-            .flatten()
+        if ask.matting.mode != MattingMode::Auto {
+            return None;
+        }
+        [MATTE_PEOPLE_MODEL, MATTE_PORTRAIT_MODEL]
+            .into_iter()
+            .find_map(|model| find_matte(root, &ask.key_by(model), &ask.range))
     })
 }
 

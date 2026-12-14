@@ -4,7 +4,8 @@
 //! MediaCodec behind [`cutlass_decode::Decoder`] and
 //! [`cutlass_encode::Encoder`], the phone's hardware codec first and
 //! Android's software codec after it. The phone registers them ahead of the
-//! Rust video codecs. An opener that this phone cannot run returns
+//! Rust video codecs. AAC decode goes through MediaCodec too, registered
+//! after the Rust AAC decoder, for the HE-AAC that one declines. An opener that this phone cannot run returns
 //! [`cutlass_decode::CodecError::Unsupported`], and the factory asks the
 //! next opener. Off Android every opener declines.
 //!
@@ -38,7 +39,8 @@ pub use window::NativeWindow;
 pub use preview::QueueError;
 
 pub use media::{
-    register_decoders, register_decoders_with, register_encoders, register_encoders_with,
+    register_audio_decoders, register_decoders, register_decoders_with, register_encoders,
+    register_encoders_with,
 };
 
 #[cfg(target_os = "android")]

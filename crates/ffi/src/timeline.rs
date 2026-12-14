@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use cutlass_editor::{
-    GestureError, GestureOutcome, MoveGesture, Pointer, TimelineScale, TrimGesture, lanes,
-    move_gesture, trim_gesture,
+    GestureError, GestureOutcome, MoveGesture, Pointer, RowGroup, TimelineScale, TrimGesture,
+    lanes, move_gesture, row_group, row_off, trim_gesture,
 };
 use cutlass_model::{MaterialRef, Segment, TrackAttribute, TrackType};
 use cutlass_session::{Draft, Micros, Request, SegmentId, TrackId, TrimEdge};
@@ -37,9 +37,15 @@ pub struct PhoneLane {
     pub track_id: TrackId,
     pub kind: TrackType,
     pub main: bool,
+    /// The kind of row it is grouped with: `None` for main and a row no
+    /// group takes.
+    pub group: Option<RowGroup>,
     pub locked: bool,
     /// Its clips are not heard.
     pub muted: bool,
+    /// Turned off from its icon: not seen or heard, as its kind is turned
+    /// off (see [`cutlass_editor::off_bits`]).
+    pub off: bool,
     pub clips: Vec<PhoneClip>,
 }
 
@@ -51,12 +57,15 @@ pub fn phone_lanes(draft: &Draft) -> Vec<PhoneLane> {
         .into_iter()
         .filter_map(|lane| {
             let track = draft.tracks.get(lane.track_index)?;
+            let group = row_group(&lane.kind, lane.main);
             Some(PhoneLane {
+                group,
                 track_id: lane.track_id,
                 kind: lane.kind,
                 main: lane.main,
                 locked: track.attribute.contains(TrackAttribute::LOCK),
                 muted: track.attribute.contains(TrackAttribute::MUTE),
+                off: row_off(group, track.attribute),
                 clips: track
                     .segments
                     .iter()
@@ -79,7 +88,7 @@ pub fn phone_lanes(draft: &Draft) -> Vec<PhoneLane> {
         .collect()
 }
 
-fn clip_name(draft: &Draft, segment: &Segment) -> String {
+pub(crate) fn clip_name(draft: &Draft, segment: &Segment) -> String {
     let file = |path: &str| {
         Path::new(path).file_name().map_or_else(
             || path.to_owned(),

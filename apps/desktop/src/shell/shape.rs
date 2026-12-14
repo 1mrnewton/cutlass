@@ -331,6 +331,43 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// Make the selected shape a pane of curved glass with `glass`'s
+    /// amounts; bend, shine and split all 0 take the glass off.
+    pub fn set_shape_glass(&mut self, glass: &cutlass_model::ShapeGlass) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        self.apply(glass_request(segment_id, glass))
+    }
+
+    /// Switch the selected shape's glass on at its starting look, or off.
+    /// Glass under a solid fill cannot be seen, so switching it on also
+    /// makes a fill more solid than [`GLASS_FILL_MOST`] a faint white
+    /// tint, in the same undo step.
+    pub fn toggle_shape_glass(&mut self) -> Result<(), ShellError> {
+        let shape = self.shape().ok_or_else(not_shape)?;
+        let segment_id = self.shape_segment()?;
+        if shape.glass.is_some() {
+            let off = cutlass_model::ShapeGlass {
+                bend: 0.0,
+                shine: 0.0,
+                split: 0.0,
+                ..cutlass_model::ShapeGlass::default()
+            };
+            return self.apply(glass_request(segment_id, &off));
+        }
+        let glass = glass_request(segment_id.clone(), &cutlass_model::ShapeGlass::default());
+        if shape.color.is_empty() || shape.global_alpha <= GLASS_FILL_MOST {
+            return self.apply(glass);
+        }
+        let fill = Request::SetShapeFill {
+            segment_id,
+            color: GLASS_TINT.0.to_owned(),
+            opacity: GLASS_TINT.1,
+        };
+        let mut requests = self.with_shape_keys(fill, &[(Key::FillOpacity, vec![GLASS_TINT.1])]);
+        requests.push(glass);
+        self.apply_requests(&requests)
+    }
+
     /// Blur what is drawn behind the selected shape, inside its outline;
     /// 0 takes the frost off.
     pub fn set_shape_frost(&mut self, frost: f64) -> Result<(), ShellError> {
@@ -438,4 +475,21 @@ impl Shell {
 
 fn not_shape() -> ShellError {
     ShellError::Unavailable("the selected clip is not a shape".to_owned())
+}
+
+/// The most solid a fill may be when glass is switched on, before it is
+/// made [`GLASS_TINT`]: past it the glass would hardly show.
+pub const GLASS_FILL_MOST: f64 = 0.3;
+/// The fill glass is switched on with over a solid one: white, faint.
+pub const GLASS_TINT: (&str, f64) = ("#ffffff", 0.08);
+
+fn glass_request(segment_id: SegmentId, glass: &cutlass_model::ShapeGlass) -> Request {
+    Request::SetShapeGlass {
+        segment_id,
+        edge: glass.edge,
+        bend: glass.bend,
+        shine: glass.shine,
+        split: glass.split,
+        light: glass.light,
+    }
 }

@@ -31,6 +31,10 @@ import uniffi.cutlass_ffi_bindings.Background
 import uniffi.cutlass_ffi_bindings.AdjustSlider
 import uniffi.cutlass_ffi_bindings.CanvasRatio
 import uniffi.cutlass_ffi_bindings.Clip
+import uniffi.cutlass_ffi_bindings.RowGroup
+import uniffi.cutlass_ffi_bindings.focusAfterSelect
+import uniffi.cutlass_ffi_bindings.timelineLines
+import uniffi.cutlass_ffi_bindings.timelineRows
 import uniffi.cutlass_ffi_bindings.ClipMask
 import uniffi.cutlass_ffi_bindings.ClipAnimations
 import uniffi.cutlass_ffi_bindings.ClipFilter
@@ -57,6 +61,7 @@ import uniffi.cutlass_ffi_bindings.TextStyle
 import uniffi.cutlass_ffi_bindings.TextStyleChange
 import uniffi.cutlass_ffi_bindings.Tick
 import uniffi.cutlass_ffi_bindings.Tile
+import uniffi.cutlass_ffi_bindings.TimelineLine
 import uniffi.cutlass_ffi_bindings.ToolBar
 import uniffi.cutlass_ffi_bindings.Wave
 import uniffi.cutlass_ffi_bindings.animationPresets
@@ -92,6 +97,37 @@ import uniffi.cutlass_ffi_bindings.Font as FaceInfo
 class EditorModel(project: String, private val scope: CoroutineScope) {
     var lanes by mutableStateOf(emptyList<Lane>())
         private set
+
+    private var focusValue by mutableStateOf<RowGroup?>(null)
+
+    /**
+     * The group of rows the timeline shows: null shows main and one row for each kind; a group
+     * shows main and that kind's own rows. It follows the selection ([focusAfterSelect]).
+     */
+    var rowFocus: RowGroup?
+        get() = focusValue
+        set(value) {
+            if (value != focusValue) {
+                focusValue = value
+                regroup()
+            }
+        }
+
+    /** The rows the timeline draws, top first, as Rust groups [lanes]. */
+    var rows by mutableStateOf(emptyList<ShownRow>())
+        private set
+
+    /** The kinds not open while one is, each a thin line by main. */
+    var lines by mutableStateOf(emptyList<TimelineLine>())
+        private set
+
+    /** While a clip is held to move, the rows stay as they are; the focus catches up on release. */
+    var holdingRows: Boolean = false
+        set(value) {
+            val was = field
+            field = value
+            if (was && !value) followSelection()
+        }
     var durationUs by mutableLongStateOf(0L)
         private set
     private var playheadValue by mutableLongStateOf(0L)
@@ -133,6 +169,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             if (value != selectedValue) {
                 selectedValue = value
                 refreshStage(now = true)
+                followSelection()
             }
         }
 
@@ -740,16 +777,19 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         selectedClip = null
     }
 
-    /** Drop `clip` on `row` near `startUs`. It may snap within `snapUs` and packs in on a magnetic row. */
-    fun moveClip(clip: String, row: Int, startUs: Long, snapUs: Long) {
+    /**
+     * Drop `clip` on `row` near `startUs`. It may snap within `snapUs` and packs in on a magnetic row.
+     * `landed` runs as the rows are read back, refused or not.
+     */
+    fun moveClip(clip: String, row: Int, startUs: Long, snapUs: Long, landed: () -> Unit = {}) {
         val at = playheadUs
-        edit { it.moveClip(clip, row.coerceAtLeast(0).toUInt(), startUs.coerceAtLeast(0), snapUs, at) }
+        edit(read = landed) { it.moveClip(clip, row.coerceAtLeast(0).toUInt(), startUs.coerceAtLeast(0), snapUs, at) }
     }
 
-    /** Drag the start or end edge of `clip` to `timeUs`. */
-    fun trim(clip: String, startEdge: Boolean, timeUs: Long, snapUs: Long) {
+    /** Drag the start or end edge of `clip` to `timeUs`. `landed` runs as the rows are read back, refused or not. */
+    fun trim(clip: String, startEdge: Boolean, timeUs: Long, snapUs: Long, landed: () -> Unit = {}) {
         val at = playheadUs
-        edit { it.trim(clip, startEdge, timeUs, snapUs, at) }
+        edit(read = landed) { it.trim(clip, startEdge, timeUs, snapUs, at) }
     }
 
     /** Set the clip's linear gain: 1 is unity and 0 is silence. */
@@ -1336,9 +1376,16 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * (the playhead, the selection) into a value before the call. Its answer
      * comes back on the main thread through `then`, once the project is read
      * again, and only when the edit was taken. A refusal shows its reason
-     * and leaves the project as it was. Returns at once.
+     * and leaves the project as it was. `read` hears, in the same main-thread
+     * step that redraws the rows, that the project was read again, refused or
+     * not. Returns at once.
      */
-    internal fun <T> edit(save: Boolean = true, then: (T) -> Unit = {}, change: (EditorInterface) -> T) {
+    internal fun <T> edit(
+        save: Boolean = true,
+        then: (T) -> Unit = {},
+        read: () -> Unit = {},
+        change: (EditorInterface) -> T,
+    ) {
         val rust = rust ?: return
         rust.send({ queue ->
             val editor = queue.editor
@@ -1349,13 +1396,17 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             }.recoverCatching { throw it.rustError }
             done to runCatching { editor.snapshot() }
         }) { sent ->
-            val (done, snapshot) = sent.getOrElse {
-                show(it)
-                return@send
+            try {
+                val (done, snapshot) = sent.getOrElse {
+                    show(it)
+                    return@send
+                }
+                done.onFailure { show(it) }
+                applySnapshot(snapshot)
+                done.onSuccess { then(it) }
+            } finally {
+                read()
             }
-            done.onFailure { show(it) }
-            applySnapshot(snapshot)
-            done.onSuccess { then(it) }
         }
     }
 
@@ -1441,10 +1492,74 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         rust.send({ it.editor.snapshot() }) { applySnapshot(it) }
     }
 
+    /** The focus the selection leaves, as Rust decides it. */
+    private fun followSelection() {
+        if (holdingRows) return
+        val next = focusAfterSelect(lanes, rowFocus, selectedClip)
+        if (next != rowFocus) rowFocus = next
+    }
+
+    /** Group [lanes] into the rows to draw for the focus. */
+    private fun regroup() {
+        val lanes = lanes
+        val grouped = timelineRows(lanes, rowFocus).mapNotNull { row ->
+            val indices = row.lanes.map { it.toInt() }.filter { it in lanes.indices }
+            val first = indices.firstOrNull() ?: return@mapNotNull null
+            val lane = if (row.summary) {
+                val members = indices.map { lanes[it] }
+                lanes[first].copy(
+                    main = false,
+                    group = row.group,
+                    locked = members.all { it.locked },
+                    muted = members.all { it.muted },
+                    off = members.all { it.off },
+                    // Rust's order, bottom first, so a later clip draws over.
+                    clips = members.flatMap { it.clips }.associateBy { it.id }.let { byId ->
+                        row.order.mapNotNull { byId[it] }
+                    },
+                )
+            } else {
+                lanes[first]
+            }
+            ShownRow(lane, indices, row.group, row.summary, row.stacked.toSet())
+        }
+        if (grouped != rows) rows = grouped
+        val lined = timelineLines(lanes, rowFocus)
+        if (lined != lines) lines = lined
+    }
+
+    /**
+     * The lane a clip dropped on drawn row [shown] goes to: that row's own lane, the clip's own
+     * lane when it was taken from a row of several, or one past the last lane below the rows.
+     */
+    fun laneRow(shown: Int, start: Int, clip: String): Int {
+        val found = lanes.indexOfFirst { lane -> lane.clips.any { it.id == clip } }
+        val own = if (found < 0) lanes.size else found
+        if (start in rows.indices && rows[start].summary) return own
+        val lane = rows.getOrNull(shown)?.lanes?.firstOrNull() ?: return lanes.size
+        // Main is pinned: a clip let go over it stays on its own row.
+        if (lanes.getOrNull(lane)?.main == true && lanes.getOrNull(own)?.main != true) return own
+        return lane
+    }
+
+    /**
+     * Turn drawn row [shown] off from its icon, or on again when it is off: a kind's row turns every
+     * lane of that kind, an open kind's row its own lane. Rust decides what off means for each kind.
+     */
+    fun toggleRowOff(shown: Int) {
+        val row = rows.getOrNull(shown) ?: return
+        val ids = row.lanes.mapNotNull { lanes.getOrNull(it)?.id }
+        val off = !row.lane.off
+        edit { it.setRowsOff(ids, off) }
+    }
+
     private fun applySnapshot(snapshot: Result<Snapshot>) {
         edits += 1
         snapshot.onSuccess { read ->
-            if (lanes != read.lanes) lanes = read.lanes
+            if (lanes != read.lanes) {
+                lanes = read.lanes
+                regroup()
+            }
             durationUs = read.durationUs
             if (ratios != read.ratios) ratios = read.ratios
             if (background != read.background) background = read.background
@@ -1938,3 +2053,17 @@ fun Frame.bitmap(): ImageBitmap? {
     bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
     return bitmap.asImageBitmap()
 }
+
+/** A row the timeline draws: one lane, or every lane of a kind on one line. */
+data class ShownRow(
+    /** What it draws: the lane itself, or one holding every clip of its lanes in the order to draw them. */
+    val lane: Lane,
+    /** The lanes it draws, by their index in [EditorModel.lanes]. */
+    val lanes: List<Int>,
+    val group: RowGroup?,
+    /** Several lanes on one line: a clip on it moves in time only. */
+    val summary: Boolean,
+    /** Clips drawn over another of the same start and end, which show the edge of a card behind them. */
+    val stacked: Set<String> = emptySet(),
+)
+

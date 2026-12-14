@@ -448,7 +448,7 @@ pub struct Written {
 pub fn allowed(codec: CodecId, webm: bool) -> Result<()> {
     if matches!(
         codec,
-        CodecId::Jpeg | CodecId::Png | CodecId::Webp | CodecId::Gif
+        CodecId::Jpeg | CodecId::Png | CodecId::Webp | CodecId::Gif | CodecId::Heic
     ) {
         return Err(Error::unsupported(format!(
             "{codec:?} is a still image codec"
@@ -540,7 +540,7 @@ pub fn written(codec: CodecId, extradata: &[u8], webm: bool) -> Result<Written> 
                 ..audio(codec_id, Vec::new())
             }
         }
-        CodecId::Jpeg | CodecId::Png | CodecId::Webp | CodecId::Gif => {
+        CodecId::Jpeg | CodecId::Png | CodecId::Webp | CodecId::Gif | CodecId::Heic => {
             return Err(Error::unsupported("a still image codec is not a track"));
         }
         CodecId::RawVideo => {

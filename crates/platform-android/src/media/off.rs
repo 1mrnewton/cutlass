@@ -29,6 +29,15 @@ pub fn register_decoders_with(factory: &mut DecodeFactory, hardware: bool) {
     }
 }
 
+/// Register the MediaCodec AAC decoder. Off Android it declines.
+pub fn register_audio_decoders(factory: &mut DecodeFactory) {
+    factory.register(cutlass_decode::CodecId::Aac, open_audio_decoder);
+}
+
+fn open_audio_decoder(_params: &CodecParams) -> Result<Box<dyn Decoder>, CodecError> {
+    Err(CodecError::Unsupported { what: "mediacodec" })
+}
+
 /// Register the MediaCodec encoders. Off Android every opener declines.
 pub fn register_encoders(factory: &mut EncodeFactory) {
     register_encoders_with(factory, true);
@@ -87,6 +96,15 @@ mod tests {
         assert!(matches!(
             open_encoder(&empty),
             Err(CodecError::InvalidApi { .. })
+        ));
+        let mut audio = DecodeFactory::new();
+        register_audio_decoders(&mut audio);
+        let stereo = cutlass_decode::ChannelLayout::from_wave_mask(3).expect("stereo");
+        let mut aac = CodecParams::audio(CodecId::Aac, 44_100, stereo);
+        aac.extra = vec![0x2b, 0x92, 0x08, 0x00];
+        assert!(matches!(
+            audio.open(&aac),
+            Err(CodecError::Unsupported { .. })
         ));
         let mut encoders = EncodeFactory::new();
         register_encoders(&mut encoders);

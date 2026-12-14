@@ -12,10 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_effects::{Brush, Matting, MattingMode, Pick, PickClick, Stroke, segment_matting};
-use cutlass_eval::{MatteAsk, matte_ask, matte_ask_with, subject_ask, subject_matting};
+use cutlass_eval::{MatteAsk, made_matte, matte_ask, matte_ask_with, subject_ask, subject_matting};
 use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId};
 use cutlass_session::Request;
-use cutlass_store::find_matte;
 
 pub(super) use cutlass_picks::pick::{merge_pick, unit_of_clip};
 
@@ -92,7 +91,7 @@ fn used_mattes(draft: &cutlass_model::Draft, root: &Path, keep: &mut Vec<PathBuf
         if !ask.source.is_file() {
             return false;
         }
-        if let Some((path, _)) = find_matte(root, &ask.key(), &ask.range) {
+        if let Some((path, _)) = made_matte(root, &ask) {
             keep.push(path);
         }
     }
@@ -215,7 +214,7 @@ impl Shell {
         };
         matte_ask(draft, Some(root), segment_id)
             .ok()
-            .is_some_and(|ask| find_matte(root, &ask.key(), &ask.range).is_some())
+            .is_some_and(|ask| made_matte(root, &ask).is_some())
     }
 
     /// How far the Remove BG job is, 0 to 1, while one runs.
@@ -360,7 +359,7 @@ impl Shell {
         let draft = self.session_draft()?;
         let ask = matte_ask_with(draft, Some(&root), segment_id, matting.clone())
             .map_err(|error| ShellError::Unavailable(error.to_string()))?;
-        if find_matte(&root, &ask.key(), &ask.range).is_some() {
+        if made_matte(&root, &ask).is_some() {
             return Ok(false);
         }
         let here = match matting.mode {
@@ -388,7 +387,7 @@ impl Shell {
         let draft = self.session_draft()?;
         let ask = matte_ask(draft, Some(&root), segment_id)
             .map_err(|error| ShellError::Unavailable(error.to_string()))?;
-        if find_matte(&root, &ask.key(), &ask.range).is_some()
+        if made_matte(&root, &ask).is_some()
             || self.matte_progress().is_some()
             || self.matte_failed.contains(&failure_key(&ask))
         {
@@ -509,8 +508,7 @@ impl Shell {
                 }
             })
             .find(|(ask, _)| {
-                find_matte(root, &ask.key(), &ask.range).is_none()
-                    && !self.matte_failed.contains(&failure_key(ask))
+                made_matte(root, ask).is_none() && !self.matte_failed.contains(&failure_key(ask))
             })
     }
 
@@ -547,9 +545,15 @@ impl Shell {
             } else {
                 (dir, PathBuf::new())
             };
+            // A clip of only people is cut by the person finder body
+            // effects use, when it is here; every other by BiRefNet_lite.
+            let auto = cutlass_picks::jobs::AutoMatter::Routed {
+                people: super::subject::live_model_dir().unwrap_or_default(),
+                samples: cutlass_vision::ROUTE_SAMPLES,
+            };
             let made = cutlass_picks::jobs::make_matte(
                 &auto_dir,
-                cutlass_picks::jobs::AutoMatter::Subject,
+                &auto,
                 &follow_dir,
                 cutlass_picks::jobs::FollowAt::TRAINED,
                 compute,

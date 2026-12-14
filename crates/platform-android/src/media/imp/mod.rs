@@ -1,5 +1,6 @@
 //! MediaCodec through the NDK.
 
+mod audio;
 mod decoder;
 mod encoder;
 mod ndk;
@@ -31,6 +32,12 @@ pub fn register_decoders_with(factory: &mut DecodeFactory, hardware: bool) {
     for id in VIDEO {
         factory.register(id, open);
     }
+}
+
+/// Register the MediaCodec AAC decoder. The phone registers it after the
+/// Rust AAC decoder, so it takes only what that one declines: HE-AAC.
+pub fn register_audio_decoders(factory: &mut DecodeFactory) {
+    factory.register(CodecId::Aac, audio::open_audio_decoder);
 }
 
 fn open_software(params: &CodecParams) -> Result<Box<dyn Decoder>, CodecError> {

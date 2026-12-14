@@ -23,6 +23,7 @@ mod effect;
 mod enhance;
 mod frame;
 mod freeze;
+mod glass;
 mod gpu;
 mod heard;
 mod lottie;
@@ -66,6 +67,7 @@ pub use freeze::{
     FREEZE_DURATION, FREEZE_EDGE, FreezeMiss, FreezePoint, FrozenImage, freeze_image, freeze_point,
     media_poster,
 };
+pub use glass::{GlassField, GlassPass, MAX_FIELD_EDGE, glass_field};
 pub use gpu::{
     DefocusField, FrameLayers, GpuBackdrop, GpuLayer, GpuSource, IRIS_ONE, Iris, MOVE_BLUR_STEPS,
     MOVE_BLUR_TAPS, MoveBlurField, SelectionCut, YuvSamples,
@@ -73,8 +75,8 @@ pub use gpu::{
 pub use heard::{ClipAsk, Heard};
 pub use mask_art::text_mask_art;
 pub use matte::{
-    MATTE_AUTO_MODEL, MATTE_FOLLOW_MODEL, MATTE_PORTRAIT_MODEL, MatteAsk, made_matte, matte_ask,
-    matte_ask_with, subject_ask, subject_matting,
+    MATTE_AUTO_MODEL, MATTE_FOLLOW_MODEL, MATTE_PEOPLE_MODEL, MATTE_PORTRAIT_MODEL, MatteAsk,
+    made_matte, matte_ask, matte_ask_with, subject_ask, subject_matting,
 };
 pub use media::OpenClips;
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};

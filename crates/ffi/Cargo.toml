@@ -61,6 +61,7 @@ cutlass-webp = { path = "../codecs/webp", version = "0.8.0" }
 cutlass-jpeg = { path = "../codecs/jpeg", version = "0.8.0" }
 cutlass-aac = { path = "../codecs/aac", version = "0.8.0" }
 cutlass-h264 = { path = "../codecs/h264", version = "0.8.0" }
+cutlass-heic = { path = "../codecs/heic", version = "0.8.0" }
 cutlass-hevc = { path = "../codecs/hevc", version = "0.8.0" }
 cutlass-av1 = { path = "../codecs/av1", version = "0.8.0" }
 cutlass-vp8 = { path = "../codecs/vp8", version = "0.8.0" }

@@ -26,7 +26,7 @@ use crate::ahead::ReadAhead;
 use crate::clock::ClockKind;
 use crate::error::EngineError;
 use crate::map::ticks_to_micros;
-use crate::reader::{ReaderFactory, Steer};
+use crate::reader::{DecodedFrame, ReaderFactory, Steer};
 use crate::source::open_segment;
 
 fn fixture(name: &str) -> PathBuf {
@@ -371,6 +371,52 @@ fn export_returns_the_still_and_playback_does_not_decode() {
     assert!(matches!(playback.sample(Micros(0)), Sample::Miss));
     assert_eq!(playback.decodes(), 0);
     assert_eq!(playback.cached(), 0);
+}
+
+#[test]
+fn a_decoded_still_is_shared_by_the_cache_and_every_read() {
+    // A 12 megapixel photo is 46 MB as a picture. A copy for the cache and
+    // one for each read put an iPhone past its memory limit while scrolling.
+    let factory = factory();
+    let path = fixture("pattern.jpg");
+    let (draft, id) = draft_for(&path);
+    let source = open_segment(&factory, &draft, &id, ClockKind::Export, 4).expect("export");
+    let DecodedFrame::Still(first) = source.decoded_at(Micros(0)).expect("first") else {
+        panic!("still");
+    };
+    let DecodedFrame::Still(again) = source.decoded_at(Micros(100)).expect("again") else {
+        panic!("still");
+    };
+    assert!(std::ptr::eq(first.rgba(), again.rgba()));
+    assert_eq!(source.decodes(), 1);
+}
+
+#[test]
+fn a_still_is_made_at_the_edge_asked_for_and_full_size_by_default() {
+    let factory = factory();
+    let path = fixture("pattern.jpg");
+    let (draft, id) = draft_for(&path);
+    let size = |source: &crate::source::VideoSource| {
+        let Picture::Cpu(bytes) = source.picture_at(Micros(0)).expect("picture") else {
+            panic!("cpu picture");
+        };
+        (bytes.width(), bytes.height())
+    };
+
+    let mut source = open_segment(&factory, &draft, &id, ClockKind::Export, 4).expect("open");
+    assert_eq!(source.still_edge(), cutlass_gpu::MAX_EDGE);
+    assert_eq!(size(&source), (16, 16));
+    // A new edge drops the picture already made at the old one.
+    source.set_still_edge(8);
+    assert_eq!(size(&source), (8, 8));
+    source.set_still_edge(16);
+    assert_eq!(size(&source), (16, 16));
+
+    // The decode thread opens the file again at the same edge.
+    let mut ahead = open_segment(&factory, &draft, &id, ClockKind::Export, 4).expect("open");
+    ahead.set_still_edge(4);
+    ahead.read_ahead(&factory, 4).expect("thread");
+    assert_eq!(size(&ahead), (4, 4));
 }
 
 fn jpeg_rgba(path: &Path) -> Vec<u8> {

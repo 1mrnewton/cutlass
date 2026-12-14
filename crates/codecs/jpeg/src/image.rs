@@ -628,10 +628,9 @@ fn parse_dqt(body: &[u8], quant: &mut [Option<[u16; 64]>; 4], at: u64) -> Result
     Ok(())
 }
 
+/// An empty DHT (length 2) defines nothing and is skipped, as ffmpeg and
+/// libjpeg do: some encoders write one before each progressive scan.
 fn parse_dht(body: &[u8], tables: &mut Tables, at: u64) -> Result<(), CodecError> {
-    if body.is_empty() {
-        return Err(malformed(at, "huffman table"));
-    }
     let mut index = 0usize;
     while index < body.len() {
         let info = body[index];

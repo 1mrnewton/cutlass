@@ -1430,6 +1430,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func setRowMuted(rowId: String, muted: Bool) throws 
     
     /**
+     * Turn the rows `row_ids` off or on from their icons, as one undo
+     * step. Main and a row with no icon are refused.
+     */
+    func setRowsOff(rowIds: [String], off: Bool) throws 
+    
+    /**
      * Play a clip at a constant speed, as one undo step. Its length follows.
      */
     func setSpeed(clipId: String, speed: Double) throws 
@@ -2083,6 +2089,17 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Move the clip up or down among those it overlaps. One undo step.
      */
     func arrange(clipId: String, step: LayerStep) throws 
+    
+    /**
+     * Put the clip at `place` among those it overlaps, counted from the
+     * front: 0 is the front. One undo step.
+     */
+    func arrangeTo(clipId: String, place: UInt32) throws 
+    
+    /**
+     * The clip and those of its kind it overlaps, front first.
+     */
+    func layerStack(clipId: String) throws  -> [LayerCard]
     
     /**
      * Where the picture or title sits at `at_us`; nil for a clip with no
@@ -3726,6 +3743,20 @@ nonisolated open func setRowMuted(rowId: String, muted: Bool)throws   {try rustC
 }
     
     /**
+     * Turn the rows `row_ids` off or on from their icons, as one undo
+     * step. Main and a row with no icon are refused.
+     */
+nonisolated open func setRowsOff(rowIds: [String], off: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_rows_off(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(rowIds),
+        FfiConverterBool.lower(off),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Play a clip at a constant speed, as one undo step. Its length follows.
      */
 nonisolated open func setSpeed(clipId: String, speed: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -5320,6 +5351,33 @@ nonisolated open func arrange(clipId: String, step: LayerStep)throws   {try rust
         FfiConverterTypeLayerStep_lower(step),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Put the clip at `place` among those it overlaps, counted from the
+     * front: 0 is the front. One undo step.
+     */
+nonisolated open func arrangeTo(clipId: String, place: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_arrange_to(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterUInt32.lower(place),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip and those of its kind it overlaps, front first.
+     */
+nonisolated open func layerStack(clipId: String)throws  -> [LayerCard]  {
+    return try  FfiConverterSequenceTypeLayerCard.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_layer_stack(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -10437,24 +10495,44 @@ nonisolated public struct Lane: Equatable, Hashable {
     public var id: String
     public var kind: LaneKind
     public var main: Bool
+    /**
+     * The kind of row it is grouped with; nil for main and a row no group
+     * takes.
+     */
+    public var group: RowGroup?
     public var locked: Bool
     /**
      * Its clips are not heard.
      */
     public var muted: Bool
+    /**
+     * Turned off from its icon: audio muted, overlays hidden and muted,
+     * text, stickers and effects hidden. Never main.
+     */
+    public var off: Bool
     public var clips: [Clip]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, kind: LaneKind, main: Bool, locked: Bool, 
+    public init(id: String, kind: LaneKind, main: Bool, 
+        /**
+         * The kind of row it is grouped with; nil for main and a row no group
+         * takes.
+         */group: RowGroup?, locked: Bool, 
         /**
          * Its clips are not heard.
-         */muted: Bool, clips: [Clip]) {
+         */muted: Bool, 
+        /**
+         * Turned off from its icon: audio muted, overlays hidden and muted,
+         * text, stickers and effects hidden. Never main.
+         */off: Bool, clips: [Clip]) {
         self.id = id
         self.kind = kind
         self.main = main
+        self.group = group
         self.locked = locked
         self.muted = muted
+        self.off = off
         self.clips = clips
     }
 
@@ -10477,8 +10555,10 @@ nonisolated public struct FfiConverterTypeLane: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 kind: FfiConverterTypeLaneKind.read(from: &buf), 
                 main: FfiConverterBool.read(from: &buf), 
+                group: FfiConverterOptionTypeRowGroup.read(from: &buf), 
                 locked: FfiConverterBool.read(from: &buf), 
                 muted: FfiConverterBool.read(from: &buf), 
+                off: FfiConverterBool.read(from: &buf), 
                 clips: FfiConverterSequenceTypeClip.read(from: &buf)
         )
     }
@@ -10487,8 +10567,10 @@ nonisolated public struct FfiConverterTypeLane: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterTypeLaneKind.write(value.kind, into: &buf)
         FfiConverterBool.write(value.main, into: &buf)
+        FfiConverterOptionTypeRowGroup.write(value.group, into: &buf)
         FfiConverterBool.write(value.locked, into: &buf)
         FfiConverterBool.write(value.muted, into: &buf)
+        FfiConverterBool.write(value.off, into: &buf)
         FfiConverterSequenceTypeClip.write(value.clips, into: &buf)
     }
 }
@@ -10506,6 +10588,134 @@ nonisolated public func FfiConverterTypeLane_lift(_ buf: RustBuffer) throws -> L
 #endif
 nonisolated public func FfiConverterTypeLane_lower(_ value: Lane) -> RustBuffer {
     return FfiConverterTypeLane.lower(value)
+}
+
+
+/**
+ * One card on the Layers sheet, front first.
+ */
+nonisolated public struct LayerCard: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var kind: LaneKind
+    /**
+     * The clip the sheet was opened for.
+     */
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, kind: LaneKind, 
+        /**
+         * The clip the sheet was opened for.
+         */selected: Bool) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension LayerCard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeLayerCard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LayerCard {
+        return
+            try LayerCard(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeLaneKind.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LayerCard, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeLaneKind.write(value.kind, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLayerCard_lift(_ buf: RustBuffer) throws -> LayerCard {
+    return try FfiConverterTypeLayerCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLayerCard_lower(_ value: LayerCard) -> RustBuffer {
+    return FfiConverterTypeLayerCard.lower(value)
+}
+
+
+/**
+ * Time from `start_us` to `end_us` that a line marks.
+ */
+nonisolated public struct LineSpan: Equatable, Hashable {
+    public var startUs: Int64
+    public var endUs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(startUs: Int64, endUs: Int64) {
+        self.startUs = startUs
+        self.endUs = endUs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension LineSpan: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeLineSpan: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LineSpan {
+        return
+            try LineSpan(
+                startUs: FfiConverterInt64.read(from: &buf), 
+                endUs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LineSpan, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.startUs, into: &buf)
+        FfiConverterInt64.write(value.endUs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLineSpan_lift(_ buf: RustBuffer) throws -> LineSpan {
+    return try FfiConverterTypeLineSpan.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLineSpan_lower(_ value: LineSpan) -> RustBuffer {
+    return FfiConverterTypeLineSpan.lower(value)
 }
 
 
@@ -13721,6 +13931,183 @@ nonisolated public func FfiConverterTypeTile_lower(_ value: Tile) -> RustBuffer 
 
 
 /**
+ * A kind drawn as a thin line by main while another kind is in focus.
+ */
+nonisolated public struct TimelineLine: Equatable, Hashable {
+    public var group: RowGroup
+    /**
+     * Drawn above main; audio is drawn below it.
+     */
+    public var above: Bool
+    /**
+     * The time its clips cover, in time order, as few spans as cover it.
+     */
+    public var spans: [LineSpan]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(group: RowGroup, 
+        /**
+         * Drawn above main; audio is drawn below it.
+         */above: Bool, 
+        /**
+         * The time its clips cover, in time order, as few spans as cover it.
+         */spans: [LineSpan]) {
+        self.group = group
+        self.above = above
+        self.spans = spans
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension TimelineLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeTimelineLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TimelineLine {
+        return
+            try TimelineLine(
+                group: FfiConverterTypeRowGroup.read(from: &buf), 
+                above: FfiConverterBool.read(from: &buf), 
+                spans: FfiConverterSequenceTypeLineSpan.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TimelineLine, into buf: inout [UInt8]) {
+        FfiConverterTypeRowGroup.write(value.group, into: &buf)
+        FfiConverterBool.write(value.above, into: &buf)
+        FfiConverterSequenceTypeLineSpan.write(value.spans, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTimelineLine_lift(_ buf: RustBuffer) throws -> TimelineLine {
+    return try FfiConverterTypeTimelineLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTimelineLine_lower(_ value: TimelineLine) -> RustBuffer {
+    return FfiConverterTypeTimelineLine.lower(value)
+}
+
+
+/**
+ * A row the timeline draws: one lane, or every lane of a group on one
+ * line.
+ */
+nonisolated public struct TimelineRow: Equatable, Hashable {
+    /**
+     * The lanes it draws, by their index in the lane list, top first.
+     */
+    public var lanes: [UInt32]
+    /**
+     * The group it stands for; nil for main and a row no group takes.
+     */
+    public var group: RowGroup?
+    /**
+     * More than one lane on one line: a clip on it moves in time only.
+     */
+    public var summary: Bool
+    /**
+     * On a summary row, its clips' ids in the order to draw them, bottom
+     * first; empty on a row of one lane, which draws its clips in place.
+     */
+    public var order: [String]
+    /**
+     * On a summary row, the clips drawn over another of the same start
+     * and end: each shows the edge of a card behind it.
+     */
+    public var stacked: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The lanes it draws, by their index in the lane list, top first.
+         */lanes: [UInt32], 
+        /**
+         * The group it stands for; nil for main and a row no group takes.
+         */group: RowGroup?, 
+        /**
+         * More than one lane on one line: a clip on it moves in time only.
+         */summary: Bool, 
+        /**
+         * On a summary row, its clips' ids in the order to draw them, bottom
+         * first; empty on a row of one lane, which draws its clips in place.
+         */order: [String], 
+        /**
+         * On a summary row, the clips drawn over another of the same start
+         * and end: each shows the edge of a card behind it.
+         */stacked: [String]) {
+        self.lanes = lanes
+        self.group = group
+        self.summary = summary
+        self.order = order
+        self.stacked = stacked
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension TimelineRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeTimelineRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TimelineRow {
+        return
+            try TimelineRow(
+                lanes: FfiConverterSequenceUInt32.read(from: &buf), 
+                group: FfiConverterOptionTypeRowGroup.read(from: &buf), 
+                summary: FfiConverterBool.read(from: &buf), 
+                order: FfiConverterSequenceString.read(from: &buf), 
+                stacked: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TimelineRow, into buf: inout [UInt8]) {
+        FfiConverterSequenceUInt32.write(value.lanes, into: &buf)
+        FfiConverterOptionTypeRowGroup.write(value.group, into: &buf)
+        FfiConverterBool.write(value.summary, into: &buf)
+        FfiConverterSequenceString.write(value.order, into: &buf)
+        FfiConverterSequenceString.write(value.stacked, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTimelineRow_lift(_ buf: RustBuffer) throws -> TimelineRow {
+    return try FfiConverterTypeTimelineRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTimelineRow_lower(_ value: TimelineRow) -> RustBuffer {
+    return FfiConverterTypeTimelineRow.lower(value)
+}
+
+
+/**
  * A tool as a bar shows it. `ready` says it works on the phone today;
  * `opens` names the bar it opens instead of acting.
  */
@@ -15303,6 +15690,11 @@ nonisolated public enum PickBenchModel: Equatable, Hashable {
      * The face detector.
      */
     case face
+    /**
+     * PP-HumanSeg v2 Lite, the person finder, from the `humanseg` folder.
+     * Last, so bindings made before it still name the others alike.
+     */
+    case people
 
 
 
@@ -15338,6 +15730,8 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
         
         case 6: return .face
         
+        case 7: return .people
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -15372,6 +15766,10 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
         
         case .face:
             writeInt(&buf, Int32(6))
+        
+        
+        case .people:
+            writeInt(&buf, Int32(7))
         
         }
     }
@@ -15830,6 +16228,95 @@ nonisolated public func FfiConverterTypeRemoveBgMode_lift(_ buf: RustBuffer) thr
 #endif
 nonisolated public func FfiConverterTypeRemoveBgMode_lower(_ value: RemoveBgMode) -> RustBuffer {
     return FfiConverterTypeRemoveBgMode.lower(value)
+}
+
+
+
+/**
+ * The kinds of row the timeline groups.
+ */
+
+nonisolated public enum RowGroup: Equatable, Hashable {
+    
+    /**
+     * Video rows other than main.
+     */
+    case overlays
+    case audio
+    case textAndStickers
+    /**
+     * Effects, filters, adjustments and cameras.
+     */
+    case effects
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension RowGroup: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeRowGroup: FfiConverterRustBuffer {
+    typealias SwiftType = RowGroup
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RowGroup {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .overlays
+        
+        case 2: return .audio
+        
+        case 3: return .textAndStickers
+        
+        case 4: return .effects
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RowGroup, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .overlays:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .audio:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .textAndStickers:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .effects:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeRowGroup_lift(_ buf: RustBuffer) throws -> RowGroup {
+    return try FfiConverterTypeRowGroup.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeRowGroup_lower(_ value: RowGroup) -> RustBuffer {
+    return FfiConverterTypeRowGroup.lower(value)
 }
 
 
@@ -18104,6 +18591,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeProjectCover: FfiConverterR
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeRowGroup: FfiConverterRustBuffer {
+    typealias SwiftType = RowGroup?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRowGroup.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRowGroup.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeToolBar: FfiConverterRustBuffer {
     typealias SwiftType = ToolBar?
 
@@ -18950,6 +19461,56 @@ nonisolated fileprivate struct FfiConverterSequenceTypeLane: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeLayerCard: FfiConverterRustBuffer {
+    typealias SwiftType = [LayerCard]
+
+    public static func write(_ value: [LayerCard], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLayerCard.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LayerCard] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LayerCard]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLayerCard.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeLineSpan: FfiConverterRustBuffer {
+    typealias SwiftType = [LineSpan]
+
+    public static func write(_ value: [LineSpan], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLineSpan.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LineSpan] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LineSpan]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLineSpan.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeMaskShapeChoice: FfiConverterRustBuffer {
     typealias SwiftType = [MaskShapeChoice]
 
@@ -19475,6 +20036,56 @@ nonisolated fileprivate struct FfiConverterSequenceTypeTile: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeTimelineLine: FfiConverterRustBuffer {
+    typealias SwiftType = [TimelineLine]
+
+    public static func write(_ value: [TimelineLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTimelineLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TimelineLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TimelineLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTimelineLine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeTimelineRow: FfiConverterRustBuffer {
+    typealias SwiftType = [TimelineRow]
+
+    public static func write(_ value: [TimelineRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTimelineRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TimelineRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TimelineRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTimelineRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeToolItem: FfiConverterRustBuffer {
     typealias SwiftType = [ToolItem]
 
@@ -19843,6 +20454,21 @@ nonisolated public func flingStep(velocity: Double, elapsed: Double) -> Fling  {
 })
 }
 /**
+ * The focus once `clip_id` is selected, after `previous`: nil with no
+ * clip, kept for a main clip, and the clip's own group otherwise. A clip
+ * no lane holds counts as none.
+ */
+nonisolated public func focusAfterSelect(lanes: [Lane], previous: RowGroup?, clipId: String?) -> RowGroup?  {
+    return try!  FfiConverterOptionTypeRowGroup.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_focus_after_select(
+        FfiConverterSequenceTypeLane.lower(lanes),
+        FfiConverterOptionTypeRowGroup.lower(previous),
+        FfiConverterOptionString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+/**
  * The Graphs panel's curves, in its order after None.
  */
 nonisolated public func graphCurves() -> [GraphCurve]  {
@@ -19875,6 +20501,17 @@ nonisolated public func listTemplates(root: String) -> [TemplateSummary]  {
         FfiConverterString.lower(root),uniffiCallStatus
     )
 })
+}
+/**
+ * Write `message` to the app's log as a warning, for something the shell
+ * saw go wrong that Rust cannot, such as a preview draw that stalled.
+ */
+nonisolated public func logWarning(message: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_log_warning(
+        FfiConverterString.lower(message),uniffiCallStatus
+    )
+}
 }
 /**
  * Every mask shape in the order the Mask panel shows them.
@@ -20110,6 +20747,34 @@ nonisolated public func tileSide() -> UInt32  {
     return try!  FfiConverterUInt32.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_tile_side(uniffiCallStatus
+    )
+})
+}
+/**
+ * The kinds drawn as lines by main for `lanes` with `focus` in focus:
+ * every kind with a lane but the one in focus, none without a focus. The
+ * lines above main come first, top first, then audio's below it.
+ */
+nonisolated public func timelineLines(lanes: [Lane], focus: RowGroup?) -> [TimelineLine]  {
+    return try!  FfiConverterSequenceTypeTimelineLine.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(
+        FfiConverterSequenceTypeLane.lower(lanes),
+        FfiConverterOptionTypeRowGroup.lower(focus),uniffiCallStatus
+    )
+})
+}
+/**
+ * The rows to draw for `lanes`, top first, with `focus` in focus: main
+ * and one row per group with none, main and the group's own rows with
+ * one. A focus no lane holds draws as none.
+ */
+nonisolated public func timelineRows(lanes: [Lane], focus: RowGroup?) -> [TimelineRow]  {
+    return try!  FfiConverterSequenceTypeTimelineRow.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_timeline_rows(
+        FfiConverterSequenceTypeLane.lower(lanes),
+        FfiConverterOptionTypeRowGroup.lower(focus),uniffiCallStatus
     )
 })
 }
@@ -20450,6 +21115,17 @@ nonisolated public func pickBench(root: String, model: PickBenchModel, gpu: Bool
 })
 }
 /**
+ * Make a phone video's Auto removal BiRefNet_lite read at `side` (a
+ * whole number of 32), not routed, for the bench; 0 routes it again.
+ */
+nonisolated public func pickBenchAutoSide(side: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_bench_auto_side(
+        FfiConverterUInt32.lower(side),uniffiCallStatus
+    )
+}
+}
+/**
  * Where the picking models run now in the Cutlass folder at `root`: "gpu"
  * or "cpu". The first call on a device checks its GPU (a few seconds):
  * call it off the main thread.
@@ -20496,6 +21172,20 @@ nonisolated public func pickModelsReady(root: String, feature: PickFeature) -> B
     uniffi_cutlass_ffi_bindings_fn_func_pick_models_ready(
         FfiConverterString.lower(root),
         FfiConverterTypePickFeature_lower(feature),uniffiCallStatus
+    )
+})
+}
+/**
+ * Where a run of Auto removal's model reading a `side` square goes on
+ * this phone's GPU, as lines of text for the bench. Slow: call it off
+ * the main thread.
+ */
+nonisolated public func pickProfileAuto(root: String, side: UInt32)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_profile_auto(
+        FfiConverterString.lower(root),
+        FfiConverterUInt32.lower(side),uniffiCallStatus
     )
 })
 }
@@ -21032,6 +21722,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_fling_step() != 37021) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_focus_after_select() != 38696) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_graph_curves() != 9398) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -21039,6 +21732,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_list_templates() != 6958) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_log_warning() != 23807) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes() != 62227) {
@@ -21099,6 +21795,12 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_tile_side() != 59523) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines() != 48026) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows() != 35858) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() != 18374) {
@@ -21185,6 +21887,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_bench() != 35662) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_bench_auto_side() != 49541) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name() != 41499) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -21195,6 +21900,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready() != 54100) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto() != 54701) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu() != 28395) {
@@ -21572,6 +22280,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_row_muted() != 2982) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_rows_off() != 6972) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_speed() != 10406) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -21906,6 +22617,12 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange() != 45982) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange_to() != 60809) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_layer_stack() != 8090) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_place() != 21645) {

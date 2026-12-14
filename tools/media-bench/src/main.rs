@@ -269,7 +269,6 @@ fn pictures(path: &Path, mut sink: Option<&mut BufWriter<File>>) -> Result<Strin
     let mut bytes = 0_u64;
     let mut shape = String::new();
     while let Some(held) = media.next_picture().map_err(|error| format!("{error:?}"))? {
-        let wide: Vec<u8>;
         let data: &[u8] = match &held.frame {
             DecodedFrame::Coded {
                 width,
@@ -283,27 +282,14 @@ fn pictures(path: &Path, mut sink: Option<&mut BufWriter<File>>) -> Result<Strin
                 }
                 bytes.as_slice()
             }
-            DecodedFrame::Still(image) => {
+            DecodedFrame::Still(picture) => {
                 if shape.is_empty() {
-                    shape = format!(
-                        "{}x{} {:?} {:?}",
-                        image.width, image.height, image.color, image.depth
-                    );
+                    shape = format!("{}x{} rgba", picture.width(), picture.height());
                 }
-                // A still keeps one 16-bit value per sample, whatever its
-                // depth. Only a dump needs them as bytes.
-                wide = if sink.is_some() {
-                    image
-                        .samples
-                        .iter()
-                        .flat_map(|sample| sample.to_le_bytes())
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                std::hint::black_box(image.samples.as_slice());
-                bytes += (image.samples.len() * 2) as u64;
-                wide.as_slice()
+                // A still is made into its premultiplied RGBA picture as it
+                // is decoded, so its time includes the color conversion.
+                bytes += picture.rgba().len() as u64;
+                picture.rgba()
             }
             DecodedFrame::Platform { .. } | DecodedFrame::Surface { .. } => {
                 return Err("a platform decoder took the file".to_owned());
@@ -524,6 +510,7 @@ fn demux(path: &Path) -> Result<String, String> {
     type Probe = fn(&[u8]) -> ProbeResult;
     type Open = fn(&Path) -> Result<Box<dyn Demux>, OpenError>;
     let families: &[(Probe, Open)] = &[
+        (cutlass_still::probe, open_still),
         (probe_isobmff, open_isobmff),
         (cutlass_avi::probe, open_avi),
         (cutlass_riff::probe, open_wav),
@@ -533,7 +520,6 @@ fn demux(path: &Path) -> Result<String, String> {
         (cutlass_ogg::probe, open_ogg),
         (cutlass_mpegts::probe, open_ts),
         (cutlass_matroska::probe, open_matroska),
-        (cutlass_still::probe, open_still),
         (probe_adts, open_adts),
         (probe_mp3, open_mp3),
     ];
@@ -892,6 +878,7 @@ fn open(path: &Path, repeat: u32) -> Result<String, String> {
 
 fn readers() -> ReaderFactory {
     let mut readers = ReaderFactory::new();
+    readers.register_container(cutlass_still::probe, open_still);
     readers.register_container(probe_isobmff, open_isobmff);
     readers.register_container(cutlass_avi::probe, open_avi);
     readers.register_container(cutlass_riff::probe, open_wav);
@@ -901,7 +888,6 @@ fn readers() -> ReaderFactory {
     readers.register_container(cutlass_ogg::probe, open_ogg);
     readers.register_container(cutlass_mpegts::probe, open_ts);
     readers.register_container(cutlass_matroska::probe, open_matroska);
-    readers.register_container(cutlass_still::probe, open_still);
     readers.register_container(probe_mp3, open_mp3);
     *readers.decoders_mut() = rust_decoders();
     readers
@@ -931,6 +917,7 @@ fn rust_decoders() -> DecodeFactory {
     cutlass_prores::register_decoders(&mut decoders);
     cutlass_vp8::register_engine_decoders(&mut decoders);
     cutlass_hevc::register_decoders(&mut decoders);
+    cutlass_heic::register_decoders(&mut decoders);
     cutlass_mpeg2::register_decoders(&mut decoders);
     cutlass_mpeg4::register_engine_decoders(&mut decoders);
     decoders

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 extension EditorModel {
     /// Where the selected clip sits at the playhead; nil for a clip with no
@@ -17,6 +18,18 @@ extension EditorModel {
     func arrange(_ clip: String, _ step: LayerStep) {
         pause()
         edit { try $0.arrange(clipId: clip, step: step) }
+    }
+
+    /// Put `clip` at `place` among the clips it overlaps, 0 the front.
+    func arrange(_ clip: String, to place: Int) {
+        pause()
+        let place = UInt32(max(place, 0))
+        edit { try $0.arrangeTo(clipId: clip, place: place) }
+    }
+
+    /// The Layers cards for `clip`, front first, read again after an edit.
+    func layerStack(of clip: String) -> [LayerCard] {
+        reading("layers:" + clip, or: []) { try $0.layerStack(clipId: clip) }
     }
 }
 
@@ -151,33 +164,173 @@ private struct NumberField: View {
     }
 }
 
-/// Layers: move the clip up or down among the clips of its kind it
-/// overlaps, a step or all the way. Each is one undo step.
+/// Layers: the clip and the clips of its kind it overlaps, as cards, the
+/// front at the left. Hold a card and drag it to a new place, or send the
+/// clip to the front or the back. Each drop or tap is one undo step.
 struct LayersPanel: View {
     let model: EditorModel
     let clip: String
     let close: () -> Void
 
+    /// The card held, where it started, and how far the finger has gone.
+    @State private var held: (id: String, from: Int, dx: CGFloat)?
+    @State private var tick = UISelectionFeedbackGenerator()
+    @AppStorage("layersHintShown") private var hintShown = false
+
+    private static let card: CGFloat = 64
+    private static let gap: CGFloat = 8
+
     var body: some View {
-        PanelFrame(title: "Layers", close: close) {
-            HStack(spacing: 8) {
-                button("Bring to front", icon: "layerFront", step: .front)
-                button("Forward", icon: "layerForward", step: .forward)
-                button("Backward", icon: "layerBackward", step: .backward)
-                button("Send to back", icon: "layerBack", step: .back)
+        let cards = model.layerStack(of: clip)
+        PanelFrame(title: "Arrange layers", close: close) {
+            VStack(spacing: 10) {
+                if !hintShown && cards.count > 1 {
+                    Text("Hold a card and drag it")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                HStack(spacing: 10) {
+                    end("Bring to front", icon: "layerFront", step: .front)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: Self.gap) {
+                            ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
+                                cardView(card, index: index, count: cards.count)
+                            }
+                        }
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 2)
+                    }
+                    .scrollDisabled(held != nil)
+                    end("Send to back", icon: "layerBack", step: .back)
+                }
+                HStack {
+                    Text("Front").font(.caption2)
+                    Spacer()
+                    Text("Back").font(.caption2)
+                }
+                .foregroundStyle(.white.opacity(0.45))
+                .padding(.horizontal, 64)
             }
         }
     }
 
-    private func button(_ label: String, icon: String, step: LayerStep) -> some View {
+    /// Where the held card would land, and how far each other card moves to
+    /// make room for it.
+    private func landing(count: Int) -> Int? {
+        guard let held else { return nil }
+        let steps = Int((held.dx / (Self.card + Self.gap)).rounded())
+        return min(max(held.from + steps, 0), count - 1)
+    }
+
+    private func shift(_ index: Int, count: Int) -> CGFloat {
+        guard let held, let to = landing(count: count), index != held.from else { return 0 }
+        let step = Self.card + Self.gap
+        if held.from < to, index > held.from, index <= to { return -step }
+        if held.from > to, index < held.from, index >= to { return step }
+        return 0
+    }
+
+    private func cardView(_ card: LayerCard, index: Int, count: Int) -> some View {
+        let isHeld = held?.id == card.id
+        return LayerCardView(card: card, model: model)
+            .frame(width: Self.card, height: Self.card + 18)
+            .scaleEffect(isHeld ? 1.08 : 1)
+            .shadow(radius: isHeld ? 6 : 0)
+            .offset(x: isHeld ? held?.dx ?? 0 : shift(index, count: count))
+            .zIndex(isHeld ? 1 : 0)
+            .animation(.easeInOut(duration: 0.15), value: shift(index, count: count))
+            .gesture(
+                LongPressGesture(minimumDuration: 0.25)
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .onChanged { value in
+                        guard case .second(true, let drag) = value else { return }
+                        let before = landing(count: count)
+                        held = (card.id, index, drag?.translation.width ?? 0)
+                        if before != landing(count: count) { tick.selectionChanged() }
+                    }
+                    .onEnded { _ in
+                        defer { held = nil }
+                        guard let held, let to = landing(count: count), to != held.from else { return }
+                        hintShown = true
+                        model.arrange(held.id, to: to)
+                    }
+            )
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(card.name), layer \(index + 1) of \(count)")
+            .accessibilityAction(named: "Forward") { if index > 0 { model.arrange(card.id, to: index - 1) } }
+            .accessibilityAction(named: "Backward") { model.arrange(card.id, to: index + 1) }
+    }
+
+    private func end(_ label: String, icon: String, step: LayerStep) -> some View {
         Button { model.arrange(clip, step) } label: {
-            VStack(spacing: 6) {
-                HugeIcon(icon, size: 22)
-                Text(label).font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
+            VStack(spacing: 4) {
+                HugeIcon(icon, size: 20)
+                Text(label).font(.system(size: 9)).lineLimit(2).multilineTextAlignment(.center)
             }
-            .frame(maxWidth: .infinity, minHeight: 64)
+            .frame(width: 54, height: 64)
             .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 6))
         }
         .accessibilityLabel(label)
+    }
+}
+
+/// One clip on the Layers sheet: its picture when the timeline has one,
+/// else its kind's colour, its kind and its name; ringed when it is the
+/// clip the sheet was opened for.
+private struct LayerCardView: View {
+    let card: LayerCard
+    let model: EditorModel
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 6).fill(fill)
+                if let key = model.films[card.id]?.first?.key, let image = model.thumbs[key] {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 64, height: 64)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else {
+                    Text(card.name)
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(3)
+                        .padding(5)
+                }
+                Text(kindLabel)
+                    .font(.system(size: 8, weight: .bold))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 3))
+                    .padding(3)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            }
+            .frame(width: 64, height: 64)
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(.white, lineWidth: card.selected ? 2 : 0)
+            }
+            Text(card.name)
+                .font(.system(size: 9))
+                .lineLimit(1)
+                .foregroundStyle(.white.opacity(0.75))
+        }
+    }
+
+    private var kindLabel: String {
+        switch card.kind {
+        case .video: "Video"
+        case .sticker: "Sticker"
+        case .text: "Text"
+        default: "Clip"
+        }
+    }
+
+    private var fill: Color {
+        switch card.kind {
+        case .video: Color(red: 30 / 255, green: 76 / 255, blue: 81 / 255)
+        case .text: Color(red: 120 / 255, green: 84 / 255, blue: 40 / 255)
+        default: Color(white: 0.3)
+        }
     }
 }

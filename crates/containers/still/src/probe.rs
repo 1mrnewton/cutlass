@@ -1,4 +1,4 @@
-//! Signature probe for JPEG, PNG, WebP, and GIF.
+//! Signature probe for JPEG, PNG, WebP, GIF, and HEIC.
 //!
 //! The window grows until the signature is complete. A prefix that cannot
 //! become one of those four is refused. A movie box, a RIFF `AVI ` form,
@@ -54,7 +54,31 @@ pub fn probe(header: &[u8]) -> ProbeResult {
         0x89 => probe_png(header),
         b'G' => probe_gif(header),
         b'R' => probe_riff(header),
+        0x00 => probe_heif(header),
         _ => ProbeResult::Refuse { examined: 1 },
+    }
+}
+
+/// An ISO base media file whose brands say it is a HEVC still image. Any
+/// other `ftyp` file, a movie among them, is refused here and left to the
+/// ISO base media reader.
+fn probe_heif(header: &[u8]) -> ProbeResult {
+    match crate::heif::is_image(header) {
+        Some(true) => ProbeResult::Accept {
+            family: ContainerId::Still,
+            examined: header.len().min(crate::heif::ftyp_len(header)),
+        },
+        Some(false) => ProbeResult::Refuse {
+            examined: header.len(),
+        },
+        None => ProbeResult::NeedBytes {
+            have: header.len(),
+            need: if header.len() < 12 {
+                12
+            } else {
+                crate::heif::ftyp_len(header)
+            },
+        },
     }
 }
 

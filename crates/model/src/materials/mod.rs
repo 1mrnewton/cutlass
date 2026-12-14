@@ -47,8 +47,9 @@ pub use rich::{
 };
 pub use shape::{
     GradientStop, MAX_GRADIENT_STOPS, MaterialShape, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL,
-    SHAPE_LINE, SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH,
-    ShapeGlow, ShapeGradient, ShapeKind, ShapePoint, ShapeTrim, StrokeCap, StrokeJoin,
+    SHAPE_GLASS, SHAPE_LINE, SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE,
+    SHAPE_STROKE_WIDTH, ShapeGlass, ShapeGlow, ShapeGradient, ShapeKind, ShapePoint, ShapeTrim,
+    StrokeCap, StrokeJoin,
 };
 pub use speed::{
     ConstantSpeedError, CurveSpeed, MOST_CURVE_POINTS, MaterialSpeed, SpeedPoint, SpeedPreset,

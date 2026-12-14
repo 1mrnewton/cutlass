@@ -42,6 +42,11 @@ impl<T> FrameWindow<T> {
         self.frames.is_empty()
     }
 
+    /// Drop every stored picture.
+    pub fn clear(&mut self) {
+        self.frames.clear();
+    }
+
     /// The picture that covers `time`, if one is already stored.
     #[must_use]
     pub fn get(&self, time: i64) -> Option<&T> {

@@ -587,6 +587,7 @@ dependencies = [
  "cutlass-fonts",
  "cutlass-gif",
  "cutlass-h264",
+ "cutlass-heic",
  "cutlass-hevc",
  "cutlass-icons",
  "cutlass-isobmff",
@@ -895,6 +896,7 @@ dependencies = [
  "cutlass-png",
  "cutlass-riff",
  "cutlass-still",
+ "log",
  "serde_json",
 ]
 
@@ -1009,6 +1011,7 @@ dependencies = [
  "cutlass-fonts",
  "cutlass-gif",
  "cutlass-h264",
+ "cutlass-heic",
  "cutlass-hevc",
  "cutlass-isobmff",
  "cutlass-jpeg",
@@ -1132,6 +1135,17 @@ dependencies = [
  "cutlass-decode",
  "cutlass-encode",
  "cutlass-h264",
+]
+
+[[package]]
+name = "cutlass-heic"
+version = "0.8.0"
+dependencies = [
+ "cutlass-container",
+ "cutlass-decode",
+ "cutlass-encode",
+ "cutlass-hevc",
+ "cutlass-still",
 ]
 
 [[package]]
@@ -1639,6 +1653,7 @@ dependencies = [
  "cutlass-h264",
  "cutlass-isobmff",
  "cutlass-jpeg",
+ "cutlass-logger",
  "cutlass-ml",
  "cutlass-ml-gpu",
  "cutlass-model",
@@ -2859,6 +2874,7 @@ dependencies = [
  "cutlass-flac-container",
  "cutlass-gif",
  "cutlass-h264",
+ "cutlass-heic",
  "cutlass-hevc",
  "cutlass-isobmff",
  "cutlass-jpeg",

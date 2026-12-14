@@ -389,7 +389,9 @@ fn thumb_for(
             if open.len() == OPEN_FILES {
                 open.pop_back();
             }
-            open.push_front((key.path.clone(), factory.open(&key.path)?));
+            let mut media = factory.open(&key.path)?;
+            media.set_still_edge(still_edge(THUMB_HEIGHT));
+            open.push_front((key.path.clone(), media));
             0
         }
     };
@@ -432,6 +434,7 @@ pub fn frames_of(
         return Err(EngineError::Window);
     }
     let mut media = factory.open(path)?;
+    media.set_still_edge(still_edge(rows));
     let length = media
         .info()
         .duration
@@ -445,6 +448,14 @@ pub fn frames_of(
             shrink(&held.frame, display, rows)
         })
         .collect()
+}
+
+/// The edge a photo is decoded at for pictures `rows` tall: four times
+/// that, so a panorama up to four times as wide as it is tall still has the
+/// rows, and a 12 megapixel photo is not made into a 46 MB picture to give
+/// a 160-row tile.
+fn still_edge(rows: u32) -> u32 {
+    rows.saturating_mul(4)
 }
 
 /// `width` by `height` after a display quarter turn.

@@ -92,14 +92,27 @@ pub fn load_follower_at(
 }
 
 /// Which model makes Auto removal's mattes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AutoMatter {
-    /// BiRefNet_lite, as the desktop makes them.
+    /// BiRefNet_lite, whatever the clip: what a photo is cut with.
     Subject,
-    /// Portrait matting (MODNet): many times lighter, for the phones,
-    /// made for people. Its mattes are kept as its own.
+    /// Portrait matting (MODNet): many times lighter, made for people.
+    /// Its mattes are kept as its own.
     Portrait,
+    /// Routed ([`cutlass_vision::route_clip`]): a clip of only people is
+    /// cut by the person finder in `people` (PP-HumanSeg), every other by
+    /// BiRefNet_lite, after reading up to `samples` of its frames with
+    /// both. A photo is always cut by BiRefNet_lite, and so is every clip
+    /// when the person finder is not in `people`.
+    Routed { people: PathBuf, samples: usize },
+    /// BiRefNet_lite read at `side` instead of its own 1024, whatever the
+    /// clip: for timing smaller reads on a phone. Its mattes are kept under
+    /// that model and size, which eval does not look for yet.
+    SubjectAt { side: u32 },
 }
+
+/// The share of Auto removal's progress bar routing a clip takes.
+const ROUTING_SHARE: f32 = 0.1;
 
 /// Make `ask`'s matte in the project at `root`: Auto removal's model, as
 /// `auto` says, from `auto_dir`, or the follower from `follow_dir`, read
@@ -113,7 +126,7 @@ pub enum AutoMatter {
 #[allow(clippy::too_many_arguments)]
 pub fn make_matte(
     auto_dir: &Path,
-    auto: AutoMatter,
+    auto: &AutoMatter,
     follow_dir: &Path,
     follow_at: FollowAt,
     compute: Compute,
@@ -129,7 +142,21 @@ pub fn make_matte(
         loaded();
         cutlass_vision::follow_clip(readers, encoders, follower.as_mut(), ask, root, progress)
             .map_err(stopped_or)
-    } else if auto == AutoMatter::Portrait {
+    } else if let AutoMatter::Routed { people, samples } = auto
+        && !ask.still
+        && cutlass_vision::HumanSeg::present(people)
+    {
+        routed(
+            auto_dir, people, *samples, compute, readers, encoders, ask, root, loaded, progress,
+        )
+    } else if let AutoMatter::SubjectAt { side } = auto {
+        let mut matter = cutlass_vision::Matting::load_at(auto_dir, compute, *side)
+            .map_err(|error| Some(error.to_string()))?;
+        loaded();
+        let key = ask.key_by(matter.id());
+        cutlass_vision::matte_clip_as(readers, encoders, &mut matter, ask, &key, root, progress)
+            .map_err(stopped_or)
+    } else if *auto == AutoMatter::Portrait {
         let mut matter = cutlass_vision::Portrait::load(auto_dir, compute)
             .map_err(|error| Some(error.to_string()))?;
         loaded();
@@ -141,6 +168,62 @@ pub fn make_matte(
         loaded();
         cutlass_vision::matte_clip(readers, encoders, matter.as_mut(), ask, root, progress)
             .map_err(stopped_or)
+    }
+}
+
+/// Auto removal routed: both models from `auto_dir` and `people`, `ask`'s
+/// clip read at up to `samples` frames to choose, then its matte made by
+/// the one chosen, kept under its own name.
+#[allow(clippy::too_many_arguments)]
+fn routed(
+    auto_dir: &Path,
+    people: &Path,
+    samples: usize,
+    compute: Compute,
+    readers: &ReaderFactory,
+    encoders: &EncodeFactory,
+    ask: &MatteAsk,
+    root: &Path,
+    loaded: &mut dyn FnMut(),
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<PathBuf, Stopped> {
+    let finder =
+        cutlass_vision::HumanSeg::load(people, compute).map_err(|error| Some(error.to_string()))?;
+    let mut finder = cutlass_vision::People::new(finder);
+    let mut subject = load_matter(auto_dir, compute).map_err(Some)?;
+    loaded();
+    let route = cutlass_vision::route_clip(
+        readers,
+        &mut finder,
+        subject.as_mut(),
+        ask,
+        samples,
+        &mut |done| progress(done * ROUTING_SHARE),
+    )
+    .map_err(stopped_or)?;
+    cutlass_logger::info!("Remove BG: {route:?} for {}", ask.source.display());
+    let mut rest = |done: f32| progress(ROUTING_SHARE + done * (1.0 - ROUTING_SHARE));
+    match route {
+        cutlass_vision::Route::People => {
+            // Its GPU buffers go before the clip is read.
+            drop(subject);
+            let key = ask.key_by(cutlass_vision::PEOPLE_MODEL);
+            cutlass_vision::matte_clip_as(
+                readers,
+                encoders,
+                &mut finder,
+                ask,
+                &key,
+                root,
+                &mut rest,
+            )
+            .map_err(stopped_or)
+        }
+        cutlass_vision::Route::Subject => {
+            drop(finder);
+            cutlass_vision::matte_clip(readers, encoders, subject.as_mut(), ask, root, &mut rest)
+                .map_err(stopped_or)
+        }
     }
 }
 

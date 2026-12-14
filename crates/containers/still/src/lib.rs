@@ -1,7 +1,7 @@
 //! Still-image container.
 //!
-//! Identifies a JPEG, PNG, WebP, or GIF, splits it into packets, and writes
-//! those packets back. Pixel decoding stays in the codec crates. Huffman,
+//! Identifies a JPEG, PNG, WebP, GIF, or HEIC photo, splits it into
+//! packets, and writes those packets back (HEIC is read only). Pixel decoding stays in the codec crates. Huffman,
 //! inflate, and LZW are not implemented here. The support record is
 //! `README.md` next to this crate.
 
@@ -12,6 +12,7 @@ mod demux;
 mod fail;
 mod frame;
 mod gif;
+pub mod heif;
 mod jpeg;
 mod limits;
 mod mux;

@@ -22,12 +22,15 @@ use cutlass_container::{
 };
 use cutlass_decode::{
     AudioOutput, CodecError, DecodeFactory, Decoder, Output, Packet as AccessPacket, PictureOutput,
-    PictureSamples, SideData, StillImage, Surface,
+    PictureSamples, SideData, Surface,
 };
 use cutlass_model::{Micros, TimeRange};
 
+use cutlass_picture::CpuBytes;
+
 use crate::error::EngineError;
 use crate::map::{micros_to_ticks, micros_to_ticks_floor, ticks_to_micros};
+use crate::source::still_bytes;
 
 const HEADER_LIMIT: usize = 4096;
 /// Files whose probe a factory keeps. Past this the kept probes are dropped
@@ -97,7 +100,12 @@ pub enum DecodedFrame {
         height: u32,
         token: u64,
     },
-    Still(Box<StillImage>),
+    /// A photo or other still, made into its premultiplied RGBA picture as it
+    /// is decoded. Every reader draws that picture, so the decoded samples,
+    /// 70 MB for a 12 megapixel photo, are not kept beside it. The picture
+    /// is shared like [`Self::Coded`]'s bytes: the cache, the read-ahead and
+    /// each read hold one, not a copy each.
+    Still(CpuBytes),
     Coded {
         width: u32,
         height: u32,
@@ -164,7 +172,7 @@ impl DecodedFrame {
             Self::Platform { width, .. }
             | Self::Coded { width, .. }
             | Self::Surface { width, .. } => *width,
-            Self::Still(image) => image.width,
+            Self::Still(picture) => picture.width(),
         }
     }
 
@@ -174,7 +182,7 @@ impl DecodedFrame {
             Self::Platform { height, .. }
             | Self::Coded { height, .. }
             | Self::Surface { height, .. } => *height,
-            Self::Still(image) => image.height,
+            Self::Still(picture) => picture.height(),
         }
     }
 
@@ -187,7 +195,7 @@ impl DecodedFrame {
             Self::Platform { width, height, .. } | Self::Surface { width, height, .. } => {
                 *width as usize * *height as usize * 3 / 2
             }
-            Self::Still(image) => image.samples.len() * 2,
+            Self::Still(picture) => picture.rgba().len(),
         }
     }
 }
@@ -594,6 +602,7 @@ impl ReaderFactory {
             run: None,
             opened: path.to_path_buf(),
             stamp,
+            still_edge: cutlass_gpu::MAX_EDGE,
         })
     }
 
@@ -624,6 +633,9 @@ pub struct Media {
     /// when it was opened.
     opened: PathBuf,
     stamp: Stamp,
+    /// The longest edge a still's picture is made at. See
+    /// [`Media::set_still_edge`].
+    still_edge: u32,
 }
 
 /// Decoded audio the next [`Media::audio_from`] continues from.
@@ -681,6 +693,25 @@ impl Media {
     #[must_use]
     pub fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    /// Make a still's picture no longer than `edge` on its longer edge,
+    /// shrunk by area and keeping its shape. Preview asks for about the size
+    /// it shows a picture at, so a 12 megapixel photo holds 12 MB, not 46;
+    /// export leaves the default, the GPU's [`cutlass_gpu::MAX_EDGE`]. A
+    /// new edge drops the picture already decoded. Video is unchanged.
+    pub fn set_still_edge(&mut self, edge: u32) {
+        let edge = edge.clamp(1, cutlass_gpu::MAX_EDGE);
+        if edge != self.still_edge {
+            self.still_edge = edge;
+            self.cursor = None;
+        }
+    }
+
+    /// The longest edge a still's picture is made at.
+    #[must_use]
+    pub fn still_edge(&self) -> u32 {
+        self.still_edge
     }
 
     /// The file this reads: the path asked for, or the proxy that stood in.
@@ -929,6 +960,7 @@ impl Media {
     /// picture covers the span from its own timestamp, not from the packet
     /// that released it.
     fn pull_picture(&mut self, cover: &TimeRange) -> Result<Option<HeldFrame>, EngineError> {
+        let still_edge = self.still_edge;
         let mut pictures = 0_u32;
         let mut others = 0_u32;
         loop {
@@ -996,7 +1028,13 @@ impl Media {
             let duration = packet.timestamp().duration().unwrap_or(0);
             pipe.note_length(packet_pts, duration);
             let color = pipe.color;
-            for (frame, pts) in push_picture(pipe.decoder.as_mut(), &access, timescale, &color)? {
+            for (frame, pts) in push_picture(
+                pipe.decoder.as_mut(),
+                &access,
+                timescale,
+                &color,
+                still_edge,
+            )? {
                 let pts = pts.or(packet_pts);
                 let duration = pipe.length_of(pts, duration);
                 pipe.ready.push_back(Ready {
@@ -1427,13 +1465,19 @@ fn push_picture(
     packet: &AccessPacket,
     timescale: Timescale,
     color: &StreamColor,
+    still_edge: u32,
 ) -> Result<Vec<(DecodedFrame, Option<i64>)>, EngineError> {
     match decoder.decode_picture(packet) {
-        Ok(frames) => Ok(frames
+        Ok(frames) => frames
             .into_iter()
             .take(1)
-            .map(|still| (DecodedFrame::Still(Box::new(still.image)), None))
-            .collect()),
+            .map(|still| {
+                Ok((
+                    DecodedFrame::Still(still_bytes(&still.image, still_edge)?),
+                    None,
+                ))
+            })
+            .collect(),
         Err(CodecError::Unsupported {
             what: "picture output",
         }) => {
@@ -1549,6 +1593,7 @@ fn open_pipes(
     let mut picture = None;
     let mut audio = None;
     let mut first_error = None;
+    let mut failed = Vec::new();
     for stream in demux.streams() {
         let sized = stream.params().size();
         let rate = stream.params().sample_rate();
@@ -1572,6 +1617,10 @@ fn open_pipes(
                 audio = Some(pipe);
             }
             Err(error) => {
+                failed.push((
+                    if sized.is_some() { "picture" } else { "sound" },
+                    error.to_string(),
+                ));
                 first_error.get_or_insert(error);
             }
         }
@@ -1581,6 +1630,11 @@ fn open_pipes(
         && let Some(error) = first_error
     {
         return Err(error);
+    }
+    // The file still opens on its other stream, so this one would go
+    // missing without a word: its clip silent, or blank.
+    for (what, error) in failed {
+        log::warn!("a file's {what} cannot be decoded, and plays without it: {error}");
     }
     Ok((picture, audio))
 }

@@ -67,6 +67,7 @@ use crate::request::Request;
 pub use canvas::{CANVAS_SHAPES, CanvasShape, canvas_for, follow_first_picture, ratio_request};
 pub use grade::{GradePart, grade_parts};
 pub use group::ClipAttributes;
+pub use layer::layer_stack;
 pub use lock::{LOCK_BLUR, MAX_FIT_ZOOM, unlocked};
 pub use move_segment::move_segment;
 pub use place::place;
@@ -648,7 +649,7 @@ impl std::fmt::Display for EditError {
             Self::TextEmpty => "the text is blank",
             Self::NotShape => "the clip is not a shape",
             Self::ShapeStyle => {
-                "a shape size, stroke, trim, corner, shadow, softness or frost amount is out of its range"
+                "a shape size, stroke, trim, corner, shadow, softness, frost or glass amount is out of its range"
             }
             Self::UnknownEffect => "that effect, filter or transition id is not one Cutlass ships",
             Self::Lut => "the text is not a 3D .cube table, or the clip has no LUT to change",
@@ -1280,6 +1281,25 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::SetShapeFrost { segment_id, frost } => {
             shape::set_shape_frost(draft, segment_id, *frost)
         }
+        Request::SetShapeGlass {
+            segment_id,
+            edge,
+            bend,
+            shine,
+            split,
+            light,
+        } => shape::set_shape_glass(
+            draft,
+            segment_id,
+            &cutlass_model::ShapeGlass {
+                edge: *edge,
+                bend: *bend,
+                shine: *shine,
+                split: *split,
+                light: *light,
+                ..cutlass_model::ShapeGlass::default()
+            },
+        ),
         Request::SetShapeTrim {
             segment_id,
             start,

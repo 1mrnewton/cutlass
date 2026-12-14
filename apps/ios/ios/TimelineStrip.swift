@@ -47,24 +47,31 @@ struct TimelineStrip: View {
 
     private let rulerHeight: CGFloat = 26
     private let laneGap: CGFloat = 8
+    /// Room between the ruler and main, where the lines of the kinds not
+    /// open are drawn.
+    private let mainTop: CGFloat = 10
     private let square: CGFloat = 52
 
     var body: some View {
         GeometryReader { geometry in
             let middle = geometry.size.width / 2
-            let shown = geometry.size.height - rulerHeight - 6
+            let shown = geometry.size.height - rulerHeight - mainTop
             ZStack(alignment: .topLeading) {
                 Color.clear.contentShape(Rectangle())
                 TimelineRuler(model: model, middle: middle, width: geometry.size.width)
                     .frame(height: rulerHeight)
                     .allowsHitTesting(false)
                 VStack(alignment: .leading, spacing: laneGap) {
-                    ForEach(Array(model.lanes.enumerated()), id: \.offset) { index, lane in
+                    ForEach(Array(model.rows.enumerated()), id: \.offset) { index, shownRow in
+                        let lane = shownRow.lane
                         // The held clip's row stays under the squares: it
                         // owns the gesture, which ends only while it is there.
                         let folded = lane.main && reordering != nil
                         PlayheadSlide(model: model, middle: middle) {
-                            row(lane, index: index)
+                            row(
+                                lane, index: index, group: shownRow.group,
+                                summary: shownRow.summary, stacked: shownRow.stacked
+                            )
                         }
                             .opacity(folded ? 0 : 1)
                             .overlay(alignment: .topLeading) {
@@ -73,32 +80,48 @@ struct TimelineStrip: View {
                                         .allowsHitTesting(false)
                                 }
                             }
-                            .zIndex(movingIn(lane) ? 1 : 0)
+                            // Main stays under the ruler; the other rows
+                            // scroll up behind it.
+                            .background {
+                                if lane.main {
+                                    Color(white: 0.09)
+                                        .padding(.top, -mainTop)
+                                        .padding(.bottom, -laneGap / 2)
+                                        .padding(.horizontal, -geometry.size.width)
+                                }
+                            }
+                            .offset(y: lane.main ? 0 : scrollY)
+                            // A clip being moved rides over every row, main too.
+                            .zIndex(movingIn(lane) ? 3 : lane.main ? 2 : 0)
                     }
-                    if addRows > 0, !model.lanes.contains(where: { $0.kind == .audio }) {
+                    if addRows > 0, !focused, !model.lanes.contains(where: { $0.kind == .audio }) {
                         PlayheadSlide(model: model, middle: middle) {
                             addRow("Add audio", icon: "audio", action: addAudio)
                         }
+                        .offset(y: scrollY)
                     }
-                    if addRows > 0, !model.lanes.contains(where: { $0.kind == .text }) {
+                    if addRows > 0, !focused, !model.lanes.contains(where: { $0.kind == .text }) {
                         PlayheadSlide(model: model, middle: middle) {
                             addRow("Add text", icon: "text", action: addText)
                         }
+                        .offset(y: scrollY)
                     }
                 }
-                // The rows scroll up and down under the ruler, which stays.
-                .offset(y: scrollY)
+                // One kind's rows come and go together.
+                .animation(.easeInOut(duration: 0.2), value: model.rowFocus)
+                // Inside the clip, so the lines above main show.
+                .padding(.top, mainTop)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
                 .contentShape(Rectangle())
-                .padding(.top, rulerHeight + 6)
+                .padding(.top, rulerHeight)
                 Rectangle()
                     .fill(.white)
                     .frame(width: 2)
                     .offset(x: middle - 1)
                     .allowsHitTesting(false)
                 addButton
-                    .offset(x: geometry.size.width - 52, y: rulerHeight + 6 + 6)
+                    .offset(x: geometry.size.width - 52, y: rulerHeight + mainTop + 6)
             }
             .coordinateSpace(.named("strip"))
             .clipped()
@@ -111,16 +134,13 @@ struct TimelineStrip: View {
             .onAppear {
                 stripWidth = geometry.size.width
                 model.refreshStrip(halfWidth: middle)
-                showMain(shown: shown)
             }
             .onChange(of: model.pixelSize) { model.refreshStrip(halfWidth: middle) }
             // Time sliding under a held edge moves the edge too.
             .onChange(of: model.playheadUs) { if trimming != nil { askTrimFilm() } }
-            .onChange(of: model.lanes) { before, _ in
+            .onChange(of: model.rows) {
                 model.refreshStrip(halfWidth: middle)
                 scrollY = clamped(scrollY, shown: shown)
-                // A project's rows come after the strip shows.
-                if before.isEmpty { showMain(shown: shown) }
             }
             .onChange(of: shown) { scrollY = clamped(scrollY, shown: shown) }
             .onChange(of: geometry.size.width) {
@@ -147,8 +167,14 @@ struct TimelineStrip: View {
 
     /// The rows' whole height, with a gap below the last.
     private var rowsHeight: CGFloat {
-        model.lanes.reduce(0) { $0 + rowHeight($1) + laneGap }
-            + CGFloat(addRows) * (34 + laneGap)
+        model.rows.reduce(0) { $0 + rowHeight($1.lane) + laneGap }
+            + CGFloat(focused ? 0 : addRows) * (34 + laneGap)
+    }
+
+    /// Whether one kind's own rows are shown, rather than every kind.
+    private var focused: Bool {
+        guard let focus = model.rowFocus else { return false }
+        return model.rows.contains { $0.group == focus }
     }
 
     /// How many "+ Add" rows show under the others.
@@ -158,17 +184,11 @@ struct TimelineStrip: View {
             + (model.lanes.contains { $0.kind == .text } ? 0 : 1)
     }
 
-    /// `offset` kept between the top row at the top and the last row at
-    /// the bottom of `shown` points.
+    /// `offset` kept between the rows under main starting right under it
+    /// and the last row at the bottom of `shown` points. Main itself never
+    /// moves.
     private func clamped(_ offset: CGFloat, shown: CGFloat) -> CGFloat {
         min(0, max(offset, min(0, shown - rowsHeight)))
-    }
-
-    /// Scroll just far enough that the main row is in full view.
-    private func showMain(shown: CGFloat) {
-        guard let index = model.lanes.firstIndex(where: \.main) else { return }
-        let bottom = model.lanes[...index].reduce(0) { $0 + rowHeight($1) + laneGap }
-        if bottom + scrollY > shown { scrollY = clamped(shown - bottom, shown: shown) }
     }
 
     /// Points time has slid under a held clip or edge since it was taken.
@@ -246,12 +266,22 @@ struct TimelineStrip: View {
 
     // MARK: Rows
 
-    private func row(_ lane: Lane, index: Int) -> some View {
+    private func row(
+        _ lane: Lane, index: Int, group: RowGroup?, summary: Bool = false,
+        stacked: Set<String> = []
+    ) -> some View {
         let height = rowHeight(lane)
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: height)
             ForEach(lane.clips, id: \.id) { clip in
-                clipView(clip, lane: lane, index: index, height: height)
+                clipView(
+                    clip, lane: lane, index: index, height: height,
+                    summary: summary, stacked: stacked.contains(clip.id)
+                )
+                // A row turned off from its icon is faded along its length.
+                .opacity(lane.off ? 0.4 : 1)
+                // The clip being moved, then the selected one, over the rest.
+                .zIndex(moving?.id == clip.id ? 2 : model.selectedClip == clip.id ? 1 : 0)
             }
             if lane.main {
                 ForEach(model.cuts.filter { !onSelectedEdge($0, in: lane) }, id: \.outgoingId) { cut in
@@ -259,12 +289,19 @@ struct TimelineStrip: View {
                         .offset(x: x(cut.atUs) - 11 + pushed(at: cut.atUs, in: lane), y: (height - 22) / 2)
                 }
             }
+            if lane.main {
+                kindLines(height: height)
+            }
             if lane.main && !lane.clips.isEmpty {
                 let lead = leadingPull(in: lane)
                 coverButton
                     .offset(x: -96 + lead, y: (height - 40) / 2)
                 muteButton(lane)
                     .offset(x: -50 + lead, y: (height - 40) / 2)
+            }
+            if let group {
+                groupButton(group, off: lane.off, row: index)
+                    .offset(x: -48, y: (height - 36) / 2)
             }
             if lane.main && lane.clips.isEmpty {
                 Text("Tap + to add a photo or video")
@@ -277,8 +314,36 @@ struct TimelineStrip: View {
         .frame(height: height)
     }
 
+    /// The kinds not open while one is, each a thin line by main where its
+    /// clips are, as Rust lays them out: the picture kinds above main, the
+    /// last nearest it, audio below.
+    private func kindLines(height: CGFloat) -> some View {
+        let above = model.lines.filter(\.above)
+        let below = model.lines.filter { !$0.above }
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(above.enumerated()), id: \.offset) { place, line in
+                let fromMain = CGFloat(above.count - 1 - place)
+                spans(line, y: -KindLine.aboveGap - KindLine.thickness - fromMain * KindLine.step)
+            }
+            ForEach(Array(below.enumerated()), id: \.offset) { place, line in
+                spans(line, y: height + KindLine.belowGap + CGFloat(place) * KindLine.step)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func spans(_ line: TimelineLine, y: CGFloat) -> some View {
+        ForEach(Array(line.spans.enumerated()), id: \.offset) { _, span in
+            Capsule()
+                .fill(KindLine.color(line.group))
+                .frame(width: max(x(span.endUs - span.startUs), KindLine.thickness), height: KindLine.thickness)
+                .offset(x: x(span.startUs), y: y)
+        }
+    }
+
     private func clipView(
-        _ clip: Clip, lane: Lane, index: Int, height: CGFloat
+        _ clip: Clip, lane: Lane, index: Int, height: CGFloat, summary: Bool = false,
+        stacked: Bool = false
     ) -> some View {
         let selected = model.selectedClip == clip.id
         let picked = model.picked?.contains(clip.id) == true
@@ -320,6 +385,25 @@ struct TimelineStrip: View {
             waveLeft: cutLeft
         )
         .frame(width: max(width - 2, 2), height: height)
+        // On a row of several lanes a thin ring of the strip's colour sets
+        // each clip apart from one it starts over, as the reference does.
+        .overlay {
+            if summary {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(Color(white: 0.09), lineWidth: StackEdge.ring)
+                    .allowsHitTesting(false)
+            }
+        }
+        // On a row of several lanes, a clip over another of the same start
+        // and end shows the edge of a card behind it.
+        .background(alignment: .top) {
+            if stacked {
+                StackEdge(kind: lane.kind)
+                    .frame(width: max(width - 2 - 2 * StackEdge.inset, 2), height: height)
+                    .offset(y: -StackEdge.rise)
+                    .allowsHitTesting(false)
+            }
+        }
         // A clip that shows its name keeps the length below it.
         .overlay(alignment: model.films[clip.id]?.isEmpty == false ? .topLeading : .bottomLeading) {
             if selected {
@@ -428,6 +512,23 @@ struct TimelineStrip: View {
             .contentShape(Rectangle().inset(by: -6))
         }
         .accessibilityLabel(cut.name.isEmpty ? "Add transition" : "Transition \(cut.name)")
+    }
+
+    /// A row's switch, like main's sound switch: a tap turns its kind off,
+    /// or the one row while its kind is open, and on again. Off, its icon is
+    /// struck through.
+    private func groupButton(_ group: RowGroup, off: Bool, row: Int) -> some View {
+        Button {
+            model.stopCoast()
+            model.toggleRowOff(row)
+        } label: {
+            HugeIcon(group.icon, size: 18)
+                .foregroundStyle(.white.opacity(off ? 0.5 : 0.85))
+                .overlay { if off { StrikeThrough() } }
+                .frame(width: 36, height: 36)
+                .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .accessibilityLabel(off ? "Turn \(group.label) on" : "Turn \(group.label) off")
     }
 
     /// The main row's sound switch, left of time zero; it scrolls away with
@@ -573,6 +674,7 @@ struct TimelineStrip: View {
                 guard case .second(true, let drag) = value else { return }
                 if moving == nil {
                     model.pause()
+                    model.holdingRows = true
                     model.selectedClip = clip.id
                     heldAt = model.playheadUs
                 }
@@ -584,34 +686,47 @@ struct TimelineStrip: View {
                 guard case .second(true, let drag?) = value else {
                     moving = nil
                     heldAt = nil
+                    model.holdingRows = false
                     return
                 }
                 let ended = moving
+                let lane = model.laneRow(
+                    dropped: targetRow(from: row, dy: drag.translation.height), from: row, clip: clip.id
+                )
                 // The clip stays where the finger left it until it is read
                 // back in its new place, so it does not jump back.
                 model.moveClip(
-                    clip.id, row: targetRow(from: row, dy: drag.translation.height),
+                    clip.id, row: lane,
                     startUs: clip.startUs + micros(drag.translation.width + slid), snapUs: snapUs
                 ) {
                     if let now = moving, let ended, now == ended {
                         moving = nil
                         heldAt = nil
                     }
+                    model.holdingRows = false
                 }
             }
     }
 
-    /// The row a vertical drag of `dy` points from `row` lands on.
+    /// The drawn row a vertical drag of `dy` points from drawn row `row`
+    /// lands on, as the rows show: main where it is pinned, the others
+    /// scrolled by `scrollY`; one past the last below them.
     private func targetRow(from row: Int, dy: CGFloat) -> Int {
-        let lanes = model.lanes
+        let lanes = model.rows.map(\.lane)
         guard lanes.indices.contains(row) else { return row }
+        var tops: [CGFloat] = []
         var top: CGFloat = 0
-        for index in 0..<row { top += rowHeight(lanes[index]) + laneGap }
-        let finger = top + rowHeight(lanes[row]) / 2 + dy
-        var edge: CGFloat = 0
-        for (index, lane) in lanes.enumerated() {
-            edge += rowHeight(lane) + laneGap
-            if finger < edge { return index }
+        for lane in lanes {
+            tops.append(top + (lane.main ? 0 : scrollY))
+            top += rowHeight(lane) + laneGap
+        }
+        let finger = tops[row] + rowHeight(lanes[row]) / 2 + dy
+        // Main covers the rows scrolled behind it.
+        if let main = lanes.firstIndex(where: \.main), finger < tops[main] + rowHeight(lanes[main]) + laneGap {
+            return main
+        }
+        for (index, lane) in lanes.enumerated() where !lane.main {
+            if finger < tops[index] + rowHeight(lane) + laneGap { return index }
         }
         return lanes.count
     }
@@ -925,13 +1040,74 @@ struct ClipBlock: View {
         }
     }
 
-    private var fill: Color {
+    private var fill: Color { Self.fill(kind) }
+
+    static func fill(_ kind: LaneKind) -> Color {
         switch kind {
         case .video: Color(red: 30 / 255, green: 76 / 255, blue: 81 / 255)
         case .audio: Color(red: 29 / 255, green: 54 / 255, blue: 94 / 255)
         case .text: Color(red: 120 / 255, green: 84 / 255, blue: 40 / 255)
         default: Color(white: 0.3)
         }
+    }
+}
+
+/// A slash across an icon that is turned off, edged in the tile's colour so
+/// it reads over the icon's strokes.
+struct StrikeThrough: View {
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let line = Path { path in
+                path.move(to: CGPoint(x: size.width * 0.1, y: size.height * 0.1))
+                path.addLine(to: CGPoint(x: size.width * 0.9, y: size.height * 0.9))
+            }
+            ZStack {
+                line.stroke(Color(white: 0.17), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+                line.stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// How the line of a kind not open is drawn by main.
+enum KindLine {
+    static let thickness: CGFloat = 1
+    /// From one line to the next.
+    static let step: CGFloat = 2.75
+    /// Between main and the line above it nearest it, and the one below.
+    static let aboveGap: CGFloat = 3
+    static let belowGap: CGFloat = 3
+
+    /// Each kind's colour, brighter than its clips' so a thin line shows.
+    static func color(_ group: RowGroup) -> Color {
+        switch group {
+        case .overlays: Color(red: 70 / 255, green: 170 / 255, blue: 180 / 255)
+        case .audio: Color(red: 80 / 255, green: 140 / 255, blue: 230 / 255)
+        case .textAndStickers: Color(red: 215 / 255, green: 140 / 255, blue: 55 / 255)
+        case .effects: Color(white: 0.6)
+        }
+    }
+}
+
+/// The edge of a card behind a clip on a row of several lanes: the clip's
+/// colour, darker, set in at the sides and peeking out above it.
+struct StackEdge: View {
+    let kind: LaneKind
+
+    /// Points it shows above the clip, its ring included.
+    static let rise: CGFloat = 2
+    /// The width of the ring that sets a clip apart on a row of several
+    /// lanes.
+    static let ring: CGFloat = 0.6
+    /// Points it is set in from each side of the clip.
+    static let inset: CGFloat = 4
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 6)
+            .fill(ClipBlock.fill(kind))
+            .overlay(RoundedRectangle(cornerRadius: 6).fill(.black.opacity(0.35)))
     }
 }
 
@@ -1031,3 +1207,26 @@ private struct TimelineRuler: View {
         CGFloat(Double(time) * model.pixelSize)
     }
 }
+
+extension RowGroup {
+    /// The icon a grouped row shows left of time zero.
+    var icon: String {
+        switch self {
+        case .overlays: "overlay"
+        case .audio: "audio"
+        case .textAndStickers: "text"
+        case .effects: "effects"
+        }
+    }
+
+    /// What its rows are called, for VoiceOver.
+    var label: String {
+        switch self {
+        case .overlays: "overlay"
+        case .audio: "audio"
+        case .textAndStickers: "text and sticker"
+        case .effects: "effect"
+        }
+    }
+}
+

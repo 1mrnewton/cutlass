@@ -742,3 +742,23 @@ fn a_phone_portrait_matte_cuts_until_the_auto_model_makes_its_own() {
     fs::write(&own, grey_png(16, 16, &[255; 256])).unwrap();
     assert_eq!(made_matte(&temp.0, &ask).unwrap().0, own);
 }
+
+#[test]
+fn a_person_finder_matte_cuts_ahead_of_an_old_portrait_one() {
+    let (temp, draft) = project(Some(&Matting::auto()));
+    let ask = matte_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let portrait = matte_file(&temp.0, &ask.key_by(MATTE_PORTRAIT_MODEL), &ask.range).unwrap();
+    fs::write(&portrait, grey_png(16, 16, &[255; 256])).unwrap();
+    let people = matte_file(&temp.0, &ask.key_by(MATTE_PEOPLE_MODEL), &ask.range).unwrap();
+    fs::write(&people, grey_png(16, 16, &[255; 256])).unwrap();
+    assert_eq!(made_matte(&temp.0, &ask).unwrap().0, people);
+    // Custom removal never takes an Auto removal matte.
+    let custom = MatteAsk {
+        matting: Matting {
+            mode: MattingMode::Custom,
+            ..Matting::auto()
+        },
+        ..ask
+    };
+    assert!(made_matte(&temp.0, &custom).is_none());
+}

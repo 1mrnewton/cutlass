@@ -23,6 +23,21 @@ import os
 @Observable
 final class EditorModel {
     private(set) var lanes: [Lane] = []
+    /// The group of rows the timeline shows: nil shows main and one row for
+    /// each kind; a group shows main and that kind's own rows. It follows
+    /// the selection (see `focusAfterSelect`).
+    var rowFocus: RowGroup? {
+        didSet { if rowFocus != oldValue { regroup() } }
+    }
+    /// The rows the timeline draws, top first, as Rust groups `lanes`.
+    private(set) var rows: [ShownRow] = []
+    /// The kinds not open while one is, each a thin line by main.
+    private(set) var lines: [TimelineLine] = []
+    /// While a clip is held to move, the rows stay as they are, so the
+    /// finger keeps its place; the focus catches up when it lets go.
+    var holdingRows = false {
+        didSet { if !holdingRows && oldValue { followSelection() } }
+    }
     /// The cuts between touching main clips, with their transitions.
     private(set) var cuts: [Cut] = []
     /// The cut whose transition the panel edits, by the clip before it.
@@ -51,7 +66,12 @@ final class EditorModel {
     private(set) var isImporting = false
     private(set) var notice: Notice?
     var selectedClip: String? {
-        didSet { if selectedClip != oldValue { refreshStage(now: true) } }
+        didSet {
+            if selectedClip != oldValue {
+                refreshStage(now: true)
+                followSelection()
+            }
+        }
     }
     /// The clips picked with Multi-select, in the order picked; nil when
     /// not picking. A tap on a clip adds or drops it.
@@ -197,6 +217,9 @@ final class EditorModel {
     private(set) var exporting = false
     private var drawing = false
     private var waiting: Int64?
+    /// When the draw running was sent, and whether its stall was logged.
+    private var drawSent: ContinuousClock.Instant?
+    private var stallLogged = false
     /// A read of what follows the playhead is running, and another is due.
     private var readingPlayhead = false
     private var playheadAgain = false
@@ -591,12 +614,11 @@ final class EditorModel {
         if let image = posters[filter] { return image }
         if !drawingPosters.contains(filter) {
             drawingPosters.insert(filter)
-            Task.detached(priority: .utility) {
-                let image = filterPoster(filterId: filter, width: 120, height: 120)?.image
-                await MainActor.run {
-                    if let image { self.posters[filter] = image }
-                }
-            }
+            OffPool.run(on: OffPool.pictures, {
+                filterPoster(filterId: filter, width: 120, height: 120)?.image
+            }, then: { image in
+                if let image { self.posters[filter] = image }
+            })
         }
         return nil
     }
@@ -980,23 +1002,20 @@ final class EditorModel {
         if let image = posters[key] { return image }
         guard let editor, !drawingPosters.contains(key) else { return nil }
         drawingPosters.insert(key)
-        Task.detached(priority: .utility) {
-            let image: CGImage?
+        OffPool.run(on: OffPool.pictures, { () -> CGImage? in
             if sticker.lottie {
-                image = editor.ownStickerPoster(fileName: sticker.fileName, side: 128)?.image
-            } else {
-                let url = URL(fileURLWithPath: sticker.path) as CFURL
-                image = CGImageSourceCreateWithURL(url, nil).flatMap {
-                    CGImageSourceCreateThumbnailAtIndex($0, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 128,
-                    ] as CFDictionary)
-                }
+                return editor.ownStickerPoster(fileName: sticker.fileName, side: 128)?.image
             }
-            await MainActor.run {
-                if let image { self.posters[key] = image }
+            let url = URL(fileURLWithPath: sticker.path) as CFURL
+            return CGImageSourceCreateWithURL(url, nil).flatMap {
+                CGImageSourceCreateThumbnailAtIndex($0, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 128,
+                ] as CFDictionary)
             }
-        }
+        }, then: { image in
+            if let image { self.posters[key] = image }
+        })
         return nil
     }
 
@@ -1036,12 +1055,11 @@ final class EditorModel {
         if let image = posters[key] { return image }
         if !drawingPosters.contains(key) {
             drawingPosters.insert(key)
-            Task.detached(priority: .utility) {
-                let image = cutlassStickerPoster(id)
-                await MainActor.run {
-                    if let image { self.posters[key] = image }
-                }
-            }
+            OffPool.run(on: OffPool.pictures, {
+                cutlassStickerPoster(id)
+            }, then: { image in
+                if let image { self.posters[key] = image }
+            })
         }
         return nil
     }
@@ -1053,12 +1071,11 @@ final class EditorModel {
         if let image = posters[key] { return image }
         guard let editor, !drawingPosters.contains(key) else { return nil }
         drawingPosters.insert(key)
-        Task.detached(priority: .utility) {
-            let image = (try? editor.textCatalogTile(catalog: catalog, id: id))?.image
-            await MainActor.run {
-                if let image { self.posters[key] = image }
-            }
-        }
+        OffPool.run(on: OffPool.pictures, {
+            (try? editor.textCatalogTile(catalog: catalog, id: id))?.image
+        }, then: { image in
+            if let image { self.posters[key] = image }
+        })
         return nil
     }
 
@@ -1652,7 +1669,10 @@ final class EditorModel {
         edits += 1
         switch snapshot {
         case let .success(read):
-            if lanes != read.lanes { lanes = read.lanes }
+            if lanes != read.lanes {
+                lanes = read.lanes
+                regroup()
+            }
             if cuts != read.cuts { cuts = read.cuts }
             durationUs = read.durationUs
             if ratios != read.ratios { ratios = read.ratios }
@@ -1725,28 +1745,27 @@ final class EditorModel {
         let size = pixelSize
         let edit = edits
         let height = Self.filmHeight
-        Task.detached(priority: .userInitiated) {
-            let read = Result {
+        OffPool.run(on: OffPool.reads, {
+            Result {
                 (ticks: try editor.ruler(pixelSize: size, fromUs: wide.from, toUs: wide.to),
                  films: try editor.film(fromUs: wide.from, toUs: wide.to, pixelSize: size, height: height),
                  waves: try editor.waves(fromUs: wide.from, toUs: wide.to, pixelSize: size))
             }
-            await MainActor.run {
-                guard let window = self.stripWindow, window.from == wide.from, window.to == wide.to,
-                      window.pixelSize == size, window.edit == edit
-                else { return }
-                switch read {
-                case let .success(read):
-                    let films = Dictionary(read.films.map { ($0.clipId, $0.tiles) }, uniquingKeysWith: { a, _ in a })
-                    let waves = Dictionary(read.waves.map { ($0.clipId, $0) }, uniquingKeysWith: { a, _ in a })
-                    self.keepLayout(size: size, edit: edit, ruler: read.ticks, film: films)
-                    if self.waves != waves { self.waves = waves }
-                    self.fetchThumbs()
-                case let .failure(error):
-                    self.show(error)
-                }
+        }, then: { read in
+            guard let window = self.stripWindow, window.from == wide.from, window.to == wide.to,
+                  window.pixelSize == size, window.edit == edit
+            else { return }
+            switch read {
+            case let .success(read):
+                let films = Dictionary(read.films.map { ($0.clipId, $0.tiles) }, uniquingKeysWith: { a, _ in a })
+                let waves = Dictionary(read.waves.map { ($0.clipId, $0) }, uniquingKeysWith: { a, _ in a })
+                self.keepLayout(size: size, edit: edit, ruler: read.ticks, film: films)
+                if self.waves != waves { self.waves = waves }
+                self.fetchThumbs()
+            case let .failure(error):
+                self.show(error)
             }
-        }
+        })
     }
 
     /// Lay the window just read over the ticks and tiles already laid out
@@ -1808,29 +1827,29 @@ final class EditorModel {
         let height = Self.filmHeight
         let at = playheadUs
         let reach = Int64(lastHalfWidth / size) * 3
-        Task.detached(priority: .userInitiated) {
-            let read = try? editor.trimFilm(
+        OffPool.run(on: OffPool.reads, {
+            try? editor.trimFilm(
                 clipId: ask.id, startEdge: ask.startEdge, timeUs: ask.timeUs, playheadUs: at,
                 fromUs: max(at - reach, 0), toUs: at + reach, pixelSize: size, height: height)
-            await MainActor.run {
-                self.trimReading = false
-                guard let now = self.trimAsk, now.id == ask.id else { return }
-                if let read, size == self.pixelSize {
-                    self.trimFilm = (ask.id, read.edgeUs, read.tiles)
-                    self.fetchThumbs()
-                }
-                if now != ask {
+        }, then: { [weak self] read in
+            guard let self else { return }
+            self.trimReading = false
+            guard let now = self.trimAsk, now.id == ask.id else { return }
+            if let read, size == self.pixelSize {
+                self.trimFilm = (ask.id, read.edgeUs, read.tiles)
+                self.fetchThumbs()
+            }
+            if now != ask {
+                self.readTrimFilm()
+            } else if read?.tiles.contains(where: { !$0.ready }) == true {
+                // Pictures still decoding: ask again shortly.
+                Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard let self, let again = self.trimAsk, again == ask else { return }
                     self.readTrimFilm()
-                } else if read?.tiles.contains(where: { !$0.ready }) == true {
-                    // Pictures still decoding: ask again shortly.
-                    Task { [weak self] in
-                        try? await Task.sleep(for: .milliseconds(150))
-                        guard let self, let again = self.trimAsk, again == ask else { return }
-                        self.readTrimFilm()
-                    }
                 }
             }
-        }
+        })
     }
 
     /// Tile height the filmstrip asks for, in points.
@@ -1857,21 +1876,20 @@ final class EditorModel {
             fetching.formUnion(wanted)
             // One call for the window's pictures, where one each stood in
             // line behind the preview's.
-            Task.detached(priority: .utility) {
-                let pictures = ((try? editor.thumbs(keys: wanted)) ?? []).compactMap { named in
+            OffPool.run(on: OffPool.pictures, {
+                ((try? editor.thumbs(keys: wanted)) ?? []).compactMap { named in
                     named.frame.image.map { (named.key, $0) }
                 }
-                await MainActor.run {
-                    self.fetching.subtract(wanted)
-                    for (key, image) in pictures {
-                        self.thumbs[key] = image
-                        self.thumbBytes += image.bytesPerRow * image.height - (self.thumbSizes[key] ?? 0)
-                        self.thumbSizes[key] = image.bytesPerRow * image.height
-                        self.touchThumb(key)
-                    }
-                    self.trimThumbs(keeping: Set(shown))
+            }, then: { pictures in
+                self.fetching.subtract(wanted)
+                for (key, image) in pictures {
+                    self.thumbs[key] = image
+                    self.thumbBytes += image.bytesPerRow * image.height - (self.thumbSizes[key] ?? 0)
+                    self.thumbSizes[key] = image.bytesPerRow * image.height
+                    self.touchThumb(key)
                 }
-            }
+                self.trimThumbs(keeping: Set(shown))
+            })
         }
         stripRetry?.cancel()
         if tiles.contains(where: { !$0.ready }) || waves.values.contains(where: { !$0.ready }) {
@@ -1998,45 +2016,86 @@ final class EditorModel {
 
     private func draw() {
         waiting = playheadUs
-        guard !drawing, let editor, let time = waiting else { return }
+        if drawing {
+            noteStall()
+            return
+        }
+        guard let editor, let time = waiting else { return }
         waiting = nil
         drawing = true
+        let sent = ContinuousClock.now
+        drawSent = sent
+        stallLogged = false
         let box = placed
         let shown = fullBox ?? inlineBox
         let resize = shown != toldBox ? shown : nil
         toldBox = shown
         let onView = toldView != nil
         let still = stillHolds > 0
-        Task.detached(priority: .userInitiated) {
+        OffPool.run(on: OffPool.preview, {
+            let began = ContinuousClock.now
             if let resize { try? editor.showPreviewAt(width: resize.width, height: resize.height) }
             let presented = onView ? Result { try editor.presentFrame(timeUs: time) } : nil
             let read = still ? Result { try editor.frame(timeUs: time) } : nil
-            await MainActor.run {
-                switch presented {
-                case let .success(size):
-                    self.canvasAspect = CGFloat(size.width) / CGFloat(max(size.height, 1))
-                case let .failure(error):
-                    // A layer let go meanwhile has nothing to show on.
-                    if self.toldView != nil { self.show(error) }
-                case nil: break
-                }
-                switch read {
-                case let .success(frame):
-                    if let image = frame.image {
-                        self.picture = image
-                        if !onView {
-                            self.canvasAspect = CGFloat(frame.width) / CGFloat(max(frame.height, 1))
-                        }
-                    }
-                case let .failure(error):
-                    self.show(error)
-                case nil: break
-                }
-                if box.clip == self.selectedClip, self.stage != box.stage { self.stage = box.stage }
-                self.drawing = false
-                if self.waiting != nil { self.draw() }
+            return (presented, read, began, ContinuousClock.now)
+        }, then: { [self] answer in
+            let (presented, read, began, ended) = answer
+            noteSlowDraw(sent: sent, began: began, ended: ended)
+            switch presented {
+            case let .success(size):
+                canvasAspect = CGFloat(size.width) / CGFloat(max(size.height, 1))
+            case let .failure(error):
+                // A layer let go meanwhile has nothing to show on.
+                if toldView != nil { show(error) }
+            case nil: break
             }
-        }
+            switch read {
+            case let .success(frame):
+                if let image = frame.image {
+                    picture = image
+                    if !onView {
+                        canvasAspect = CGFloat(frame.width) / CGFloat(max(frame.height, 1))
+                    }
+                }
+            case let .failure(error):
+                show(error)
+            case nil: break
+            }
+            if box.clip == selectedClip, stage != box.stage { stage = box.stage }
+            drawing = false
+            drawSent = nil
+            if waiting != nil { draw() }
+        })
+    }
+
+    /// A draw was asked for while one sent over a second ago has not come
+    /// back: say so in the log, once a draw, for the next time the picture
+    /// stops following the playhead.
+    private func noteStall() {
+        guard !stallLogged, let sent = drawSent else { return }
+        let waited = ContinuousClock.now - sent
+        guard waited > .seconds(1) else { return }
+        stallLogged = true
+        logWarning(message: "the preview draw sent \(Self.millis(waited)) ms ago has not come back")
+    }
+
+    /// Log a draw that took over a second, split into its wait for the
+    /// preview queue, its time in Rust and its wait for the main thread,
+    /// so the log says where it stalled.
+    private func noteSlowDraw(
+        sent: ContinuousClock.Instant, began: ContinuousClock.Instant, ended: ContinuousClock.Instant
+    ) {
+        let back = ContinuousClock.now
+        guard back - sent > .seconds(1) else { return }
+        logWarning(message: "a preview draw took \(Self.millis(back - sent)) ms: "
+            + "\(Self.millis(began - sent)) ms waiting for its queue, "
+            + "\(Self.millis(ended - began)) ms in Rust, "
+            + "\(Self.millis(back - ended)) ms back to the main thread")
+    }
+
+    private static func millis(_ duration: Duration) -> Int64 {
+        let parts = duration.components
+        return parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000
     }
 }
 
@@ -2096,3 +2155,87 @@ struct ReadStamp: Equatable {
     let playhead: Int64?
     let also: AnyHashable?
 }
+
+/// A row the timeline draws: one lane, or every lane of a kind on one line.
+struct ShownRow: Equatable {
+    /// What it draws: the lane itself, or one holding every clip of its
+    /// lanes, earliest first.
+    let lane: Lane
+    /// The lanes it draws, by their index in `EditorModel.lanes`.
+    let lanes: [Int]
+    let group: RowGroup?
+    /// Several lanes on one line: a clip on it moves in time only.
+    let summary: Bool
+    /// Clips drawn over another of the same start and end, which show the
+    /// edge of a card behind them.
+    var stacked: Set<String> = []
+}
+
+extension EditorModel {
+    /// The focus the selection leaves, as Rust decides it.
+    fileprivate func followSelection() {
+        guard !holdingRows else { return }
+        let next = focusAfterSelect(lanes: lanes, previous: rowFocus, clipId: selectedClip)
+        if next != rowFocus { rowFocus = next }
+    }
+
+    /// Group `lanes` into the rows to draw for the focus.
+    fileprivate func regroup() {
+        let lanes = lanes
+        let grouped = timelineRows(lanes: lanes, focus: rowFocus).compactMap { row -> ShownRow? in
+            let indices = row.lanes.map { Int($0) }.filter { lanes.indices.contains($0) }
+            guard let first = indices.first else { return nil }
+            let lane: Lane
+            if row.summary {
+                let members = indices.map { lanes[$0] }
+                // Rust's order, bottom first, so a later clip draws over.
+                let byId = Dictionary(
+                    members.flatMap(\.clips).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }
+                )
+                lane = Lane(
+                    id: lanes[first].id, kind: lanes[first].kind, main: false, group: row.group,
+                    locked: members.allSatisfy(\.locked), muted: members.allSatisfy(\.muted),
+                    off: members.allSatisfy(\.off),
+                    clips: row.order.compactMap { byId[$0] }
+                )
+            } else {
+                lane = lanes[first]
+            }
+            return ShownRow(
+                lane: lane, lanes: indices, group: row.group, summary: row.summary,
+                stacked: Set(row.stacked)
+            )
+        }
+        if grouped != rows { rows = grouped }
+        let lined = timelineLines(lanes: lanes, focus: rowFocus)
+        if lined != lines { lines = lined }
+    }
+
+    /// The lane a clip dropped on drawn row `shown` goes to: a row's own
+    /// lane, the clip's own lane when it was taken from a row of several,
+    /// or one past the last lane below the rows.
+    func laneRow(dropped shown: Int, from start: Int, clip: String) -> Int {
+        let own = lanes.firstIndex { $0.clips.contains { $0.id == clip } } ?? lanes.count
+        if rows.indices.contains(start), rows[start].summary { return own }
+        guard rows.indices.contains(shown), let lane = rows[shown].lanes.first else {
+            return lanes.count
+        }
+        // Main is pinned: a clip let go over it stays on its own row.
+        if lanes.indices.contains(lane), lanes[lane].main, !(lanes.indices.contains(own) && lanes[own].main) {
+            return own
+        }
+        return lane
+    }
+
+    /// Turn drawn row `shown` off from its icon, or on again when it is off:
+    /// a kind's row turns every lane of that kind, an open kind's row its
+    /// own lane. Rust decides what off means for each kind.
+    func toggleRowOff(_ shown: Int) {
+        guard rows.indices.contains(shown) else { return }
+        let row = rows[shown]
+        let ids = row.lanes.filter { lanes.indices.contains($0) }.map { lanes[$0].id }
+        let off = !row.lane.off
+        edit { try $0.setRowsOff(rowIds: ids, off: off) }
+    }
+}
+

@@ -198,8 +198,78 @@ pub struct MaterialShape {
         skip_serializing_if = "Option::is_none"
     )]
     pub glow: Option<ShapeGlow>,
+    /// The shape as a pane of curved glass: what is behind it bends
+    /// through its rounded edge and a light catches its rim. Its fill
+    /// tints the glass and its frost blurs it. None is no glass.
+    #[serde(
+        default,
+        rename = "cutlass_glass",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub glass: Option<ShapeGlass>,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
+}
+
+/// A shape as a pane of curved glass, flat in the middle and rounding
+/// down to its outline. Each amount runs 0 to 1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShapeGlass {
+    /// How far in from the outline the glass curves, as a share of half
+    /// the shape's shorter side. Past it the glass is flat.
+    #[serde(default = "glass_edge")]
+    pub edge: f64,
+    /// How strongly the curved edge bends what is behind it: 0 not at
+    /// all, 1 as thick glass does.
+    #[serde(default = "glass_bend")]
+    pub bend: f64,
+    /// How bright the light on the rim is.
+    #[serde(default = "glass_shine")]
+    pub shine: f64,
+    /// How far colours part where the edge bends most, as a prism parts
+    /// them.
+    #[serde(default = "glass_split")]
+    pub split: f64,
+    /// Where the light comes from, in degrees counterclockwise from the
+    /// right: 90 is straight above.
+    #[serde(default = "glass_light")]
+    pub light: f64,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// A new glass's edge, bend, shine, split and light: a clear pane whose
+/// rim bends what is behind it, lit from the upper left.
+pub const SHAPE_GLASS: (f64, f64, f64, f64, f64) = (0.35, 0.5, 0.6, 0.15, 135.0);
+
+const fn glass_edge() -> f64 {
+    SHAPE_GLASS.0
+}
+const fn glass_bend() -> f64 {
+    SHAPE_GLASS.1
+}
+const fn glass_shine() -> f64 {
+    SHAPE_GLASS.2
+}
+const fn glass_split() -> f64 {
+    SHAPE_GLASS.3
+}
+const fn glass_light() -> f64 {
+    SHAPE_GLASS.4
+}
+
+impl Default for ShapeGlass {
+    fn default() -> Self {
+        let (edge, bend, shine, split, light) = SHAPE_GLASS;
+        Self {
+            edge,
+            bend,
+            shine,
+            split,
+            light,
+            rest: Map::new(),
+        }
+    }
 }
 
 /// A glow round a shape: its outline, filled, blurred `radius` canvas
@@ -730,6 +800,33 @@ mod tests {
         assert_eq!(json["stops"][1]["later"], 1);
         let back: ShapeGradient = serde_json::from_value(json).unwrap();
         assert_eq!(back, stops);
+    }
+
+    #[test]
+    fn glass_is_kept_only_when_set_and_fills_missing_amounts_with_the_defaults() {
+        let mut pane = MaterialShape::preset("pane".into(), ShapeKind::Rectangle, 300.0, 200.0);
+        assert!(json_of(&pane).get("cutlass_glass").is_none());
+        pane.glass = Some(ShapeGlass {
+            bend: 0.9,
+            ..ShapeGlass::default()
+        });
+        let mut json = json_of(&pane);
+        assert_eq!(json["cutlass_glass"]["bend"], 0.9);
+        assert_eq!(json["cutlass_glass"]["edge"], SHAPE_GLASS.0);
+        json["cutlass_glass"]["later"] = serde_json::json!(1);
+        let back: MaterialShape = serde_json::from_value(json).unwrap();
+        assert_eq!(back.glass.as_ref().unwrap().rest["later"], 1);
+        assert_eq!(json_of(&back)["cutlass_glass"]["later"], 1);
+        // A glass written with only some amounts reads the rest as new.
+        let mut json = json_of(&pane);
+        json["cutlass_glass"] = serde_json::json!({"shine": 0.2});
+        let back: MaterialShape = serde_json::from_value(json).unwrap();
+        let glass = back.glass.unwrap();
+        assert!((glass.shine - 0.2).abs() < f64::EPSILON);
+        assert_eq!(
+            (glass.edge, glass.bend, glass.split, glass.light),
+            (SHAPE_GLASS.0, SHAPE_GLASS.1, SHAPE_GLASS.3, SHAPE_GLASS.4)
+        );
     }
 
     #[test]

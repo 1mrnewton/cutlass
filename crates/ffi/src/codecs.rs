@@ -23,6 +23,9 @@ use cutlass_still::{StillDemux, still_limits};
 #[must_use]
 pub fn readers() -> ReaderFactory {
     let mut readers = ReaderFactory::new();
+    // Stills first: a HEIC photo is an ISO base media file, and the first
+    // family that accepts a file opens it.
+    readers.register_container(cutlass_still::probe, open_still);
     readers.register_container(probe_isobmff, open_isobmff);
     readers.register_container(cutlass_avi::probe, open_avi);
     readers.register_container(cutlass_riff::probe, open_wav);
@@ -31,7 +34,6 @@ pub fn readers() -> ReaderFactory {
     readers.register_container(cutlass_flac_container::probe, open_flac);
     readers.register_container(cutlass_ogg::probe, open_ogg);
     readers.register_container(cutlass_mpegts::probe, open_ts);
-    readers.register_container(cutlass_still::probe, open_still);
     // Before MP3: an ID3v2 tag alone also matches MP3.
     readers.register_container(cutlass_adts::probe, open_adts);
     readers.register_container(probe_mp3, open_mp3);
@@ -40,8 +42,9 @@ pub fn readers() -> ReaderFactory {
 }
 
 /// FLAC, ALAC, MP3, AC-3, E-AC-3, Opus, Vorbis, WebP and Motion JPEG, the
-/// platform decoders for this OS, then PNG, GIF, JPEG, AAC, AV1, H.264, VP8,
-/// VP9, HEVC, MPEG-2, MPEG-4 Visual, PCM and ProRes, in the desktop's order.
+/// platform decoders for this OS, then PNG, GIF, JPEG, AAC (with MediaCodec
+/// after it on Android, for HE-AAC), AV1, H.264, VP8, VP9, HEVC, MPEG-2,
+/// MPEG-4 Visual, PCM and ProRes, in the desktop's order.
 #[must_use]
 pub fn decoders() -> DecodeFactory {
     let mut decoders = DecodeFactory::new();
@@ -69,6 +72,9 @@ pub fn decoders() -> DecodeFactory {
     cutlass_gif::register_decoders(&mut decoders);
     cutlass_jpeg::register_decoders(&mut decoders);
     cutlass_aac::register_decoders(&mut decoders);
+    // MediaCodec after it, for the HE-AAC the Rust decoder declines.
+    #[cfg(target_os = "android")]
+    cutlass_platform_android::register_audio_decoders(&mut decoders);
     cutlass_av1::register_decoders(&mut decoders);
     cutlass_h264::register_decoders(&mut decoders);
     cutlass_vp8::register_engine_decoders(&mut decoders);
@@ -79,6 +85,8 @@ pub fn decoders() -> DecodeFactory {
     // On Apple the platform claims MPEG-4 Visual. Its opener here decodes
     // that codec when the platform opener is absent.
     cutlass_hevc::register_decoders(&mut decoders);
+    // HEIC photos: the Rust HEVC decoder on each tile, on every platform.
+    cutlass_heic::register_decoders(&mut decoders);
     cutlass_mpeg2::register_decoders(&mut decoders);
     cutlass_mpeg4::register_engine_decoders(&mut decoders);
     cutlass_pcm::register_decoders(&mut decoders);

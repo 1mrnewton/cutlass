@@ -97,7 +97,10 @@ pub enum DecodedFrame {
         height: u32,
         token: u64,
     },
-    Still(Box<StillImage>),
+    /// Shared like [`Self::Coded`]'s bytes: a 12 megapixel photo is about
+    /// 70 MB decoded, and a copy for the cache, the read-ahead and each read
+    /// put a phone past its memory limit.
+    Still(Arc<StillImage>),
     Coded {
         width: u32,
         height: u32,
@@ -1432,7 +1435,7 @@ fn push_picture(
         Ok(frames) => Ok(frames
             .into_iter()
             .take(1)
-            .map(|still| (DecodedFrame::Still(Box::new(still.image)), None))
+            .map(|still| (DecodedFrame::Still(Arc::new(still.image)), None))
             .collect()),
         Err(CodecError::Unsupported {
             what: "picture output",

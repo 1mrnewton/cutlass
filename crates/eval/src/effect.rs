@@ -691,8 +691,11 @@ pub(crate) struct RecipeMark {
     pub(crate) leaves: Option<u8>,
     pub(crate) reads_left: Vec<usize>,
     /// Run just under the clip at `key`, over what is drawn before it,
-    /// not over the clip: a shape's frost.
+    /// not over the clip: a shape's frost or glass.
     pub(crate) under: bool,
+    /// A glass shape: what is under it, after `steps`, bent through its
+    /// edge. Its steps may be empty, for clear glass.
+    pub(crate) glass: Option<crate::GlassPass>,
 }
 
 /// What a frosted shape does to the picture behind it: a blur, and a
@@ -720,10 +723,12 @@ pub(crate) fn frost_recipe() -> Option<&'static cutlass_effects::Recipe> {
         .as_ref()
 }
 
-/// The frost of each shape drawn at `time` that has some: a blur of what
-/// is drawn under the shape, kept to its outline where the shape sits, so
-/// it moves, turns and resizes with it. The blur is the shape's frost
-/// times the clip's opacity, so a tile that fades in frosts as it comes.
+/// The frost and glass of each shape drawn at `time` that has some. Frost
+/// is a blur of what is drawn under the shape, kept to its outline where
+/// the shape sits, so it moves, turns and resizes with it. Glass bends
+/// that, frosted or not, through the shape's rounded edge. Each is the
+/// shape's amount times the clip's opacity, so a tile that fades in
+/// frosts and bends more as it comes, as glass gathers rather than fades.
 fn frost_marks(
     draft: &Draft,
     time: Micros,
@@ -755,35 +760,88 @@ fn frost_marks(
             let opacity = cutlass_model::animated_at(draft, segment, time)
                 .map_or(1.0, |(clip, _)| clip.alpha.clamp(0.0, 1.0));
             let frost = shape.frost.clamp(0.0, cutlass_model::MAX_SHAPE_FROST) * opacity;
-            if frost.is_nan() || frost <= 0.0 {
+            let frosted = frost.is_finite() && frost > 0.0;
+            let glass = shape
+                .glass
+                .as_ref()
+                .filter(|_| opacity > 0.0)
+                .and_then(|glass| glass_pass(draft, segment, shape, glass, opacity, time, extent));
+            if !frosted && glass.is_none() {
                 continue;
             }
             let Some(mask) = frost_mask(draft, segment, shape, time, extent) else {
                 continue;
             };
-            #[allow(clippy::cast_possible_truncation)]
-            let controls = [
-                ("blur".to_owned(), frost as f32),
-                ("grain".to_owned(), opacity as f32),
-            ]
-            .into_iter()
-            .collect();
+            let steps = if frosted {
+                #[allow(clippy::cast_possible_truncation)]
+                let controls = [
+                    ("blur".to_owned(), frost as f32),
+                    ("grain".to_owned(), opacity as f32),
+                ]
+                .into_iter()
+                .collect();
+                recipe.steps_with(Micros(0), &controls)
+            } else {
+                Vec::new()
+            };
             marks.push(RecipeMark {
                 key: (
                     painted.at(track_index, segment_index),
                     track_index,
                     segment_index,
                 ),
-                steps: recipe.steps_with(Micros(0), &controls),
+                steps,
                 bound: None,
                 mask: Some(mask),
                 leaves: None,
                 reads_left: Vec::new(),
                 under: true,
+                glass,
             });
         }
     }
     marks
+}
+
+/// `shape`'s glass at `time` for the renderer: its field, where its clip
+/// sits, and its look faded by `opacity`. `None` for a line, a shape not
+/// drawn then, or glass that bends, shines and splits nothing.
+fn glass_pass(
+    draft: &Draft,
+    segment: &Segment,
+    shape: &cutlass_model::MaterialShape,
+    glass: &cutlass_model::ShapeGlass,
+    opacity: f64,
+    time: Micros,
+    extent: Extent,
+) -> Option<crate::GlassPass> {
+    let amount = |value: f64| {
+        #[allow(clippy::cast_possible_truncation)]
+        let value = (value.clamp(0.0, 1.0) * opacity) as f32;
+        if value.is_finite() { value } else { 0.0 }
+    };
+    let (bend, shine, split) = (amount(glass.bend), amount(glass.shine), amount(glass.split));
+    if bend <= 0.0 && shine <= 0.0 && split <= 0.0 {
+        return None;
+    }
+    let field = crate::glass::glass_field(shape)?;
+    let frame = clip_frame(draft, segment, time, (extent.width, extent.height))?;
+    let (width, height) = shape.size();
+    #[allow(clippy::cast_possible_truncation)]
+    Some(crate::GlassPass {
+        field,
+        frame: frame.0.map(|value| value as f32),
+        half: [(width.abs() / 2.0) as f32, (height.abs() / 2.0) as f32],
+        edge: glass.edge.clamp(0.0, 1.0) as f32,
+        bend,
+        shine,
+        split,
+        light: if glass.light.is_finite() {
+            glass.light.rem_euclid(360.0) as f32
+        } else {
+            0.0
+        },
+    })
 }
 
 /// `shape`'s outline as a mask in its clip's own frame at `time`: a drawn
@@ -890,6 +948,7 @@ pub(crate) fn recipe_marks(
                 leaves: recipe.leaves_slot(),
                 reads_left: recipe.reads_left(),
                 under: false,
+                glass: None,
             })
         })
         .collect();

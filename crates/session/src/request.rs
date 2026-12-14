@@ -850,6 +850,22 @@ pub enum Request {
     /// glass does: `frost` 0 for none, 1 as the Frosted effect blurs, up
     /// to 3.
     SetShapeFrost { segment_id: SegmentId, frost: f64 },
+    /// Make the shape a pane of curved glass: what is behind it bends
+    /// through its rounded edge. `edge` is how far in from the outline it
+    /// curves, a share of half the shape's shorter side; `bend`, `shine`
+    /// and `split` how much it bends what is behind, lights its rim and
+    /// parts colours at the edge; each 0 to 1. `light` is where the light
+    /// comes from, degrees counterclockwise from the right. `bend`,
+    /// `shine` and `split` all 0 take the glass off. Its fill tints the
+    /// glass and its frost blurs it.
+    SetShapeGlass {
+        segment_id: SegmentId,
+        edge: f64,
+        bend: f64,
+        shine: f64,
+        split: f64,
+        light: f64,
+    },
     /// Draw only the part of the shape's stroke from `start` to `end` of
     /// its outline, each 0 to 1 from the outline's first point, moved
     /// along by `offset` outline lengths. 0 to 1 draws all of it.

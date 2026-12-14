@@ -29,6 +29,7 @@ mod cut;
 mod drawn;
 mod effect;
 mod frame;
+mod glass;
 mod guard;
 mod keep;
 mod layer;
@@ -128,6 +129,7 @@ pub struct Renderer {
     retouches: on_use::OnUse<retouch::Retouches>,
     packages: on_use::OnUse<package::Packages>,
     keep: on_use::OnUse<keep::Keep>,
+    glass: on_use::OnUse<glass::Glass>,
     cross: on_use::OnUse<cross::Cross>,
     mix: on_use::OnUse<mix::Mix>,
     transition: on_use::OnUse<transition::Transition>,
@@ -218,6 +220,12 @@ impl Renderer {
                 keep::Keep::new(&device, std::sync::Arc::clone(&pool))
             })
         };
+        let glass = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::guarded("glass", move || {
+                glass::Glass::new(&device, std::sync::Arc::clone(&pool))
+            })
+        };
         let cross = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
             on_use::OnUse::guarded("cross", move || {
@@ -258,6 +266,7 @@ impl Renderer {
             retouches,
             packages,
             keep,
+            glass,
             cross,
             mix,
             transition,
@@ -283,6 +292,7 @@ impl Renderer {
         let _ = self.cross.ready();
         let _ = self.cuts.ready();
         let _ = self.keep.ready();
+        let _ = self.glass.ready();
         let _ = self.blurs.ready();
         let _ = self.vector.ready();
         let _ = self.transition.ready();
@@ -306,6 +316,7 @@ impl Renderer {
             (self.retouches.name(), self.retouches.took()),
             (self.packages.name(), self.packages.took()),
             (self.keep.name(), self.keep.took()),
+            (self.glass.name(), self.glass.took()),
             (self.cross.name(), self.cross.took()),
             (self.mix.name(), self.mix.took()),
             (self.transition.name(), self.transition.took()),
@@ -923,6 +934,33 @@ impl Renderer {
                         device,
                         queue,
                         &uploaded,
+                        Placement::canvas(size.0, size.1),
+                    ));
+                }
+                Layer::Glass { steps, glass } => {
+                    let Some(pass) = self.glass.ready() else {
+                        continue;
+                    };
+                    // What is drawn so far, frosted when the glass is,
+                    // read bent inside the shape; as it was outside.
+                    let first = blur::scratch(&self.pool, device, size);
+                    Self::paint(&self.layers, encoder, &first, &bound);
+                    let after = match self.effects.ready() {
+                        Some(effects) if !steps.is_empty() => {
+                            effects.run(device, queue, encoder, &first, size, steps)
+                        }
+                        _ => first.clone(),
+                    };
+                    let kept = blur::scratch(&self.pool, device, size);
+                    let frame = scaled_frame(glass.frame, scale);
+                    let drawn =
+                        pass.run(device, queue, encoder, &first, &after, &kept, glass, frame)?;
+                    bound.clear();
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &canvas_picture(if drawn { kept } else { first }, size),
                         Placement::canvas(size.0, size.1),
                     ));
                 }

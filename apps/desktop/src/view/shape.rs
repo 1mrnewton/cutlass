@@ -2,13 +2,13 @@
 //! image, Animation and Tracking.
 //!
 //! Vector image is the clip's Transform with the shape's own size first,
-//! then Fill, Stroke, Corner radius, Shadow and Soft edge, each switched on
-//! or off by its box. Each number row keys on its own; Tracking is the item's own, in
+//! then Fill, Stroke, Corner radius, Shadow, Soft edge, Frost and Glass,
+//! each switched on or off by its box. Each number row keys on its own; Tracking is the item's own, in
 //! `follow.rs`.
 
 use cutlass_model::{
     GradientStop, MAX_GRADIENT_STOPS, MaterialShape, SHAPE_FILL, SHAPE_SHADOW, SHAPE_STROKE_WIDTH,
-    ShapeGradient, ShapeKind, ShapeStyleKey as Key, StrokeCap, StrokeJoin,
+    ShapeGlass, ShapeGradient, ShapeKind, ShapeStyleKey as Key, StrokeCap, StrokeJoin,
 };
 use egui::{ComboBox, Ui};
 
@@ -102,6 +102,7 @@ pub(super) fn shape_panel(
     // A line has no inside to frost.
     if !line {
         frost(shell, ui, state, &shape);
+        glass(shell, ui, state, &shape);
     }
     super::track_matte::track_matte(shell, ui, state);
 }
@@ -144,6 +145,77 @@ fn frost(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mat
                 send(shell, |shell| shell.set_shape_frost(value / 100.0));
             }
         });
+    });
+}
+
+/// The shape as a pane of curved glass: what is behind it bends through
+/// its rounded edge and a light catches the rim.
+fn glass(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
+    let stored = shape.glass.clone();
+    let on = stored.is_some();
+    let header = section(ui, state, "shape-glass", "Glass", Some((on, true)), true);
+    if header.toggled {
+        send(shell, Shell::toggle_shape_glass);
+    }
+    if header.reset && on {
+        send(shell, |shell| shell.set_shape_glass(&ShapeGlass::default()));
+    }
+    if !header.open {
+        return;
+    }
+    let glass = stored.unwrap_or_default();
+    body(ui, |ui| {
+        ui.add_enabled_ui(on, |ui| {
+            let mut changed = None;
+            if let Some(value) = percent(ui, state, "shape-glass-edge", "Edge", glass.edge) {
+                // An edge of 0 has no curve to bend through.
+                changed = Some(ShapeGlass {
+                    edge: value.max(0.01),
+                    ..glass.clone()
+                });
+            }
+            if let Some(value) = percent(ui, state, "shape-glass-bend", "Bend", glass.bend) {
+                changed = Some(ShapeGlass {
+                    bend: value,
+                    ..glass.clone()
+                });
+            }
+            if let Some(value) = percent(ui, state, "shape-glass-shine", "Shine", glass.shine) {
+                changed = Some(ShapeGlass {
+                    shine: value,
+                    ..glass.clone()
+                });
+            }
+            if let Some(value) = percent(ui, state, "shape-glass-split", "Split", glass.split) {
+                changed = Some(ShapeGlass {
+                    split: value,
+                    ..glass.clone()
+                });
+            }
+            let light = slider(
+                ui,
+                state,
+                "shape-glass-light",
+                "Light",
+                glass.light.round(),
+                0.0..=359.0,
+                |v| format!("{v:.0}°"),
+            );
+            if let Some(value) = light {
+                changed = Some(ShapeGlass {
+                    light: value,
+                    ..glass.clone()
+                });
+            }
+            if let Some(mut next) = changed {
+                // All three at 0 would take the glass off; the switch does that.
+                if next.bend == 0.0 && next.shine == 0.0 && next.split == 0.0 {
+                    next.shine = 0.01;
+                }
+                send(shell, |shell| shell.set_shape_glass(&next));
+            }
+        });
+        ui.add_space(ROW_GAP);
     });
 }
 

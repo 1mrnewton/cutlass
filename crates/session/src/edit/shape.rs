@@ -356,6 +356,37 @@ pub fn set_shape_frost(
     Ok(())
 }
 
+/// Make the shape a pane of curved glass with `glass`'s amounts, keeping
+/// any fields a later version wrote on the glass it had. `bend`, `shine`
+/// and `split` all 0 take the glass off; `light` is kept within one turn.
+pub fn set_shape_glass(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    glass: &cutlass_model::ShapeGlass,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    let share = 0.0..=1.0;
+    if ![glass.edge, glass.bend, glass.shine, glass.split]
+        .iter()
+        .all(|amount| share.contains(amount))
+        || !glass.light.is_finite()
+    {
+        return Err(EditError::ShapeStyle);
+    }
+    let shape = &mut draft.materials.shapes[index];
+    if glass.bend == 0.0 && glass.shine == 0.0 && glass.split == 0.0 {
+        shape.glass = None;
+        return Ok(());
+    }
+    let kept = shape.glass.take().map(|kept| kept.rest).unwrap_or_default();
+    shape.glass = Some(cutlass_model::ShapeGlass {
+        light: glass.light.rem_euclid(360.0),
+        rest: kept,
+        ..glass.clone()
+    });
+    Ok(())
+}
+
 /// Draw only the part of the stroke from `start` to `end` of the outline,
 /// each 0 to 1, moved along by `offset` outline lengths. A trim that cuts
 /// nothing is stored as none.
@@ -689,6 +720,65 @@ mod tests {
         assert!(draft.materials.shapes[0].trim.is_some());
         set_shape_trim(&mut draft, &seg, 0.0, 1.0, 0.3).unwrap();
         assert_eq!(draft.materials.shapes[0].trim, None);
+    }
+
+    #[test]
+    fn glass_is_stored_in_range_keeps_later_fields_and_all_zero_takes_it_off() {
+        let mut draft = placed(ShapeKind::Rectangle);
+        let seg = SegmentId::new("seg");
+        let glass = cutlass_model::ShapeGlass {
+            bend: 0.8,
+            light: -90.0,
+            ..cutlass_model::ShapeGlass::default()
+        };
+        set_shape_glass(&mut draft, &seg, &glass).unwrap();
+        let stored = draft.materials.shapes[0].glass.clone().unwrap();
+        assert!((stored.bend - 0.8).abs() < f64::EPSILON);
+        assert!((stored.light - 270.0).abs() < f64::EPSILON);
+        draft.materials.shapes[0]
+            .glass
+            .as_mut()
+            .unwrap()
+            .rest
+            .insert("later".to_owned(), serde_json::json!(1));
+        set_shape_glass(&mut draft, &seg, &cutlass_model::ShapeGlass::default()).unwrap();
+        let stored = draft.materials.shapes[0].glass.clone().unwrap();
+        assert_eq!(stored.rest["later"], 1);
+        assert!((stored.bend - cutlass_model::SHAPE_GLASS.1).abs() < f64::EPSILON);
+        for wrong in [
+            cutlass_model::ShapeGlass {
+                edge: 1.1,
+                ..cutlass_model::ShapeGlass::default()
+            },
+            cutlass_model::ShapeGlass {
+                bend: -0.1,
+                ..cutlass_model::ShapeGlass::default()
+            },
+            cutlass_model::ShapeGlass {
+                split: f64::NAN,
+                ..cutlass_model::ShapeGlass::default()
+            },
+            cutlass_model::ShapeGlass {
+                light: f64::INFINITY,
+                ..cutlass_model::ShapeGlass::default()
+            },
+        ] {
+            assert_eq!(
+                set_shape_glass(&mut draft, &seg, &wrong),
+                Err(EditError::ShapeStyle)
+            );
+        }
+        assert_eq!(draft.materials.shapes[0].glass.as_ref().unwrap(), &stored);
+        let off = cutlass_model::ShapeGlass {
+            bend: 0.0,
+            shine: 0.0,
+            split: 0.0,
+            ..cutlass_model::ShapeGlass::default()
+        };
+        set_shape_glass(&mut draft, &seg, &off).unwrap();
+        assert_eq!(draft.materials.shapes[0].glass, None);
+        // Only a shape takes glass.
+        assert!(set_shape_glass(&mut draft, &SegmentId::new("none"), &glass).is_err());
     }
 
     #[test]

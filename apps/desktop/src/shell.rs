@@ -17503,6 +17503,34 @@ mod tests {
         assert!(desktop.set_shape_frost(9.0).is_err());
         desktop.undo().unwrap();
         assert!(desktop.shape().unwrap().frost.abs() < 1e-9);
+
+        // Glass switched on over a solid fill makes the fill a faint tint
+        // so the glass shows; one undo takes both back.
+        let before = desktop.shape().unwrap();
+        assert!(before.global_alpha > super::shape::GLASS_FILL_MOST);
+        desktop.toggle_shape_glass().unwrap();
+        let glassy = desktop.shape().unwrap();
+        assert_eq!(glassy.glass, Some(cutlass_model::ShapeGlass::default()));
+        assert_eq!(glassy.color, super::shape::GLASS_TINT.0);
+        desktop.undo().unwrap();
+        let back = desktop.shape().unwrap();
+        assert_eq!(back.glass, None);
+        assert_eq!(
+            (back.color.clone(), back.global_alpha),
+            (before.color, before.global_alpha)
+        );
+        // Over a faint fill it leaves the fill alone, and switches off.
+        desktop.set_shape_fill("#00ff00", 0.1).unwrap();
+        desktop.toggle_shape_glass().unwrap();
+        assert_eq!(desktop.shape().unwrap().color, "#00ff00");
+        let bent = cutlass_model::ShapeGlass {
+            bend: 0.9,
+            ..cutlass_model::ShapeGlass::default()
+        };
+        desktop.set_shape_glass(&bent).unwrap();
+        assert_eq!(desktop.shape().unwrap().glass, Some(bent));
+        desktop.toggle_shape_glass().unwrap();
+        assert_eq!(desktop.shape().unwrap().glass, None);
     }
 
     #[test]

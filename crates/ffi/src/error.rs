@@ -196,7 +196,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::NotText => "a text style belongs on text".to_owned(),
         EditError::NotShape => "a shape style belongs on a shape".to_owned(),
         EditError::ShapeStyle => {
-            "that shape size, stroke, trim, corner, shadow, softness or frost is out of range"
+            "that shape size, stroke, trim, corner, shadow, softness, frost or glass is out of range"
                 .to_owned()
         }
         EditError::TextSize => "the text size must be greater than zero and at most 512".to_owned(),

@@ -116,6 +116,8 @@ pub fn register_codecs_with(
     // writes HEVC with it on Linux and with hardware encode off.
     cutlass_hevc::register_decoders(&mut decoders);
     cutlass_hevc::register_encoders(&mut encoders);
+    // HEIC photos: the Rust HEVC decoder on each tile, on every platform.
+    cutlass_heic::register_decoders(&mut decoders);
     cutlass_mpeg2::register_decoders(&mut decoders);
     cutlass_mpeg2::register_encoders(&mut encoders);
     cutlass_mpeg4::register_engine_decoders(&mut decoders);

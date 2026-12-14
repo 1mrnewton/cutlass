@@ -22,6 +22,9 @@ pub(crate) fn installed_readers() -> ReaderFactory {
 /// WebM, MPEG-TS, raw AAC, MP3, and stills, decoded with `decoders`.
 pub(crate) fn readers_with(decoders: DecodeFactory) -> ReaderFactory {
     let mut readers = ReaderFactory::new();
+    // Stills first: a HEIC photo is an ISO base media file, and the first
+    // family that accepts a file opens it.
+    readers.register_container(cutlass_still::probe, open_still);
     readers.register_container(probe_isobmff, open_isobmff);
     readers.register_container(cutlass_avi::probe, open_avi);
     readers.register_container(cutlass_riff::probe, open_wav);
@@ -31,7 +34,6 @@ pub(crate) fn readers_with(decoders: DecodeFactory) -> ReaderFactory {
     readers.register_container(cutlass_ogg::probe, open_ogg);
     readers.register_container(cutlass_mpegts::probe, open_ts);
     readers.register_container(cutlass_matroska::probe, open_matroska);
-    readers.register_container(cutlass_still::probe, open_still);
     // Before MP3: an ID3v2 tag alone also matches MP3.
     readers.register_container(cutlass_adts::probe, open_adts);
     readers.register_container(probe_mp3, open_mp3);

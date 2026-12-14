@@ -23,6 +23,9 @@ use cutlass_still::{StillDemux, still_limits};
 #[must_use]
 pub fn readers() -> ReaderFactory {
     let mut readers = ReaderFactory::new();
+    // Stills first: a HEIC photo is an ISO base media file, and the first
+    // family that accepts a file opens it.
+    readers.register_container(cutlass_still::probe, open_still);
     readers.register_container(probe_isobmff, open_isobmff);
     readers.register_container(cutlass_avi::probe, open_avi);
     readers.register_container(cutlass_riff::probe, open_wav);
@@ -31,7 +34,6 @@ pub fn readers() -> ReaderFactory {
     readers.register_container(cutlass_flac_container::probe, open_flac);
     readers.register_container(cutlass_ogg::probe, open_ogg);
     readers.register_container(cutlass_mpegts::probe, open_ts);
-    readers.register_container(cutlass_still::probe, open_still);
     // Before MP3: an ID3v2 tag alone also matches MP3.
     readers.register_container(cutlass_adts::probe, open_adts);
     readers.register_container(probe_mp3, open_mp3);
@@ -79,6 +81,8 @@ pub fn decoders() -> DecodeFactory {
     // On Apple the platform claims MPEG-4 Visual. Its opener here decodes
     // that codec when the platform opener is absent.
     cutlass_hevc::register_decoders(&mut decoders);
+    // HEIC photos: the Rust HEVC decoder on each tile, on every platform.
+    cutlass_heic::register_decoders(&mut decoders);
     cutlass_mpeg2::register_decoders(&mut decoders);
     cutlass_mpeg4::register_engine_decoders(&mut decoders);
     cutlass_pcm::register_decoders(&mut decoders);

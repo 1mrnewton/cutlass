@@ -7,6 +7,7 @@
 use crate::fail::{Fail, as_u64};
 use crate::frame::{Frame, FrameControl, Sequence, StillKind};
 use crate::gif::parse as parse_gif;
+use crate::heif::parse as parse_heif;
 use crate::jpeg::parse as parse_jpeg;
 use crate::limits::{MAX_FRAMES, file_cap};
 use crate::png::parse as parse_png;
@@ -287,6 +288,7 @@ fn parse_file(file: &[u8]) -> Result<Sequence, Fail> {
         0x89 => parse_png(file),
         b'G' => parse_gif(file),
         b'R' => parse_webp(file),
+        0x00 => parse_heif(file),
         _ => Err(Fail::Unrecognized),
     }
 }
@@ -304,6 +306,18 @@ fn read_file<R: Read + Seek>(input: &mut Input<R>) -> Result<Vec<u8>, OpenError>
         None => 12,
     };
     let mut prefix = read_up_to(input, prefix_len)?;
+    // A HEIF file whose major brand is generic names its codec in the
+    // compatible brands after it: read the rest of the `ftyp` box.
+    if let cutlass_container::ProbeResult::NeedBytes { need, .. } = probe(&prefix)
+        && prefix.len() == prefix_len
+        && need > prefix.len()
+        && need <= crate::heif::MAX_FTYP_BYTES
+    {
+        let more = input.length().map_or(need, |length| {
+            need.min(usize::try_from(length).unwrap_or(need))
+        });
+        prefix.extend(read_up_to(input, more - prefix.len())?);
+    }
     match probe(&prefix) {
         cutlass_container::ProbeResult::NeedBytes { need, .. } => {
             return Err(OpenError::Truncated {

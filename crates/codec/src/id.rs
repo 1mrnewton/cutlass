@@ -36,6 +36,9 @@ pub enum CodecId {
     Png,
     Webp,
     Gif,
+    /// A HEIF photo whose picture is HEVC: one tile, or a grid of tiles
+    /// joined into one picture. The packet is the whole file.
+    Heic,
 }
 
 /// A container family this workspace has a crate for.
@@ -166,6 +169,7 @@ mod tests {
             CodecId::Png => "png",
             CodecId::Webp => "webp",
             CodecId::Gif => "gif",
+            CodecId::Heic => "heic",
         }
     }
 

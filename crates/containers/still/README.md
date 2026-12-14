@@ -1,6 +1,6 @@
 # cutlass-still
 
-`cutlass-still` reads and writes a JPEG, PNG, WebP, or GIF file that is not inside a movie. It demuxes the file into packets, one per picture, and muxes packets back into a file. It does not decode pixels: Huffman, inflate, and LZW are left to the codec crates. The crate is safe Rust (`#![forbid(unsafe_code)]`). The desktop app opens these files with `StillDemux`, and the export crate writes GIF and animated WebP files with `StillMux`.
+`cutlass-still` reads and writes a JPEG, PNG, WebP, or GIF file that is not inside a movie, and reads a HEIC photo. It demuxes the file into packets, one per picture, and muxes packets back into a file. It does not decode pixels: Huffman, inflate, and LZW are left to the codec crates. The crate is safe Rust (`#![forbid(unsafe_code)]`). The desktop app opens these files with `StillDemux`, and the export crate writes GIF and animated WebP files with `StillMux`.
 
 ## What it supports
 
@@ -11,6 +11,9 @@
 | Still WebP (`VP8 `, `VP8L`, or `VP8X` without the animation flag) | One packet: the file bytes | None |
 | Animated WebP | One packet per `ANMF` chunk, in file order | `WEBP_TIMESCALE`, 1000 ticks per second |
 | GIF87a and GIF89a | One packet per image, in file order | `GIF_TIMESCALE`, 100 ticks per second, also for a one-image GIF |
+| HEIC (`ftyp` brand `heic`, `heix`, `heim` or `heis`, or `mif1`/`mif2` naming one of them) | One packet: the file bytes, codec `Heic` | None |
+
+A HEIC file is an ISO base media file, so a reader that also opens movies tries this crate first. The `heif` module reads the primary item: its HEVC tiles and their grid, the `hvcC` configuration, the size, the colour (`nclx` or an ICC profile) and the clean aperture, turn and mirror, in the order the file lists them. The stream's size is the picture after those, so an iPhone photo stored as 4032 by 3024 and a turn reports 3024 by 4032. `cutlass-heic` decodes the packet. Thumbnail items, depth and gain maps, Exif and a burst's other pictures are not read. An AVIF (AV1 in HEIF) is refused.
 
 For GIF and animated WebP the first packet starts at byte 0, so it carries the header. The trailer, or the tail of the RIFF form, stays on the last packet. Joining the packets gives the file back. Only the first frame is a keyframe. Bytes after a JPEG's EOI or a PNG's `IEND` stay in the one packet.
 
@@ -22,7 +25,7 @@ The stream carries the picture size (`FrameSize`): the first SOF segment of a JP
 
 What is refused:
 
-- Any other signature: `OpenError::Unrecognized`. `probe` refuses a movie header (`ftyp`, EBML, RIFF `AVI ` or `WAVE`) within the first 12 bytes.
+- Any other signature: `OpenError::Unrecognized`. `probe` refuses a movie header (an `ftyp` without a HEIC brand, EBML, RIFF `AVI ` or `WAVE`).
 - A file above 128 MiB, a JPEG segment, PNG chunk, RIFF chunk, or GIF sub-block whose size runs past the remaining bytes, more than 4096 frames, or WebP chunks nested deeper than the children of `ANMF`: `OpenError::HostileSize`.
 - A cut-off signature or body: `OpenError::Truncated`.
 - A PNG chunk with a wrong CRC-32: `OpenError::Source`.
@@ -31,7 +34,7 @@ What is refused:
 
 ## Using it
 
-- `probe` and `StillProbe` decide from the first `PROBE_BYTES` (12). A short prefix of a known signature asks for more bytes.
+- `probe` and `StillProbe` decide from the first `PROBE_BYTES` (12). A short prefix of a known signature asks for more bytes. A file that starts with an `ftyp` box asks for the whole box (at most 256 bytes) and is accepted only with a HEIC brand.
 - `StillDemux::open` takes a `cutlass_container::Input`. `still_limits()` gives the limits to build it with. `StillDemux` implements `cutlass_container::Demux`.
 - `kind()` is `StillKind::Jpeg`, `Png`, `Webp`, or `Gif`. `animated()`, `loop_count()`, `media_end()`, `frame_count()`, and `frame()` describe the sequence.
 - `StillMux::new()` implements `cutlass_container::Mux`. It writes into memory; `bytes()` is the finished file.
@@ -84,7 +87,7 @@ The demuxer reads the whole file into memory at open and keeps it. Each packet r
 Gaps, also listed in the `UNSUPPORTED` constant:
 
 - APNG frames are not split. The file is one PNG packet.
-- HEIC and AVIF are not this crate's signatures. They are ISO base media files.
+- HEIC is read only: `StillMux` does not write it. Only the primary picture is read. AVIF is not read.
 - No pixel decode, Huffman, inflate, or LZW.
 - A still picture gets no invented frame rate. Its timestamp stays missing.
 - A loop count never repeats packets.

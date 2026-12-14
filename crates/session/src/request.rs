@@ -104,6 +104,9 @@ pub enum Arrange {
     Front,
     /// Below every clip it overlaps.
     Back,
+    /// At this place among the clips it overlaps, counted from the front:
+    /// 0 is the front. A place past the back is the back.
+    To(u32),
 }
 
 /// One change. A combo is a slice of these.

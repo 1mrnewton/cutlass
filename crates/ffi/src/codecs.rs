@@ -40,8 +40,9 @@ pub fn readers() -> ReaderFactory {
 }
 
 /// FLAC, ALAC, MP3, AC-3, E-AC-3, Opus, Vorbis, WebP and Motion JPEG, the
-/// platform decoders for this OS, then PNG, GIF, JPEG, AAC, AV1, H.264, VP8,
-/// VP9, HEVC, MPEG-2, MPEG-4 Visual, PCM and ProRes, in the desktop's order.
+/// platform decoders for this OS, then PNG, GIF, JPEG, AAC (with MediaCodec
+/// after it on Android, for HE-AAC), AV1, H.264, VP8, VP9, HEVC, MPEG-2,
+/// MPEG-4 Visual, PCM and ProRes, in the desktop's order.
 #[must_use]
 pub fn decoders() -> DecodeFactory {
     let mut decoders = DecodeFactory::new();
@@ -69,6 +70,9 @@ pub fn decoders() -> DecodeFactory {
     cutlass_gif::register_decoders(&mut decoders);
     cutlass_jpeg::register_decoders(&mut decoders);
     cutlass_aac::register_decoders(&mut decoders);
+    // MediaCodec after it, for the HE-AAC the Rust decoder declines.
+    #[cfg(target_os = "android")]
+    cutlass_platform_android::register_audio_decoders(&mut decoders);
     cutlass_av1::register_decoders(&mut decoders);
     cutlass_h264::register_decoders(&mut decoders);
     cutlass_vp8::register_engine_decoders(&mut decoders);

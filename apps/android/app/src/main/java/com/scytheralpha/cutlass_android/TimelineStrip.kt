@@ -55,6 +55,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -102,6 +104,7 @@ import uniffi.cutlass_ffi_bindings.Lane
 import uniffi.cutlass_ffi_bindings.RowGroup
 import uniffi.cutlass_ffi_bindings.LaneKind
 import uniffi.cutlass_ffi_bindings.Tile
+import uniffi.cutlass_ffi_bindings.TimelineLine
 import uniffi.cutlass_ffi_bindings.Wave
 
 // Sizes are in dp, as the iOS strip's points. The model's pixelSize is dp
@@ -110,6 +113,15 @@ import uniffi.cutlass_ffi_bindings.Wave
 
 private const val RULER_HEIGHT = 26f
 private const val LANE_GAP = 8f
+
+/** Room between the ruler and main, where the lines of the kinds not open are drawn. */
+private const val MAIN_TOP = 10f
+
+/** A kind's line by main: how thick, from one line to the next, and its gap to main. */
+private const val LINE_THICKNESS = 1f
+private const val LINE_STEP = 2.75f
+private const val LINE_ABOVE_GAP = 3f
+private const val LINE_BELOW_GAP = 3f
 private const val SQUARE = 52f
 
 /** The band a video's sound draws in over the foot of its picture. */
@@ -251,7 +263,7 @@ fun TimelineStrip(
         ) {
             val width = maxWidth.value
             val middle = width / 2
-            val shown = maxHeight.value - RULER_HEIGHT - 6
+            val shown = maxHeight.value - RULER_HEIGHT - MAIN_TOP
             // Laid out around the anchor; the playhead is read only where
             // the rows and the ruler are slid, so play recomposes nothing here.
             val origin = middle - model.stripX(state.anchorUs)
@@ -275,7 +287,7 @@ fun TimelineStrip(
             Ruler(model, origin, slide.benchDraw("ruler").fillMaxWidth().height(RULER_HEIGHT.dp))
             Box(
                 Modifier
-                    .padding(top = (RULER_HEIGHT + 6).dp)
+                    .padding(top = RULER_HEIGHT.dp)
                     .fillMaxSize()
                     .clipToBounds(),
             ) {
@@ -284,6 +296,8 @@ fun TimelineStrip(
                 val scrolled = Modifier.offset { IntOffset(0, state.scrollY.dp.roundToPx()) }
                 Column(
                     Modifier
+                        // Inside the clip, so the lines above main show.
+                        .padding(top = MAIN_TOP.dp)
                         .then(slide)
                         .fillMaxWidth()
                         .wrapContentHeight(Alignment.Top, unbounded = true),
@@ -298,11 +312,13 @@ fun TimelineStrip(
                                         .zIndex(2f)
                                         .drawBehind {
                                             val gap = (LANE_GAP / 2).dp.toPx()
+                                            val top = MAIN_TOP.dp.toPx()
                                             drawRect(
                                                 Palette.strip,
-                                                topLeft = Offset(-size.width, -gap),
-                                                size = Size(size.width * 3, size.height + gap * 2),
+                                                topLeft = Offset(-size.width, -top),
+                                                size = Size(size.width * 3, size.height + top + gap),
                                             )
+                                            kindLines(model, origin)
                                         }
                                 } else {
                                     scrolled
@@ -333,7 +349,7 @@ fun TimelineStrip(
             AddButton(
                 enabled = !model.isOpening && !model.isImporting,
                 onAdd = onAdd,
-                modifier = Modifier.offset(x = (width - 52).dp, y = (RULER_HEIGHT + 12).dp),
+                modifier = Modifier.offset(x = (width - 52).dp, y = (RULER_HEIGHT + MAIN_TOP + 6).dp),
             )
         }
     }
@@ -342,6 +358,43 @@ fun TimelineStrip(
 // Time and dp
 
 private fun EditorModel.stripX(time: Long): Float = (time * pixelSize).toFloat()
+
+/**
+ * The kinds not open while one is, each a thin line by main where its clips are, as Rust lays them
+ * out: the picture kinds above main, the last nearest it, audio below. Drawn in main's own space.
+ */
+private fun DrawScope.kindLines(model: EditorModel, origin: Float) {
+    val above = model.lines.filter { it.above }
+    val below = model.lines.filter { !it.above }
+    val thick = LINE_THICKNESS.dp.toPx()
+    fun draw(line: TimelineLine, y: Float) {
+        for (span in line.spans) {
+            val left = (origin + model.stripX(span.startUs)).dp.toPx()
+            val width = maxOf(model.stripX(span.endUs - span.startUs).dp.toPx(), thick)
+            drawRoundRect(
+                lineColor(line.group),
+                topLeft = Offset(left, y),
+                size = Size(width, thick),
+                cornerRadius = CornerRadius(thick / 2),
+            )
+        }
+    }
+    above.forEachIndexed { place, line ->
+        val fromMain = above.size - 1 - place
+        draw(line, -(LINE_ABOVE_GAP + LINE_STEP * fromMain).dp.toPx() - thick)
+    }
+    below.forEachIndexed { place, line ->
+        draw(line, size.height + (LINE_BELOW_GAP + LINE_STEP * place).dp.toPx())
+    }
+}
+
+/** Each kind's line colour, brighter than its clips' so a thin line shows. */
+private fun lineColor(group: RowGroup): Color = when (group) {
+    RowGroup.OVERLAYS -> Color(70, 170, 180)
+    RowGroup.AUDIO -> Color(80, 140, 230)
+    RowGroup.TEXT_AND_STICKERS -> Color(215, 140, 55)
+    RowGroup.EFFECTS -> Palette.white(0.6)
+}
 
 private fun EditorModel.micros(points: Float): Long = (points / pixelSize).toLong()
 

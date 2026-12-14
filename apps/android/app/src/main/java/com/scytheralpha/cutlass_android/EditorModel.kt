@@ -33,6 +33,7 @@ import uniffi.cutlass_ffi_bindings.CanvasRatio
 import uniffi.cutlass_ffi_bindings.Clip
 import uniffi.cutlass_ffi_bindings.RowGroup
 import uniffi.cutlass_ffi_bindings.focusAfterSelect
+import uniffi.cutlass_ffi_bindings.timelineLines
 import uniffi.cutlass_ffi_bindings.timelineRows
 import uniffi.cutlass_ffi_bindings.ClipMask
 import uniffi.cutlass_ffi_bindings.ClipAnimations
@@ -60,6 +61,7 @@ import uniffi.cutlass_ffi_bindings.TextStyle
 import uniffi.cutlass_ffi_bindings.TextStyleChange
 import uniffi.cutlass_ffi_bindings.Tick
 import uniffi.cutlass_ffi_bindings.Tile
+import uniffi.cutlass_ffi_bindings.TimelineLine
 import uniffi.cutlass_ffi_bindings.ToolBar
 import uniffi.cutlass_ffi_bindings.Wave
 import uniffi.cutlass_ffi_bindings.animationPresets
@@ -114,6 +116,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** The rows the timeline draws, top first, as Rust groups [lanes]. */
     var rows by mutableStateOf(emptyList<ShownRow>())
+        private set
+
+    /** The kinds not open while one is, each a thin line by main. */
+    var lines by mutableStateOf(emptyList<TimelineLine>())
         private set
 
     /** While a clip is held to move, the rows stay as they are; the focus catches up on release. */
@@ -1504,6 +1510,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             ShownRow(lane, indices, row.group, row.summary, row.stacked.toSet())
         }
         if (grouped != rows) rows = grouped
+        val lined = timelineLines(lanes, rowFocus)
+        if (lined != lines) lines = lined
     }
 
     /**

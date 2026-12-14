@@ -184,6 +184,12 @@ pub struct TimelineRow {
     pub group: Option<RowGroup>,
     /// More than one lane on one line: a clip on it moves in time only.
     pub summary: bool,
+    /// On a summary row, its clips' ids in the order to draw them, bottom
+    /// first; empty on a row of one lane, which draws its clips in place.
+    pub order: Vec<String>,
+    /// On a summary row, the clips drawn over another that overlaps them:
+    /// each shows the edge of a card behind it.
+    pub stacked: Vec<String>,
 }
 
 /// The rows to draw for `lanes`, top first, with `focus` in focus: main
@@ -198,16 +204,58 @@ pub fn timeline_rows(lanes: Vec<Lane>, focus: Option<RowGroup>) -> Vec<TimelineR
         .collect();
     cutlass_ffi::grouped_rows(&kinds, focus.map(Into::into))
         .into_iter()
-        .map(|row| TimelineRow {
-            lanes: row
-                .lanes
-                .into_iter()
-                .map(|index| u32::try_from(index).unwrap_or(u32::MAX))
-                .collect(),
-            group: row.group.map(Into::into),
-            summary: row.summary,
+        .map(|row| {
+            let (order, stacked) = if row.summary {
+                stack_row(&lanes, &row.lanes)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            TimelineRow {
+                lanes: row
+                    .lanes
+                    .into_iter()
+                    .map(|index| u32::try_from(index).unwrap_or(u32::MAX))
+                    .collect(),
+                group: row.group.map(Into::into),
+                summary: row.summary,
+                order,
+                stacked,
+            }
         })
         .collect()
+}
+
+/// The draw order and the stacked clips of the row drawing `rows` of
+/// `lanes`, as [`cutlass_ffi::stack_clips`] decides them.
+fn stack_row(lanes: &[Lane], rows: &[usize]) -> (Vec<String>, Vec<String>) {
+    let clips: Vec<&Clip> = rows
+        .iter()
+        .filter_map(|index| lanes.get(*index))
+        .flat_map(|lane| lane.clips.iter())
+        .collect();
+    let spans: Vec<cutlass_ffi::StackClip> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(place, index)| lanes.get(*index).map(|lane| (place, lane)))
+        .flat_map(|(place, lane)| {
+            lane.clips.iter().map(move |clip| cutlass_ffi::StackClip {
+                lane: place,
+                start: clip.start_us,
+                end: clip.start_us.saturating_add(clip.duration_us.max(0)),
+            })
+        })
+        .collect();
+    let mut order = Vec::with_capacity(clips.len());
+    let mut stacked = Vec::new();
+    for (index, covers) in cutlass_ffi::stack_clips(&spans) {
+        if let Some(clip) = clips.get(index) {
+            order.push(clip.id.clone());
+            if covers {
+                stacked.push(clip.id.clone());
+            }
+        }
+    }
+    (order, stacked)
 }
 
 /// The focus once `clip_id` is selected, after `previous`: nil with no
@@ -4543,6 +4591,13 @@ mod tests {
             "main first, then audio, then text and stickers"
         );
         assert!(rows[2].summary);
+        assert_eq!(rows[2].order, ["title", "sticker"]);
+        assert_eq!(
+            rows[2].stacked,
+            ["sticker"],
+            "both start at 0: the lower lane's is drawn over the title"
+        );
+        assert!(rows[0].order.is_empty(), "a row of one lane draws in place");
         let focus = focus_after_select(lanes.clone(), None, Some("sticker".to_owned()));
         assert_eq!(focus, Some(TextAndStickers));
         let rows = timeline_rows(lanes.clone(), focus);

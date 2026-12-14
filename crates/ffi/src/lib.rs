@@ -105,7 +105,9 @@ pub use cutlass_editor::{
     drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
     volume_at, volume_position,
 };
-pub use cutlass_editor::{GroupedRow, RowGroup, focus_after_select, grouped_rows};
+pub use cutlass_editor::{
+    GroupedRow, RowGroup, StackClip, focus_after_select, grouped_rows, stack_clips,
+};
 pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};

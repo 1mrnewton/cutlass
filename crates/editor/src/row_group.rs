@@ -153,6 +153,44 @@ fn rows_in_lane_order(
     rows
 }
 
+/// A clip on a row of several lanes: its lane's place on that row, 0 the
+/// top, and the time it covers, `start` to `end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StackClip {
+    pub lane: usize,
+    pub start: i64,
+    pub end: i64,
+}
+
+/// How a row of several lanes draws `clips`: their indices, bottom first,
+/// each with whether it is stacked.
+///
+/// A clip that starts later is drawn over one that starts earlier; of two
+/// that start together, the lower lane's is drawn over, as the reference
+/// editor draws them. A clip is stacked
+/// when one drawn before it overlaps it in time: that one is under it,
+/// partly or wholly hidden, and the row shows the edge of a card behind it.
+#[must_use]
+pub fn stack_clips(clips: &[StackClip]) -> Vec<(usize, bool)> {
+    let mut order: Vec<usize> = (0..clips.len()).collect();
+    order.sort_by_key(|&index| {
+        let clip = clips[index];
+        (clip.start, clip.lane)
+    });
+    order
+        .iter()
+        .enumerate()
+        .map(|(place, &index)| {
+            let clip = clips[index];
+            let stacked = order[..place].iter().any(|&below| {
+                let under = clips[below];
+                under.start < clip.end && clip.start < under.end
+            });
+            (index, stacked)
+        })
+        .collect()
+}
+
 /// The focus once the selection is the clip on `selected`, given as its
 /// lane's group and whether that lane is main, after `previous`.
 ///
@@ -173,6 +211,33 @@ pub fn focus_after_select(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn clip(lane: usize, start: i64, end: i64) -> StackClip {
+        StackClip { lane, start, end }
+    }
+
+    #[test]
+    fn a_later_clip_is_drawn_over_and_stacked_on_one_it_hides() {
+        // The reference layout: kga on the bottom lane runs under kkk and
+        // hi, which start together on the two lanes above.
+        let clips = [clip(0, 240, 530), clip(1, 240, 530), clip(2, 130, 380)];
+        assert_eq!(
+            stack_clips(&clips),
+            [(2, false), (0, true), (1, true)],
+            "kga first, then hi, and kkk from the lower lane on top"
+        );
+    }
+
+    #[test]
+    fn clips_that_only_touch_are_not_stacked() {
+        let clips = [clip(0, 0, 100), clip(1, 100, 200), clip(0, 300, 400)];
+        assert_eq!(stack_clips(&clips), [(0, false), (1, false), (2, false)]);
+    }
+
+    #[test]
+    fn no_clips_draw_nothing() {
+        assert!(stack_clips(&[]).is_empty());
+    }
 
     const MAIN: (Option<RowGroup>, bool) = (None, true);
     const OVERLAY: (Option<RowGroup>, bool) = (Some(RowGroup::Overlays), false);

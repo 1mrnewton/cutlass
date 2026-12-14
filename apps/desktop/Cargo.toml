@@ -56,6 +56,7 @@ cutlass-ogg = { path = "../../crates/containers/ogg", version = "0.8.0" }
 cutlass-flac-container = { path = "../../crates/containers/flac", version = "0.8.0" }
 cutlass-caf = { path = "../../crates/containers/caf", version = "0.8.0" }
 cutlass-h264 = { path = "../../crates/codecs/h264", version = "0.8.0" }
+cutlass-heic = { path = "../../crates/codecs/heic", version = "0.8.0" }
 cutlass-hevc = { path = "../../crates/codecs/hevc", version = "0.8.0" }
 cutlass-av1 = { path = "../../crates/codecs/av1", version = "0.8.0" }
 cutlass-vp8 = { path = "../../crates/codecs/vp8", version = "0.8.0" }

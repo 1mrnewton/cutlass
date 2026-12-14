@@ -57,7 +57,7 @@ pub const WEBP_DEFAULT_DELAY_MS: i64 = 100;
 /// describes each one.
 pub const UNSUPPORTED: &[&str] = &[
     "apng frame sequence",
-    "heic",
+    "heic write",
     "avif",
     "pixel decode",
     "huffman",

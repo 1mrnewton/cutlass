@@ -42,7 +42,7 @@ fn the_support_matrix_names_the_clock_the_bounds_and_what_is_left_out() {
     assert_eq!(PROBE_BYTES, 12);
     for name in [
         "apng frame sequence",
-        "heic",
+        "heic write",
         "avif",
         "pixel decode",
         "huffman",
@@ -107,9 +107,16 @@ fn probe_accepts_a_finished_signature_and_waits_on_a_real_prefix() {
     assert!(matches!(probe(b"RX"), ProbeResult::Refuse { .. }));
     assert!(matches!(probe(b"RIFF????AVI "), ProbeResult::Refuse { .. }));
     assert!(matches!(probe(b"RIFF????WAVE"), ProbeResult::Refuse { .. }));
+    // An `ftyp` may be a HEIC photo: its brand decides.
     assert!(matches!(
         probe(&[0x00, 0x00, 0x00, 0x18, b'f', b't', b'y', b'p']),
-        ProbeResult::Refuse { examined: 1 }
+        ProbeResult::NeedBytes { have: 8, need: 12 }
+    ));
+    assert!(matches!(
+        probe(&[
+            0x00, 0x00, 0x00, 0x18, b'f', b't', b'y', b'p', b'i', b's', b'o', b'm'
+        ]),
+        ProbeResult::Refuse { .. }
     ));
     assert!(matches!(
         probe(&[0x1A, 0x45, 0xDF, 0xA3]),
@@ -1062,4 +1069,65 @@ fn finish_timed(packets: &[Packet], codec: CodecId, timescale: u32, ticks: i64) 
     }
     let _ = finish_mux(&mut mux, timescale, ticks);
     mux.bytes().expect("bytes").to_vec()
+}
+
+fn ftyp(major: &[u8; 4], compatible: &[&[u8; 4]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let length = 16 + 4 * compatible.len();
+    out.extend(u32::try_from(length).unwrap().to_be_bytes());
+    out.extend(b"ftyp");
+    out.extend(major);
+    out.extend([0, 0, 0, 0]);
+    for brand in compatible {
+        out.extend(*brand);
+    }
+    out
+}
+
+#[test]
+fn probe_takes_a_heic_brand_and_leaves_movies_and_avif_alone() {
+    for header in [
+        ftyp(b"heic", &[b"mif1", b"heic"]),
+        ftyp(b"mif1", &[b"mif1", b"heic"]),
+        ftyp(b"heix", &[]),
+    ] {
+        assert!(
+            matches!(probe(&header), ProbeResult::Accept { .. }),
+            "{header:?}"
+        );
+    }
+    for header in [
+        ftyp(b"isom", &[b"isom", b"mp41"]),
+        ftyp(b"avif", &[b"mif1", b"avif"]),
+        ftyp(b"mif1", &[b"mif1", b"avif"]),
+        ftyp(b"qt  ", &[]),
+    ] {
+        assert!(
+            matches!(probe(&header), ProbeResult::Refuse { .. }),
+            "{header:?}"
+        );
+    }
+    // A generic major brand names its codec further on: the probe asks
+    // for the rest of the box.
+    let generic = ftyp(b"mif1", &[b"mif1", b"heic"]);
+    assert!(matches!(
+        probe(&generic[..PROBE_BYTES]),
+        ProbeResult::NeedBytes { .. }
+    ));
+}
+
+#[test]
+fn a_heic_without_a_picture_is_refused_and_not_a_panic() {
+    let mut file = ftyp(b"heic", &[b"mif1", b"heic"]);
+    for cut in 0..file.len() {
+        let length = u64::try_from(cut).unwrap();
+        let input = Input::random(Cursor::new(file[..cut].to_vec()), length, still_limits());
+        assert!(StillDemux::open(input).is_err(), "cut at {cut}");
+    }
+    // A brand and no `meta` box.
+    file.extend(8_u32.to_be_bytes());
+    file.extend(b"free");
+    let length = u64::try_from(file.len()).unwrap();
+    let input = Input::random(Cursor::new(file), length, still_limits());
+    assert!(StillDemux::open(input).is_err());
 }

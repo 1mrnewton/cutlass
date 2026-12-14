@@ -14,6 +14,8 @@ pub enum StillKind {
     Png,
     Webp,
     Gif,
+    /// A HEIF photo of HEVC tiles. The packet is the whole file.
+    Heic,
 }
 
 impl StillKind {
@@ -24,6 +26,7 @@ impl StillKind {
             Self::Png => CodecId::Png,
             Self::Webp => CodecId::Webp,
             Self::Gif => CodecId::Gif,
+            Self::Heic => CodecId::Heic,
         }
     }
 
@@ -33,7 +36,7 @@ impl StillKind {
         match self {
             Self::Gif => GIF_TIMESCALE,
             Self::Webp if animated => WEBP_TIMESCALE,
-            Self::Jpeg | Self::Png | Self::Webp => 0,
+            Self::Jpeg | Self::Png | Self::Webp | Self::Heic => 0,
         }
     }
 }

@@ -961,6 +961,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_bench(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_bench_auto_side(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_follow_ms(
@@ -968,6 +970,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_models_question(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu(
     ): Int
@@ -2316,6 +2320,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_bench(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`gpu`: Byte,`width`: Int,`height`: Int,`runs`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_pick_bench_auto_side(`side`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_compute_name(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_follow_ms(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2324,6 +2330,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_models_ready(`root`: RustBuffer.ByValue,`feature`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_func_pick_profile_auto(`root`: RustBuffer.ByValue,`side`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_set_picks_on_cpu(`cpu`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(uniffi_out_err: UniffiRustCallStatus, 
@@ -2747,6 +2755,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_bench() and 0xFFFF) != 35662) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_bench_auto_side() and 0xFFFF) != 49541) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name() and 0xFFFF) != 41499) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2757,6 +2768,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready() and 0xFFFF) != 54100) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto() and 0xFFFF) != 54701) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu() and 0xFFFF) != 28395) {
@@ -18974,6 +18988,13 @@ sealed class PickBenchModel {
     object Face : PickBenchModel()
     
     
+    /**
+     * PP-HumanSeg v2 Lite, the person finder, from the `humanseg` folder.
+     * Last, so bindings made before it still name the others alike.
+     */
+    object People : PickBenchModel()
+    
+    
 
     
 
@@ -19002,6 +19023,7 @@ public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchM
                 )
             5 -> PickBenchModel.Inpaint
             6 -> PickBenchModel.Face
+            7 -> PickBenchModel.People
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
     }
@@ -19047,6 +19069,12 @@ public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchM
                 4UL
             )
         }
+        is PickBenchModel.People -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
     }
 
     override fun write(value: PickBenchModel, buf: ByteBuffer) {
@@ -19077,6 +19105,10 @@ public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchM
             }
             is PickBenchModel.Face -> {
                 buf.putInt(6)
+                Unit
+            }
+            is PickBenchModel.People -> {
+                buf.putInt(7)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -24454,6 +24486,20 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
+         * Make a phone video's Auto removal BiRefNet_lite read at `side` (a
+         * whole number of 32), not routed, for the bench; 0 routes it again.
+         */ fun `pickBenchAutoSide`(`side`: kotlin.UInt)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_pick_bench_auto_side(
+    
+        
+        FfiConverterUInt.lower(`side`),_status)
+}
+    
+    
+
+        /**
          * Where the picking models run now in the Cutlass folder at `root`: "gpu"
          * or "cpu". The first call on a device checks its GPU (a few seconds):
          * call it off the main thread.
@@ -24511,6 +24557,24 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
         
         FfiConverterString.lower(`root`),
         FfiConverterTypePickFeature.lower(`feature`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Where a run of Auto removal's model reading a `side` square goes on
+         * this phone's GPU, as lines of text for the bench. Slow: call it off
+         * the main thread.
+         */
+    @Throws(EditorException::class) fun `pickProfileAuto`(`root`: kotlin.String, `side`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_pick_profile_auto(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterUInt.lower(`side`),_status)
 }
     )
     }

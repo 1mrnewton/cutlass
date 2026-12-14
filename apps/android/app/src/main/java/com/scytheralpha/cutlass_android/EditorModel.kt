@@ -31,6 +31,9 @@ import uniffi.cutlass_ffi_bindings.Background
 import uniffi.cutlass_ffi_bindings.AdjustSlider
 import uniffi.cutlass_ffi_bindings.CanvasRatio
 import uniffi.cutlass_ffi_bindings.Clip
+import uniffi.cutlass_ffi_bindings.RowGroup
+import uniffi.cutlass_ffi_bindings.focusAfterSelect
+import uniffi.cutlass_ffi_bindings.timelineRows
 import uniffi.cutlass_ffi_bindings.ClipMask
 import uniffi.cutlass_ffi_bindings.ClipAnimations
 import uniffi.cutlass_ffi_bindings.ClipFilter
@@ -92,6 +95,34 @@ import uniffi.cutlass_ffi_bindings.Font as FaceInfo
 class EditorModel(project: String, private val scope: CoroutineScope) {
     var lanes by mutableStateOf(emptyList<Lane>())
         private set
+
+    private var focusValue by mutableStateOf<RowGroup?>(null)
+
+    /**
+     * The group of rows the timeline shows: null shows main and one row for each kind; a group
+     * shows main and that kind's own rows. It follows the selection ([focusAfterSelect]) and a tap
+     * on a row's icon.
+     */
+    var rowFocus: RowGroup?
+        get() = focusValue
+        set(value) {
+            if (value != focusValue) {
+                focusValue = value
+                regroup()
+            }
+        }
+
+    /** The rows the timeline draws, top first, as Rust groups [lanes]. */
+    var rows by mutableStateOf(emptyList<ShownRow>())
+        private set
+
+    /** While a clip is held to move, the rows stay as they are; the focus catches up on release. */
+    var holdingRows: Boolean = false
+        set(value) {
+            val was = field
+            field = value
+            if (was && !value) followSelection()
+        }
     var durationUs by mutableLongStateOf(0L)
         private set
     private var playheadValue by mutableLongStateOf(0L)
@@ -133,6 +164,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             if (value != selectedValue) {
                 selectedValue = value
                 refreshStage(now = true)
+                followSelection()
             }
         }
 
@@ -1441,10 +1473,62 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         rust.send({ it.editor.snapshot() }) { applySnapshot(it) }
     }
 
+    /** The focus the selection leaves, as Rust decides it. */
+    private fun followSelection() {
+        if (holdingRows) return
+        val next = focusAfterSelect(lanes, rowFocus, selectedClip)
+        if (next != rowFocus) rowFocus = next
+    }
+
+    /** Group [lanes] into the rows to draw for the focus. */
+    private fun regroup() {
+        val lanes = lanes
+        val grouped = timelineRows(lanes, rowFocus).mapNotNull { row ->
+            val indices = row.lanes.map { it.toInt() }.filter { it in lanes.indices }
+            val first = indices.firstOrNull() ?: return@mapNotNull null
+            val lane = if (row.summary) {
+                val members = indices.map { lanes[it] }
+                lanes[first].copy(
+                    main = false,
+                    group = row.group,
+                    locked = members.all { it.locked },
+                    muted = members.all { it.muted },
+                    clips = members.flatMap { it.clips }.sortedBy { it.startUs },
+                )
+            } else {
+                lanes[first]
+            }
+            ShownRow(lane, indices, row.group, row.summary)
+        }
+        if (grouped != rows) rows = grouped
+    }
+
+    /**
+     * The lane a clip dropped on drawn row [shown] goes to: that row's own lane, the clip's own
+     * lane when it was taken from a row of several, or one past the last lane below the rows.
+     */
+    fun laneRow(shown: Int, start: Int, clip: String): Int {
+        if (start in rows.indices && rows[start].summary) {
+            val own = lanes.indexOfFirst { lane -> lane.clips.any { it.id == clip } }
+            return if (own < 0) lanes.size else own
+        }
+        return rows.getOrNull(shown)?.lanes?.firstOrNull() ?: lanes.size
+    }
+
+    /** Show one kind's own rows, or every kind again, from a row's icon. */
+    fun toggleRowFocus(group: RowGroup) {
+        val next = if (rowFocus == group) null else group
+        selectedClip = null
+        rowFocus = next
+    }
+
     private fun applySnapshot(snapshot: Result<Snapshot>) {
         edits += 1
         snapshot.onSuccess { read ->
-            if (lanes != read.lanes) lanes = read.lanes
+            if (lanes != read.lanes) {
+                lanes = read.lanes
+                regroup()
+            }
             durationUs = read.durationUs
             if (ratios != read.ratios) ratios = read.ratios
             if (background != read.background) background = read.background
@@ -1938,3 +2022,15 @@ fun Frame.bitmap(): ImageBitmap? {
     bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
     return bitmap.asImageBitmap()
 }
+
+/** A row the timeline draws: one lane, or every lane of a kind on one line. */
+data class ShownRow(
+    /** What it draws: the lane itself, or one holding every clip of its lanes, earliest first. */
+    val lane: Lane,
+    /** The lanes it draws, by their index in [EditorModel.lanes]. */
+    val lanes: List<Int>,
+    val group: RowGroup?,
+    /** Several lanes on one line: a clip on it moves in time only. */
+    val summary: Boolean,
+)
+

@@ -98,6 +98,7 @@ import kotlinx.coroutines.launch
 import uniffi.cutlass_ffi_bindings.Clip
 import uniffi.cutlass_ffi_bindings.Cut
 import uniffi.cutlass_ffi_bindings.Lane
+import uniffi.cutlass_ffi_bindings.RowGroup
 import uniffi.cutlass_ffi_bindings.LaneKind
 import uniffi.cutlass_ffi_bindings.Tile
 import uniffi.cutlass_ffi_bindings.Wave
@@ -268,7 +269,7 @@ fun TimelineStrip(
                 translationX = model.stripX(state.anchorUs - model.playheadUs).dp.toPx()
             }
             var seenRows by remember { mutableStateOf(false) }
-            LaunchedEffect(model.lanes, shown) {
+            LaunchedEffect(model.rows, shown) {
                 state.scrollY = clamped(state.scrollY, state)
                 // A project's rows come after the strip shows.
                 if (!seenRows && model.lanes.isNotEmpty()) {
@@ -292,9 +293,9 @@ fun TimelineStrip(
                         .wrapContentHeight(Alignment.Top, unbounded = true),
                     verticalArrangement = Arrangement.spacedBy(LANE_GAP.dp),
                 ) {
-                    model.lanes.forEachIndexed { index, lane ->
+                    model.rows.forEachIndexed { index, shown ->
                         key(index) {
-                            LaneRow(model, state, lane, index, origin, width, openCut, openCover)
+                            LaneRow(model, state, shown.lane, index, origin, width, openCut, openCover, shown.group)
                         }
                     }
                     if (addRows(model) > 0 && model.lanes.none { it.kind == LaneKind.AUDIO }) {
@@ -329,16 +330,22 @@ private fun EditorModel.micros(points: Float): Long = (points / pixelSize).toLon
 
 private fun rowHeight(lane: Lane): Float = if (lane.main) 56f else 40f
 
-/** How many "+ Add" rows show under the others. */
+/** Whether one kind's own rows are shown, rather than every kind. */
+private fun focused(model: EditorModel): Boolean {
+    val focus = model.rowFocus ?: return false
+    return model.rows.any { it.group == focus }
+}
+
+/** How many "+ Add" rows show under the others: none while one kind's rows show. */
 private fun addRows(model: EditorModel): Int {
-    if (!model.hasClips) return 0
+    if (!model.hasClips || focused(model)) return 0
     return (if (model.lanes.any { it.kind == LaneKind.AUDIO }) 0 else 1) +
         (if (model.lanes.any { it.kind == LaneKind.TEXT }) 0 else 1)
 }
 
 /** The rows' whole height, with a gap below the last. */
 private fun rowsHeight(model: EditorModel): Float =
-    model.lanes.sumOf { (rowHeight(it) + LANE_GAP).toDouble() }.toFloat() + addRows(model) * (ADD_ROW + LANE_GAP)
+    model.rows.sumOf { (rowHeight(it.lane) + LANE_GAP).toDouble() }.toFloat() + addRows(model) * (ADD_ROW + LANE_GAP)
 
 /** `offset` kept between the top row at the top and the last row at the bottom of the shown dp. */
 private fun clamped(offset: Float, state: StripState): Float =
@@ -346,9 +353,10 @@ private fun clamped(offset: Float, state: StripState): Float =
 
 /** Scroll just far enough that the main row is in full view. */
 private fun showMain(model: EditorModel, state: StripState) {
-    val index = model.lanes.indexOfFirst { it.main }
+    val lanes = model.rows.map { it.lane }
+    val index = lanes.indexOfFirst { it.main }
     if (index < 0) return
-    val bottom = model.lanes.take(index + 1).sumOf { (rowHeight(it) + LANE_GAP).toDouble() }.toFloat()
+    val bottom = lanes.take(index + 1).sumOf { (rowHeight(it) + LANE_GAP).toDouble() }.toFloat()
     if (bottom + state.scrollY > state.shown) state.scrollY = clamped(state.shown - bottom, state)
 }
 
@@ -475,6 +483,7 @@ private fun LaneRow(
     stripWidth: Float,
     openCut: (String) -> Unit,
     openCover: () -> Unit,
+    group: RowGroup?,
 ) {
     val height = rowHeight(lane)
     val held = state.reordering
@@ -510,6 +519,9 @@ private fun LaneRow(
                 val lead = leadingPull(model, state, lane)
                 CoverButton(model.coverImage, openCover, Modifier.offset(x = (origin - 96 + lead).dp, y = ((height - 40) / 2).dp))
                 MuteButton(lane, { model.setMuted(lane, !lane.muted) }, Modifier.offset(x = (origin - 50 + lead).dp, y = ((height - 40) / 2).dp))
+            }
+            if (group != null) {
+                GroupButton(model, group, Modifier.offset(x = (origin - 48).dp, y = ((height - 36) / 2).dp))
             }
             if (lane.main && lane.clips.isEmpty()) {
                 Text(
@@ -679,6 +691,47 @@ private fun MuteButton(lane: Lane, toggle: () -> Unit, modifier: Modifier) {
         Text(if (lane.muted) "Muted" else "Sound", color = ink, fontSize = 9.sp, lineHeight = 10.sp)
     }
 }
+
+/** A grouped row's kind, left of time zero: a tap shows that kind's own rows, or every kind again. */
+@Composable
+private fun GroupButton(model: EditorModel, group: RowGroup, modifier: Modifier) {
+    val shown = model.rowFocus == group
+    Box(
+        modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Palette.white(if (shown) 0.24 else 0.14))
+            .clickable {
+                model.stopCoast()
+                model.toggleRowFocus(group)
+            }
+            .semantics {
+                contentDescription = if (shown) "Show every row" else "Show ${group.label} rows"
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        HugeIcon(group.icon, size = 18.dp, tint = Color.White.copy(alpha = if (shown) 1f else 0.7f))
+    }
+}
+
+/** The icon a grouped row shows left of time zero. */
+private val RowGroup.icon: String
+    get() = when (this) {
+        RowGroup.OVERLAYS -> "overlay"
+        RowGroup.AUDIO -> "audio"
+        RowGroup.TEXT_AND_STICKERS -> "text"
+        RowGroup.EFFECTS -> "effects"
+    }
+
+/** What its rows are called, for TalkBack. */
+private val RowGroup.label: String
+    get() = when (this) {
+        RowGroup.OVERLAYS -> "overlay"
+        RowGroup.AUDIO -> "audio"
+        RowGroup.TEXT_AND_STICKERS -> "text and sticker"
+        RowGroup.EFFECTS -> "effect"
+    }
 
 @Composable
 private fun ClipView(
@@ -1034,6 +1087,7 @@ private suspend fun PointerInputScope.move(
         val start = state.inStrip(placed, long.position, density) ?: return@awaitEachGesture
         long.consume()
         model.pause()
+        model.holdingRows = true
         model.selectedClip = clip.id
         state.heldAt = model.playheadUs
         state.moving = StripMove(clip.id, Offset.Zero)
@@ -1057,7 +1111,7 @@ private suspend fun PointerInputScope.move(
                 // are read back with it in its new place.
                 model.moveClip(
                     clip.id,
-                    row = targetRow(model.lanes, row, offset.y),
+                    row = model.laneRow(targetRow(model.rows.map { it.lane }, row, offset.y), row, clip.id),
                     startUs = clip.startUs + model.micros(offset.x + slid(model, state)),
                     snapUs = model.micros(SNAP),
                 )
@@ -1066,6 +1120,7 @@ private suspend fun PointerInputScope.move(
             model.edgeSlide(0.0)
             if (state.moving?.id == clip.id) state.moving = null
             state.heldAt = null
+            model.holdingRows = false
         }
     }
 }

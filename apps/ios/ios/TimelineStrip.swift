@@ -74,23 +74,33 @@ struct TimelineStrip: View {
                                         .allowsHitTesting(false)
                                 }
                             }
-                            .zIndex(movingIn(lane) ? 1 : 0)
+                            // Main stays under the ruler; the other rows
+                            // scroll up behind it.
+                            .background {
+                                if lane.main {
+                                    Color(white: 0.09)
+                                        .padding(.vertical, -laneGap / 2)
+                                        .padding(.horizontal, -geometry.size.width)
+                                }
+                            }
+                            .offset(y: lane.main ? 0 : scrollY)
+                            .zIndex(lane.main ? 2 : movingIn(lane) ? 1 : 0)
                     }
                     if addRows > 0, !focused, !model.lanes.contains(where: { $0.kind == .audio }) {
                         PlayheadSlide(model: model, middle: middle) {
                             addRow("Add audio", icon: "audio", action: addAudio)
                         }
+                        .offset(y: scrollY)
                     }
                     if addRows > 0, !focused, !model.lanes.contains(where: { $0.kind == .text }) {
                         PlayheadSlide(model: model, middle: middle) {
                             addRow("Add text", icon: "text", action: addText)
                         }
+                        .offset(y: scrollY)
                     }
                 }
                 // One kind's rows come and go together.
                 .animation(.easeInOut(duration: 0.2), value: model.rowFocus)
-                // The rows scroll up and down under the ruler, which stays.
-                .offset(y: scrollY)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
                 .contentShape(Rectangle())
@@ -114,16 +124,13 @@ struct TimelineStrip: View {
             .onAppear {
                 stripWidth = geometry.size.width
                 model.refreshStrip(halfWidth: middle)
-                showMain(shown: shown)
             }
             .onChange(of: model.pixelSize) { model.refreshStrip(halfWidth: middle) }
             // Time sliding under a held edge moves the edge too.
             .onChange(of: model.playheadUs) { if trimming != nil { askTrimFilm() } }
-            .onChange(of: model.rows) { before, _ in
+            .onChange(of: model.rows) {
                 model.refreshStrip(halfWidth: middle)
                 scrollY = clamped(scrollY, shown: shown)
-                // A project's rows come after the strip shows.
-                if before.isEmpty { showMain(shown: shown) }
             }
             .onChange(of: shown) { scrollY = clamped(scrollY, shown: shown) }
             .onChange(of: geometry.size.width) {
@@ -167,18 +174,11 @@ struct TimelineStrip: View {
             + (model.lanes.contains { $0.kind == .text } ? 0 : 1)
     }
 
-    /// `offset` kept between the top row at the top and the last row at
-    /// the bottom of `shown` points.
+    /// `offset` kept between the rows under main starting right under it
+    /// and the last row at the bottom of `shown` points. Main itself never
+    /// moves.
     private func clamped(_ offset: CGFloat, shown: CGFloat) -> CGFloat {
         min(0, max(offset, min(0, shown - rowsHeight)))
-    }
-
-    /// Scroll just far enough that the main row is in full view.
-    private func showMain(shown: CGFloat) {
-        let lanes = model.rows.map(\.lane)
-        guard let index = lanes.firstIndex(where: \.main) else { return }
-        let bottom = lanes[...index].reduce(0) { $0 + rowHeight($1) + laneGap }
-        if bottom + scrollY > shown { scrollY = clamped(shown - bottom, shown: shown) }
     }
 
     /// Points time has slid under a held clip or edge since it was taken.
@@ -638,17 +638,24 @@ struct TimelineStrip: View {
     }
 
     /// The drawn row a vertical drag of `dy` points from drawn row `row`
-    /// lands on; one past the last below them.
+    /// lands on, as the rows show: main where it is pinned, the others
+    /// scrolled by `scrollY`; one past the last below them.
     private func targetRow(from row: Int, dy: CGFloat) -> Int {
         let lanes = model.rows.map(\.lane)
         guard lanes.indices.contains(row) else { return row }
+        var tops: [CGFloat] = []
         var top: CGFloat = 0
-        for index in 0..<row { top += rowHeight(lanes[index]) + laneGap }
-        let finger = top + rowHeight(lanes[row]) / 2 + dy
-        var edge: CGFloat = 0
-        for (index, lane) in lanes.enumerated() {
-            edge += rowHeight(lane) + laneGap
-            if finger < edge { return index }
+        for lane in lanes {
+            tops.append(top + (lane.main ? 0 : scrollY))
+            top += rowHeight(lane) + laneGap
+        }
+        let finger = tops[row] + rowHeight(lanes[row]) / 2 + dy
+        // Main covers the rows scrolled behind it.
+        if let main = lanes.firstIndex(where: \.main), finger < tops[main] + rowHeight(lanes[main]) + laneGap {
+            return main
+        }
+        for (index, lane) in lanes.enumerated() where !lane.main {
+            if finger < tops[index] + rowHeight(lane) + laneGap { return index }
         }
         return lanes.count
     }

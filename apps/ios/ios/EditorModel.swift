@@ -2164,11 +2164,14 @@ extension EditorModel {
     /// lane, the clip's own lane when it was taken from a row of several,
     /// or one past the last lane below the rows.
     func laneRow(dropped shown: Int, from start: Int, clip: String) -> Int {
-        if rows.indices.contains(start), rows[start].summary {
-            return lanes.firstIndex { $0.clips.contains { $0.id == clip } } ?? lanes.count
-        }
+        let own = lanes.firstIndex { $0.clips.contains { $0.id == clip } } ?? lanes.count
+        if rows.indices.contains(start), rows[start].summary { return own }
         guard rows.indices.contains(shown), let lane = rows[shown].lanes.first else {
             return lanes.count
+        }
+        // Main is pinned: a clip let go over it stays on its own row.
+        if lanes.indices.contains(lane), lanes[lane].main, !(lanes.indices.contains(own) && lanes[own].main) {
+            return own
         }
         return lane
     }

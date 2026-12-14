@@ -694,6 +694,30 @@ pub enum PickBenchModel {
     Inpaint,
     /// The face detector.
     Face,
+    /// PP-HumanSeg v2 Lite, the person finder, from the `humanseg` folder.
+    /// Last, so bindings made before it still name the others alike.
+    People,
+}
+
+/// Make a phone video's Auto removal BiRefNet_lite read at `side` (a
+/// whole number of 32), not routed, for the bench; 0 routes it again.
+#[uniffi::export]
+pub fn pick_bench_auto_side(side: u32) {
+    cutlass_ffi::set_bench_auto_side(side);
+}
+
+/// Where a run of Auto removal's model reading a `side` square goes on
+/// this phone's GPU, as lines of text for the bench. Slow: call it off
+/// the main thread.
+#[uniffi::export]
+pub fn pick_profile_auto(root: String, side: u32) -> Result<String, EditorError> {
+    let home = open_home(&root)?;
+    let text = cutlass_ffi::profile_auto(&home.models(), side)
+        .map_err(|message| EditorError::Failed { message })?;
+    for line in text.lines() {
+        cutlass_logger::info!("picks: profile {line}");
+    }
+    Ok(text)
 }
 
 /// Time `model` in the Cutlass folder at `root` on this phone's GPU or
@@ -720,6 +744,7 @@ pub fn pick_bench(
     let bench = match model {
         PickBenchModel::Auto { side } => cutlass_ffi::PickBench::Auto(side),
         PickBenchModel::Portrait => cutlass_ffi::PickBench::Portrait,
+        PickBenchModel::People => cutlass_ffi::PickBench::People,
         PickBenchModel::Select => cutlass_ffi::PickBench::Select,
         PickBenchModel::Follow { side, recent, half } => {
             cutlass_ffi::PickBench::Follow { side, recent, half }

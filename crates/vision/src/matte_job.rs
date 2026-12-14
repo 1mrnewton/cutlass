@@ -80,36 +80,88 @@ pub fn matte_clip_as(
     project: &Path,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<PathBuf, EnhanceJobError> {
-    let (mut frames, stretch) = open_frames(readers, ask)?;
+    let (frames, stretch) = open_frames(readers, ask)?;
     let count = frames.len();
-    let mut last: Option<Vec<u8>> = None;
-    let mut make = |k: usize| -> Result<Matte, EnhanceJobError> {
-        let (rgb, width, height) = read_rgb(&mut frames, k)?;
-        let image = Image {
-            width,
-            height,
-            rgb: &rgb,
+    let began = std::time::Instant::now();
+    // The next frames are read on their own thread while the model works
+    // on this one: reading is about a tenth of a frame's time on a phone.
+    let (made, reading, matting) = std::thread::scope(|scope| {
+        let (send, frames_read) = std::sync::mpsc::sync_channel(READ_AHEAD);
+        scope.spawn(move || read_ahead(frames, count, &send));
+        let mut last: Option<Vec<u8>> = None;
+        let (mut reading, mut matting) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut next = 0;
+        let mut make = |k: usize| -> Result<Matte, EnhanceJobError> {
+            if k != next {
+                return Err(lost(k));
+            }
+            next += 1;
+            let at = std::time::Instant::now();
+            let (rgb, width, height) = frames_read.recv().map_err(|_| lost(k))??;
+            let image = Image {
+                width,
+                height,
+                rgb: &rgb,
+            };
+            let read = std::time::Instant::now();
+            reading += read - at;
+            let mut matte = matter.matte(&image).map_err(EnhanceJobError::Vision)?;
+            matting += read.elapsed();
+            check_size(&matte, width, height, k)?;
+            if let Some(last) = &last
+                && last.len() == matte.alpha.len()
+            {
+                ease(last, &mut matte.alpha);
+            }
+            last = Some(matte.alpha.clone());
+            Ok(matte)
         };
-        let mut matte = matter.matte(&image).map_err(EnhanceJobError::Vision)?;
-        check_size(&matte, width, height, k)?;
-        if let Some(last) = &last
-            && last.len() == matte.alpha.len()
-        {
-            ease(last, &mut matte.alpha);
+        let total = count as f32;
+        let made = write_mattes(
+            encoders,
+            ask,
+            key,
+            project,
+            &stretch,
+            &mut make,
+            &mut |done| progress(done as f32 / total),
+        );
+        // Dropping the receiver ends the reader at its next frame.
+        (made, reading, matting)
+    });
+    let all = began.elapsed();
+    let each = |d: std::time::Duration| d.as_secs_f64() * 1e3 / count.max(1) as f64;
+    cutlass_logger::info!(
+        "matte job by {}: {count} frames in {:.1} s; a frame {:.1} ms waiting to read, {:.1} ms the model, {:.1} ms the rest (easing, encoding)",
+        matter.id(),
+        all.as_secs_f64(),
+        each(reading),
+        each(matting),
+        each(all.saturating_sub(reading + matting)),
+    );
+    made
+}
+
+/// How many frames the reader may be ahead of the model.
+const READ_AHEAD: usize = 2;
+
+/// A frame as the model reads it, or why it could not be read.
+type ReadFrame = Result<(Vec<u8>, u32, u32), EnhanceJobError>;
+
+/// Read `frames` 0 to `count` in order into `send`, until it is full of
+/// frames no one takes or a frame cannot be read.
+fn read_ahead(
+    mut frames: EnhanceFrames,
+    count: usize,
+    send: &std::sync::mpsc::SyncSender<ReadFrame>,
+) {
+    for k in 0..count {
+        let read = read_rgb(&mut frames, k);
+        let failed = read.is_err();
+        if send.send(read).is_err() || failed {
+            return;
         }
-        last = Some(matte.alpha.clone());
-        Ok(matte)
-    };
-    let total = count as f32;
-    write_mattes(
-        encoders,
-        ask,
-        key,
-        project,
-        &stretch,
-        &mut make,
-        &mut |done| progress(done as f32 / total),
-    )
+    }
 }
 
 /// Make `ask`'s matte video for Custom removal with `follower`, from the

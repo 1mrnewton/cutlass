@@ -28,7 +28,8 @@ impl<B: Backend> Timed<'_, B> {
         }
         let started = Instant::now();
         let out = op(self.b);
-        self.b.read(&self.sync).unwrap();
+        // Only waits: a failed read shows in the operation itself.
+        let _ = self.b.read(&self.sync);
         let entry = self.spent.entry(kind).or_default();
         entry.0 += 1;
         entry.1 += started.elapsed();

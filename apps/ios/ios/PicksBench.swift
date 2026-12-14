@@ -18,6 +18,10 @@ import SwiftUI
 ///   and says how long each selection took (the first reads the frame).
 /// - `auto`: turns Auto removal on and makes the matte.
 /// - `followbench`: times the follower at several sides and memories.
+/// - `peoplebench`: times the person finder (PP-HumanSeg), MODNet and
+///   Auto removal's model at 512, 768 and 1024, for Remove BG's routing.
+/// - `autoprofile`: where Auto removal's model (BiRefNet_lite) spends a
+///   run at 512 and 384, each kind of operation's share.
 /// - `photoauto`: brings in the photo and turns Auto removal on there.
 /// - `custom`: Custom removal from a tap in the middle at 1 s.
 /// - `custom2`: the same from a tap on another object.
@@ -29,6 +33,9 @@ import SwiftUI
 /// - `track`: puts a shape over the video, finds a face (else a body,
 ///   else the box around the shape) and makes the shape follow it.
 /// - `off`: takes Remove BG and AI remove off again.
+///
+/// `-cutlassPicksAutoSide n` makes `auto` on a video use BiRefNet_lite read
+/// at short side `n` instead of routing.
 ///
 /// Every line it prints starts with `PICKS`, and also goes to the Cutlass
 /// log. It does not quit: the app is left open on the project.
@@ -53,7 +60,35 @@ enum PicksBench {
         return shares.count == 2 ? CGPoint(x: shares[0], y: shares[1]) : nil
     }()
 
-    static let projectName = "AI test picks"
+    /// `-cutlassPicksAutoSide n`: Auto removal on a video is BiRefNet_lite
+    /// read at short side `n`, not routed, to time smaller reads.
+    static let autoSide: UInt32? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassPicksAutoSide"), at + 1 < arguments.count else {
+            return nil
+        }
+        return UInt32(arguments[at + 1])
+    }()
+
+    /// `-cutlassPicksProject name`: the project to use or make, "AI test
+    /// picks" when not given.
+    /// `-cutlassPicksClip name`: the file in Documents a new project brings
+    /// in, `picks-clip.mp4` when not given.
+    static let clipName: String = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassPicksClip"), at + 1 < arguments.count else {
+            return "picks-clip.mp4"
+        }
+        return arguments[at + 1]
+    }()
+
+    static let projectName: String = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassPicksProject"), at + 1 < arguments.count else {
+            return "AI test picks"
+        }
+        return arguments[at + 1]
+    }()
     private static let log = Logger(subsystem: "cutlass", category: "picks")
 
     /// The test project, made the first time.
@@ -75,6 +110,10 @@ enum PicksBench {
 
     static func run(_ model: EditorModel) async {
         guard let steps else { return }
+        if let autoSide {
+            pickBenchAutoSide(side: autoSide)
+            say("auto removal: BiRefNet_lite at \(autoSide)")
+        }
         while model.isOpening {
             try? await Task.sleep(for: .milliseconds(50))
         }
@@ -95,6 +134,8 @@ enum PicksBench {
         if steps.contains("download") { await download(root) }
         if steps.contains("bench") { await bench(root) }
         if steps.contains("followbench") { await bench(root, followBenches) }
+        if steps.contains("peoplebench") { await bench(root, peopleBenches) }
+        if steps.contains("autoprofile") { await profileAuto(root) }
         guard let video = await video(model) else {
             say("no video clip")
             say("DONE")
@@ -183,6 +224,26 @@ enum PicksBench {
         (.follow(side: 512, recent: 3, half: true), 12, 0),
     ]
 
+    /// The models Remove BG's routing would choose between, each run long
+    /// enough for a steady middle.
+    private static let peopleBenches: [(PickBenchModel, UInt32, UInt32)] = [
+        (.people, 12, 8),
+        (.portrait, 8, 3),
+        (.auto(side: 512), 6, 0),
+        (.auto(side: 768), 5, 0),
+        (.auto(side: 1024), 4, 0),
+    ]
+
+    /// Where Auto removal's model spends a run at 512 and 384, kind by kind.
+    private static func profileAuto(_ root: String) async {
+        for side: UInt32 in [512, 384] {
+            let text = await Task.detached { () -> String in
+                do { return try pickProfileAuto(root: root, side: side) } catch { return "failed: \(error)" }
+            }.value
+            for line in text.split(separator: "\n") { say("profile \(line)") }
+        }
+    }
+
     private static func bench(_ root: String, _ benches: [(PickBenchModel, UInt32, UInt32)] = benches) async {
         for (kind, gpuRuns, cpuRuns) in benches {
             for gpu in [true, false] where (gpu ? gpuRuns : cpuRuns) > 0 {
@@ -209,7 +270,7 @@ enum PicksBench {
     /// The project's video, brought in the first time.
     private static func video(_ model: EditorModel) async -> String? {
         if model.lanes.flatMap(\.clips).isEmpty {
-            model.importFile(at: URL.documentsDirectory.appending(path: "picks-clip.mp4"))
+            model.importFile(at: URL.documentsDirectory.appending(path: clipName))
             await wait { !model.lanes.flatMap(\.clips).isEmpty }
         }
         return model.lanes.first(where: \.main)?.clips.first?.id

@@ -15690,6 +15690,11 @@ nonisolated public enum PickBenchModel: Equatable, Hashable {
      * The face detector.
      */
     case face
+    /**
+     * PP-HumanSeg v2 Lite, the person finder, from the `humanseg` folder.
+     * Last, so bindings made before it still name the others alike.
+     */
+    case people
 
 
 
@@ -15725,6 +15730,8 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
         
         case 6: return .face
         
+        case 7: return .people
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -15759,6 +15766,10 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
         
         case .face:
             writeInt(&buf, Int32(6))
+        
+        
+        case .people:
+            writeInt(&buf, Int32(7))
         
         }
     }
@@ -21104,6 +21115,17 @@ nonisolated public func pickBench(root: String, model: PickBenchModel, gpu: Bool
 })
 }
 /**
+ * Make a phone video's Auto removal BiRefNet_lite read at `side` (a
+ * whole number of 32), not routed, for the bench; 0 routes it again.
+ */
+nonisolated public func pickBenchAutoSide(side: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_bench_auto_side(
+        FfiConverterUInt32.lower(side),uniffiCallStatus
+    )
+}
+}
+/**
  * Where the picking models run now in the Cutlass folder at `root`: "gpu"
  * or "cpu". The first call on a device checks its GPU (a few seconds):
  * call it off the main thread.
@@ -21150,6 +21172,20 @@ nonisolated public func pickModelsReady(root: String, feature: PickFeature) -> B
     uniffi_cutlass_ffi_bindings_fn_func_pick_models_ready(
         FfiConverterString.lower(root),
         FfiConverterTypePickFeature_lower(feature),uniffiCallStatus
+    )
+})
+}
+/**
+ * Where a run of Auto removal's model reading a `side` square goes on
+ * this phone's GPU, as lines of text for the bench. Slow: call it off
+ * the main thread.
+ */
+nonisolated public func pickProfileAuto(root: String, side: UInt32)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_profile_auto(
+        FfiConverterString.lower(root),
+        FfiConverterUInt32.lower(side),uniffiCallStatus
     )
 })
 }
@@ -21851,6 +21887,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_bench() != 35662) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_bench_auto_side() != 49541) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name() != 41499) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -21861,6 +21900,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready() != 54100) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto() != 54701) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu() != 28395) {

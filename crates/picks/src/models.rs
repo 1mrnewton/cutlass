@@ -61,6 +61,28 @@ pub const PORTRAIT_DOWNLOAD: ModelFile = ModelFile {
     bytes: 25_888_640,
 };
 
+/// The folder holding the person finder, as the desktop's packages lay it
+/// out beside the app.
+pub const PEOPLE_FOLDER: &str = "humanseg";
+
+/// The person finder, PP-HumanSeg v2 Lite (Apache-2.0), that Remove BG
+/// cuts a clip of only people with.
+///
+/// PaddleSeg publishes it only for Paddle, as a pickle of numpy arrays in
+/// a zip checked by SHA-256 in `tools/vision-models/scripts/fetch_humanseg.sh`,
+/// which lays those arrays out as safetensors: the file the desktop's
+/// packages carry. Cutlass's own mirror is the only host of that file, so it
+/// is both addresses here.
+pub const PEOPLE_DOWNLOAD: ModelFile = ModelFile {
+    folder: PEOPLE_FOLDER,
+    file: cutlass_vision::HUMANSEG_WEIGHTS,
+    url: "https://assets.cutlass.sh/models/humanseg/\
+          06f0392bd96939d06cb233e01aa72d7e47319c7d4d46facfdd4579be4b378260/\
+          pphumanseg-lite.safetensors",
+    sha256: "06f0392bd96939d06cb233e01aa72d7e47319c7d4d46facfdd4579be4b378260",
+    bytes: 12_168_832,
+};
+
 /// The follower as Meta publishes it (Apache-2.0); it lands under its
 /// published name and [`install`] renames it to
 /// [`cutlass_vision::FOLLOW_WEIGHTS`] once the model has read it.
@@ -178,8 +200,11 @@ pub const TRACK_DOWNLOADS: [ModelFile; 2] = [
 pub enum PickModel {
     /// Remove BG's Auto removal.
     Auto,
-    /// Portrait matting: Auto removal on the phones.
+    /// Portrait matting, which the phones' Auto removal used before it was
+    /// routed: kept for the bench.
     Portrait,
+    /// The person finder Remove BG cuts a clip of only people with.
+    People,
     /// The follower Custom removal and AI remove carry picks with.
     Follow,
     /// AI remove's fill.
@@ -199,6 +224,7 @@ impl PickModel {
         match self {
             Self::Auto => std::slice::from_ref(&AUTO_DOWNLOAD),
             Self::Portrait => std::slice::from_ref(&PORTRAIT_DOWNLOAD),
+            Self::People => std::slice::from_ref(&PEOPLE_DOWNLOAD),
             Self::Follow => std::slice::from_ref(&FOLLOW_DOWNLOAD),
             Self::Inpaint => std::slice::from_ref(&INPAINT_DOWNLOAD),
             Self::Select => std::slice::from_ref(&SELECT_DOWNLOAD),
@@ -215,6 +241,7 @@ impl PickModel {
         match self {
             Self::Auto => AUTO_FOLDER,
             Self::Portrait => PORTRAIT_FOLDER,
+            Self::People => PEOPLE_FOLDER,
             Self::Follow => FOLLOW_FOLDER,
             Self::Inpaint => INPAINT_FOLDER,
             Self::Select => SELECT_FOLDER,
@@ -229,6 +256,7 @@ impl PickModel {
         match self {
             Self::Auto => &[cutlass_vision::MATTING_WEIGHTS],
             Self::Portrait => &[cutlass_vision::PORTRAIT_WEIGHTS],
+            Self::People => &[cutlass_vision::HUMANSEG_WEIGHTS],
             Self::Follow => &[cutlass_vision::FOLLOW_WEIGHTS],
             Self::Inpaint => &[cutlass_vision::INPAINT_WEIGHTS],
             Self::Select => &[cutlass_vision::MOBILE_SAM_WEIGHTS],
@@ -267,6 +295,9 @@ impl PickModel {
         match self {
             Self::Auto => "BiRefNet_lite to find the subject (178 MB, from Hugging Face, MIT)",
             Self::Portrait => "MODNet to find the people (26 MB, from Hugging Face, Apache-2.0)",
+            Self::People => {
+                "PP-HumanSeg to find people quickly (12 MB, from Cutlass's mirror, Apache-2.0)"
+            }
             Self::Follow => {
                 "SAM 2.1 tiny to follow it through the clip (156 MB, from Hugging Face, Apache-2.0)"
             }

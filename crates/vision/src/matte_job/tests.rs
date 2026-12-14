@@ -879,3 +879,85 @@ fn the_follower_follows_a_real_clip() {
         took.as_secs_f64() * 1e3 / count as f64
     );
 }
+
+/// Remove BG's router on real clips with the real models: people against a
+/// green screen go to the person finder; a street, a snowy tram line, and
+/// people with what they hold or stand on, to BiRefNet.
+/// Slow, so run by hand with `--ignored`; it says how long each took.
+#[test]
+#[ignore = "reads real clips and runs the real models"]
+fn the_router_sends_real_clips_the_right_way() {
+    use crate::{HumanSeg, People, ROUTE_SAMPLES, Route, route_clip};
+    let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+    let subject_dir = local.join("models/matting");
+    let people_dir = local.join("models/humanseg");
+    if !subject_dir.join(crate::MATTING_WEIGHTS).is_file() || !HumanSeg::present(&people_dir) {
+        return;
+    }
+    let compute = if crate::gpu_available() {
+        crate::Compute::Gpu
+    } else {
+        crate::Compute::Cpu
+    };
+    let mut people = People::new(HumanSeg::load(&people_dir, compute).unwrap());
+    let mut subject = crate::Matting::load(&subject_dir, compute).unwrap();
+    // The file, its size, and the route: six seconds from its first.
+    // Children in party hats and a man walking off down a pier are
+    // people, but the person finder drops the hats (the models agree on
+    // 0.85 to 0.90 of the frame) and BiRefNet keeps the pier (0.09 once
+    // he is small): both go to BiRefNet, so nothing they hold or stand on
+    // is cut off.
+    let clips = [
+        ("7150172-hd_720_1280_50fps.mp4", 720, 1280, Route::Subject),
+        ("16929689_1920_1080_30fps.mp4", 1920, 1080, Route::Subject),
+        ("6905095-hd_1920_1080_25fps.mp4", 1920, 1080, Route::People),
+        ("9489379-uhd_4096_2160_25fps.mp4", 4096, 2160, Route::People),
+        ("14703872_3840_2160_60fps.mp4", 3840, 2160, Route::Subject),
+        ("15215997_3840_2160_60fps.mp4", 3840, 2160, Route::Subject),
+    ];
+    let mut wrong = Vec::new();
+    for (name, width, height, expected) in clips {
+        let clip = local.join(name);
+        if !clip.is_file() {
+            continue;
+        }
+        let temp = Temp::new();
+        fs::copy(&clip, temp.0.join("clip.mp4")).unwrap();
+        let mut draft = Draft::empty("D");
+        draft.fps = 25.0;
+        draft.materials.videos.push(MaterialVideo {
+            id: "m".into(),
+            kind: "video".into(),
+            path: "clip.mp4".into(),
+            width,
+            height,
+            duration: Micros(7_000_000),
+            ..MaterialVideo::default()
+        });
+        draft.materials.common_mask.push(RawMaterial {
+            id: "r".into(),
+            kind: MATTING.into(),
+            fields: Matting::auto().to_fields(),
+        });
+        let mut segment = Segment::new("v", "m", TimeRange::new(0, 6_000_000));
+        segment.source_range = Some(TimeRange::new(0, 6_000_000));
+        segment.extra_material_refs.push("r".into());
+        draft.tracks[0].segments.push(segment);
+        let ask = cutlass_eval::matte_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+        let start = std::time::Instant::now();
+        let route = route_clip(
+            &readers(),
+            &mut people,
+            &mut subject,
+            &ask,
+            ROUTE_SAMPLES,
+            &mut |_| true,
+        )
+        .unwrap();
+        eprintln!("{name}: {route:?} in {:.2?}", start.elapsed());
+        if route != expected {
+            wrong.push(name);
+        }
+    }
+    assert!(wrong.is_empty(), "routed the wrong way: {wrong:?}");
+}

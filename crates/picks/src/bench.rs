@@ -19,6 +19,9 @@ pub enum Bench {
     Auto(u32),
     /// Portrait matting, MODNet.
     Portrait,
+    /// PP-HumanSeg v2 Lite, the person finder body effects draw with, from
+    /// the `humanseg` folder beside the picking models'.
+    People,
     /// MobileSAM: reading a frame, then a selection from one click.
     Select,
     /// The follower, SAM 2.1 tiny: one frame of a run, reading squares of
@@ -61,6 +64,18 @@ fn ms(time: Duration) -> f64 {
 /// # Errors
 ///
 /// Why the model did not load or run.
+/// Where a run of Auto removal's model reading a `side` square goes on
+/// this machine's GPU, as lines of text (see `cutlass_vision::matting_profile`),
+/// its weights from the Cutlass folder's `models`.
+///
+/// # Errors
+///
+/// Why the model or the GPU could not be used.
+pub fn profile_auto(models: &Path, side: u32) -> Result<String, String> {
+    cutlass_vision::matting_profile(&models.join(PickModel::Auto.folder()), side)
+        .map_err(|error| error.to_string())
+}
+
 pub fn time_pick_model(
     models: &Path,
     bench: Bench,
@@ -95,6 +110,16 @@ pub fn time_pick_model(
         Bench::Portrait => {
             let mut matter =
                 cutlass_vision::Portrait::load(&dir(PickModel::Portrait), compute).map_err(text)?;
+            load = started.elapsed();
+            for at in 0..runs {
+                let run = Instant::now();
+                matter.matte(&image(at)).map_err(text)?;
+                times.push(run.elapsed());
+            }
+        }
+        Bench::People => {
+            let mut matter =
+                cutlass_vision::HumanSeg::load(&dir(PickModel::People), compute).map_err(text)?;
             load = started.elapsed();
             for at in 0..runs {
                 let run = Instant::now();
@@ -272,6 +297,7 @@ mod tests {
         for bench in [
             Bench::Auto(512),
             Bench::Portrait,
+            Bench::People,
             Bench::Select,
             Bench::Follow {
                 side: 1024,

@@ -117,7 +117,7 @@ pub use cutlass_model::Reframe;
 pub use cutlass_model::TrackType;
 pub use cutlass_model::{CleanVoice, FillChannel, Normalize, VoiceChange};
 pub use cutlass_model::{PatternChange, SlotTakes};
-pub use cutlass_picks::bench::{Bench as PickBench, time_pick_model};
+pub use cutlass_picks::bench::{Bench as PickBench, profile_auto, time_pick_model};
 pub use cutlass_picks::select::SelectModel;
 pub use cutlass_playback::AudioHost;
 pub use cutlass_probe::{ProbeError, Probed};
@@ -161,6 +161,7 @@ pub use picks::{
     FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
     PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, check_follow, custom_on_video,
     download_pick_models, follow_ms, load_select_model, pick_models_question, pick_models_ready,
+    set_bench_auto_side,
 };
 pub use place::{LARGEST_SCALE, PhoneLayerCard, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;

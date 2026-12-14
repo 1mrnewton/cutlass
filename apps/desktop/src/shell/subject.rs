@@ -57,7 +57,7 @@ pub fn install() {
 
 /// The folder holding the model: the `Models` folder's, the package's, or
 /// in a debug build the checkout's `local-files` copy.
-fn live_model_dir() -> Option<PathBuf> {
+pub(super) fn live_model_dir() -> Option<PathBuf> {
     let installed = Shell::home().models().join(LIVE_FOLDER);
     let bundled = super::bundled::bundled_folder(LIVE_FOLDER);
     #[cfg(debug_assertions)]

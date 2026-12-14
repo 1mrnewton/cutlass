@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -268,14 +269,8 @@ fun TimelineStrip(
             val slide = Modifier.graphicsLayer {
                 translationX = model.stripX(state.anchorUs - model.playheadUs).dp.toPx()
             }
-            var seenRows by remember { mutableStateOf(false) }
             LaunchedEffect(model.rows, shown) {
                 state.scrollY = clamped(state.scrollY, state)
-                // A project's rows come after the strip shows.
-                if (!seenRows && model.lanes.isNotEmpty()) {
-                    seenRows = true
-                    showMain(model, state)
-                }
             }
             Ruler(model, origin, slide.benchDraw("ruler").fillMaxWidth().height(RULER_HEIGHT.dp))
             Box(
@@ -284,10 +279,11 @@ fun TimelineStrip(
                     .fillMaxSize()
                     .clipToBounds(),
             ) {
-                // The rows scroll up and down under the ruler, which stays.
+                // Main stays under the ruler; the other rows scroll up and
+                // down behind it.
+                val scrolled = Modifier.offset { IntOffset(0, state.scrollY.dp.roundToPx()) }
                 Column(
                     Modifier
-                        .offset { IntOffset(0, state.scrollY.dp.roundToPx()) }
                         .then(slide)
                         .fillMaxWidth()
                         .wrapContentHeight(Alignment.Top, unbounded = true),
@@ -295,14 +291,32 @@ fun TimelineStrip(
                 ) {
                     model.rows.forEachIndexed { index, shown ->
                         key(index) {
-                            LaneRow(model, state, shown.lane, index, origin, width, openCut, openCover, shown.group)
+                            val main = shown.lane.main
+                            Box(
+                                if (main) {
+                                    Modifier
+                                        .zIndex(2f)
+                                        .drawBehind {
+                                            val gap = (LANE_GAP / 2).dp.toPx()
+                                            drawRect(
+                                                Palette.strip,
+                                                topLeft = Offset(-size.width, -gap),
+                                                size = Size(size.width * 3, size.height + gap * 2),
+                                            )
+                                        }
+                                } else {
+                                    scrolled
+                                },
+                            ) {
+                                LaneRow(model, state, shown.lane, index, origin, width, openCut, openCover, shown.group)
+                            }
                         }
                     }
                     if (addRows(model) > 0 && model.lanes.none { it.kind == LaneKind.AUDIO }) {
-                        AddRow("Add audio", "audio", origin, addAudio)
+                        Box(scrolled) { AddRow("Add audio", "audio", origin, addAudio) }
                     }
                     if (addRows(model) > 0 && model.lanes.none { it.kind == LaneKind.TEXT }) {
-                        AddRow("Add text", "text", origin, addText)
+                        Box(scrolled) { AddRow("Add text", "text", origin, addText) }
                     }
                 }
             }
@@ -347,18 +361,12 @@ private fun addRows(model: EditorModel): Int {
 private fun rowsHeight(model: EditorModel): Float =
     model.rows.sumOf { (rowHeight(it.lane) + LANE_GAP).toDouble() }.toFloat() + addRows(model) * (ADD_ROW + LANE_GAP)
 
-/** `offset` kept between the top row at the top and the last row at the bottom of the shown dp. */
+/**
+ * `offset` kept between the rows under main starting right under it and the last row at the
+ * bottom of the shown dp; main itself never moves.
+ */
 private fun clamped(offset: Float, state: StripState): Float =
     min(0f, max(offset, min(0f, state.shown - state.rowsHeight)))
-
-/** Scroll just far enough that the main row is in full view. */
-private fun showMain(model: EditorModel, state: StripState) {
-    val lanes = model.rows.map { it.lane }
-    val index = lanes.indexOfFirst { it.main }
-    if (index < 0) return
-    val bottom = lanes.take(index + 1).sumOf { (rowHeight(it) + LANE_GAP).toDouble() }.toFloat()
-    if (bottom + state.scrollY > state.shown) state.scrollY = clamped(state.shown - bottom, state)
-}
 
 /** Dp time has slid under a held clip or edge since it was taken. */
 private fun slid(model: EditorModel, state: StripState): Float =
@@ -1111,7 +1119,7 @@ private suspend fun PointerInputScope.move(
                 // are read back with it in its new place.
                 model.moveClip(
                     clip.id,
-                    row = model.laneRow(targetRow(model.rows.map { it.lane }, row, offset.y), row, clip.id),
+                    row = model.laneRow(targetRow(model.rows.map { it.lane }, row, offset.y, state.scrollY), row, clip.id),
                     startUs = clip.startUs + model.micros(offset.x + slid(model, state)),
                     snapUs = model.micros(SNAP),
                 )
@@ -1125,16 +1133,24 @@ private suspend fun PointerInputScope.move(
     }
 }
 
-/** The row a vertical drag of `dy` dp from `row` lands on. */
-private fun targetRow(lanes: List<Lane>, row: Int, dy: Float): Int {
+/**
+ * The drawn row a vertical drag of `dy` dp from drawn row `row` lands on, as the rows show: main
+ * where it is pinned, the others scrolled by `scrollY`; one past the last below them.
+ */
+private fun targetRow(lanes: List<Lane>, row: Int, dy: Float, scrollY: Float): Int {
     if (row !in lanes.indices) return row
+    val tops = ArrayList<Float>(lanes.size)
     var top = 0f
-    for (index in 0 until row) top += rowHeight(lanes[index]) + LANE_GAP
-    val finger = top + rowHeight(lanes[row]) / 2 + dy
-    var edge = 0f
+    for (lane in lanes) {
+        tops.add(top + if (lane.main) 0f else scrollY)
+        top += rowHeight(lane) + LANE_GAP
+    }
+    val finger = tops[row] + rowHeight(lanes[row]) / 2 + dy
+    // Main covers the rows scrolled behind it.
+    val main = lanes.indexOfFirst { it.main }
+    if (main >= 0 && finger < tops[main] + rowHeight(lanes[main]) + LANE_GAP) return main
     for ((index, lane) in lanes.withIndex()) {
-        edge += rowHeight(lane) + LANE_GAP
-        if (finger < edge) return index
+        if (!lane.main && finger < tops[index] + rowHeight(lane) + LANE_GAP) return index
     }
     return lanes.size
 }

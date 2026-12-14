@@ -1508,11 +1508,13 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * lane when it was taken from a row of several, or one past the last lane below the rows.
      */
     fun laneRow(shown: Int, start: Int, clip: String): Int {
-        if (start in rows.indices && rows[start].summary) {
-            val own = lanes.indexOfFirst { lane -> lane.clips.any { it.id == clip } }
-            return if (own < 0) lanes.size else own
-        }
-        return rows.getOrNull(shown)?.lanes?.firstOrNull() ?: lanes.size
+        val found = lanes.indexOfFirst { lane -> lane.clips.any { it.id == clip } }
+        val own = if (found < 0) lanes.size else found
+        if (start in rows.indices && rows[start].summary) return own
+        val lane = rows.getOrNull(shown)?.lanes?.firstOrNull() ?: return lanes.size
+        // Main is pinned: a clip let go over it stays on its own row.
+        if (lanes.getOrNull(lane)?.main == true && lanes.getOrNull(own)?.main != true) return own
+        return lane
     }
 
     /** Show one kind's own rows, or every kind again, from a row's icon. */

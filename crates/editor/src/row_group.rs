@@ -1,0 +1,318 @@
+//! Rows by kind on a phone.
+//!
+//! With nothing in focus a phone draws main and one row for each kind,
+//! the clips of every row of that kind on one line. With a kind in focus
+//! it draws main and that kind's own rows, and hides the rest. Focus
+//! follows the selection: a clip brings its kind into focus, a main clip
+//! keeps the focus there was, and no selection clears it. Focus is a view
+//! of the draft, not part of it, so it is never an undo step.
+
+use cutlass_model::TrackType;
+
+/// The kinds of row a phone groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RowGroup {
+    /// Video rows other than main.
+    Overlays,
+    Audio,
+    TextAndStickers,
+    /// Effects, filters, adjustments and cameras.
+    Effects,
+}
+
+impl RowGroup {
+    const fn slot(self) -> usize {
+        match self {
+            Self::Overlays => 0,
+            Self::Audio => 1,
+            Self::TextAndStickers => 2,
+            Self::Effects => 3,
+        }
+    }
+}
+
+/// The group of a row of `kind`; `None` for main and for a kind no group
+/// takes, which keeps a row of its own.
+#[must_use]
+pub fn row_group(kind: &TrackType, main: bool) -> Option<RowGroup> {
+    if main {
+        return None;
+    }
+    Some(match kind {
+        TrackType::Video | TrackType::Mixed => RowGroup::Overlays,
+        TrackType::Audio | TrackType::TextToVideoTextAudio => RowGroup::Audio,
+        TrackType::Text | TrackType::Sticker | TrackType::TextToVideoText => {
+            RowGroup::TextAndStickers
+        }
+        TrackType::Effect
+        | TrackType::Filter
+        | TrackType::Adjust
+        | TrackType::PluginEffect
+        | TrackType::Camera => RowGroup::Effects,
+        TrackType::None | TrackType::Composition | TrackType::Adcube | TrackType::Other(_) => {
+            return None;
+        }
+    })
+}
+
+/// A row as a phone draws it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupedRow {
+    /// The lanes it draws, by their index in the lane list, top first.
+    pub lanes: Vec<usize>,
+    /// The group it stands for; `None` for main and a row no group takes.
+    pub group: Option<RowGroup>,
+    /// More than one lane drawn on one line. A clip on it moves in time
+    /// only, on its own lane.
+    pub summary: bool,
+}
+
+/// What a phone draws for `lanes`, each its group and whether it is main,
+/// top first, with `focus` in focus.
+///
+/// A focus no lane holds draws as no focus. With a focus, main and that
+/// group's lanes are drawn, each on its own row, in lane order. Without
+/// one, main and each row no group takes keep their place, and each group
+/// is one row where its first lane is.
+#[must_use]
+pub fn grouped_rows(
+    lanes: &[(Option<RowGroup>, bool)],
+    focus: Option<RowGroup>,
+) -> Vec<GroupedRow> {
+    let focus = focus.filter(|group| lanes.iter().any(|(own, _)| *own == Some(*group)));
+    if let Some(group) = focus {
+        return lanes
+            .iter()
+            .enumerate()
+            .filter(|(_, (own, main))| *main || *own == Some(group))
+            .map(|(index, (own, _))| GroupedRow {
+                lanes: vec![index],
+                group: *own,
+                summary: false,
+            })
+            .collect();
+    }
+    let mut members: [Vec<usize>; 4] = Default::default();
+    for (index, (own, _)) in lanes.iter().enumerate() {
+        if let Some(group) = own {
+            members[group.slot()].push(index);
+        }
+    }
+    let mut rows = Vec::new();
+    for (index, (own, _)) in lanes.iter().enumerate() {
+        match own {
+            None => rows.push(GroupedRow {
+                lanes: vec![index],
+                group: None,
+                summary: false,
+            }),
+            Some(group) if members[group.slot()].first() == Some(&index) => {
+                let lanes = std::mem::take(&mut members[group.slot()]);
+                rows.push(GroupedRow {
+                    summary: lanes.len() > 1,
+                    lanes,
+                    group: Some(*group),
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    rows
+}
+
+/// The focus once the selection is the clip on `selected`, given as its
+/// lane's group and whether that lane is main, after `previous`.
+///
+/// Nothing selected clears it, a main clip keeps it, and any other clip
+/// brings its own group into focus.
+#[must_use]
+pub fn focus_after_select(
+    previous: Option<RowGroup>,
+    selected: Option<(Option<RowGroup>, bool)>,
+) -> Option<RowGroup> {
+    match selected {
+        None => None,
+        Some((_, true)) => previous,
+        Some((group, false)) => group,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MAIN: (Option<RowGroup>, bool) = (None, true);
+    const OVERLAY: (Option<RowGroup>, bool) = (Some(RowGroup::Overlays), false);
+    const AUDIO: (Option<RowGroup>, bool) = (Some(RowGroup::Audio), false);
+    const TEXT: (Option<RowGroup>, bool) = (Some(RowGroup::TextAndStickers), false);
+    const EFFECT: (Option<RowGroup>, bool) = (Some(RowGroup::Effects), false);
+    const LONE: (Option<RowGroup>, bool) = (None, false);
+
+    fn lanes_of(rows: &[GroupedRow]) -> Vec<Vec<usize>> {
+        rows.iter().map(|row| row.lanes.clone()).collect()
+    }
+
+    #[test]
+    fn each_kind_of_row_has_its_group() {
+        assert_eq!(row_group(&TrackType::Video, true), None);
+        assert_eq!(row_group(&TrackType::Mixed, true), None);
+        assert_eq!(
+            row_group(&TrackType::Video, false),
+            Some(RowGroup::Overlays)
+        );
+        assert_eq!(
+            row_group(&TrackType::Mixed, false),
+            Some(RowGroup::Overlays)
+        );
+        assert_eq!(row_group(&TrackType::Audio, false), Some(RowGroup::Audio));
+        assert_eq!(
+            row_group(&TrackType::TextToVideoTextAudio, false),
+            Some(RowGroup::Audio)
+        );
+        for kind in [
+            TrackType::Text,
+            TrackType::Sticker,
+            TrackType::TextToVideoText,
+        ] {
+            assert_eq!(row_group(&kind, false), Some(RowGroup::TextAndStickers));
+        }
+        for kind in [
+            TrackType::Effect,
+            TrackType::Filter,
+            TrackType::Adjust,
+            TrackType::PluginEffect,
+            TrackType::Camera,
+        ] {
+            assert_eq!(row_group(&kind, false), Some(RowGroup::Effects));
+        }
+        for kind in [
+            TrackType::None,
+            TrackType::Composition,
+            TrackType::Adcube,
+            TrackType::Other("new".to_owned()),
+        ] {
+            assert_eq!(row_group(&kind, false), None);
+        }
+    }
+
+    #[test]
+    fn with_no_focus_each_group_is_one_row_where_its_first_lane_is() {
+        let lanes = [TEXT, OVERLAY, MAIN, OVERLAY, AUDIO, TEXT, EFFECT, TEXT];
+        let rows = grouped_rows(&lanes, None);
+        assert_eq!(
+            lanes_of(&rows),
+            [vec![0, 5, 7], vec![1, 3], vec![2], vec![4], vec![6]]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.group).collect::<Vec<_>>(),
+            [
+                Some(RowGroup::TextAndStickers),
+                Some(RowGroup::Overlays),
+                None,
+                Some(RowGroup::Audio),
+                Some(RowGroup::Effects),
+            ]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.summary).collect::<Vec<_>>(),
+            [true, true, false, false, false],
+            "a group of one lane is drawn as that lane"
+        );
+    }
+
+    #[test]
+    fn a_focus_draws_main_and_that_groups_own_rows() {
+        let lanes = [TEXT, OVERLAY, MAIN, OVERLAY, AUDIO, TEXT, LONE];
+        let rows = grouped_rows(&lanes, Some(RowGroup::TextAndStickers));
+        assert_eq!(lanes_of(&rows), [vec![0], vec![2], vec![5]]);
+        assert!(rows.iter().all(|row| !row.summary));
+        let rows = grouped_rows(&lanes, Some(RowGroup::Overlays));
+        assert_eq!(lanes_of(&rows), [vec![1], vec![2], vec![3]]);
+        assert_eq!(rows[1].group, None, "main has no group");
+    }
+
+    #[test]
+    fn a_row_no_group_takes_shows_only_with_no_focus() {
+        let lanes = [MAIN, LONE, AUDIO];
+        assert_eq!(
+            lanes_of(&grouped_rows(&lanes, None)),
+            [vec![0], vec![1], vec![2]]
+        );
+        assert_eq!(
+            lanes_of(&grouped_rows(&lanes, Some(RowGroup::Audio))),
+            [vec![0], vec![2]]
+        );
+    }
+
+    #[test]
+    fn a_focus_no_lane_holds_draws_as_no_focus() {
+        let lanes = [MAIN, AUDIO, AUDIO];
+        assert_eq!(
+            grouped_rows(&lanes, Some(RowGroup::Effects)),
+            grouped_rows(&lanes, None)
+        );
+    }
+
+    #[test]
+    fn no_lanes_draw_no_rows() {
+        assert!(grouped_rows(&[], None).is_empty());
+        assert!(grouped_rows(&[], Some(RowGroup::Audio)).is_empty());
+    }
+
+    #[test]
+    fn every_lane_is_drawn_once_with_no_focus() {
+        let lanes = [AUDIO, MAIN, TEXT, OVERLAY, AUDIO, LONE, EFFECT, TEXT];
+        let mut drawn: Vec<usize> = grouped_rows(&lanes, None)
+            .into_iter()
+            .flat_map(|row| row.lanes)
+            .collect();
+        drawn.sort_unstable();
+        assert_eq!(drawn, (0..lanes.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_long_timeline_is_grouped_in_one_pass() {
+        let lanes: Vec<_> = std::iter::once(MAIN)
+            .chain(
+                [OVERLAY, AUDIO, TEXT, EFFECT]
+                    .into_iter()
+                    .cycle()
+                    .take(20_000),
+            )
+            .collect();
+        let rows = grouped_rows(&lanes, None);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(
+            rows.iter().map(|row| row.lanes.len()).sum::<usize>(),
+            lanes.len()
+        );
+        let focused = grouped_rows(&lanes, Some(RowGroup::Audio));
+        assert_eq!(focused.len(), 1 + 5_000);
+    }
+
+    #[test]
+    fn focus_follows_the_selection() {
+        let audio = Some((Some(RowGroup::Audio), false));
+        let main = Some((None, true));
+        assert_eq!(focus_after_select(None, audio), Some(RowGroup::Audio));
+        assert_eq!(
+            focus_after_select(Some(RowGroup::Audio), main),
+            Some(RowGroup::Audio),
+            "a main clip keeps the focus"
+        );
+        assert_eq!(focus_after_select(None, main), None);
+        assert_eq!(focus_after_select(Some(RowGroup::Audio), None), None);
+        assert_eq!(
+            focus_after_select(Some(RowGroup::Audio), Some((None, false))),
+            None,
+            "a clip on a row no group takes shows every row"
+        );
+        assert_eq!(
+            focus_after_select(
+                Some(RowGroup::Audio),
+                Some((Some(RowGroup::Effects), false))
+            ),
+            Some(RowGroup::Effects)
+        );
+    }
+}

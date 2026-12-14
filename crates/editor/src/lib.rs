@@ -46,6 +46,7 @@ mod pen;
 mod project_choices;
 mod reorder;
 mod ripple;
+mod row_group;
 mod ruler;
 mod saved_grade;
 mod saved_look;
@@ -172,6 +173,7 @@ pub use project_choices::{
 };
 pub use reorder::{place_of, reorder_start};
 pub use ripple::{close_gap, gap_at, ripple_delete};
+pub use row_group::{GroupedRow, RowGroup, focus_after_select, grouped_rows, row_group};
 pub use ruler::{RulerStep, Tick, clock, ruler_step, ruler_ticks, zoom_ceiling};
 pub use saved_grade::{SavedGrade, grade_request, read_grades, saved_grade, write_grades};
 pub use saved_look::{

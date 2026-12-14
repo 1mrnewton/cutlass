@@ -25,7 +25,7 @@ final class EditorModel {
     private(set) var lanes: [Lane] = []
     /// The group of rows the timeline shows: nil shows main and one row for
     /// each kind; a group shows main and that kind's own rows. It follows
-    /// the selection (see `focusAfterSelect`) and a tap on a row's icon.
+    /// the selection (see `focusAfterSelect`).
     var rowFocus: RowGroup? {
         didSet { if rowFocus != oldValue { regroup() } }
     }
@@ -2195,6 +2195,7 @@ extension EditorModel {
                 lane = Lane(
                     id: lanes[first].id, kind: lanes[first].kind, main: false, group: row.group,
                     locked: members.allSatisfy(\.locked), muted: members.allSatisfy(\.muted),
+                    off: members.allSatisfy(\.off),
                     clips: row.order.compactMap { byId[$0] }
                 )
             } else {
@@ -2226,11 +2227,15 @@ extension EditorModel {
         return lane
     }
 
-    /// Show one kind's own rows, or every kind again, from a row's icon.
-    func toggleRowFocus(_ group: RowGroup) {
-        let next: RowGroup? = rowFocus == group ? nil : group
-        selectedClip = nil
-        rowFocus = next
+    /// Turn drawn row `shown` off from its icon, or on again when it is off:
+    /// a kind's row turns every lane of that kind, an open kind's row its
+    /// own lane. Rust decides what off means for each kind.
+    func toggleRowOff(_ shown: Int) {
+        guard rows.indices.contains(shown) else { return }
+        let row = rows[shown]
+        let ids = row.lanes.filter { lanes.indices.contains($0) }.map { lanes[$0].id }
+        let off = !row.lane.off
+        edit { try $0.setRowsOff(rowIds: ids, off: off) }
     }
 }
 

@@ -277,6 +277,8 @@ struct TimelineStrip: View {
                     clip, lane: lane, index: index, height: height,
                     summary: summary, stacked: stacked.contains(clip.id)
                 )
+                // A row turned off from its icon is faded along its length.
+                .opacity(lane.off ? 0.4 : 1)
             }
             if lane.main {
                 ForEach(model.cuts.filter { !onSelectedEdge($0, in: lane) }, id: \.outgoingId) { cut in
@@ -295,7 +297,7 @@ struct TimelineStrip: View {
                     .offset(x: -50 + lead, y: (height - 40) / 2)
             }
             if let group {
-                groupButton(group)
+                groupButton(group, off: lane.off, row: index)
                     .offset(x: -48, y: (height - 36) / 2)
             }
             if lane.main && lane.clips.isEmpty {
@@ -509,20 +511,21 @@ struct TimelineStrip: View {
         .accessibilityLabel(cut.name.isEmpty ? "Add transition" : "Transition \(cut.name)")
     }
 
-    /// A grouped row's kind, left of time zero: a tap shows that kind's
-    /// own rows, or every kind again while they show.
-    private func groupButton(_ group: RowGroup) -> some View {
-        let shown = model.rowFocus == group
-        return Button {
+    /// A row's switch, like main's sound switch: a tap turns its kind off,
+    /// or the one row while its kind is open, and on again. Off, its icon is
+    /// struck through.
+    private func groupButton(_ group: RowGroup, off: Bool, row: Int) -> some View {
+        Button {
             model.stopCoast()
-            withAnimation(.easeInOut(duration: 0.2)) { model.toggleRowFocus(group) }
+            model.toggleRowOff(row)
         } label: {
             HugeIcon(group.icon, size: 18)
-                .foregroundStyle(.white.opacity(shown ? 1 : 0.7))
+                .foregroundStyle(.white.opacity(off ? 0.5 : 0.85))
+                .overlay { if off { StrikeThrough() } }
                 .frame(width: 36, height: 36)
-                .background(Color(white: shown ? 0.24 : 0.14), in: RoundedRectangle(cornerRadius: 6))
+                .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 6))
         }
-        .accessibilityLabel(shown ? "Show every row" : "Show \(group.label) rows")
+        .accessibilityLabel(off ? "Turn \(group.label) on" : "Turn \(group.label) off")
     }
 
     /// The main row's sound switch, left of time zero; it scrolls away with
@@ -1043,6 +1046,25 @@ struct ClipBlock: View {
         case .text: Color(red: 120 / 255, green: 84 / 255, blue: 40 / 255)
         default: Color(white: 0.3)
         }
+    }
+}
+
+/// A slash across an icon that is turned off, edged in the tile's colour so
+/// it reads over the icon's strokes.
+struct StrikeThrough: View {
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let line = Path { path in
+                path.move(to: CGPoint(x: size.width * 0.1, y: size.height * 0.1))
+                path.addLine(to: CGPoint(x: size.width * 0.9, y: size.height * 0.9))
+            }
+            ZStack {
+                line.stroke(Color(white: 0.17), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+                line.stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 

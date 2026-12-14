@@ -306,10 +306,12 @@ fun TimelineStrip(
                     model.rows.forEachIndexed { index, shown ->
                         key(index) {
                             val main = shown.lane.main
+                            // A clip being moved rides over every row, main too.
+                            val movingIn = state.moving?.let { moving -> shown.lane.clips.any { it.id == moving.id } } == true
                             Box(
                                 if (main) {
                                     Modifier
-                                        .zIndex(2f)
+                                        .zIndex(if (movingIn) 3f else 2f)
                                         .drawBehind {
                                             val gap = (LANE_GAP / 2).dp.toPx()
                                             val top = MAIN_TOP.dp.toPx()
@@ -321,7 +323,7 @@ fun TimelineStrip(
                                             kindLines(model, origin)
                                         }
                                 } else {
-                                    scrolled
+                                    scrolled.zIndex(if (movingIn) 3f else 0f)
                                 },
                             ) {
                                 LaneRow(
@@ -561,10 +563,8 @@ private fun LaneRow(
         tween(180, easing = EaseOut),
         label = "fold",
     )
-    val movingIn = state.moving?.let { moving -> lane.clips.any { it.id == moving.id } } == true
     Box(
         Modifier
-            .zIndex(if (movingIn) 1f else 0f)
             .fillMaxWidth()
             .height(height.dp),
     ) {
@@ -846,6 +846,8 @@ private fun ClipView(
         shownUs = model.micros(width)
     }
     val moving = state.moving?.takeIf { it.id == clip.id }
+    // The clip being moved, then the selected one, over the rest of its row.
+    val lift = if (moving != null) 2f else if (selected) 1f else 0f
     val moved = moving?.offset?.let { it.copy(x = it.x + slid) } ?: Offset.Zero
     // Dp cut off the left by a start trim being dragged.
     val cutLeft = left - (origin + model.stripX(clip.startUs))
@@ -890,6 +892,7 @@ private fun ClipView(
         // set in and peeking out above.
         Box(
             Modifier
+                .zIndex(lift)
                 .offset { IntOffset((from + STACK_INSET).dp.roundToPx(), (moved.y - STACK_RISE).dp.roundToPx()) }
                 .size((drawn - 2 * STACK_INSET).dp, height.dp)
                 .graphicsLayer { if (lane.off) alpha = 0.4f }
@@ -899,6 +902,7 @@ private fun ClipView(
     }
     Box(
         Modifier
+            .zIndex(lift)
             .offset { IntOffset(from.dp.roundToPx(), moved.y.dp.roundToPx()) }
             .size(drawn.dp, height.dp)
             .onPlaced { placed.coordinates = it }

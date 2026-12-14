@@ -810,8 +810,9 @@ private fun ClipView(
         else -> Modifier.pointerInput(clip, index) { move(model, state, clip, index, placed) }
     }
     if (stacked && drawn > 2 * STACK_INSET) {
-        // On a row of several lanes, a clip over another shows the edge of
-        // a card behind it: its colour, darker, set in and peeking out above.
+        // On a row of several lanes, a clip over another of the same start
+        // and end shows the edge of a card behind it: its colour, darker,
+        // set in and peeking out above.
         Box(
             Modifier
                 .offset { IntOffset((from + STACK_INSET).dp.roundToPx(), (moved.y - STACK_RISE).dp.roundToPx()) }

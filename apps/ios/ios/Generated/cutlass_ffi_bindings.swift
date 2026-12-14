@@ -13864,8 +13864,8 @@ nonisolated public struct TimelineRow: Equatable, Hashable {
      */
     public var order: [String]
     /**
-     * On a summary row, the clips drawn over another that overlaps them:
-     * each shows the edge of a card behind it.
+     * On a summary row, the clips drawn over another of the same start
+     * and end: each shows the edge of a card behind it.
      */
     public var stacked: [String]
 
@@ -13886,8 +13886,8 @@ nonisolated public struct TimelineRow: Equatable, Hashable {
          * first; empty on a row of one lane, which draws its clips in place.
          */order: [String], 
         /**
-         * On a summary row, the clips drawn over another that overlaps them:
-         * each shows the edge of a card behind it.
+         * On a summary row, the clips drawn over another of the same start
+         * and end: each shows the edge of a card behind it.
          */stacked: [String]) {
         self.lanes = lanes
         self.group = group

@@ -336,8 +336,8 @@ struct TimelineStrip: View {
             waveLeft: cutLeft
         )
         .frame(width: max(width - 2, 2), height: height)
-        // On a row of several lanes, a clip over another shows the edge
-        // of a card behind it.
+        // On a row of several lanes, a clip over another of the same start
+        // and end shows the edge of a card behind it.
         .background(alignment: .top) {
             if stacked {
                 StackEdge(kind: lane.kind)

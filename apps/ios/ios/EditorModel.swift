@@ -2128,8 +2128,8 @@ struct ShownRow: Equatable {
     let group: RowGroup?
     /// Several lanes on one line: a clip on it moves in time only.
     let summary: Bool
-    /// Clips drawn over another that overlaps them, which show the edge of
-    /// a card behind them.
+    /// Clips drawn over another of the same start and end, which show the
+    /// edge of a card behind them.
     var stacked: Set<String> = []
 }
 

@@ -167,9 +167,11 @@ pub struct StackClip {
 ///
 /// A clip that starts later is drawn over one that starts earlier; of two
 /// that start together, the lower lane's is drawn over, as the reference
-/// editor draws them. A clip is stacked
-/// when one drawn before it overlaps it in time: that one is under it,
-/// partly or wholly hidden, and the row shows the edge of a card behind it.
+/// editor draws them. A clip is stacked when one drawn before it has the
+/// same start and the same end: the row shows the edge of a card behind
+/// it. A clip only partly over another, or over a shorter or longer one,
+/// is not stacked, as in the reference editor, even when it hides the
+/// other completely.
 #[must_use]
 pub fn stack_clips(clips: &[StackClip]) -> Vec<(usize, bool)> {
     let mut order: Vec<usize> = (0..clips.len()).collect();
@@ -184,7 +186,7 @@ pub fn stack_clips(clips: &[StackClip]) -> Vec<(usize, bool)> {
             let clip = clips[index];
             let stacked = order[..place].iter().any(|&below| {
                 let under = clips[below];
-                under.start < clip.end && clip.start < under.end
+                under.start == clip.start && under.end == clip.end
             });
             (index, stacked)
         })
@@ -217,14 +219,14 @@ mod tests {
     }
 
     #[test]
-    fn a_later_clip_is_drawn_over_and_stacked_on_one_it_hides() {
+    fn a_clip_over_one_of_the_same_span_is_stacked() {
         // The reference layout: kga on the bottom lane runs under kkk and
         // hi, which start together on the two lanes above.
         let clips = [clip(0, 240, 530), clip(1, 240, 530), clip(2, 130, 380)];
         assert_eq!(
             stack_clips(&clips),
-            [(2, false), (0, true), (1, true)],
-            "kga first, then hi, and kkk from the lower lane on top"
+            [(2, false), (0, false), (1, true)],
+            "kga first, then hi over part of it, and kkk from the lower lane on top"
         );
     }
 
@@ -232,6 +234,19 @@ mod tests {
     fn clips_that_only_touch_are_not_stacked() {
         let clips = [clip(0, 0, 100), clip(1, 100, 200), clip(0, 300, 400)];
         assert_eq!(stack_clips(&clips), [(0, false), (1, false), (2, false)]);
+    }
+
+    #[test]
+    fn a_clip_hiding_a_shorter_or_longer_one_is_not_stacked() {
+        // Each as tried in the reference editor: no edge.
+        for under in [(0, 50), (0, 150), (50, 100)] {
+            let clips = [clip(0, under.0, under.1), clip(1, 0, 100)];
+            let drawn = stack_clips(&clips);
+            assert!(
+                drawn.iter().all(|(_, stacked)| !stacked),
+                "{under:?}: {drawn:?}"
+            );
+        }
     }
 
     #[test]

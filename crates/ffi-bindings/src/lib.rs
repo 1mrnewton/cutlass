@@ -187,8 +187,8 @@ pub struct TimelineRow {
     /// On a summary row, its clips' ids in the order to draw them, bottom
     /// first; empty on a row of one lane, which draws its clips in place.
     pub order: Vec<String>,
-    /// On a summary row, the clips drawn over another that overlaps them:
-    /// each shows the edge of a card behind it.
+    /// On a summary row, the clips drawn over another of the same start
+    /// and end: each shows the edge of a card behind it.
     pub stacked: Vec<String>,
 }
 

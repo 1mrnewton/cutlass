@@ -2037,7 +2037,7 @@ data class ShownRow(
     val group: RowGroup?,
     /** Several lanes on one line: a clip on it moves in time only. */
     val summary: Boolean,
-    /** Clips drawn over another that overlaps them, which show the edge of a card behind them. */
+    /** Clips drawn over another of the same start and end, which show the edge of a card behind them. */
     val stacked: Set<String> = emptySet(),
 )
 

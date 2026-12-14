@@ -17730,8 +17730,8 @@ data class TimelineRow (
     var `order`: List<kotlin.String>
     , 
     /**
-     * On a summary row, the clips drawn over another that overlaps them:
-     * each shows the edge of a card behind it.
+     * On a summary row, the clips drawn over another of the same start
+     * and end: each shows the edge of a card behind it.
      */
     var `stacked`: List<kotlin.String>
     

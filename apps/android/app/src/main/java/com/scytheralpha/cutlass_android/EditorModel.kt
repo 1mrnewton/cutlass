@@ -777,16 +777,19 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         selectedClip = null
     }
 
-    /** Drop `clip` on `row` near `startUs`. It may snap within `snapUs` and packs in on a magnetic row. */
-    fun moveClip(clip: String, row: Int, startUs: Long, snapUs: Long) {
+    /**
+     * Drop `clip` on `row` near `startUs`. It may snap within `snapUs` and packs in on a magnetic row.
+     * `landed` runs as the rows are read back, refused or not.
+     */
+    fun moveClip(clip: String, row: Int, startUs: Long, snapUs: Long, landed: () -> Unit = {}) {
         val at = playheadUs
-        edit { it.moveClip(clip, row.coerceAtLeast(0).toUInt(), startUs.coerceAtLeast(0), snapUs, at) }
+        edit(read = landed) { it.moveClip(clip, row.coerceAtLeast(0).toUInt(), startUs.coerceAtLeast(0), snapUs, at) }
     }
 
-    /** Drag the start or end edge of `clip` to `timeUs`. */
-    fun trim(clip: String, startEdge: Boolean, timeUs: Long, snapUs: Long) {
+    /** Drag the start or end edge of `clip` to `timeUs`. `landed` runs as the rows are read back, refused or not. */
+    fun trim(clip: String, startEdge: Boolean, timeUs: Long, snapUs: Long, landed: () -> Unit = {}) {
         val at = playheadUs
-        edit { it.trim(clip, startEdge, timeUs, snapUs, at) }
+        edit(read = landed) { it.trim(clip, startEdge, timeUs, snapUs, at) }
     }
 
     /** Set the clip's linear gain: 1 is unity and 0 is silence. */
@@ -1373,9 +1376,16 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * (the playhead, the selection) into a value before the call. Its answer
      * comes back on the main thread through `then`, once the project is read
      * again, and only when the edit was taken. A refusal shows its reason
-     * and leaves the project as it was. Returns at once.
+     * and leaves the project as it was. `read` hears, in the same main-thread
+     * step that redraws the rows, that the project was read again, refused or
+     * not. Returns at once.
      */
-    internal fun <T> edit(save: Boolean = true, then: (T) -> Unit = {}, change: (EditorInterface) -> T) {
+    internal fun <T> edit(
+        save: Boolean = true,
+        then: (T) -> Unit = {},
+        read: () -> Unit = {},
+        change: (EditorInterface) -> T,
+    ) {
         val rust = rust ?: return
         rust.send({ queue ->
             val editor = queue.editor
@@ -1386,13 +1396,17 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             }.recoverCatching { throw it.rustError }
             done to runCatching { editor.snapshot() }
         }) { sent ->
-            val (done, snapshot) = sent.getOrElse {
-                show(it)
-                return@send
+            try {
+                val (done, snapshot) = sent.getOrElse {
+                    show(it)
+                    return@send
+                }
+                done.onFailure { show(it) }
+                applySnapshot(snapshot)
+                done.onSuccess { then(it) }
+            } finally {
+                read()
             }
-            done.onFailure { show(it) }
-            applySnapshot(snapshot)
-            done.onSuccess { then(it) }
         }
     }
 

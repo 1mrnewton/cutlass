@@ -1085,6 +1085,7 @@ private suspend fun PointerInputScope.trimEdge(
         val start = state.inStrip(placed, down.position, density)
         var dx = 0f
         var dragged = false
+        var sent = false
         try {
             while (start != null) {
                 val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
@@ -1105,11 +1106,22 @@ private suspend fun PointerInputScope.trimEdge(
             if (dragged) {
                 model.edgeSlide(0.0)
                 val edge = if (startEdge) clip.startUs else clip.endUs
-                model.trim(clip.id, startEdge, edge + model.micros(dx + slid(model, state)), model.micros(SNAP))
+                val ended = state.trimming
+                // The edge stays where the finger left it until the trimmed
+                // clip is read back, so it does not jump back first.
+                model.trim(clip.id, startEdge, edge + model.micros(dx + slid(model, state)), model.micros(SNAP)) {
+                    if (state.trimming == ended) {
+                        state.trimming = null
+                        state.heldAt = null
+                        model.endTrimPreview()
+                    }
+                }
+                sent = true
             }
         } finally {
             state.gripHeld = false
-            if (dragged) {
+            if (dragged && !sent) {
+                // A cancelled drag records nothing and shows the clip as it is.
                 model.edgeSlide(0.0)
                 state.trimming = null
                 state.heldAt = null
@@ -1196,6 +1208,7 @@ private suspend fun PointerInputScope.move(
         state.heldAt = model.playheadUs
         state.moving = StripMove(clip.id, Offset.Zero)
         var landed = false
+        var sent = false
         try {
             while (true) {
                 val change = awaitPointerEvent().changes.firstOrNull { it.id == long.id } ?: break
@@ -1213,17 +1226,26 @@ private suspend fun PointerInputScope.move(
             if (landed && offset != null) {
                 // The clip stays where the finger left it until the rows
                 // are read back with it in its new place.
+                val ended = state.moving
                 model.moveClip(
                     clip.id,
                     row = model.laneRow(targetRow(model.rows.map { it.lane }, row, offset.y, state.scrollY), row, clip.id),
                     startUs = clip.startUs + model.micros(offset.x + slid(model, state)),
                     snapUs = model.micros(SNAP),
-                )
+                ) {
+                    if (state.moving == ended) {
+                        state.moving = null
+                        state.heldAt = null
+                    }
+                }
+                sent = true
             }
         } finally {
             model.edgeSlide(0.0)
-            if (state.moving?.id == clip.id) state.moving = null
-            state.heldAt = null
+            if (!sent) {
+                if (state.moving?.id == clip.id) state.moving = null
+                state.heldAt = null
+            }
             model.holdingRows = false
         }
     }

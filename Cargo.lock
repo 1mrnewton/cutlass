@@ -895,6 +895,7 @@ dependencies = [
  "cutlass-png",
  "cutlass-riff",
  "cutlass-still",
+ "log",
  "serde_json",
 ]
 

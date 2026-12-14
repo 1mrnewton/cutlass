@@ -1593,6 +1593,7 @@ fn open_pipes(
     let mut picture = None;
     let mut audio = None;
     let mut first_error = None;
+    let mut failed = Vec::new();
     for stream in demux.streams() {
         let sized = stream.params().size();
         let rate = stream.params().sample_rate();
@@ -1616,6 +1617,10 @@ fn open_pipes(
                 audio = Some(pipe);
             }
             Err(error) => {
+                failed.push((
+                    if sized.is_some() { "picture" } else { "sound" },
+                    error.to_string(),
+                ));
                 first_error.get_or_insert(error);
             }
         }
@@ -1625,6 +1630,11 @@ fn open_pipes(
         && let Some(error) = first_error
     {
         return Err(error);
+    }
+    // The file still opens on its other stream, so this one would go
+    // missing without a word: its clip silent, or blank.
+    for (what, error) in failed {
+        log::warn!("a file's {what} cannot be decoded, and plays without it: {error}");
     }
     Ok((picture, audio))
 }

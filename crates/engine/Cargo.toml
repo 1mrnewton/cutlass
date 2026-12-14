@@ -15,6 +15,9 @@ cutlass-container = { path = "../container", version = "0.8.0" }
 cutlass-decode = { path = "../decode", version = "0.8.0" }
 cutlass-color = { path = "../color", version = "0.8.0" }
 cutlass-audio = { path = "../audio", version = "0.8.0" }
+# A stream that cannot be decoded is reported through the facade the app
+# log collects.
+log = "0.4.34"
 
 [dev-dependencies]
 cutlass-h264 = { path = "../codecs/h264", version = "0.8.0" }

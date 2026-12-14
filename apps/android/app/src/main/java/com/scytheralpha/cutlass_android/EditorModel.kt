@@ -102,8 +102,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /**
      * The group of rows the timeline shows: null shows main and one row for each kind; a group
-     * shows main and that kind's own rows. It follows the selection ([focusAfterSelect]) and a tap
-     * on a row's icon.
+     * shows main and that kind's own rows. It follows the selection ([focusAfterSelect]).
      */
     var rowFocus: RowGroup?
         get() = focusValue
@@ -1499,6 +1498,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                     group = row.group,
                     locked = members.all { it.locked },
                     muted = members.all { it.muted },
+                    off = members.all { it.off },
                     // Rust's order, bottom first, so a later clip draws over.
                     clips = members.flatMap { it.clips }.associateBy { it.id }.let { byId ->
                         row.order.mapNotNull { byId[it] }
@@ -1528,11 +1528,15 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         return lane
     }
 
-    /** Show one kind's own rows, or every kind again, from a row's icon. */
-    fun toggleRowFocus(group: RowGroup) {
-        val next = if (rowFocus == group) null else group
-        selectedClip = null
-        rowFocus = next
+    /**
+     * Turn drawn row [shown] off from its icon, or on again when it is off: a kind's row turns every
+     * lane of that kind, an open kind's row its own lane. Rust decides what off means for each kind.
+     */
+    fun toggleRowOff(shown: Int) {
+        val row = rows.getOrNull(shown) ?: return
+        val ids = row.lanes.mapNotNull { lanes.getOrNull(it)?.id }
+        val off = !row.lane.off
+        edit { it.setRowsOff(ids, off) }
     }
 
     private fun applySnapshot(snapshot: Result<Snapshot>) {

@@ -587,7 +587,7 @@ private fun LaneRow(
                 MuteButton(lane, { model.setMuted(lane, !lane.muted) }, Modifier.offset(x = (origin - 50 + lead).dp, y = ((height - 40) / 2).dp))
             }
             if (group != null) {
-                GroupButton(model, group, Modifier.offset(x = (origin - 48).dp, y = ((height - 36) / 2).dp))
+                GroupButton(model, group, lane.off, index, Modifier.offset(x = (origin - 48).dp, y = ((height - 36) / 2).dp))
             }
             if (lane.main && lane.clips.isEmpty()) {
                 Text(
@@ -758,26 +758,43 @@ private fun MuteButton(lane: Lane, toggle: () -> Unit, modifier: Modifier) {
     }
 }
 
-/** A grouped row's kind, left of time zero: a tap shows that kind's own rows, or every kind again. */
+/**
+ * A grouped row's switch, left of time zero, like main's sound switch: a tap turns its kind off, or
+ * the one row while its kind is open, and on again. Off, its icon is struck through.
+ */
 @Composable
-private fun GroupButton(model: EditorModel, group: RowGroup, modifier: Modifier) {
-    val shown = model.rowFocus == group
+private fun GroupButton(model: EditorModel, group: RowGroup, off: Boolean, row: Int, modifier: Modifier) {
     Box(
         modifier
             .size(36.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(Palette.white(if (shown) 0.24 else 0.14))
+            .background(Palette.white(0.17))
             .clickable {
                 model.stopCoast()
-                model.toggleRowFocus(group)
+                model.toggleRowOff(row)
             }
             .semantics {
-                contentDescription = if (shown) "Show every row" else "Show ${group.label} rows"
+                contentDescription = if (off) "Turn ${group.label} on" else "Turn ${group.label} off"
                 role = Role.Button
             },
         contentAlignment = Alignment.Center,
     ) {
-        HugeIcon(group.icon, size = 18.dp, tint = Color.White.copy(alpha = if (shown) 1f else 0.7f))
+        HugeIcon(group.icon, size = 18.dp, tint = Color.White.copy(alpha = if (off) 0.5f else 0.85f))
+        if (off) StrikeThrough(Modifier.size(18.dp))
+    }
+}
+
+/**
+ * A slash across an icon that is turned off, edged in the tile's colour so it reads over the icon's
+ * strokes.
+ */
+@Composable
+private fun StrikeThrough(modifier: Modifier) {
+    Canvas(modifier) {
+        val from = Offset(size.width * 0.1f, size.height * 0.1f)
+        val to = Offset(size.width * 0.9f, size.height * 0.9f)
+        drawLine(Palette.white(0.17), from, to, strokeWidth = 4.5.dp.toPx(), cap = StrokeCap.Round)
+        drawLine(Color.White.copy(alpha = 0.9f), from, to, strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
     }
 }
 
@@ -875,6 +892,7 @@ private fun ClipView(
             Modifier
                 .offset { IntOffset((from + STACK_INSET).dp.roundToPx(), (moved.y - STACK_RISE).dp.roundToPx()) }
                 .size((drawn - 2 * STACK_INSET).dp, height.dp)
+                .graphicsLayer { if (lane.off) alpha = 0.4f }
                 .background(fill(lane.kind), RoundedCornerShape(6.dp))
                 .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(6.dp)),
         )
@@ -887,6 +905,8 @@ private fun ClipView(
             .benchSpot("clip:${clip.id}")
             .benchDraw("clip")
             .graphicsLayer {
+                // A row turned off from its icon is faded along its length.
+                if (lane.off) alpha = 0.4f
                 if (moving != null) {
                     scaleX = 1.04f
                     scaleY = 1.04f

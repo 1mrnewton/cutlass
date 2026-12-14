@@ -13858,6 +13858,16 @@ nonisolated public struct TimelineRow: Equatable, Hashable {
      * More than one lane on one line: a clip on it moves in time only.
      */
     public var summary: Bool
+    /**
+     * On a summary row, its clips' ids in the order to draw them, bottom
+     * first; empty on a row of one lane, which draws its clips in place.
+     */
+    public var order: [String]
+    /**
+     * On a summary row, the clips drawn over another that overlaps them:
+     * each shows the edge of a card behind it.
+     */
+    public var stacked: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -13870,10 +13880,20 @@ nonisolated public struct TimelineRow: Equatable, Hashable {
          */group: RowGroup?, 
         /**
          * More than one lane on one line: a clip on it moves in time only.
-         */summary: Bool) {
+         */summary: Bool, 
+        /**
+         * On a summary row, its clips' ids in the order to draw them, bottom
+         * first; empty on a row of one lane, which draws its clips in place.
+         */order: [String], 
+        /**
+         * On a summary row, the clips drawn over another that overlaps them:
+         * each shows the edge of a card behind it.
+         */stacked: [String]) {
         self.lanes = lanes
         self.group = group
         self.summary = summary
+        self.order = order
+        self.stacked = stacked
     }
 
     
@@ -13894,7 +13914,9 @@ nonisolated public struct FfiConverterTypeTimelineRow: FfiConverterRustBuffer {
             try TimelineRow(
                 lanes: FfiConverterSequenceUInt32.read(from: &buf), 
                 group: FfiConverterOptionTypeRowGroup.read(from: &buf), 
-                summary: FfiConverterBool.read(from: &buf)
+                summary: FfiConverterBool.read(from: &buf), 
+                order: FfiConverterSequenceString.read(from: &buf), 
+                stacked: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -13902,6 +13924,8 @@ nonisolated public struct FfiConverterTypeTimelineRow: FfiConverterRustBuffer {
         FfiConverterSequenceUInt32.write(value.lanes, into: &buf)
         FfiConverterOptionTypeRowGroup.write(value.group, into: &buf)
         FfiConverterBool.write(value.summary, into: &buf)
+        FfiConverterSequenceString.write(value.order, into: &buf)
+        FfiConverterSequenceString.write(value.stacked, into: &buf)
     }
 }
 

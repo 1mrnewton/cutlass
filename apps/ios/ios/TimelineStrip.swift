@@ -65,7 +65,7 @@ struct TimelineStrip: View {
                         // owns the gesture, which ends only while it is there.
                         let folded = lane.main && reordering != nil
                         PlayheadSlide(model: model, middle: middle) {
-                            row(lane, index: index, group: shownRow.group)
+                            row(lane, index: index, group: shownRow.group, stacked: shownRow.stacked)
                         }
                             .opacity(folded ? 0 : 1)
                             .overlay(alignment: .topLeading) {
@@ -256,12 +256,14 @@ struct TimelineStrip: View {
 
     // MARK: Rows
 
-    private func row(_ lane: Lane, index: Int, group: RowGroup?) -> some View {
+    private func row(
+        _ lane: Lane, index: Int, group: RowGroup?, stacked: Set<String> = []
+    ) -> some View {
         let height = rowHeight(lane)
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: height)
             ForEach(lane.clips, id: \.id) { clip in
-                clipView(clip, lane: lane, index: index, height: height)
+                clipView(clip, lane: lane, index: index, height: height, stacked: stacked.contains(clip.id))
             }
             if lane.main {
                 ForEach(model.cuts.filter { !onSelectedEdge($0, in: lane) }, id: \.outgoingId) { cut in
@@ -292,7 +294,7 @@ struct TimelineStrip: View {
     }
 
     private func clipView(
-        _ clip: Clip, lane: Lane, index: Int, height: CGFloat
+        _ clip: Clip, lane: Lane, index: Int, height: CGFloat, stacked: Bool = false
     ) -> some View {
         let selected = model.selectedClip == clip.id
         let picked = model.picked?.contains(clip.id) == true
@@ -334,6 +336,16 @@ struct TimelineStrip: View {
             waveLeft: cutLeft
         )
         .frame(width: max(width - 2, 2), height: height)
+        // On a row of several lanes, a clip over another shows the edge
+        // of a card behind it.
+        .background(alignment: .top) {
+            if stacked {
+                StackEdge(kind: lane.kind)
+                    .frame(width: max(width - 2 - 2 * StackEdge.inset, 2), height: height)
+                    .offset(y: -StackEdge.rise)
+                    .allowsHitTesting(false)
+            }
+        }
         // A clip that shows its name keeps the length below it.
         .overlay(alignment: model.films[clip.id]?.isEmpty == false ? .topLeading : .bottomLeading) {
             if selected {
@@ -969,13 +981,32 @@ struct ClipBlock: View {
         }
     }
 
-    private var fill: Color {
+    private var fill: Color { Self.fill(kind) }
+
+    static func fill(_ kind: LaneKind) -> Color {
         switch kind {
         case .video: Color(red: 30 / 255, green: 76 / 255, blue: 81 / 255)
         case .audio: Color(red: 29 / 255, green: 54 / 255, blue: 94 / 255)
         case .text: Color(red: 120 / 255, green: 84 / 255, blue: 40 / 255)
         default: Color(white: 0.3)
         }
+    }
+}
+
+/// The edge of a card behind a clip on a row of several lanes: the clip's
+/// colour, darker, set in at the sides and peeking out above it.
+struct StackEdge: View {
+    let kind: LaneKind
+
+    /// Points it shows above the clip.
+    static let rise: CGFloat = 3
+    /// Points it is set in from each side of the clip.
+    static let inset: CGFloat = 4
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 6)
+            .fill(ClipBlock.fill(kind))
+            .overlay(RoundedRectangle(cornerRadius: 6).fill(.black.opacity(0.35)))
     }
 }
 

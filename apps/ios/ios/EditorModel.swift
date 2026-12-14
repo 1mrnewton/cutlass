@@ -2128,6 +2128,9 @@ struct ShownRow: Equatable {
     let group: RowGroup?
     /// Several lanes on one line: a clip on it moves in time only.
     let summary: Bool
+    /// Clips drawn over another that overlaps them, which show the edge of
+    /// a card behind them.
+    var stacked: Set<String> = []
 }
 
 extension EditorModel {
@@ -2147,15 +2150,22 @@ extension EditorModel {
             let lane: Lane
             if row.summary {
                 let members = indices.map { lanes[$0] }
+                // Rust's order, bottom first, so a later clip draws over.
+                let byId = Dictionary(
+                    members.flatMap(\.clips).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }
+                )
                 lane = Lane(
                     id: lanes[first].id, kind: lanes[first].kind, main: false, group: row.group,
                     locked: members.allSatisfy(\.locked), muted: members.allSatisfy(\.muted),
-                    clips: members.flatMap(\.clips).sorted { $0.startUs < $1.startUs }
+                    clips: row.order.compactMap { byId[$0] }
                 )
             } else {
                 lane = lanes[first]
             }
-            return ShownRow(lane: lane, lanes: indices, group: row.group, summary: row.summary)
+            return ShownRow(
+                lane: lane, lanes: indices, group: row.group, summary: row.summary,
+                stacked: Set(row.stacked)
+            )
         }
         if grouped != rows { rows = grouped }
     }

@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use cutlass_editor::{
-    GestureError, GestureOutcome, MoveGesture, Pointer, TimelineScale, TrimGesture, lanes,
-    move_gesture, trim_gesture,
+    GestureError, GestureOutcome, MoveGesture, Pointer, RowGroup, TimelineScale, TrimGesture,
+    lanes, move_gesture, row_group, trim_gesture,
 };
 use cutlass_model::{MaterialRef, Segment, TrackAttribute, TrackType};
 use cutlass_session::{Draft, Micros, Request, SegmentId, TrackId, TrimEdge};
@@ -37,6 +37,9 @@ pub struct PhoneLane {
     pub track_id: TrackId,
     pub kind: TrackType,
     pub main: bool,
+    /// The kind of row it is grouped with: `None` for main and a row no
+    /// group takes.
+    pub group: Option<RowGroup>,
     pub locked: bool,
     /// Its clips are not heard.
     pub muted: bool,
@@ -52,6 +55,7 @@ pub fn phone_lanes(draft: &Draft) -> Vec<PhoneLane> {
         .filter_map(|lane| {
             let track = draft.tracks.get(lane.track_index)?;
             Some(PhoneLane {
+                group: row_group(&lane.kind, lane.main),
                 track_id: lane.track_id,
                 kind: lane.kind,
                 main: lane.main,
@@ -79,7 +83,7 @@ pub fn phone_lanes(draft: &Draft) -> Vec<PhoneLane> {
         .collect()
 }
 
-fn clip_name(draft: &Draft, segment: &Segment) -> String {
+pub(crate) fn clip_name(draft: &Draft, segment: &Segment) -> String {
     let file = |path: &str| {
         Path::new(path).file_name().map_or_else(
             || path.to_owned(),

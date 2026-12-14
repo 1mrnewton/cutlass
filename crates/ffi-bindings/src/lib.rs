@@ -141,6 +141,94 @@ pub enum LaneKind {
     Other,
 }
 
+/// The kinds of row the timeline groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum RowGroup {
+    /// Video rows other than main.
+    Overlays,
+    Audio,
+    TextAndStickers,
+    /// Effects, filters, adjustments and cameras.
+    Effects,
+}
+
+impl From<cutlass_ffi::RowGroup> for RowGroup {
+    fn from(group: cutlass_ffi::RowGroup) -> Self {
+        match group {
+            cutlass_ffi::RowGroup::Overlays => Self::Overlays,
+            cutlass_ffi::RowGroup::Audio => Self::Audio,
+            cutlass_ffi::RowGroup::TextAndStickers => Self::TextAndStickers,
+            cutlass_ffi::RowGroup::Effects => Self::Effects,
+        }
+    }
+}
+
+impl From<RowGroup> for cutlass_ffi::RowGroup {
+    fn from(group: RowGroup) -> Self {
+        match group {
+            RowGroup::Overlays => Self::Overlays,
+            RowGroup::Audio => Self::Audio,
+            RowGroup::TextAndStickers => Self::TextAndStickers,
+            RowGroup::Effects => Self::Effects,
+        }
+    }
+}
+
+/// A row the timeline draws: one lane, or every lane of a group on one
+/// line.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TimelineRow {
+    /// The lanes it draws, by their index in the lane list, top first.
+    pub lanes: Vec<u32>,
+    /// The group it stands for; nil for main and a row no group takes.
+    pub group: Option<RowGroup>,
+    /// More than one lane on one line: a clip on it moves in time only.
+    pub summary: bool,
+}
+
+/// The rows to draw for `lanes`, top first, with `focus` in focus: main
+/// and one row per group with none, main and the group's own rows with
+/// one. A focus no lane holds draws as none.
+#[uniffi::export]
+#[must_use]
+pub fn timeline_rows(lanes: Vec<Lane>, focus: Option<RowGroup>) -> Vec<TimelineRow> {
+    let kinds: Vec<_> = lanes
+        .iter()
+        .map(|lane| (lane.group.map(Into::into), lane.main))
+        .collect();
+    cutlass_ffi::grouped_rows(&kinds, focus.map(Into::into))
+        .into_iter()
+        .map(|row| TimelineRow {
+            lanes: row
+                .lanes
+                .into_iter()
+                .map(|index| u32::try_from(index).unwrap_or(u32::MAX))
+                .collect(),
+            group: row.group.map(Into::into),
+            summary: row.summary,
+        })
+        .collect()
+}
+
+/// The focus once `clip_id` is selected, after `previous`: nil with no
+/// clip, kept for a main clip, and the clip's own group otherwise. A clip
+/// no lane holds counts as none.
+#[uniffi::export]
+#[must_use]
+pub fn focus_after_select(
+    lanes: Vec<Lane>,
+    previous: Option<RowGroup>,
+    clip_id: Option<String>,
+) -> Option<RowGroup> {
+    let selected = clip_id.and_then(|id| {
+        lanes
+            .iter()
+            .find(|lane| lane.clips.iter().any(|clip| clip.id == id))
+            .map(|lane| (lane.group.map(Into::into), lane.main))
+    });
+    cutlass_ffi::focus_after_select(previous.map(Into::into), selected).map(Into::into)
+}
+
 /// What the phone redraws after an edit, read in one trip; see
 /// [`Editor::snapshot`].
 #[derive(Clone, Debug, uniffi::Record)]
@@ -167,6 +255,9 @@ pub struct Lane {
     pub id: String,
     pub kind: LaneKind,
     pub main: bool,
+    /// The kind of row it is grouped with; nil for main and a row no group
+    /// takes.
+    pub group: Option<RowGroup>,
     pub locked: bool,
     /// Its clips are not heard.
     pub muted: bool,
@@ -3553,6 +3644,7 @@ fn lanes_of(host: &PhoneHost) -> Vec<Lane> {
             id: lane.track_id.as_str().to_owned(),
             kind: lane_kind(lane.kind),
             main: lane.main,
+            group: lane.group.map(RowGroup::from),
             locked: lane.locked,
             muted: lane.muted,
             clips: lane
@@ -4412,5 +4504,61 @@ mod tests {
                 .is_err()
         );
         assert!(editor.retouch("gone".into(), 0).unwrap().is_none());
+    }
+
+    fn lane(id: &str, main: bool, group: Option<super::RowGroup>, clip: &str) -> super::Lane {
+        super::Lane {
+            id: id.to_owned(),
+            kind: LaneKind::Other,
+            main,
+            group,
+            locked: false,
+            muted: false,
+            clips: vec![super::Clip {
+                id: clip.to_owned(),
+                name: clip.to_owned(),
+                start_us: 0,
+                duration_us: 1,
+                volume: 1.0,
+                speed: 1.0,
+                beats_us: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn the_rows_follow_the_focus_the_selection_gives() {
+        use super::RowGroup::{Audio, TextAndStickers};
+        use super::{focus_after_select, timeline_rows};
+        let lanes = vec![
+            lane("t1", false, Some(TextAndStickers), "title"),
+            lane("m", true, None, "main"),
+            lane("a", false, Some(Audio), "song"),
+            lane("t2", false, Some(TextAndStickers), "sticker"),
+        ];
+        let rows = timeline_rows(lanes.clone(), None);
+        assert_eq!(
+            rows.iter().map(|row| row.lanes.clone()).collect::<Vec<_>>(),
+            [vec![0, 3], vec![1], vec![2]]
+        );
+        assert!(rows[0].summary);
+        let focus = focus_after_select(lanes.clone(), None, Some("sticker".to_owned()));
+        assert_eq!(focus, Some(TextAndStickers));
+        let rows = timeline_rows(lanes.clone(), focus);
+        assert_eq!(
+            rows.iter().map(|row| row.lanes.clone()).collect::<Vec<_>>(),
+            [vec![0], vec![1], vec![3]]
+        );
+        assert_eq!(
+            focus_after_select(lanes.clone(), focus, Some("main".to_owned())),
+            focus,
+            "a main clip keeps it"
+        );
+        assert_eq!(focus_after_select(lanes.clone(), focus, None), None);
+        assert_eq!(
+            focus_after_select(lanes, focus, Some("gone".to_owned())),
+            None,
+            "a clip no lane holds is none"
+        );
     }
 }

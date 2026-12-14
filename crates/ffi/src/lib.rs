@@ -105,6 +105,7 @@ pub use cutlass_editor::{
     drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
     volume_at, volume_position,
 };
+pub use cutlass_editor::{GroupedRow, RowGroup, focus_after_select, grouped_rows};
 pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
@@ -158,7 +159,7 @@ pub use picks::{
     PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, check_follow, custom_on_video,
     download_pick_models, follow_ms, load_select_model, pick_models_question, pick_models_ready,
 };
-pub use place::{LARGEST_SCALE, PhonePlace, PlaceChange, SMALLEST_SCALE};
+pub use place::{LARGEST_SCALE, PhoneLayerCard, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
 pub use preview_bench::bench_live_previews;

@@ -65,7 +65,10 @@ struct TimelineStrip: View {
                         // owns the gesture, which ends only while it is there.
                         let folded = lane.main && reordering != nil
                         PlayheadSlide(model: model, middle: middle) {
-                            row(lane, index: index, group: shownRow.group, stacked: shownRow.stacked)
+                            row(
+                                lane, index: index, group: shownRow.group,
+                                summary: shownRow.summary, stacked: shownRow.stacked
+                            )
                         }
                             .opacity(folded ? 0 : 1)
                             .overlay(alignment: .topLeading) {
@@ -257,13 +260,17 @@ struct TimelineStrip: View {
     // MARK: Rows
 
     private func row(
-        _ lane: Lane, index: Int, group: RowGroup?, stacked: Set<String> = []
+        _ lane: Lane, index: Int, group: RowGroup?, summary: Bool = false,
+        stacked: Set<String> = []
     ) -> some View {
         let height = rowHeight(lane)
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: height)
             ForEach(lane.clips, id: \.id) { clip in
-                clipView(clip, lane: lane, index: index, height: height, stacked: stacked.contains(clip.id))
+                clipView(
+                    clip, lane: lane, index: index, height: height,
+                    summary: summary, stacked: stacked.contains(clip.id)
+                )
             }
             if lane.main {
                 ForEach(model.cuts.filter { !onSelectedEdge($0, in: lane) }, id: \.outgoingId) { cut in
@@ -294,7 +301,8 @@ struct TimelineStrip: View {
     }
 
     private func clipView(
-        _ clip: Clip, lane: Lane, index: Int, height: CGFloat, stacked: Bool = false
+        _ clip: Clip, lane: Lane, index: Int, height: CGFloat, summary: Bool = false,
+        stacked: Bool = false
     ) -> some View {
         let selected = model.selectedClip == clip.id
         let picked = model.picked?.contains(clip.id) == true
@@ -336,6 +344,15 @@ struct TimelineStrip: View {
             waveLeft: cutLeft
         )
         .frame(width: max(width - 2, 2), height: height)
+        // On a row of several lanes a thin ring of the strip's colour sets
+        // each clip apart from one it starts over, as the reference does.
+        .overlay {
+            if summary {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(Color(white: 0.09), lineWidth: StackEdge.ring)
+                    .allowsHitTesting(false)
+            }
+        }
         // On a row of several lanes, a clip over another of the same start
         // and end shows the edge of a card behind it.
         .background(alignment: .top) {
@@ -998,8 +1015,11 @@ struct ClipBlock: View {
 struct StackEdge: View {
     let kind: LaneKind
 
-    /// Points it shows above the clip.
-    static let rise: CGFloat = 3
+    /// Points it shows above the clip, its ring included.
+    static let rise: CGFloat = 2
+    /// The width of the ring that sets a clip apart on a row of several
+    /// lanes.
+    static let ring: CGFloat = 0.6
     /// Points it is set in from each side of the clip.
     static let inset: CGFloat = 4
 

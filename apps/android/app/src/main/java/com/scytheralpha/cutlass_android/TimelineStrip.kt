@@ -308,7 +308,10 @@ fun TimelineStrip(
                                     scrolled
                                 },
                             ) {
-                                LaneRow(model, state, shown.lane, index, origin, width, openCut, openCover, shown.group, shown.stacked)
+                                LaneRow(
+                                    model, state, shown.lane, index, origin, width, openCut, openCover,
+                                    shown.group, shown.summary, shown.stacked,
+                                )
                             }
                         }
                     }
@@ -492,6 +495,7 @@ private fun LaneRow(
     openCut: (String) -> Unit,
     openCover: () -> Unit,
     group: RowGroup?,
+    summary: Boolean = false,
     stacked: Set<String> = emptySet(),
 ) {
     val height = rowHeight(lane)
@@ -513,7 +517,7 @@ private fun LaneRow(
     ) {
         FreeRow(Modifier.fillMaxSize().alpha(shown)) {
             for (clip in lane.clips) {
-                key(clip.id) { ClipView(model, state, clip, lane, index, origin, stripWidth, clip.id in stacked) }
+                key(clip.id) { ClipView(model, state, clip, lane, index, origin, stripWidth, summary, clip.id in stacked) }
             }
             if (lane.main) {
                 for (cut in model.cuts) {
@@ -751,6 +755,7 @@ private fun ClipView(
     index: Int,
     origin: Float,
     stripWidth: Float,
+    summary: Boolean = false,
     stacked: Boolean = false,
 ) {
     val height = rowHeight(lane)
@@ -859,7 +864,11 @@ private fun ClipView(
             waveShift = cutLeft + cut,
             nameLeft = -cut,
             nameWidth = clipWidth,
-            modifier = Modifier.fillMaxSize(),
+            // On a row of several lanes a thin ring of the strip's colour
+            // sets each clip apart from one it starts over, as the reference does.
+            modifier = Modifier.fillMaxSize().then(
+                if (summary) Modifier.border(STACK_RING.dp, Palette.strip, RoundedCornerShape(6.dp)) else Modifier,
+            ),
         )
         if (selected) {
             // A clip that shows its name keeps the length below it.
@@ -1585,8 +1594,11 @@ private fun Sound(wave: Wave?, height: Float, shift: Float, modifier: Modifier) 
     }
 }
 
-/** Dp the edge of a card behind a stacked clip shows above it. */
-private const val STACK_RISE = 3f
+/** Dp the edge of a card behind a stacked clip shows above it, its ring included. */
+private const val STACK_RISE = 2f
+
+/** Dp of the ring that sets a clip apart on a row of several lanes. */
+private const val STACK_RING = 0.6f
 
 /** Dp that edge is set in from each side of the clip. */
 private const val STACK_INSET = 4f

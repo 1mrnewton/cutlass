@@ -47,12 +47,15 @@ struct TimelineStrip: View {
 
     private let rulerHeight: CGFloat = 26
     private let laneGap: CGFloat = 8
+    /// Room between the ruler and main, where the lines of the kinds not
+    /// open are drawn.
+    private let mainTop: CGFloat = 10
     private let square: CGFloat = 52
 
     var body: some View {
         GeometryReader { geometry in
             let middle = geometry.size.width / 2
-            let shown = geometry.size.height - rulerHeight - 6
+            let shown = geometry.size.height - rulerHeight - mainTop
             ZStack(alignment: .topLeading) {
                 Color.clear.contentShape(Rectangle())
                 TimelineRuler(model: model, middle: middle, width: geometry.size.width)
@@ -82,7 +85,8 @@ struct TimelineStrip: View {
                             .background {
                                 if lane.main {
                                     Color(white: 0.09)
-                                        .padding(.vertical, -laneGap / 2)
+                                        .padding(.top, -mainTop)
+                                        .padding(.bottom, -laneGap / 2)
                                         .padding(.horizontal, -geometry.size.width)
                                 }
                             }
@@ -104,17 +108,19 @@ struct TimelineStrip: View {
                 }
                 // One kind's rows come and go together.
                 .animation(.easeInOut(duration: 0.2), value: model.rowFocus)
+                // Inside the clip, so the lines above main show.
+                .padding(.top, mainTop)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
                 .contentShape(Rectangle())
-                .padding(.top, rulerHeight + 6)
+                .padding(.top, rulerHeight)
                 Rectangle()
                     .fill(.white)
                     .frame(width: 2)
                     .offset(x: middle - 1)
                     .allowsHitTesting(false)
                 addButton
-                    .offset(x: geometry.size.width - 52, y: rulerHeight + 6 + 6)
+                    .offset(x: geometry.size.width - 52, y: rulerHeight + mainTop + 6)
             }
             .coordinateSpace(.named("strip"))
             .clipped()
@@ -278,6 +284,9 @@ struct TimelineStrip: View {
                         .offset(x: x(cut.atUs) - 11 + pushed(at: cut.atUs, in: lane), y: (height - 22) / 2)
                 }
             }
+            if lane.main {
+                kindLines(height: height)
+            }
             if lane.main && !lane.clips.isEmpty {
                 let lead = leadingPull(in: lane)
                 coverButton
@@ -298,6 +307,33 @@ struct TimelineStrip: View {
             }
         }
         .frame(height: height)
+    }
+
+    /// The kinds not open while one is, each a thin line by main where its
+    /// clips are, as Rust lays them out: the picture kinds above main, the
+    /// last nearest it, audio below.
+    private func kindLines(height: CGFloat) -> some View {
+        let above = model.lines.filter(\.above)
+        let below = model.lines.filter { !$0.above }
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(above.enumerated()), id: \.offset) { place, line in
+                let fromMain = CGFloat(above.count - 1 - place)
+                spans(line, y: -KindLine.aboveGap - KindLine.thickness - fromMain * KindLine.step)
+            }
+            ForEach(Array(below.enumerated()), id: \.offset) { place, line in
+                spans(line, y: height + KindLine.belowGap + CGFloat(place) * KindLine.step)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func spans(_ line: TimelineLine, y: CGFloat) -> some View {
+        ForEach(Array(line.spans.enumerated()), id: \.offset) { _, span in
+            Capsule()
+                .fill(KindLine.color(line.group))
+                .frame(width: max(x(span.endUs - span.startUs), KindLine.thickness), height: KindLine.thickness)
+                .offset(x: x(span.startUs), y: y)
+        }
     }
 
     private func clipView(
@@ -1006,6 +1042,26 @@ struct ClipBlock: View {
         case .audio: Color(red: 29 / 255, green: 54 / 255, blue: 94 / 255)
         case .text: Color(red: 120 / 255, green: 84 / 255, blue: 40 / 255)
         default: Color(white: 0.3)
+        }
+    }
+}
+
+/// How the line of a kind not open is drawn by main.
+enum KindLine {
+    static let thickness: CGFloat = 1
+    /// From one line to the next.
+    static let step: CGFloat = 2.75
+    /// Between main and the line above it nearest it, and the one below.
+    static let aboveGap: CGFloat = 3
+    static let belowGap: CGFloat = 3
+
+    /// Each kind's colour, brighter than its clips' so a thin line shows.
+    static func color(_ group: RowGroup) -> Color {
+        switch group {
+        case .overlays: Color(red: 70 / 255, green: 170 / 255, blue: 180 / 255)
+        case .audio: Color(red: 80 / 255, green: 140 / 255, blue: 230 / 255)
+        case .textAndStickers: Color(red: 215 / 255, green: 140 / 255, blue: 55 / 255)
+        case .effects: Color(white: 0.6)
         }
     }
 }

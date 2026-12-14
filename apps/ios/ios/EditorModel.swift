@@ -31,6 +31,8 @@ final class EditorModel {
     }
     /// The rows the timeline draws, top first, as Rust groups `lanes`.
     private(set) var rows: [ShownRow] = []
+    /// The kinds not open while one is, each a thin line by main.
+    private(set) var lines: [TimelineLine] = []
     /// While a clip is held to move, the rows stay as they are, so the
     /// finger keeps its place; the focus catches up when it lets go.
     var holdingRows = false {
@@ -2204,6 +2206,8 @@ extension EditorModel {
             )
         }
         if grouped != rows { rows = grouped }
+        let lined = timelineLines(lanes: lanes, focus: rowFocus)
+        if lined != lines { lines = lined }
     }
 
     /// The lane a clip dropped on drawn row `shown` goes to: a row's own

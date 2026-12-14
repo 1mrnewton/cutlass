@@ -50,6 +50,22 @@ pub use preview::{PLAY_FRAMES, PreviewMix, preview_frames, queue_mix};
 pub use transport::{Program, Ticked, Transport};
 pub use wave::{ClipWave, clip_wave};
 
+/// The longest edge, in pixels, preview makes a photo's picture at.
+///
+/// Preview shows a picture no larger than its window, and a 12 megapixel
+/// photo is 46 MB at full size: eight of them, decoded once each, came near
+/// an iPhone's memory limit. At 2048 a photo is about 12 MB and stays sharp
+/// in a full-screen preview of a 1440p display or a zoom to twice the fit on
+/// a phone. Export opens its own clips and draws every photo at full size.
+pub const PREVIEW_STILL_EDGE: u32 = 2048;
+
+/// Open clips for preview: photos at [`PREVIEW_STILL_EDGE`].
+pub(crate) fn preview_clips() -> cutlass_eval::OpenClips {
+    let mut clips = cutlass_eval::OpenClips::new();
+    clips.set_still_edge(PREVIEW_STILL_EDGE);
+    clips
+}
+
 #[cfg(test)]
 pub(crate) fn color_session(duration_us: i64, segment_us: i64) -> cutlass_session::Session {
     use cutlass_model::{Draft, MaterialColorConfig, Micros, Segment, TimeRange};

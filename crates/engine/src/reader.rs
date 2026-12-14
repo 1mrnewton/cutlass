@@ -602,6 +602,7 @@ impl ReaderFactory {
             run: None,
             opened: path.to_path_buf(),
             stamp,
+            still_edge: cutlass_gpu::MAX_EDGE,
         })
     }
 
@@ -632,6 +633,9 @@ pub struct Media {
     /// when it was opened.
     opened: PathBuf,
     stamp: Stamp,
+    /// The longest edge a still's picture is made at. See
+    /// [`Media::set_still_edge`].
+    still_edge: u32,
 }
 
 /// Decoded audio the next [`Media::audio_from`] continues from.
@@ -689,6 +693,25 @@ impl Media {
     #[must_use]
     pub fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    /// Make a still's picture no longer than `edge` on its longer edge,
+    /// shrunk by area and keeping its shape. Preview asks for about the size
+    /// it shows a picture at, so a 12 megapixel photo holds 12 MB, not 46;
+    /// export leaves the default, the GPU's [`cutlass_gpu::MAX_EDGE`]. A
+    /// new edge drops the picture already decoded. Video is unchanged.
+    pub fn set_still_edge(&mut self, edge: u32) {
+        let edge = edge.clamp(1, cutlass_gpu::MAX_EDGE);
+        if edge != self.still_edge {
+            self.still_edge = edge;
+            self.cursor = None;
+        }
+    }
+
+    /// The longest edge a still's picture is made at.
+    #[must_use]
+    pub fn still_edge(&self) -> u32 {
+        self.still_edge
     }
 
     /// The file this reads: the path asked for, or the proxy that stood in.
@@ -937,6 +960,7 @@ impl Media {
     /// picture covers the span from its own timestamp, not from the packet
     /// that released it.
     fn pull_picture(&mut self, cover: &TimeRange) -> Result<Option<HeldFrame>, EngineError> {
+        let still_edge = self.still_edge;
         let mut pictures = 0_u32;
         let mut others = 0_u32;
         loop {
@@ -1004,7 +1028,13 @@ impl Media {
             let duration = packet.timestamp().duration().unwrap_or(0);
             pipe.note_length(packet_pts, duration);
             let color = pipe.color;
-            for (frame, pts) in push_picture(pipe.decoder.as_mut(), &access, timescale, &color)? {
+            for (frame, pts) in push_picture(
+                pipe.decoder.as_mut(),
+                &access,
+                timescale,
+                &color,
+                still_edge,
+            )? {
                 let pts = pts.or(packet_pts);
                 let duration = pipe.length_of(pts, duration);
                 pipe.ready.push_back(Ready {
@@ -1435,12 +1465,18 @@ fn push_picture(
     packet: &AccessPacket,
     timescale: Timescale,
     color: &StreamColor,
+    still_edge: u32,
 ) -> Result<Vec<(DecodedFrame, Option<i64>)>, EngineError> {
     match decoder.decode_picture(packet) {
         Ok(frames) => frames
             .into_iter()
             .take(1)
-            .map(|still| Ok((DecodedFrame::Still(still_bytes(&still.image)?), None)))
+            .map(|still| {
+                Ok((
+                    DecodedFrame::Still(still_bytes(&still.image, still_edge)?),
+                    None,
+                ))
+            })
             .collect(),
         Err(CodecError::Unsupported {
             what: "picture output",

@@ -391,6 +391,34 @@ fn a_decoded_still_is_shared_by_the_cache_and_every_read() {
     assert_eq!(source.decodes(), 1);
 }
 
+#[test]
+fn a_still_is_made_at_the_edge_asked_for_and_full_size_by_default() {
+    let factory = factory();
+    let path = fixture("pattern.jpg");
+    let (draft, id) = draft_for(&path);
+    let size = |source: &crate::source::VideoSource| {
+        let Picture::Cpu(bytes) = source.picture_at(Micros(0)).expect("picture") else {
+            panic!("cpu picture");
+        };
+        (bytes.width(), bytes.height())
+    };
+
+    let mut source = open_segment(&factory, &draft, &id, ClockKind::Export, 4).expect("open");
+    assert_eq!(source.still_edge(), cutlass_gpu::MAX_EDGE);
+    assert_eq!(size(&source), (16, 16));
+    // A new edge drops the picture already made at the old one.
+    source.set_still_edge(8);
+    assert_eq!(size(&source), (8, 8));
+    source.set_still_edge(16);
+    assert_eq!(size(&source), (16, 16));
+
+    // The decode thread opens the file again at the same edge.
+    let mut ahead = open_segment(&factory, &draft, &id, ClockKind::Export, 4).expect("open");
+    ahead.set_still_edge(4);
+    ahead.read_ahead(&factory, 4).expect("thread");
+    assert_eq!(size(&ahead), (4, 4));
+}
+
 fn jpeg_rgba(path: &Path) -> Vec<u8> {
     let bytes = std::fs::read(path).expect("jpeg");
     let params = CodecParams::audio(CodecId::Jpeg, 1, cutlass_decode::ChannelLayout::mono());

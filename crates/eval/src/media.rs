@@ -59,8 +59,11 @@ fn open_clip(
     id: &SegmentId,
     root: Option<&Path>,
     patient: bool,
+    still_edge: u32,
     kept: Option<VideoSource>,
 ) -> Option<VideoSource> {
+    // A clip kept at another still size would show its photo at that size.
+    let kept = kept.filter(|source| source.still_edge() == still_edge);
     // A clip with an enhanced copy, or else a filled one, draws from it;
     // a copy that will not open leaves the clip its own file.
     let copy = crate::enhance::enhanced_copy(draft, root, id)
@@ -72,8 +75,9 @@ fn open_clip(
         return kept.map(|source| patient_as(source, patient));
     }
     if let Some(plan) = copy
-        && let Ok(source) = open_plan(media, plan, ClockKind::Export, 1)
+        && let Ok(mut source) = open_plan(media, plan, ClockKind::Export, 1)
     {
+        source.set_still_edge(still_edge);
         return Some(started(media, source, patient));
     }
     let own = segment_plan_in(draft, id, root).ok()?;
@@ -82,7 +86,8 @@ fn open_clip(
     {
         return Some(patient_as(source, patient));
     }
-    let source = open_plan(media, own, ClockKind::Export, 1).ok()?;
+    let mut source = open_plan(media, own, ClockKind::Export, 1).ok()?;
+    source.set_still_edge(still_edge);
     Some(started(media, source, patient))
 }
 
@@ -177,6 +182,9 @@ pub struct OpenClips {
     shapes: HashMap<SegmentId, KeptShape>,
     /// Off, a clip whose picture is not decoded yet shows its last one.
     patient: bool,
+    /// The longest edge a photo's picture is made at. See
+    /// [`Self::set_still_edge`].
+    still_edge: u32,
     /// Lottie files by stored path; `None` is a file that did not read.
     lotties: HashMap<String, Option<Arc<cutlass_lottie::Animation>>>,
     /// Steadied clips' plans, by segment.
@@ -209,6 +217,7 @@ impl OpenClips {
             captions: HashMap::new(),
             shapes: HashMap::new(),
             patient: true,
+            still_edge: cutlass_gpu::MAX_EDGE,
             lotties: HashMap::new(),
             steadies: HashMap::new(),
             reframes: HashMap::new(),
@@ -221,6 +230,30 @@ impl OpenClips {
     /// [`crate::set_subject_finder`] set, from the next revision.
     pub fn set_subject_finder(&mut self, finder: Option<Arc<dyn crate::subject::SubjectFinder>>) {
         self.finder = finder;
+    }
+
+    /// Make each photo's picture no longer than `edge` on its longer edge.
+    /// A 12 megapixel photo is 46 MB as a picture; preview, which shows it
+    /// at about the size of a screen, asks for less so a project of photos
+    /// stays inside a phone's memory. Export leaves the default, the
+    /// GPU's [`cutlass_gpu::MAX_EDGE`], and draws every photo at full size.
+    /// A new edge closes the open clips; they open again at it.
+    pub fn set_still_edge(&mut self, edge: u32) {
+        let edge = edge.clamp(1, cutlass_gpu::MAX_EDGE);
+        if edge == self.still_edge {
+            return;
+        }
+        self.still_edge = edge;
+        self.sources.clear();
+        self.kept.clear();
+        self.kept_nests.clear();
+        self.nests.clear();
+    }
+
+    /// The longest edge a photo's picture is made at.
+    #[must_use]
+    pub fn still_edge(&self) -> u32 {
+        self.still_edge
     }
 
     /// Wait for every clip's picture, as export must, or show a clip's last
@@ -481,6 +514,7 @@ impl OpenClips {
     pub(crate) fn child(&mut self, id: &SegmentId) -> &mut Self {
         let root = self.root.clone();
         let patient = self.patient;
+        let still_edge = self.still_edge;
         if !self.nests.contains_key(id)
             && let Some(kept) = self.kept_nests.remove(id)
         {
@@ -493,6 +527,7 @@ impl OpenClips {
         if child.patient != patient {
             child.set_patient(patient);
         }
+        child.set_still_edge(still_edge);
         child
     }
 
@@ -549,8 +584,15 @@ impl OpenClips {
             return true;
         }
         let kept = self.kept.remove(id);
-        let Some(source) = open_clip(media, draft, id, self.root.as_deref(), self.patient, kept)
-        else {
+        let Some(source) = open_clip(
+            media,
+            draft,
+            id,
+            self.root.as_deref(),
+            self.patient,
+            self.still_edge,
+            kept,
+        ) else {
             return false;
         };
         self.sources.insert(id.clone(), source);
@@ -5087,6 +5129,52 @@ mod tests {
             clips.prepare(&draft, 5);
             assert!(clips.ensure_clip(&media, &draft, &id));
             assert!(opens() > 0, "a clip left out is opened again");
+        }
+
+        #[test]
+        fn a_photo_opens_at_the_still_edge_and_again_when_it_changes() {
+            use cutlass_model::Micros;
+            use cutlass_picture::Picture;
+
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            let path =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+            let mut draft = Draft::empty("edge");
+            let mut video = MaterialVideo::new("still");
+            video.path = path.display().to_string();
+            draft.materials.videos.push(video);
+            let mut segment = Segment::new("still", "still", TimeRange::new(0, 100));
+            segment.source_range = Some(TimeRange::new(0, 100));
+            draft.tracks[0].segments.push(segment);
+            let id = SegmentId::new("still");
+            let size = |clips: &OpenClips| {
+                let source = clips.sources.get(&id).expect("open");
+                source.set_patient(true);
+                let Picture::Cpu(bytes) = source.picture_at(Micros(0)).expect("picture") else {
+                    panic!("cpu picture");
+                };
+                (bytes.width(), bytes.height())
+            };
+
+            // Export's clips leave a photo at its full size.
+            let mut clips = OpenClips::new();
+            clips.prepare(&draft, 1);
+            assert!(clips.ensure_clip(&media, &draft, &id));
+            assert_eq!(size(&clips), (16, 16));
+
+            // A new edge closes the clip; it opens again at that edge, and a
+            // later revision keeps it open at it.
+            clips.set_still_edge(8);
+            clips.prepare(&draft, 2);
+            assert!(clips.ensure_clip(&media, &draft, &id));
+            assert_eq!(size(&clips), (8, 8));
+            opens();
+            clips.prepare(&draft, 3);
+            assert!(clips.ensure_clip(&media, &draft, &id));
+            assert_eq!(opens(), 0);
+            assert_eq!(size(&clips), (8, 8));
         }
     }
 }

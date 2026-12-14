@@ -149,7 +149,7 @@ impl FrameCache {
     pub fn new() -> Self {
         Self {
             inner: Cache::new(),
-            clips: OpenClips::new(),
+            clips: crate::preview_clips(),
         }
     }
 
@@ -323,6 +323,16 @@ mod tests {
     use super::*;
     use crate::color_session;
     use crate::playhead::{Player, Readback};
+
+    #[test]
+    fn preview_makes_photos_at_the_preview_edge_and_keeps_it_when_cleared() {
+        let mut cache = FrameCache::new();
+        assert_eq!(cache.clips.still_edge(), crate::PREVIEW_STILL_EDGE);
+        cache.clear();
+        assert_eq!(cache.clips.still_edge(), crate::PREVIEW_STILL_EDGE);
+        // Export opens its own clips, at full size.
+        assert_eq!(OpenClips::new().still_edge(), cutlass_gpu::MAX_EDGE);
+    }
 
     #[test]
     fn the_cache_key_is_revision_time_and_canvas() {

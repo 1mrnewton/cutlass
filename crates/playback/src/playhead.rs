@@ -96,7 +96,7 @@ impl Player {
             shown: None,
             output: AudioOutput::software(),
             readers: ReaderFactory::new(),
-            clips: OpenClips::new(),
+            clips: crate::preview_clips(),
             heard: Heard::new(),
         }
     }
@@ -329,6 +329,14 @@ mod tests {
     use crate::present::{PresentError, Presentation};
 
     const COLOR: [u8; 4] = [0x33, 0x66, 0x99, 0xFF];
+
+    #[test]
+    fn the_player_makes_photos_at_the_preview_edge() {
+        let mut player = Player::new();
+        assert_eq!(player.clips.still_edge(), crate::PREVIEW_STILL_EDGE);
+        player.set_readers(ReaderFactory::new());
+        assert_eq!(player.clips.still_edge(), crate::PREVIEW_STILL_EDGE);
+    }
 
     #[test]
     fn seeking_asks_eval_for_that_time() {

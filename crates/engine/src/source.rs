@@ -59,7 +59,8 @@ impl VideoSource {
         factory: &ReaderFactory,
         frames: usize,
     ) -> Result<(), EngineError> {
-        let media = factory.open(&self.path)?;
+        let mut media = factory.open(&self.path)?;
+        media.set_still_edge(self.still_edge());
         self.ahead = Some(ReadAhead::start(media, self.map.source.clone(), frames)?);
         Ok(())
     }
@@ -85,6 +86,27 @@ impl VideoSource {
     #[must_use]
     pub fn info(&self) -> MediaInfo {
         self.media.borrow().info().clone()
+    }
+
+    /// Make a still's picture no longer than `edge`; see
+    /// [`Media::set_still_edge`]. Set it before [`Self::read_ahead`]: a new
+    /// edge drops the pictures stored and stops the decode thread, which
+    /// would still make them at the old size.
+    pub fn set_still_edge(&mut self, edge: u32) {
+        let mut media = self.media.borrow_mut();
+        let was = media.still_edge();
+        media.set_still_edge(edge);
+        if media.still_edge() != was {
+            drop(media);
+            self.cache.borrow_mut().clear();
+            self.ahead = None;
+        }
+    }
+
+    /// The longest edge a still's picture is made at.
+    #[must_use]
+    pub fn still_edge(&self) -> u32 {
+        self.media.borrow().still_edge()
     }
 
     #[must_use]
@@ -577,17 +599,17 @@ impl<'a> Planes<'a> {
 /// megapixel photo or a panorama, is shrunk until its longer edge fits,
 /// keeping its shape. A clip fits its picture to the canvas by shape, so it
 /// is drawn at the same size with fewer pixels.
-pub(crate) fn still_bytes(image: &StillImage) -> Result<CpuBytes, EngineError> {
+pub(crate) fn still_bytes(image: &StillImage, max_edge: u32) -> Result<CpuBytes, EngineError> {
     let miss = || EngineError::ColorMiss {
         layout: still_layout(image).to_owned(),
     };
-    let (width, height, rgba) = still_rgba(image, cutlass_gpu::MAX_EDGE).ok_or_else(miss)?;
+    let (width, height, rgba) = still_rgba(image, max_edge).ok_or_else(miss)?;
     CpuBytes::new(width, height, rgba).map_err(|_| miss())
 }
 
 #[cfg(test)]
 fn still_picture(image: &StillImage) -> Result<Picture, EngineError> {
-    still_bytes(image).map(Picture::Cpu)
+    still_bytes(image, cutlass_gpu::MAX_EDGE).map(Picture::Cpu)
 }
 
 /// The still as premultiplied RGBA, shrunk by area to fit `max_edge`.

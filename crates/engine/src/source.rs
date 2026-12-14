@@ -45,10 +45,6 @@ pub struct VideoSource {
     /// An animated GIF or WebP plays round and round for as long as its
     /// clip lasts: the length of one round.
     round: Option<i64>,
-    /// The still last made into a picture, by the start of its stored frame.
-    /// A photo is one picture all along its clip, and making 24 megapixels
-    /// into a picture takes about 70 ms, so it is made once.
-    still: RefCell<Option<(i64, Picture)>>,
 }
 
 impl VideoSource {
@@ -120,21 +116,7 @@ impl VideoSource {
 
     /// The picture at `time`. Playback misses without decoding. Export decodes and waits.
     pub fn picture_at(&self, time: Micros) -> Result<Picture, EngineError> {
-        let source = self.source_at(time)?.0;
-        if let Some(start) = self.cache.borrow().start_at(source)
-            && let Some((made, picture)) = self.still.borrow().as_ref()
-            && *made == start
-        {
-            return Ok(picture.clone());
-        }
-        let frame = self.frame_at(time)?;
-        let picture = to_picture(&frame)?;
-        if matches!(frame, DecodedFrame::Still(_))
-            && let Some(start) = self.cache.borrow().start_at(source)
-        {
-            *self.still.borrow_mut() = Some((start, picture.clone()));
-        }
-        Ok(picture)
+        to_picture(&self.frame_at(time)?)
     }
 
     /// Wait for the picture asked for, or not. See [`Self::take_stale`].
@@ -370,7 +352,6 @@ fn open_at(
         patient: Cell::new(true),
         stale: Cell::new(false),
         round,
-        still: RefCell::new(None),
     })
 }
 
@@ -425,7 +406,7 @@ fn to_picture(frame: &DecodedFrame) -> Result<Picture, EngineError> {
             },
             token: *token,
         })),
-        DecodedFrame::Still(image) => still_picture(image),
+        DecodedFrame::Still(picture) => Ok(Picture::Cpu(picture.clone())),
         DecodedFrame::Coded {
             width,
             height,
@@ -596,13 +577,17 @@ impl<'a> Planes<'a> {
 /// megapixel photo or a panorama, is shrunk until its longer edge fits,
 /// keeping its shape. A clip fits its picture to the canvas by shape, so it
 /// is drawn at the same size with fewer pixels.
-fn still_picture(image: &StillImage) -> Result<Picture, EngineError> {
+pub(crate) fn still_bytes(image: &StillImage) -> Result<CpuBytes, EngineError> {
     let miss = || EngineError::ColorMiss {
         layout: still_layout(image).to_owned(),
     };
     let (width, height, rgba) = still_rgba(image, cutlass_gpu::MAX_EDGE).ok_or_else(miss)?;
-    let cpu = CpuBytes::new(width, height, rgba).map_err(|_| miss())?;
-    Ok(Picture::Cpu(cpu))
+    CpuBytes::new(width, height, rgba).map_err(|_| miss())
+}
+
+#[cfg(test)]
+fn still_picture(image: &StillImage) -> Result<Picture, EngineError> {
+    still_bytes(image).map(Picture::Cpu)
 }
 
 /// The still as premultiplied RGBA, shrunk by area to fit `max_edge`.

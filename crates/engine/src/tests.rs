@@ -375,7 +375,7 @@ fn export_returns_the_still_and_playback_does_not_decode() {
 
 #[test]
 fn a_decoded_still_is_shared_by_the_cache_and_every_read() {
-    // A 12 megapixel photo is about 70 MB decoded. A copy for the cache and
+    // A 12 megapixel photo is 46 MB as a picture. A copy for the cache and
     // one for each read put an iPhone past its memory limit while scrolling.
     let factory = factory();
     let path = fixture("pattern.jpg");
@@ -387,7 +387,7 @@ fn a_decoded_still_is_shared_by_the_cache_and_every_read() {
     let DecodedFrame::Still(again) = source.decoded_at(Micros(100)).expect("again") else {
         panic!("still");
     };
-    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    assert!(std::ptr::eq(first.rgba(), again.rgba()));
     assert_eq!(source.decodes(), 1);
 }
 

@@ -269,7 +269,6 @@ fn pictures(path: &Path, mut sink: Option<&mut BufWriter<File>>) -> Result<Strin
     let mut bytes = 0_u64;
     let mut shape = String::new();
     while let Some(held) = media.next_picture().map_err(|error| format!("{error:?}"))? {
-        let wide: Vec<u8>;
         let data: &[u8] = match &held.frame {
             DecodedFrame::Coded {
                 width,
@@ -283,27 +282,14 @@ fn pictures(path: &Path, mut sink: Option<&mut BufWriter<File>>) -> Result<Strin
                 }
                 bytes.as_slice()
             }
-            DecodedFrame::Still(image) => {
+            DecodedFrame::Still(picture) => {
                 if shape.is_empty() {
-                    shape = format!(
-                        "{}x{} {:?} {:?}",
-                        image.width, image.height, image.color, image.depth
-                    );
+                    shape = format!("{}x{} rgba", picture.width(), picture.height());
                 }
-                // A still keeps one 16-bit value per sample, whatever its
-                // depth. Only a dump needs them as bytes.
-                wide = if sink.is_some() {
-                    image
-                        .samples
-                        .iter()
-                        .flat_map(|sample| sample.to_le_bytes())
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                std::hint::black_box(image.samples.as_slice());
-                bytes += (image.samples.len() * 2) as u64;
-                wide.as_slice()
+                // A still is made into its premultiplied RGBA picture as it
+                // is decoded, so its time includes the color conversion.
+                bytes += picture.rgba().len() as u64;
+                picture.rgba()
             }
             DecodedFrame::Platform { .. } | DecodedFrame::Surface { .. } => {
                 return Err("a platform decoder took the file".to_owned());

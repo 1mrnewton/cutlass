@@ -12,8 +12,7 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-use cutlass_codec::access::{BitDepth, ColorType, PixelFormat};
-use cutlass_decode::StillImage;
+use cutlass_codec::access::PixelFormat;
 use cutlass_model::{Micros, TimeRange};
 
 use crate::error::EngineError;
@@ -154,7 +153,15 @@ fn luma_grid(frame: &DecodedFrame) -> Option<[u8; SCENE_CELLS]> {
             let plane = first_plane(*pixel, *width, *height, bytes)?;
             downsample(&plane, *width, *height)
         }
-        DecodedFrame::Still(image) => still_grid(image),
+        DecodedFrame::Still(picture) => {
+            let plane = first_plane(
+                PixelFormat::Rgba8,
+                picture.width(),
+                picture.height(),
+                picture.rgba(),
+            )?;
+            downsample(&plane, picture.width(), picture.height())
+        }
         DecodedFrame::Platform { .. } | DecodedFrame::Surface { .. } => None,
     }
 }
@@ -212,33 +219,6 @@ fn first_plane(pixel: PixelFormat, width: u32, height: u32, bytes: &[u8]) -> Opt
             })
             .collect(),
     ))
-}
-
-fn still_grid(image: &StillImage) -> Option<[u8; SCENE_CELLS]> {
-    if image.depth != BitDepth::Eight {
-        return None;
-    }
-    let channels = match image.color {
-        ColorType::Gray => 1,
-        ColorType::Rgb => 3,
-        ColorType::Rgba => 4,
-        ColorType::GrayAlpha | ColorType::Indexed => return None,
-    };
-    let pixels = usize::try_from(image.width)
-        .ok()?
-        .checked_mul(usize::try_from(image.height).ok()?)?;
-    if image.samples.len() != pixels.checked_mul(channels)? {
-        return None;
-    }
-    let mut plane = Vec::with_capacity(pixels);
-    for pixel in image.samples.chunks(channels) {
-        let luma = match channels {
-            1 => u8::try_from(pixel[0]).ok()?,
-            _ => rec601(pixel[0], pixel[1], pixel[2])?,
-        };
-        plane.push(luma);
-    }
-    downsample(&plane, image.width, image.height)
 }
 
 fn rec601(red: u16, green: u16, blue: u16) -> Option<u8> {

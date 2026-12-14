@@ -22,12 +22,15 @@ use cutlass_container::{
 };
 use cutlass_decode::{
     AudioOutput, CodecError, DecodeFactory, Decoder, Output, Packet as AccessPacket, PictureOutput,
-    PictureSamples, SideData, StillImage, Surface,
+    PictureSamples, SideData, Surface,
 };
 use cutlass_model::{Micros, TimeRange};
 
+use cutlass_picture::CpuBytes;
+
 use crate::error::EngineError;
 use crate::map::{micros_to_ticks, micros_to_ticks_floor, ticks_to_micros};
+use crate::source::still_bytes;
 
 const HEADER_LIMIT: usize = 4096;
 /// Files whose probe a factory keeps. Past this the kept probes are dropped
@@ -97,10 +100,12 @@ pub enum DecodedFrame {
         height: u32,
         token: u64,
     },
-    /// Shared like [`Self::Coded`]'s bytes: a 12 megapixel photo is about
-    /// 70 MB decoded, and a copy for the cache, the read-ahead and each read
-    /// put a phone past its memory limit.
-    Still(Arc<StillImage>),
+    /// A photo or other still, made into its premultiplied RGBA picture as it
+    /// is decoded. Every reader draws that picture, so the decoded samples,
+    /// 70 MB for a 12 megapixel photo, are not kept beside it. The picture
+    /// is shared like [`Self::Coded`]'s bytes: the cache, the read-ahead and
+    /// each read hold one, not a copy each.
+    Still(CpuBytes),
     Coded {
         width: u32,
         height: u32,
@@ -167,7 +172,7 @@ impl DecodedFrame {
             Self::Platform { width, .. }
             | Self::Coded { width, .. }
             | Self::Surface { width, .. } => *width,
-            Self::Still(image) => image.width,
+            Self::Still(picture) => picture.width(),
         }
     }
 
@@ -177,7 +182,7 @@ impl DecodedFrame {
             Self::Platform { height, .. }
             | Self::Coded { height, .. }
             | Self::Surface { height, .. } => *height,
-            Self::Still(image) => image.height,
+            Self::Still(picture) => picture.height(),
         }
     }
 
@@ -190,7 +195,7 @@ impl DecodedFrame {
             Self::Platform { width, height, .. } | Self::Surface { width, height, .. } => {
                 *width as usize * *height as usize * 3 / 2
             }
-            Self::Still(image) => image.samples.len() * 2,
+            Self::Still(picture) => picture.rgba().len(),
         }
     }
 }
@@ -1432,11 +1437,11 @@ fn push_picture(
     color: &StreamColor,
 ) -> Result<Vec<(DecodedFrame, Option<i64>)>, EngineError> {
     match decoder.decode_picture(packet) {
-        Ok(frames) => Ok(frames
+        Ok(frames) => frames
             .into_iter()
             .take(1)
-            .map(|still| (DecodedFrame::Still(Arc::new(still.image)), None))
-            .collect()),
+            .map(|still| Ok((DecodedFrame::Still(still_bytes(&still.image)?), None)))
+            .collect(),
         Err(CodecError::Unsupported {
             what: "picture output",
         }) => {

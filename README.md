@@ -62,13 +62,13 @@ The Mac builds are signed and notarized by Apple and open like any other app. Th
 
 **Effects and transitions.** 276 effects, among them particles, fireworks, confetti and patterns, 211 transitions and 13 blend modes. Mask a clip with a line, a mirror, a circle, a rectangle, a heart, a star, text, or a shape you draw with the pen or the brush, and combine several masks. Use one clip as a track matte for another. Key out a green screen, or click an object to cut it out.
 
-**Text, captions and stickers.** Text with fonts, stroke, shadow, gradients, background, bubbles and effects, OpenType features, and colors for single letters, animated in, out or in a loop. Captions are heard from the clip on your device, in English with Parakeet or in 100 languages with Whisper, then edited as a list: retype a line, find and replace, pick a template, style single words, and export the result as an SRT file. Stickers, shapes and pen or brush drawings sit on the timeline like any other clip, and more sticker sets download from inside the app.
+**Text, captions and stickers.** Text with fonts, stroke, shadow, gradients, background, bubbles and effects, OpenType features, and colors for single letters, animated in, out or in a loop. Captions are heard from the clip on your device, in English with Parakeet or in 100 languages with Whisper, then edited as a list: retype a line, find and replace, pick a template, style single words, translate the captions into another language with the assistant's model, and export the result as an SRT file. Stickers, shapes and pen or brush drawings sit on the timeline like any other clip, and more sticker sets download from inside the app.
 
 **Tracking.** Text, stickers, shapes and overlays can follow a face, a body, a hand or an area you pick, and a clip's mask can follow its subject. Camera tracking holds a subject still in the frame.
 
-**Picture tools that run on your device.** Remove the background, AI remove an object, stabilize, remove flicker, enhance quality, reduce image noise, optical flow for smooth slow motion, relight, auto reframe and motion blur. The models download once, from Cutlass's own mirror or their authors, and your footage is never sent anywhere.
+**Picture tools that run on your device.** Remove the background, AI remove an object, stabilize, remove flicker, enhance quality, reduce image noise, optical flow for smooth slow motion, relight, auto reframe and motion blur. Retouch a face: smooth and even the skin, whiten, and clear blemishes, dark circles, wrinkles and smile lines. The models download once, from Cutlass's own mirror or their authors, and your footage is never sent anywhere.
 
-**Sound.** Volume and fades, extract the audio from a video, sync video and audio by their sound, and mark the beat.
+**Sound and voice.** Volume and fades, extract the audio from a video, sync video and audio by their sound, and mark the beat. Reduce noise, enhance a voice, isolate a voice from what is behind it, and normalize a clip's loudness. The voice changer has 21 voice filters and 14 characters. Text to speech reads a text or caption clip aloud in one of 15 English voices, American or British, and places the sound under it. All of it runs on your device.
 
 **Export.** MP4, MOV, MKV, WebM, AVI or MPEG-TS, the whole timeline, a range, or the selected clips. Sound on its own, a GIF, an animated WebP, or a single frame as PNG, JPEG or WebP. A limiter is on by default, and you can set a loudness target. On macOS and Windows the system's hardware codecs do the work when they can, and switches in Settings turn them off.
 
@@ -90,7 +90,7 @@ The decoders and encoders below are Rust code in [`crates/codecs`](crates/codecs
 | | Open | Export |
 | --- | :---: | :---: |
 | **Files** | MP4, MOV, M4V, MKV, WebM, AVI, MPEG-TS, M4A, WAV, AIFF, CAF, FLAC, Ogg, MP3, AAC | MP4, MOV, MKV, WebM, AVI, MPEG-TS, and sound on its own |
-| **Video** | H.264, HEVC, AV1, VP9, VP8, ProRes, MPEG-4, MPEG-2, Motion JPEG | H.264, AV1, VP9, VP8, ProRes, MPEG-4, MPEG-2, Motion JPEG. HEVC through the system encoder on macOS and Windows |
+| **Video** | H.264, HEVC, AV1, VP9, VP8, ProRes, MPEG-4, MPEG-2, Motion JPEG | H.264, AV1, VP9, VP8, ProRes, MPEG-4, MPEG-2, Motion JPEG. HEVC through the system encoder on macOS and Windows, and through Cutlass's own 8-bit encoder on Linux or when hardware encoding is off |
 | **Sound** | AAC, MP3, FLAC, ALAC, Opus, Vorbis, AC-3, E-AC-3, PCM | AAC, MP3, FLAC, ALAC, Opus, Vorbis, AC-3, E-AC-3, PCM |
 | **Pictures** | JPEG, PNG, WebP, GIF, animated or still | GIF, animated WebP, and a single frame as PNG, JPEG or WebP |
 
@@ -124,10 +124,11 @@ cargo nextest run --workspace
 
 Cutlass is young. In the app, a feature that is drawn but not built is dimmed and marked **Later**, so you always know what works. The larger gaps today:
 
-- **Voice tools.** Noise reduction, voice enhance, voice isolation, a clip's loudness normalization, the voice changer and text to speech.
+- **Sound.** Recording from the microphone, and separating instruments, drums and other parts of a song. Isolating a voice is built.
+- **Timeline.** Multi-camera clips, and splitting a clip into its scenes.
 - **Generative tools.** AI expand and stylize.
 - **Assistant credits.** The cloud model works with your own key today; a Cutlass account with credits comes later.
-- **Phones.** The iOS and Android apps are in [`apps`](apps) and share the same Rust core, but they do less than the desktop for now: enhance quality, noise reduction, optical flow, relight, motion blur and the assistant are desktop only, and AI remove works on photos only.
+- **Phones.** The iOS and Android apps are in [`apps`](apps) and share the same Rust core, but they do less than the desktop for now: enhance quality, noise reduction, optical flow, relight, motion blur and the assistant are desktop only, and AI remove works on photos only. The voice tools, text to speech, Retouch and stickers are on the phones too.
 
 A bug report with the file that caused it is the most useful thing you can send. [Open an issue](https://github.com/1mrnewton/cutlass/issues).
 

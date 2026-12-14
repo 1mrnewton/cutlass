@@ -1493,12 +1493,15 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                     group = row.group,
                     locked = members.all { it.locked },
                     muted = members.all { it.muted },
-                    clips = members.flatMap { it.clips }.sortedBy { it.startUs },
+                    // Rust's order, bottom first, so a later clip draws over.
+                    clips = members.flatMap { it.clips }.associateBy { it.id }.let { byId ->
+                        row.order.mapNotNull { byId[it] }
+                    },
                 )
             } else {
                 lanes[first]
             }
-            ShownRow(lane, indices, row.group, row.summary)
+            ShownRow(lane, indices, row.group, row.summary, row.stacked.toSet())
         }
         if (grouped != rows) rows = grouped
     }
@@ -2027,12 +2030,14 @@ fun Frame.bitmap(): ImageBitmap? {
 
 /** A row the timeline draws: one lane, or every lane of a kind on one line. */
 data class ShownRow(
-    /** What it draws: the lane itself, or one holding every clip of its lanes, earliest first. */
+    /** What it draws: the lane itself, or one holding every clip of its lanes in the order to draw them. */
     val lane: Lane,
     /** The lanes it draws, by their index in [EditorModel.lanes]. */
     val lanes: List<Int>,
     val group: RowGroup?,
     /** Several lanes on one line: a clip on it moves in time only. */
     val summary: Boolean,
+    /** Clips drawn over another that overlaps them, which show the edge of a card behind them. */
+    val stacked: Set<String> = emptySet(),
 )
 

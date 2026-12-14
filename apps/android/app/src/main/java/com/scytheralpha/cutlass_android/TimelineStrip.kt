@@ -308,7 +308,7 @@ fun TimelineStrip(
                                     scrolled
                                 },
                             ) {
-                                LaneRow(model, state, shown.lane, index, origin, width, openCut, openCover, shown.group)
+                                LaneRow(model, state, shown.lane, index, origin, width, openCut, openCover, shown.group, shown.stacked)
                             }
                         }
                     }
@@ -492,6 +492,7 @@ private fun LaneRow(
     openCut: (String) -> Unit,
     openCover: () -> Unit,
     group: RowGroup?,
+    stacked: Set<String> = emptySet(),
 ) {
     val height = rowHeight(lane)
     val held = state.reordering
@@ -512,7 +513,7 @@ private fun LaneRow(
     ) {
         FreeRow(Modifier.fillMaxSize().alpha(shown)) {
             for (clip in lane.clips) {
-                key(clip.id) { ClipView(model, state, clip, lane, index, origin, stripWidth) }
+                key(clip.id) { ClipView(model, state, clip, lane, index, origin, stripWidth, clip.id in stacked) }
             }
             if (lane.main) {
                 for (cut in model.cuts) {
@@ -750,6 +751,7 @@ private fun ClipView(
     index: Int,
     origin: Float,
     stripWidth: Float,
+    stacked: Boolean = false,
 ) {
     val height = rowHeight(lane)
     val selected = model.selectedClip == clip.id
@@ -806,6 +808,17 @@ private fun ClipView(
         slipMode -> Modifier.pointerInput(clip, "slip") { slipDrag(model, state, clip, placed) }
         lane.main -> Modifier.pointerInput(clip) { reorder(model, state, clip, placed) }
         else -> Modifier.pointerInput(clip, index) { move(model, state, clip, index, placed) }
+    }
+    if (stacked && drawn > 2 * STACK_INSET) {
+        // On a row of several lanes, a clip over another shows the edge of
+        // a card behind it: its colour, darker, set in and peeking out above.
+        Box(
+            Modifier
+                .offset { IntOffset((from + STACK_INSET).dp.roundToPx(), (moved.y - STACK_RISE).dp.roundToPx()) }
+                .size((drawn - 2 * STACK_INSET).dp, height.dp)
+                .background(fill(lane.kind), RoundedCornerShape(6.dp))
+                .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(6.dp)),
+        )
     }
     Box(
         Modifier
@@ -1570,6 +1583,12 @@ private fun Sound(wave: Wave?, height: Float, shift: Float, modifier: Modifier) 
         drawPath(path, Color.White.copy(alpha = if (wave.muted) 0.25f else 0.7f))
     }
 }
+
+/** Dp the edge of a card behind a stacked clip shows above it. */
+private const val STACK_RISE = 3f
+
+/** Dp that edge is set in from each side of the clip. */
+private const val STACK_INSET = 4f
 
 private fun fill(kind: LaneKind): Color = when (kind) {
     LaneKind.VIDEO -> VIDEO_FILL

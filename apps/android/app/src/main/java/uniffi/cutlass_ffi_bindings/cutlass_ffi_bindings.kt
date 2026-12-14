@@ -17722,6 +17722,18 @@ data class TimelineRow (
      * More than one lane on one line: a clip on it moves in time only.
      */
     var `summary`: kotlin.Boolean
+    , 
+    /**
+     * On a summary row, its clips' ids in the order to draw them, bottom
+     * first; empty on a row of one lane, which draws its clips in place.
+     */
+    var `order`: List<kotlin.String>
+    , 
+    /**
+     * On a summary row, the clips drawn over another that overlaps them:
+     * each shows the edge of a card behind it.
+     */
+    var `stacked`: List<kotlin.String>
     
 ){
     
@@ -17741,19 +17753,25 @@ public object FfiConverterTypeTimelineRow: FfiConverterRustBuffer<TimelineRow> {
             FfiConverterSequenceUInt.read(buf),
             FfiConverterOptionalTypeRowGroup.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
         )
     }
 
     override fun allocationSize(value: TimelineRow) = (
             FfiConverterSequenceUInt.allocationSize(value.`lanes`) +
             FfiConverterOptionalTypeRowGroup.allocationSize(value.`group`) +
-            FfiConverterBoolean.allocationSize(value.`summary`)
+            FfiConverterBoolean.allocationSize(value.`summary`) +
+            FfiConverterSequenceString.allocationSize(value.`order`) +
+            FfiConverterSequenceString.allocationSize(value.`stacked`)
     )
 
     override fun write(value: TimelineRow, buf: ByteBuffer) {
             FfiConverterSequenceUInt.write(value.`lanes`, buf)
             FfiConverterOptionalTypeRowGroup.write(value.`group`, buf)
             FfiConverterBoolean.write(value.`summary`, buf)
+            FfiConverterSequenceString.write(value.`order`, buf)
+            FfiConverterSequenceString.write(value.`stacked`, buf)
     }
 }
 

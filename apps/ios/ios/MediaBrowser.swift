@@ -1,6 +1,7 @@
 import Photos
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Cutlass's own media browser: the phone library in tabs, picked in order.
 ///
@@ -37,6 +38,8 @@ struct MediaBrowser: View {
     @State private var showing: String?
     /// A tile to scroll the grid to, so the previewer can close onto it.
     @State private var scrollTarget: String?
+    /// The Files picker is open.
+    @State private var importingFiles = false
 
     /// The browser's coordinate space, which tiles report their frames in.
     static let space = "mediaBrowser"
@@ -96,7 +99,35 @@ struct MediaBrowser: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: notice)
+        .fileImporter(
+            isPresented: $importingFiles, allowedContentTypes: fileTypes,
+            allowsMultipleSelection: most != 1
+        ) { result in
+            switch result {
+            case let .success(urls): addFiles(urls)
+            case let .failure(error): say(error.localizedDescription)
+            }
+        }
         .preferredColorScheme(.dark)
+    }
+
+    /// The kinds of file Files offers: the same kinds the library tabs show.
+    private var fileTypes: [UTType] {
+        switch kinds {
+        case .all: [.movie, .image]
+        case .videos: [.movie]
+        case .photos: [.image]
+        }
+    }
+
+    /// Add the files picked in Files after the library picks, keeping the
+    /// newest when the screen takes only so many.
+    private func addFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        var items = library.assets(picks).map { PickedMedia.library($0, parts[$0.localIdentifier]) }
+        items += urls.map(PickedMedia.file)
+        if most > 0 { items = Array(items.suffix(Int(most))) }
+        add(items)
     }
 
     private var browser: some View {
@@ -146,6 +177,14 @@ struct MediaBrowser: View {
                     .accessibilityLabel("Close")
                 }
                 Spacer()
+                Button { importingFiles = true } label: {
+                    HugeIcon("folder")
+                        .foregroundStyle(Palette.text)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Files")
+                .accessibilityHint("Pick from the Files app")
             }
         }
         .padding(.horizontal, 6)
@@ -560,12 +599,15 @@ enum PickedMedia {
     /// A library item, and the part of a video trimmed in the previewer.
     case library(PHAsset, ClipPart?)
     case system(PhotosPickerItem)
+    /// A file picked in the Files app.
+    case file(URL)
 
     /// The photo library's id for the item, when Cutlass may know it.
     var libraryId: String? {
         switch self {
         case let .library(asset, _): asset.localIdentifier
         case let .system(item): item.itemIdentifier
+        case .file: nil
         }
     }
 
@@ -575,6 +617,7 @@ enum PickedMedia {
         switch self {
         case let .library(asset, _): try await LibraryFile.load(asset)
         case let .system(item): try await PickedFile.load(item)
+        case let .file(url): try await FilesFile.load(url)
         }
     }
 }

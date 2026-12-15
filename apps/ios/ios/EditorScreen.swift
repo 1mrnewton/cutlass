@@ -1,3 +1,4 @@
+import Photos
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -7,7 +8,16 @@ struct EditorScreen: View {
     let name: String
     let home: () -> Void
     @State private var model: EditorModel
+    /// What the system picker picked for the main row, when the library
+    /// is closed to Cutlass.
     @State private var picked: [PhotosPickerItem] = []
+    /// Cutlass's own media browser is open for the main row.
+    @State private var browsing = false
+    /// The system picker is open for the main row.
+    @State private var pickingSystem = false
+    /// The browser closed because access was refused: open the system
+    /// picker once it is gone.
+    @State private var systemAfterBrowser = false
     @State private var panel: Panel?
     /// The bar shown while nothing is selected.
     @State private var openBar: ToolBar = .root
@@ -106,7 +116,7 @@ struct EditorScreen: View {
             CompoundStrip(model: model)
             grip
             TimelineStrip(
-                model: model, picked: $picked, openCut: { _ in panel = .transitions },
+                model: model, addMedia: addMedia, openCut: { _ in panel = .transitions },
                 openCover: {
                     model.pause()
                     covering = true
@@ -234,6 +244,26 @@ struct EditorScreen: View {
         }
         .sheet(isPresented: $covering) {
             CoverSheet(model: model) { covering = false }
+        }
+        .photosPicker(
+            isPresented: $pickingSystem, selection: $picked,
+            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+        .fullScreenCover(isPresented: $browsing, onDismiss: {
+            if systemAfterBrowser {
+                systemAfterBrowser = false
+                pickingSystem = true
+            }
+        }) {
+            MediaBrowser(
+                add: { assets in
+                    browsing = false
+                    importAssets(assets)
+                },
+                close: { browsing = false },
+                useSystemPicker: {
+                    systemAfterBrowser = true
+                    browsing = false
+                })
         }
         .fullScreenCover(isPresented: $fullScreen) {
             FullScreenPreview(model: model) { fullScreen = false }
@@ -761,6 +791,34 @@ struct EditorScreen: View {
                 do {
                     let file = try await PickedFile.load(item)
                     model.addOverlay(at: file)
+                    model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+                } catch {
+                    model.show(error)
+                }
+            }
+            model.afterSent { model.endImport() }
+        }
+    }
+
+    /// Open Cutlass's browser, or the system picker when the library is
+    /// closed to Cutlass.
+    private func addMedia() {
+        if MediaLibrary.currentAccess() == .none {
+            pickingSystem = true
+        } else {
+            browsing = true
+        }
+    }
+
+    /// Bring the browser's picks in, in the order they were picked.
+    private func importAssets(_ assets: [PHAsset]) {
+        guard !assets.isEmpty else { return }
+        model.beginImport()
+        Task {
+            for asset in assets {
+                do {
+                    let file = try await LibraryFile.load(asset)
+                    model.importFile(at: file)
                     model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
                 } catch {
                     model.show(error)

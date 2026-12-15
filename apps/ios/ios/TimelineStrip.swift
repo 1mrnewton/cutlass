@@ -1,4 +1,3 @@
-import PhotosUI
 import QuartzCore
 import SwiftUI
 
@@ -13,7 +12,8 @@ import SwiftUI
 /// Rust places, snaps and packs when the finger lifts.
 struct TimelineStrip: View {
     @Bindable var model: EditorModel
-    @Binding var picked: [PhotosPickerItem]
+    /// A tap on the add button over the main row.
+    var addMedia: () -> Void = {}
     /// A tap on the button between two main clips, with the clip before it.
     var openCut: (String) -> Void = { _ in }
     /// A tap on Cover, left of the main row.
@@ -649,10 +649,7 @@ struct TimelineStrip: View {
 
     /// The pinned add button over the main row.
     private var addButton: some View {
-        PhotosPicker(
-            selection: $picked, matching: .any(of: [.images, .videos]),
-            preferredItemEncoding: .current
-        ) {
+        Button(action: addMedia) {
             HugeIcon("plus", size: 22)
                 .foregroundStyle(.black)
                 .frame(width: 40, height: 40)

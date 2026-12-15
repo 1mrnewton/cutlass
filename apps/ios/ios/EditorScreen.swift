@@ -156,13 +156,17 @@ struct EditorScreen: View {
         } message: {
             Text(model.speechQuestion)
         }
-        .mediaBrowser(isPresented: $pickingMain) { importEach($0) { model.importFile(at: $0) } }
-        .mediaBrowser(isPresented: $pickingOverlay) { importEach($0) { model.addOverlay(at: $0) } }
-        .mediaBrowser(isPresented: $pickingReplace, most: 1) {
-            importEach($0) { model.replaceSelected(with: $0) }
+        .mediaBrowser(isPresented: $pickingMain, inProject: model.libraryIdsInUse) {
+            importEach($0) { model.importFile(at: $0, libraryId: $1) }
+        }
+        .mediaBrowser(isPresented: $pickingOverlay, inProject: model.libraryIdsInUse) {
+            importEach($0) { model.addOverlay(at: $0, libraryId: $1) }
+        }
+        .mediaBrowser(isPresented: $pickingReplace, most: 1, inProject: model.libraryIdsInUse) {
+            importEach($0) { model.replaceSelected(with: $0, libraryId: $1) }
         }
         .mediaBrowser(isPresented: $pickingExtract, most: 1, kinds: .videos) {
-            importEach($0) { model.extractSound(at: $0) }
+            importEach($0) { url, _ in model.extractSound(at: url) }
         }
         .fileImporter(
             isPresented: $pickingSound, allowedContentTypes: [.audio],
@@ -726,14 +730,14 @@ struct EditorScreen: View {
 
     /// Write each picked item to a file and hand it to `use`, in pick
     /// order, then drop the copy once Rust has read it.
-    private func importEach(_ items: [PickedMedia], use: @escaping (URL) -> Void) {
+    private func importEach(_ items: [PickedMedia], use: @escaping (URL, String?) -> Void) {
         guard !items.isEmpty else { return }
         model.beginImport()
         Task {
             for item in items {
                 do {
                     let file = try await item.load()
-                    use(file)
+                    use(file, item.libraryId)
                     // Rust reads the copy off the main thread: drop it after.
                     model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
                 } catch {

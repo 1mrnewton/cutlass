@@ -12,6 +12,8 @@ struct MediaBrowser: View {
     /// The most items the screen takes, 0 for any number, and of what kind.
     let most: UInt32
     let kinds: MediaLibrary.Kinds
+    /// The library ids of the items the project's clips play now.
+    let inProject: () -> Set<String>
     /// The picked items, in pick order.
     let add: ([PHAsset]) -> Void
     /// Close without picking.
@@ -27,11 +29,13 @@ struct MediaBrowser: View {
 
     init(
         most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
+        inProject: @escaping () -> Set<String> = { [] },
         add: @escaping ([PHAsset]) -> Void, close: @escaping () -> Void,
         useSystemPicker: @escaping () -> Void
     ) {
         self.most = most
         self.kinds = kinds
+        self.inProject = inProject
         self.add = add
         self.close = close
         self.useSystemPicker = useSystemPicker
@@ -173,6 +177,7 @@ struct MediaBrowser: View {
 
     private var grid: some View {
         let items = library.items
+        let used = inProject()
         return Group {
             if items.count == 0 {
                 empty
@@ -187,6 +192,7 @@ struct MediaBrowser: View {
                             let id = asset.localIdentifier
                             LibraryTile(
                                 asset: asset, number: picks.isEmpty ? nil : pick.number(id: id),
+                                used: used.contains(id),
                                 showsCircle: most != 1, thumbnails: library.thumbnails
                             ) { tap(id) }
                             .id(id)
@@ -264,6 +270,8 @@ struct MediaBrowser: View {
 private struct LibraryTile: View {
     let asset: PHAsset
     let number: UInt32?
+    /// A clip in the project plays this item already.
+    let used: Bool
     let showsCircle: Bool
     let thumbnails: PHCachingImageManager
     let tap: () -> Void
@@ -297,6 +305,17 @@ private struct LibraryTile: View {
                     }
                 }
                 .overlay(alignment: .topTrailing) { badge.padding(5) }
+                .overlay(alignment: .bottomLeading) {
+                    if used {
+                        Text("Added")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(.black.opacity(0.6), in: Capsule())
+                            .padding(5)
+                    }
+                }
                 .overlay {
                     if number != nil {
                         Rectangle().strokeBorder(Palette.accent, lineWidth: 2)
@@ -328,9 +347,10 @@ private struct LibraryTile: View {
     }
 
     private var label: String {
-        asset.mediaType == .video
+        let kind = asset.mediaType == .video
             ? "Video, \(mediaLength(lengthUs: Int64(asset.duration * 1_000_000)))"
             : "Photo"
+        return used ? kind + ", in this project" : kind
     }
 
     private func load() {
@@ -362,6 +382,14 @@ enum PickedMedia {
     case library(PHAsset)
     case system(PhotosPickerItem)
 
+    /// The photo library's id for the item, when Cutlass may know it.
+    var libraryId: String? {
+        switch self {
+        case let .library(asset): asset.localIdentifier
+        case let .system(item): item.itemIdentifier
+        }
+    }
+
     /// Write the item to a temporary file of its own, for Rust to read.
     /// The caller removes the file's folder once Rust has it.
     func load() async throws -> URL {
@@ -378,9 +406,11 @@ extension View {
     /// the items in the order they were picked.
     func mediaBrowser(
         isPresented: Binding<Bool>, most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
+        inProject: @escaping () -> Set<String> = { [] },
         picked: @escaping ([PickedMedia]) -> Void
     ) -> some View {
-        modifier(MediaBrowserPresenter(isPresented: isPresented, most: most, kinds: kinds, picked: picked))
+        modifier(MediaBrowserPresenter(
+            isPresented: isPresented, most: most, kinds: kinds, inProject: inProject, picked: picked))
     }
 }
 
@@ -388,6 +418,7 @@ private struct MediaBrowserPresenter: ViewModifier {
     @Binding var isPresented: Bool
     let most: UInt32
     let kinds: MediaLibrary.Kinds
+    let inProject: () -> Set<String>
     let picked: ([PickedMedia]) -> Void
 
     @State private var browsing = false
@@ -424,7 +455,7 @@ private struct MediaBrowserPresenter: ViewModifier {
                 }
             }) {
                 MediaBrowser(
-                    most: most, kinds: kinds,
+                    most: most, kinds: kinds, inProject: inProject,
                     add: { assets in
                         browsing = false
                         picked(assets.map(PickedMedia.library))

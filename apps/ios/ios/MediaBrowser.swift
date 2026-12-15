@@ -31,8 +31,12 @@ struct MediaBrowser: View {
     /// The trimmed parts, mirrored from `pick` for the tiles.
     @State private var parts: [String: ClipPart] = [:]
     @State private var frames = TileFrames()
-    /// The item open in the previewer.
+    /// The item the previewer opened on.
     @State private var previewing: PHAsset?
+    /// The item the previewer shows now; its tile is hidden meanwhile.
+    @State private var showing: String?
+    /// A tile to scroll the grid to, so the previewer can close onto it.
+    @State private var scrollTarget: String?
 
     /// The browser's coordinate space, which tiles report their frames in.
     static let space = "mediaBrowser"
@@ -58,16 +62,24 @@ struct MediaBrowser: View {
         ZStack {
             browser
             if let previewing {
-                let id = previewing.localIdentifier
                 MediaPreview(
-                    asset: previewing, tile: frames.frames[id],
-                    number: picks.isEmpty ? nil : pick.number(id: id),
-                    used: inProject().contains(id),
-                    trims: trims && previewing.mediaType == .video, part: parts[id],
-                    toggle: { tap(id) },
-                    setPart: { start, end in keep(id, start, end, previewing) },
-                    close: { self.previewing = nil })
-                .id(id)
+                    items: library.items, first: previewing,
+                    tile: { frames.frames[$0] },
+                    number: { picks.isEmpty ? nil : pick.number(id: $0) },
+                    used: { inProject().contains($0) },
+                    trims: trims, part: { parts[$0] },
+                    toggle: { tap($0) },
+                    setPart: { asset, start, end in keep(asset.localIdentifier, start, end, asset) },
+                    moved: { asset in
+                        let id = asset.localIdentifier
+                        showing = id
+                        if !frames.shows(id) { scrollTarget = id }
+                    },
+                    close: {
+                        self.previewing = nil
+                        showing = nil
+                    })
+                .id(previewing.localIdentifier)
             }
         }
         .coordinateSpace(.named(Self.space))
@@ -228,6 +240,7 @@ struct MediaBrowser: View {
             if items.count == 0 {
                 empty
             } else {
+                ScrollViewReader { scroller in
                 ScrollView {
                     LazyVGrid(
                         columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 4),
@@ -240,9 +253,13 @@ struct MediaBrowser: View {
                                 asset: asset, number: picks.isEmpty ? nil : pick.number(id: id),
                                 used: used.contains(id), part: parts[id],
                                 showsCircle: most != 1, thumbnails: library.thumbnails,
-                                tap: { tap(id) }, preview: { previewing = asset }
+                                tap: { tap(id) },
+                                preview: {
+                                    previewing = asset
+                                    showing = id
+                                }
                             )
-                            .opacity(previewing?.localIdentifier == id ? 0 : 1)
+                            .opacity(showing == id ? 0 : 1)
                             .onGeometryChange(for: CGRect.self) { proxy in
                                 proxy.frame(in: .named(Self.space))
                             } action: { frame in
@@ -253,6 +270,17 @@ struct MediaBrowser: View {
                         }
                     }
                     .padding(.bottom, picks.isEmpty ? 0 : 8)
+                }
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named(Self.space))
+                } action: { frame in
+                    frames.grid = frame
+                }
+                .onChange(of: scrollTarget) { _, target in
+                    guard let target else { return }
+                    scroller.scrollTo(target, anchor: .center)
+                    scrollTarget = nil
+                }
                 }
             }
         }

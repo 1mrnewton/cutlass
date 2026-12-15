@@ -537,12 +537,35 @@ impl PhoneHost {
         self.import_probed(source, probed)
     }
 
+    /// [`Self::import`] for an item of the phone's photo library: the
+    /// material remembers `library_id`, the library's own id for it, so
+    /// the media browser can mark it as used.
+    pub fn import_from_library(
+        &mut self,
+        source: &Path,
+        library_id: &str,
+    ) -> Result<String, FfiError> {
+        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
+            reason: error.to_string(),
+        })?;
+        self.import_probed_from(source, probed, library_id)
+    }
+
     fn import_probed(&mut self, source: &Path, probed: Probed) -> Result<String, FfiError> {
+        self.import_probed_from(source, probed, "")
+    }
+
+    pub(crate) fn import_probed_from(
+        &mut self,
+        source: &Path,
+        probed: Probed,
+        library_id: &str,
+    ) -> Result<String, FfiError> {
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
         let (stored, copy) = media::copy_in(self.root(), source)?;
         let request = Request::Import {
-            medium: media::imported(&id, stored, probed),
+            medium: media::from_library(media::imported(&id, stored, probed), library_id),
         };
         if let Err(error) = self.apply(self.revision(), &[request]) {
             let _ = std::fs::remove_file(copy);
@@ -556,6 +579,17 @@ impl PhoneHost {
     /// takes a photo or video and a sound a sound; the file must be as
     /// long as the part the clip plays. A refusal leaves no copy behind.
     pub fn replace_file(&mut self, segment_id: &SegmentId, source: &Path) -> Result<(), FfiError> {
+        self.replace_file_from(segment_id, source, "")
+    }
+
+    /// [`Self::replace_file`] with an item of the phone's photo library,
+    /// remembering its `library_id` as [`Self::import_from_library`] does.
+    pub fn replace_file_from(
+        &mut self,
+        segment_id: &SegmentId,
+        source: &Path,
+        library_id: &str,
+    ) -> Result<(), FfiError> {
         let (_, track) = clip::unlocked(self.draft(), segment_id)?;
         let wants_picture = matches!(track.kind, TrackType::Video);
         if !wants_picture && track.kind != TrackType::Audio {
@@ -580,7 +614,7 @@ impl PhoneHost {
         let (stored, copy) = media::copy_in(self.root(), source)?;
         let requests = [
             Request::Import {
-                medium: media::imported(&id, stored, probed),
+                medium: media::from_library(media::imported(&id, stored, probed), library_id),
             },
             Request::ReplaceMedia {
                 segment_id: segment_id.clone(),

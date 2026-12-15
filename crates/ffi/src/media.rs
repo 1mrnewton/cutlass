@@ -51,6 +51,18 @@ pub(crate) fn imported(id: &str, path: String, probed: Probed) -> ImportedMedium
     }
 }
 
+/// `medium` remembering the phone library item it was copied from; a
+/// sound, or an empty id, is left as it is.
+pub(crate) fn from_library(medium: ImportedMedium, library_id: &str) -> ImportedMedium {
+    match medium {
+        ImportedMedium::Video(mut video) if !library_id.is_empty() => {
+            video.library_id = library_id.to_owned();
+            ImportedMedium::Video(video)
+        }
+        other => other,
+    }
+}
+
 /// Refuse a probe the draft cannot place.
 pub(crate) fn check(probed: &Probed) -> Result<(), FfiError> {
     if duration(probed) <= 0 {

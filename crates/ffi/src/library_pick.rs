@@ -4,7 +4,11 @@
 //! kept here so iPhone and Android number them the same way. An item is
 //! named by the phone library's own id; this list never reads the library.
 
+use std::collections::{BTreeSet, HashSet};
+
 use cutlass_session::Micros;
+
+use crate::PhoneHost;
 
 /// The browser's picks, in the order they were tapped. That order is the
 /// order they go on the timeline.
@@ -88,6 +92,31 @@ impl LibraryPick {
     }
 }
 
+impl PhoneHost {
+    /// The phone library ids of the photos and videos the project's clips
+    /// play now, sorted, for the media browser's "in project" marks. A
+    /// file the project holds but no clip plays is not counted.
+    #[must_use]
+    pub fn library_ids_in_use(&self) -> Vec<String> {
+        let draft = self.draft();
+        let played: HashSet<&str> = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .map(|segment| segment.material_id.as_str())
+            .collect();
+        draft
+            .materials
+            .videos
+            .iter()
+            .filter(|video| !video.library_id.is_empty() && played.contains(video.id.as_str()))
+            .map(|video| video.library_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+}
+
 /// A video's length on its browser tile: `M:SS` under an hour, `H:MM:SS`
 /// from an hour, rounded to the nearest second, and never `0:00` for a clip
 /// that has any length.
@@ -150,6 +179,32 @@ mod tests {
         pick.tap("a");
         pick.clear();
         assert!(pick.ids().is_empty());
+    }
+
+    #[test]
+    fn a_project_reports_the_library_items_its_clips_play() {
+        use crate::tests::{Roots, Temp, fixture, still};
+
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let photo = fixture("pattern.png");
+        let first = host
+            .import_probed_from(&photo, still(1_000_000), "lib-b")
+            .unwrap();
+        let second = host
+            .import_probed_from(&photo, still(1_000_000), "lib-a")
+            .unwrap();
+        let plain = host.import_probed(&photo, still(1_000_000)).unwrap();
+        // Only what a clip plays counts.
+        assert!(host.library_ids_in_use().is_empty());
+        let clip = host.append(&first).unwrap();
+        host.append(&second).unwrap();
+        host.append(&plain).unwrap();
+        assert_eq!(host.library_ids_in_use(), ["lib-a", "lib-b"]);
+        // A replaced clip plays the new item instead.
+        host.replace_file_from(&clip, &photo, "lib-c").unwrap();
+        assert_eq!(host.library_ids_in_use(), ["lib-a", "lib-c"]);
     }
 
     #[test]

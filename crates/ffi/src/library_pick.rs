@@ -4,11 +4,13 @@
 //! kept here so iPhone and Android number them the same way. An item is
 //! named by the phone library's own id; this list never reads the library.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use cutlass_session::Micros;
 
 use crate::PhoneHost;
+#[cfg(test)]
+use cutlass_session::SegmentId;
 
 /// The browser's picks, in the order they were tapped. That order is the
 /// order they go on the timeline.
@@ -18,6 +20,28 @@ pub struct LibraryPick {
     /// The most items the screen that opened the browser takes; 0 for no
     /// limit.
     most: usize,
+    /// The part of a video to use, set in the previewer, by id. A video
+    /// with no entry is used whole.
+    parts: HashMap<String, ClipPart>,
+}
+
+/// The stretch of a video the browser adds: from `start` up to `end`, in
+/// the file's own time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipPart {
+    pub start: Micros,
+    pub end: Micros,
+}
+
+impl ClipPart {
+    /// The shortest part the previewer keeps: a tenth of a second.
+    pub const SHORTEST: Micros = Micros(100_000);
+
+    /// The part's length.
+    #[must_use]
+    pub fn length(self) -> Micros {
+        Micros(self.end.0 - self.start.0)
+    }
 }
 
 /// What tapping an item did.
@@ -40,6 +64,7 @@ impl LibraryPick {
         Self {
             ids: Vec::new(),
             most,
+            parts: HashMap::new(),
         }
     }
 
@@ -86,9 +111,35 @@ impl LibraryPick {
         self.most > 1 && self.ids.len() >= self.most
     }
 
-    /// Drop every pick.
+    /// Drop every pick and every part.
     pub fn clear(&mut self) {
         self.ids.clear();
+        self.parts.clear();
+    }
+
+    /// Use only `start..end` of the video `id`, whose file is `length`
+    /// long. The part is kept inside the file and at least
+    /// [`ClipPart::SHORTEST`] long (a start too late moves back to make room);
+    /// a part that covers the whole file is dropped, so the video is used
+    /// whole. Returns the part kept. The pick itself is not changed.
+    pub fn set_part(&mut self, id: &str, start: Micros, end: Micros, length: Micros) -> ClipPart {
+        let length = Micros(length.0.max(0));
+        let shortest = ClipPart::SHORTEST.0.min(length.0);
+        let end = Micros(end.0.clamp(shortest, length.0));
+        let start = Micros(start.0.clamp(0, end.0 - shortest));
+        let part = ClipPart { start, end };
+        if start.0 == 0 && end == length {
+            self.parts.remove(id);
+        } else {
+            self.parts.insert(id.to_owned(), part);
+        }
+        part
+    }
+
+    /// The part of `id` to use, or `None` for the whole file.
+    #[must_use]
+    pub fn part(&self, id: &str) -> Option<ClipPart> {
+        self.parts.get(id).copied()
     }
 }
 
@@ -135,6 +186,60 @@ pub fn media_length(length: Micros) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_stays_inside_the_file_and_long_enough() {
+        let mut pick = LibraryPick::new(0);
+        let ten = Micros(10_000_000);
+        let part = pick.set_part("a", Micros(2_000_000), Micros(5_000_000), ten);
+        assert_eq!(
+            part,
+            ClipPart {
+                start: Micros(2_000_000),
+                end: Micros(5_000_000)
+            }
+        );
+        assert_eq!(pick.part("a"), Some(part));
+        let part = pick.set_part("a", Micros(-4), Micros(99_000_000), ten);
+        assert_eq!(
+            part,
+            ClipPart {
+                start: Micros(0),
+                end: ten
+            }
+        );
+        assert_eq!(pick.part("a"), None, "the whole file is no part");
+        let part = pick.set_part("a", Micros(9_990_000), Micros(9_995_000), ten);
+        assert_eq!(part.length(), ClipPart::SHORTEST);
+        assert_eq!(part.end, Micros(9_995_000));
+        let part = pick.set_part("a", Micros(9_990_000), Micros(9_990_000), ten);
+        assert_eq!(part.length(), ClipPart::SHORTEST);
+        assert!(part.end <= ten);
+    }
+
+    #[test]
+    fn clearing_drops_the_parts() {
+        let mut pick = LibraryPick::new(0);
+        pick.tap("a");
+        pick.set_part("a", Micros(1), Micros(500_000), Micros(1_000_000));
+        pick.clear();
+        assert_eq!(pick.part("a"), None);
+        assert!(pick.ids().is_empty());
+    }
+
+    #[test]
+    fn a_part_of_a_file_shorter_than_the_shortest_is_the_whole_file() {
+        let mut pick = LibraryPick::new(0);
+        let part = pick.set_part("a", Micros(10), Micros(20), Micros(50_000));
+        assert_eq!(
+            part,
+            ClipPart {
+                start: Micros(0),
+                end: Micros(50_000)
+            }
+        );
+        assert_eq!(pick.part("a"), None);
+    }
 
     #[test]
     fn picks_are_numbered_in_tap_order_and_close_up_when_one_goes() {
@@ -257,6 +362,46 @@ mod tests {
         assert!(host.import_in_place(&junk, "lib-b").is_err());
         assert!(!junk.exists());
         assert!(host.library_destination("../x.mp4").is_err());
+    }
+
+    #[test]
+    fn a_part_goes_on_the_timeline_trimmed() {
+        use crate::tests::{Roots, Temp, fixture};
+
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_from_library(&fixture("pattern.png"), "lib-a")
+            .unwrap();
+        let part = ClipPart {
+            start: Micros(1_000_000),
+            end: Micros(2_500_000),
+        };
+        let main = host.append_part(&id, Some(part)).unwrap();
+        let over = host.add_overlay_part(&id, Micros(0), Some(part)).unwrap();
+        // A part past the file's end is cut to the file.
+        let long = ClipPart {
+            start: Micros(1_000_000),
+            end: Micros(i64::MAX / 4),
+        };
+        let cut = host.append_part(&id, Some(long)).unwrap();
+        let whole = cutlass_editor::material_span(host.draft(), &id).unwrap().1;
+        let ranges = |clip: &SegmentId| {
+            let segment = host
+                .draft()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| &segment.id == clip)
+                .unwrap();
+            let source = segment.source_range.clone().unwrap();
+            (segment.target.duration.0, source.start.0, source.duration.0)
+        };
+        assert_eq!(ranges(&main), (1_500_000, 1_000_000, 1_500_000));
+        assert_eq!(ranges(&over), (1_500_000, 1_000_000, 1_500_000));
+        let length = whole.0 - 1_000_000;
+        assert_eq!(ranges(&cut), (length, 1_000_000, length));
     }
 
     #[test]

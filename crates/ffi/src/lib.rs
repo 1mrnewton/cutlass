@@ -152,7 +152,7 @@ pub use layer::{
     phone_own_stickers, phone_shapes, phone_stickers, phone_stickers_in, remove_own_sticker,
     sticker_poster, sticker_sets,
 };
-pub use library_pick::{LibraryPick, LibraryTap, media_length};
+pub use library_pick::{ClipPart, LibraryPick, LibraryTap, media_length};
 pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
@@ -715,7 +715,17 @@ impl PhoneHost {
     /// Add the whole of `material_id` at the end of its lane, as one undo step.
     /// A picture goes on main; a sound opens an audio lane when there is none.
     pub fn append(&mut self, material_id: &str) -> Result<SegmentId, FfiError> {
-        let (requests, segment_id) = media::append_requests(self.draft(), material_id)?;
+        self.append_part(material_id, None)
+    }
+
+    /// Add `part` of a library item, or all of it for `None`, at the end of
+    /// its lane, as one undo step. A part reaching past the file is cut to it.
+    pub fn append_part(
+        &mut self,
+        material_id: &str,
+        part: Option<ClipPart>,
+    ) -> Result<SegmentId, FfiError> {
+        let (requests, segment_id) = media::append_requests(self.draft(), material_id, part)?;
         self.apply(self.revision(), &requests)?;
         Ok(segment_id)
     }
@@ -2193,10 +2203,25 @@ impl PhoneHost {
     /// main, a new one when none is clear, as one undo step. Returns the
     /// new clip.
     pub fn add_overlay(&mut self, material_id: &str, at: Micros) -> Result<SegmentId, FfiError> {
-        let (kind, duration) = cutlass_editor::material_span(self.draft(), material_id)
-            .ok_or_else(|| FfiError::Refused {
-                reason: "the media is not in the library".to_owned(),
+        self.add_overlay_part(material_id, at, None)
+    }
+
+    /// Put `part` of a library picture, or all of it for `None`, at `at` on
+    /// a row above main, as one undo step.
+    pub fn add_overlay_part(
+        &mut self,
+        material_id: &str,
+        at: Micros,
+        part: Option<ClipPart>,
+    ) -> Result<SegmentId, FfiError> {
+        let (kind, whole) =
+            cutlass_editor::material_span(self.draft(), material_id).ok_or_else(|| {
+                FfiError::Refused {
+                    reason: "the media is not in the library".to_owned(),
+                }
             })?;
+        let part = media::part_within(part, whole);
+        let duration = part.length();
         if kind != TrackType::Video {
             return Err(FfiError::Refused {
                 reason: "an overlay is a photo or a video".to_owned(),
@@ -2216,7 +2241,9 @@ impl PhoneHost {
             duration,
             new_lane,
         };
-        let requests = cutlass_editor::media_requests(self.draft(), &place, self.linkage().enabled);
+        let mut requests =
+            cutlass_editor::media_requests(self.draft(), &place, self.linkage().enabled);
+        media::play_from(&mut requests, &place.segment_id, part.start);
         self.apply(self.revision(), &requests)?;
         Ok(place.segment_id)
     }

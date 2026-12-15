@@ -1150,6 +1150,13 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func importFromLibrary(path: String, libraryId: String) throws  -> String
     
     /**
+     * Import the library item the phone wrote at `path`, a path from
+     * `library_destination`, without copying it, keeping `library_id`.
+     * A refused file there is removed. Returns the material id.
+     */
+    func importInPlace(path: String, libraryId: String) throws  -> String
+    
+    /**
      * Keep the file at `path` as your own sticker. Returns its name.
      */
     func importOwnSticker(path: String) throws  -> String
@@ -1182,6 +1189,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * The rows to draw, top first.
      */
     func lanes() throws  -> [Lane]
+    
+    /**
+     * Where to write a photo library item called `name` straight into
+     * the project, for `import_in_place`; nothing is written.
+     */
+    func libraryDestination(name: String) throws  -> String
     
     /**
      * The phone library ids of the photos and videos the project's clips
@@ -3075,6 +3088,22 @@ nonisolated open func importFromLibrary(path: String, libraryId: String)throws  
 }
     
     /**
+     * Import the library item the phone wrote at `path`, a path from
+     * `library_destination`, without copying it, keeping `library_id`.
+     * A refused file there is removed. Returns the material id.
+     */
+nonisolated open func importInPlace(path: String, libraryId: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_import_in_place(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(libraryId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Keep the file at `path` as your own sticker. Returns its name.
      */
 nonisolated open func importOwnSticker(path: String)throws  -> String  {
@@ -3151,6 +3180,20 @@ nonisolated open func lanes()throws  -> [Lane]  {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_lanes(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Where to write a photo library item called `name` straight into
+     * the project, for `import_in_place`; nothing is written.
+     */
+nonisolated open func libraryDestination(name: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_library_destination(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(name),uniffiCallStatus
     )
 })
 }
@@ -22512,6 +22555,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_from_library() != 11513) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place() != 39136) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_own_sticker() != 47172) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22528,6 +22574,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_lanes() != 20121) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_destination() != 28588) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_ids_in_use() != 35833) {

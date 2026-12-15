@@ -98,24 +98,9 @@ pub(crate) fn copy_in(root: &Path, source: &Path) -> Result<(String, PathBuf), F
         .ok_or_else(|| FfiError::Refused {
             reason: "the file has no name".to_owned(),
         })?;
-    let resources = root.join("Resources");
-    std::fs::create_dir_all(&resources).map_err(io)?;
-    let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
-        _ => (name, None),
-    };
-    let mut candidate = name.to_owned();
-    let mut n = 1_u32;
-    while resources.join(&candidate).exists() {
-        n = n.saturating_add(1);
-        candidate = match extension {
-            Some(extension) => format!("{stem} {n}.{extension}"),
-            None => format!("{stem} {n}"),
-        };
-    }
-    let destination = resources.join(&candidate);
+    let (stored, destination) = free_slot(root, name)?;
     std::fs::copy(source, &destination).map_err(io)?;
-    Ok((format!("Resources/{candidate}"), destination))
+    Ok((stored, destination))
 }
 
 /// Write `bytes` into `root/Resources` as `name`, or a name beside it not
@@ -128,11 +113,40 @@ pub(crate) fn write_in(
     let io = |error: std::io::Error| FfiError::Refused {
         reason: error.to_string(),
     };
+    let (stored, destination) = reserve_in(root, name)?;
+    std::fs::write(&destination, bytes).map_err(io)?;
+    Ok((stored, destination))
+}
+
+/// A path in `root/Resources` for a new file called `name`, or a name
+/// beside it not already taken, for the phone to write straight into.
+/// Returns the stored relative path and the path; nothing is written.
+pub(crate) fn reserve_in(root: &Path, name: &str) -> Result<(String, PathBuf), FfiError> {
     if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
         return Err(FfiError::Refused {
             reason: "the file has no name".to_owned(),
         });
     }
+    free_slot(root, name)
+}
+
+/// The stored relative path of `file` when it sits directly in
+/// `root/Resources`, so it can be imported without a copy.
+pub(crate) fn stored_in(root: &Path, file: &Path) -> Option<String> {
+    let resources = root.join("Resources").canonicalize().ok()?;
+    let file = file.canonicalize().ok()?;
+    if file.parent()? != resources || !file.is_file() {
+        return None;
+    }
+    Some(format!("Resources/{}", file.file_name()?.to_str()?))
+}
+
+/// The first of `name`, `stem 2.ext`, `stem 3.ext` and so on not taken in
+/// `root/Resources`, which is made if missing.
+fn free_slot(root: &Path, name: &str) -> Result<(String, PathBuf), FfiError> {
+    let io = |error: std::io::Error| FfiError::Refused {
+        reason: error.to_string(),
+    };
     let resources = root.join("Resources");
     std::fs::create_dir_all(&resources).map_err(io)?;
     let (stem, extension) = match name.rsplit_once('.') {
@@ -149,7 +163,6 @@ pub(crate) fn write_in(
         };
     }
     let destination = resources.join(&candidate);
-    std::fs::write(&destination, bytes).map_err(io)?;
     Ok((format!("Resources/{candidate}"), destination))
 }
 

@@ -208,6 +208,58 @@ mod tests {
     }
 
     #[test]
+    fn a_library_item_written_into_the_project_is_imported_without_a_copy() {
+        use crate::tests::{Roots, Temp, fixture};
+
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let resources = host.root().join("Resources");
+        let place = host.library_destination("pattern.png").unwrap();
+        assert_eq!(place, resources.join("pattern.png"));
+        assert!(!place.exists());
+        std::fs::copy(fixture("pattern.png"), &place).unwrap();
+        // A taken name gets the next free one.
+        assert_eq!(
+            host.library_destination("pattern.png").unwrap(),
+            resources.join("pattern 2.png")
+        );
+
+        let id = host.import_in_place(&place, "lib-a").unwrap();
+        let video = host
+            .draft()
+            .materials
+            .videos
+            .iter()
+            .find(|v| v.id.as_str() == id)
+            .unwrap();
+        assert_eq!(video.path, "Resources/pattern.png");
+        assert_eq!(video.library_id, "lib-a");
+        assert_eq!(std::fs::read_dir(&resources).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_in_place_import_refuses_files_elsewhere_and_leaves_them() {
+        use crate::tests::{Roots, Temp, fixture};
+
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let outside = temp.path.join("pattern.png");
+        std::fs::copy(fixture("pattern.png"), &outside).unwrap();
+        assert!(host.import_in_place(&outside, "lib-a").is_err());
+        assert!(outside.is_file());
+        assert!(host.draft().materials.videos.is_empty());
+
+        // A file in the folder that is not media is refused and removed.
+        let junk = host.library_destination("notes.mp4").unwrap();
+        std::fs::write(&junk, b"not a movie").unwrap();
+        assert!(host.import_in_place(&junk, "lib-b").is_err());
+        assert!(!junk.exists());
+        assert!(host.library_destination("../x.mp4").is_err());
+    }
+
+    #[test]
     fn tile_lengths_round_to_the_second_and_never_read_zero() {
         assert_eq!(media_length(Micros(0)), "0:00");
         assert_eq!(media_length(Micros(-5)), "0:00");

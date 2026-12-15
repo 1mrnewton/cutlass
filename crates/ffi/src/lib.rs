@@ -551,6 +551,48 @@ impl PhoneHost {
         self.import_probed_from(source, probed, library_id)
     }
 
+    /// Where the phone may write a library item called `name` straight
+    /// into the project, for [`Self::import_in_place`]: a free path in the
+    /// project's `Resources` folder. Nothing is written.
+    pub fn library_destination(&self, name: &str) -> Result<PathBuf, FfiError> {
+        media::reserve_in(self.root(), name).map(|(_, path)| path)
+    }
+
+    /// Import a library item the phone wrote at `file`, a path from
+    /// [`Self::library_destination`], without copying it: a large video is
+    /// then written once, not twice. The material keeps `library_id`. A
+    /// file anywhere but directly in the project's `Resources` folder is
+    /// refused and left alone; a refused file in that folder is removed, as
+    /// an import leaves no copy behind.
+    pub fn import_in_place(&mut self, file: &Path, library_id: &str) -> Result<String, FfiError> {
+        let stored = media::stored_in(self.root(), file).ok_or_else(|| FfiError::Refused {
+            reason: "the file is not in the project's Resources folder".to_owned(),
+        })?;
+        let result = self.import_placed(file, stored, library_id);
+        if result.is_err() {
+            let _ = std::fs::remove_file(file);
+        }
+        result
+    }
+
+    fn import_placed(
+        &mut self,
+        file: &Path,
+        stored: String,
+        library_id: &str,
+    ) -> Result<String, FfiError> {
+        let probed = cutlass_probe::probe(file).map_err(|error| FfiError::Refused {
+            reason: error.to_string(),
+        })?;
+        media::check(&probed)?;
+        let id = media::fresh(&media::ids(self.draft()), "mat");
+        let request = Request::Import {
+            medium: media::from_library(media::imported(&id, stored, probed), library_id),
+        };
+        self.apply(self.revision(), &[request])?;
+        Ok(id)
+    }
+
     fn import_probed(&mut self, source: &Path, probed: Probed) -> Result<String, FfiError> {
         self.import_probed_from(source, probed, "")
     }

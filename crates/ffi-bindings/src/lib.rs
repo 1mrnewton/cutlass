@@ -2313,6 +2313,38 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// [`Self::import`] for an item of the phone's photo library: the
+    /// material keeps `library_id`, the library's own id for the item, so
+    /// the media browser can mark it as used.
+    pub fn import_from_library(
+        &self,
+        path: String,
+        library_id: String,
+    ) -> Result<String, EditorError> {
+        self.run(move |host| host.import_from_library(&PathBuf::from(path), &library_id))?
+            .map_err(EditorError::from)
+    }
+
+    /// [`Self::replace_file`] with an item of the phone's photo library,
+    /// keeping its `library_id`.
+    pub fn replace_file_from_library(
+        &self,
+        clip_id: String,
+        path: String,
+        library_id: String,
+    ) -> Result<(), EditorError> {
+        self.run(move |host| {
+            host.replace_file_from(&SegmentId::new(clip_id), &PathBuf::from(path), &library_id)
+        })?
+        .map_err(EditorError::from)
+    }
+
+    /// The phone library ids of the photos and videos the project's clips
+    /// play now, for the media browser's "in project" marks.
+    pub fn library_ids_in_use(&self) -> Result<Vec<String>, EditorError> {
+        self.run(|host| host.library_ids_in_use())
+    }
+
     /// Play the picked file at `path` in `clip_id` in place of its media,
     /// keeping the clip's place and edits: one undo step. A picture takes
     /// a photo or video, a sound a sound.

@@ -157,10 +157,10 @@ struct EditorScreen: View {
         } message: {
             Text(model.speechQuestion)
         }
-        .mediaBrowser(isPresented: $pickingMain, inProject: model.libraryIdsInUse) {
+        .mediaBrowser(isPresented: $pickingMain, inProject: model.libraryIdsInUse, trims: true) {
             importEach($0, inPlace: .main) { model.importFile(at: $0, libraryId: $1) }
         }
-        .mediaBrowser(isPresented: $pickingOverlay, inProject: model.libraryIdsInUse) {
+        .mediaBrowser(isPresented: $pickingOverlay, inProject: model.libraryIdsInUse, trims: true) {
             importEach($0, inPlace: .overlay) { model.addOverlay(at: $0, libraryId: $1) }
         }
         .mediaBrowser(isPresented: $pickingReplace, most: 1, inProject: model.libraryIdsInUse) {
@@ -741,9 +741,9 @@ struct EditorScreen: View {
         model.beginImport()
         Task {
             for item in items {
-                if let inPlace, case let .library(asset) = item, asset.mediaType == .video {
+                if let inPlace, case let .library(asset, part) = item, asset.mediaType == .video {
                     do {
-                        try await model.placeLibraryVideo(asset, inPlace)
+                        try await model.placeLibraryVideo(asset, inPlace, part: part)
                     } catch {
                         model.show(error)
                     }

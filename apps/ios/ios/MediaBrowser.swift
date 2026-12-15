@@ -14,8 +14,10 @@ struct MediaBrowser: View {
     let kinds: MediaLibrary.Kinds
     /// The library ids of the items the project's clips play now.
     let inProject: () -> Set<String>
+    /// Whether the screen takes a part of a video, trimmed in the previewer.
+    let trims: Bool
     /// The picked items, in pick order.
-    let add: ([PHAsset]) -> Void
+    let add: ([PickedMedia]) -> Void
     /// Close without picking.
     let close: () -> Void
     /// Access was refused: close, and pick with the system picker instead.
@@ -26,16 +28,25 @@ struct MediaBrowser: View {
     /// The picks, mirrored so SwiftUI redraws the numbers when they change.
     @State private var picks: [String] = []
     @State private var notice: String?
+    /// The trimmed parts, mirrored from `pick` for the tiles.
+    @State private var parts: [String: ClipPart] = [:]
+    @State private var frames = TileFrames()
+    /// The item open in the previewer.
+    @State private var previewing: PHAsset?
+
+    /// The browser's coordinate space, which tiles report their frames in.
+    static let space = "mediaBrowser"
 
     init(
         most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
-        inProject: @escaping () -> Set<String> = { [] },
-        add: @escaping ([PHAsset]) -> Void, close: @escaping () -> Void,
+        inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
+        add: @escaping ([PickedMedia]) -> Void, close: @escaping () -> Void,
         useSystemPicker: @escaping () -> Void
     ) {
         self.most = most
         self.kinds = kinds
         self.inProject = inProject
+        self.trims = trims
         self.add = add
         self.close = close
         self.useSystemPicker = useSystemPicker
@@ -44,6 +55,39 @@ struct MediaBrowser: View {
     }
 
     var body: some View {
+        ZStack {
+            browser
+            if let previewing {
+                let id = previewing.localIdentifier
+                MediaPreview(
+                    asset: previewing, tile: frames.frames[id],
+                    number: picks.isEmpty ? nil : pick.number(id: id),
+                    used: inProject().contains(id),
+                    trims: trims && previewing.mediaType == .video, part: parts[id],
+                    toggle: { tap(id) },
+                    setPart: { start, end in keep(id, start, end, previewing) },
+                    close: { self.previewing = nil })
+                .id(id)
+            }
+        }
+        .coordinateSpace(.named(Self.space))
+        .overlay(alignment: .bottom) {
+            if let notice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(Palette.text)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Palette.bar, in: Capsule())
+                    .padding(.bottom, picks.isEmpty || previewing != nil ? 24 : 84)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: notice)
+        .preferredColorScheme(.dark)
+    }
+
+    private var browser: some View {
         VStack(spacing: 0) {
             header
             switch library.access {
@@ -61,21 +105,7 @@ struct MediaBrowser: View {
             }
         }
         .background(Color(white: 0.06))
-        .overlay(alignment: .bottom) {
-            if let notice {
-                Text(notice)
-                    .font(.footnote)
-                    .foregroundStyle(Palette.text)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Palette.bar, in: Capsule())
-                    .padding(.bottom, picks.isEmpty ? 24 : 84)
-                    .transition(.opacity)
-            }
-        }
         .animation(.easeOut(duration: 0.15), value: picks.isEmpty)
-        .animation(.easeOut(duration: 0.2), value: notice)
-        .preferredColorScheme(.dark)
     }
 
     private var header: some View {
@@ -208,9 +238,17 @@ struct MediaBrowser: View {
                             let id = asset.localIdentifier
                             LibraryTile(
                                 asset: asset, number: picks.isEmpty ? nil : pick.number(id: id),
-                                used: used.contains(id),
-                                showsCircle: most != 1, thumbnails: library.thumbnails
-                            ) { tap(id) }
+                                used: used.contains(id), part: parts[id],
+                                showsCircle: most != 1, thumbnails: library.thumbnails,
+                                tap: { tap(id) }, preview: { previewing = asset }
+                            )
+                            .opacity(previewing?.localIdentifier == id ? 0 : 1)
+                            .onGeometryChange(for: CGRect.self) { proxy in
+                                proxy.frame(in: .named(Self.space))
+                            } action: { frame in
+                                frames.frames[id] = frame
+                            }
+                            .onDisappear { frames.frames[id] = nil }
                             .id(id)
                         }
                     }
@@ -293,7 +331,7 @@ struct MediaBrowser: View {
                 .foregroundStyle(Palette.muted)
             Spacer()
             Button {
-                add(library.assets(picks))
+                add(library.assets(picks).map { .library($0, parts[$0.localIdentifier]) })
             } label: {
                 Text(most == 1 ? "Add" : "Add (\(picks.count))")
                     .font(.headline)
@@ -316,6 +354,16 @@ struct MediaBrowser: View {
         picks = pick.ids()
     }
 
+    /// Keep `start..end` of the video `id` and pick it, as trimming says
+    /// "this one". Returns the part kept.
+    private func keep(_ id: String, _ start: Int64, _ end: Int64, _ asset: PHAsset) -> ClipPart {
+        let length = Int64(asset.duration * 1_000_000)
+        let kept = pick.setPart(id: id, startUs: start, endUs: end, lengthUs: length)
+        parts[id] = pick.part(id: id)
+        if pick.number(id: id) == nil { tap(id) }
+        return kept
+    }
+
     private func say(_ text: String) {
         notice = text
         Task {
@@ -332,13 +380,16 @@ private struct LibraryTile: View {
     let number: UInt32?
     /// A clip in the project plays this item already.
     let used: Bool
+    /// The trimmed part of a video, when it has one.
+    let part: ClipPart?
     let showsCircle: Bool
     let thumbnails: PHCachingImageManager
     let tap: () -> Void
+    /// Open the item in the previewer.
+    let preview: () -> Void
 
     var body: some View {
-        Button(action: tap) {
-            Palette.lane
+        Palette.lane
                 .aspectRatio(1, contentMode: .fit)
                 .overlay { AssetThumbnail(asset: asset, side: 110, thumbnails: thumbnails) }
                 .clipped()
@@ -347,12 +398,28 @@ private struct LibraryTile: View {
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if asset.mediaType == .video {
-                        Text(mediaLength(lengthUs: Int64(asset.duration * 1_000_000)))
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.6), radius: 2)
-                            .padding(5)
+                        HStack(spacing: 3) {
+                            if part != nil { HugeIcon("scissors", size: 10) }
+                            Text(mediaLength(lengthUs: shownLength))
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                        }
+                        .foregroundStyle(part != nil ? Palette.accent : .white)
+                        .shadow(color: .black.opacity(0.6), radius: 2)
+                        .padding(5)
                     }
+                }
+                .overlay(alignment: .topLeading) {
+                    Button(action: preview) {
+                        HugeIcon("fullScreen", size: 12)
+                            .foregroundStyle(.white)
+                            .frame(width: 22, height: 22)
+                            .background(.black.opacity(0.45), in: Circle())
+                            .padding(5)
+                            .frame(width: 40, height: 40, alignment: .topLeading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Preview")
                 }
                 .overlay(alignment: .topTrailing) { badge.padding(5) }
                 .overlay(alignment: .bottomLeading) {
@@ -369,11 +436,15 @@ private struct LibraryTile: View {
                 .overlay {
                     if number != nil {
                         Rectangle().strokeBorder(Palette.accent, lineWidth: 2)
+                            .allowsHitTesting(false)
                     }
                 }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: tap)
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction(named: "Preview", preview)
+                .accessibilityLabel(label)
         .accessibilityValue(number.map { "Picked, number \($0)" } ?? "")
         .accessibilityAddTraits(number != nil ? .isSelected : [])
     }
@@ -394,9 +465,14 @@ private struct LibraryTile: View {
         }
     }
 
+    /// The video's length, or its kept part's when trimmed.
+    private var shownLength: Int64 {
+        part.map { $0.endUs - $0.startUs } ?? Int64(asset.duration * 1_000_000)
+    }
+
     private var label: String {
         let kind = asset.mediaType == .video
-            ? "Video, \(mediaLength(lengthUs: Int64(asset.duration * 1_000_000)))"
+            ? "Video, \(mediaLength(lengthUs: shownLength))"
             : "Photo"
         return used ? kind + ", in this project" : kind
     }
@@ -453,13 +529,14 @@ private struct AssetThumbnail: View {
 /// One item the user picked, from Cutlass's browser or, when the library
 /// is closed to Cutlass, from the system picker.
 enum PickedMedia {
-    case library(PHAsset)
+    /// A library item, and the part of a video trimmed in the previewer.
+    case library(PHAsset, ClipPart?)
     case system(PhotosPickerItem)
 
     /// The photo library's id for the item, when Cutlass may know it.
     var libraryId: String? {
         switch self {
-        case let .library(asset): asset.localIdentifier
+        case let .library(asset, _): asset.localIdentifier
         case let .system(item): item.itemIdentifier
         }
     }
@@ -468,7 +545,7 @@ enum PickedMedia {
     /// The caller removes the file's folder once Rust has it.
     func load() async throws -> URL {
         switch self {
-        case let .library(asset): try await LibraryFile.load(asset)
+        case let .library(asset, _): try await LibraryFile.load(asset)
         case let .system(item): try await PickedFile.load(item)
         }
     }
@@ -480,11 +557,12 @@ extension View {
     /// the items in the order they were picked.
     func mediaBrowser(
         isPresented: Binding<Bool>, most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
-        inProject: @escaping () -> Set<String> = { [] },
+        inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
         picked: @escaping ([PickedMedia]) -> Void
     ) -> some View {
         modifier(MediaBrowserPresenter(
-            isPresented: isPresented, most: most, kinds: kinds, inProject: inProject, picked: picked))
+            isPresented: isPresented, most: most, kinds: kinds, inProject: inProject,
+            trims: trims, picked: picked))
     }
 }
 
@@ -493,6 +571,7 @@ private struct MediaBrowserPresenter: ViewModifier {
     let most: UInt32
     let kinds: MediaLibrary.Kinds
     let inProject: () -> Set<String>
+    let trims: Bool
     let picked: ([PickedMedia]) -> Void
 
     @State private var browsing = false
@@ -529,10 +608,10 @@ private struct MediaBrowserPresenter: ViewModifier {
                 }
             }) {
                 MediaBrowser(
-                    most: most, kinds: kinds, inProject: inProject,
-                    add: { assets in
+                    most: most, kinds: kinds, inProject: inProject, trims: trims,
+                    add: { items in
                         browsing = false
-                        picked(assets.map(PickedMedia.library))
+                        picked(items)
                     },
                     close: { browsing = false },
                     useSystemPicker: {

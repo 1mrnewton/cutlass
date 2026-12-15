@@ -223,7 +223,7 @@ extension EditorModel {
 
     /// Bring in a library video by writing it straight into the project,
     /// where Rust imports it without a copy, and place it.
-    func placeLibraryVideo(_ asset: PHAsset, _ placement: Placement) async throws {
+    func placeLibraryVideo(_ asset: PHAsset, _ placement: Placement, part: ClipPart?) async throws {
         let resource = try LibraryFile.resource(of: asset)
         let id = asset.localIdentifier
         let name = resource.originalFilename
@@ -233,8 +233,8 @@ extension EditorModel {
         edit {
             let material = try $0.importInPlace(path: path, libraryId: id)
             return switch placement {
-            case .main: try $0.append(materialId: material)
-            case .overlay: try $0.addOverlay(materialId: material, atUs: at)
+            case .main: try $0.appendPart(materialId: material, part: part)
+            case .overlay: try $0.addOverlayPart(materialId: material, atUs: at, part: part)
             }
         } then: { self.selectedClip = $0 }
     }

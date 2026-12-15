@@ -32,6 +32,7 @@ mod grade;
 mod host;
 mod keys;
 mod layer;
+mod library_pick;
 mod link;
 mod look;
 mod mask;
@@ -151,6 +152,7 @@ pub use layer::{
     phone_own_stickers, phone_shapes, phone_stickers, phone_stickers_in, remove_own_sticker,
     sticker_poster, sticker_sets,
 };
+pub use library_pick::{LibraryPick, PickTap, media_length};
 pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };

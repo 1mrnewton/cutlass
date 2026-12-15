@@ -1,0 +1,165 @@
+//! What the phones' media browser has picked, and in what order.
+//!
+//! The browser is drawn by each phone, but the picks and their order are
+//! kept here so iPhone and Android number them the same way. An item is
+//! named by the phone library's own id; this list never reads the library.
+
+use cutlass_session::Micros;
+
+/// The browser's picks, in the order they were tapped. That order is the
+/// order they go on the timeline.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LibraryPick {
+    ids: Vec<String>,
+    /// The most items the screen that opened the browser takes; 0 for no
+    /// limit.
+    most: usize,
+}
+
+/// What tapping an item did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickTap {
+    /// It was added at the end.
+    Added,
+    /// It was taken out; the ones after it moved up a number.
+    Removed,
+    /// It took the place of the one pick a single-item screen holds.
+    Replaced,
+    /// The list is full, so nothing changed.
+    Full,
+}
+
+impl LibraryPick {
+    /// An empty list that holds at most `most` items, or any number for 0.
+    #[must_use]
+    pub fn new(most: usize) -> Self {
+        Self {
+            ids: Vec::new(),
+            most,
+        }
+    }
+
+    /// Add `id` at the end, or take it out when it is already picked.
+    ///
+    /// A screen that takes one item swaps the pick instead of refusing, so
+    /// a second tap on another item reads as "this one instead".
+    pub fn tap(&mut self, id: &str) -> PickTap {
+        if let Some(at) = self.ids.iter().position(|picked| picked == id) {
+            self.ids.remove(at);
+            return PickTap::Removed;
+        }
+        if self.most == 1 && !self.ids.is_empty() {
+            self.ids.clear();
+            self.ids.push(id.to_owned());
+            return PickTap::Replaced;
+        }
+        if self.most != 0 && self.ids.len() >= self.most {
+            return PickTap::Full;
+        }
+        self.ids.push(id.to_owned());
+        PickTap::Added
+    }
+
+    /// The number shown on `id`'s tile, from 1, or `None` when it is not
+    /// picked.
+    #[must_use]
+    pub fn number(&self, id: &str) -> Option<u32> {
+        self.ids
+            .iter()
+            .position(|picked| picked == id)
+            .and_then(|at| u32::try_from(at + 1).ok())
+    }
+
+    /// The picks in tap order.
+    #[must_use]
+    pub fn ids(&self) -> &[String] {
+        &self.ids
+    }
+
+    /// Whether another item can still be added.
+    #[must_use]
+    pub fn is_full(&self) -> bool {
+        self.most > 1 && self.ids.len() >= self.most
+    }
+
+    /// Drop every pick.
+    pub fn clear(&mut self) {
+        self.ids.clear();
+    }
+}
+
+/// A video's length on its browser tile: `M:SS` under an hour, `H:MM:SS`
+/// from an hour, rounded to the nearest second, and never `0:00` for a clip
+/// that has any length.
+#[must_use]
+pub fn media_length(length: Micros) -> String {
+    let rounded = (length.0.max(0) + 500_000) / 1_000_000;
+    let whole = if length.0 > 0 { rounded.max(1) } else { 0 };
+    let (hours, minutes, seconds) = (whole / 3600, whole / 60 % 60, whole % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_are_numbered_in_tap_order_and_close_up_when_one_goes() {
+        let mut pick = LibraryPick::new(0);
+        assert_eq!(pick.tap("a"), PickTap::Added);
+        assert_eq!(pick.tap("b"), PickTap::Added);
+        assert_eq!(pick.tap("c"), PickTap::Added);
+        assert_eq!(pick.number("c"), Some(3));
+        assert_eq!(pick.tap("a"), PickTap::Removed);
+        assert_eq!(pick.number("a"), None);
+        assert_eq!(pick.number("b"), Some(1));
+        assert_eq!(pick.number("c"), Some(2));
+        assert_eq!(pick.ids(), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_full_list_refuses_more_but_still_lets_one_go() {
+        let mut pick = LibraryPick::new(2);
+        pick.tap("a");
+        pick.tap("b");
+        assert!(pick.is_full());
+        assert_eq!(pick.tap("c"), PickTap::Full);
+        assert_eq!(pick.ids(), ["a", "b"]);
+        assert_eq!(pick.tap("a"), PickTap::Removed);
+        assert!(!pick.is_full());
+    }
+
+    #[test]
+    fn a_single_item_screen_swaps_the_pick() {
+        let mut pick = LibraryPick::new(1);
+        assert_eq!(pick.tap("a"), PickTap::Added);
+        assert_eq!(pick.tap("b"), PickTap::Replaced);
+        assert_eq!(pick.ids(), ["b"]);
+        assert!(!pick.is_full());
+        assert_eq!(pick.tap("b"), PickTap::Removed);
+        assert!(pick.ids().is_empty());
+    }
+
+    #[test]
+    fn clearing_empties_the_list() {
+        let mut pick = LibraryPick::new(0);
+        pick.tap("a");
+        pick.clear();
+        assert!(pick.ids().is_empty());
+    }
+
+    #[test]
+    fn tile_lengths_round_to_the_second_and_never_read_zero() {
+        assert_eq!(media_length(Micros(0)), "0:00");
+        assert_eq!(media_length(Micros(-5)), "0:00");
+        assert_eq!(media_length(Micros(200_000)), "0:01");
+        assert_eq!(media_length(Micros(7_400_000)), "0:07");
+        assert_eq!(media_length(Micros(7_500_000)), "0:08");
+        assert_eq!(media_length(Micros(62_000_000)), "1:02");
+        assert_eq!(media_length(Micros(3_723_000_000)), "1:02:03");
+    }
+}

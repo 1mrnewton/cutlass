@@ -1,4 +1,5 @@
 import Photos
+import PhotosUI
 import SwiftUI
 
 /// Cutlass's own media browser: the phone library in tabs, picked in order.
@@ -352,5 +353,95 @@ private struct LibraryTile: View {
     private func cancel() {
         if let request { thumbnails.cancelImageRequest(request) }
         request = nil
+    }
+}
+
+/// One item the user picked, from Cutlass's browser or, when the library
+/// is closed to Cutlass, from the system picker.
+enum PickedMedia {
+    case library(PHAsset)
+    case system(PhotosPickerItem)
+
+    /// Write the item to a temporary file of its own, for Rust to read.
+    /// The caller removes the file's folder once Rust has it.
+    func load() async throws -> URL {
+        switch self {
+        case let .library(asset): try await LibraryFile.load(asset)
+        case let .system(item): try await PickedFile.load(item)
+        }
+    }
+}
+
+extension View {
+    /// Open Cutlass's media browser while `isPresented` is set, or the
+    /// system picker when the library is closed to Cutlass. `picked` gets
+    /// the items in the order they were picked.
+    func mediaBrowser(
+        isPresented: Binding<Bool>, most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
+        picked: @escaping ([PickedMedia]) -> Void
+    ) -> some View {
+        modifier(MediaBrowserPresenter(isPresented: isPresented, most: most, kinds: kinds, picked: picked))
+    }
+}
+
+private struct MediaBrowserPresenter: ViewModifier {
+    @Binding var isPresented: Bool
+    let most: UInt32
+    let kinds: MediaLibrary.Kinds
+    let picked: ([PickedMedia]) -> Void
+
+    @State private var browsing = false
+    @State private var system = false
+    /// The browser closed because access was refused: open the system
+    /// picker once it is gone.
+    @State private var systemAfterBrowser = false
+    @State private var systemPicked: [PhotosPickerItem] = []
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isPresented) { _, open in
+                guard open else { return }
+                isPresented = false
+                if MediaLibrary.currentAccess() == .none {
+                    system = true
+                } else {
+                    browsing = true
+                }
+            }
+            .photosPicker(
+                isPresented: $system, selection: $systemPicked,
+                maxSelectionCount: most == 0 ? nil : Int(most), matching: filter,
+                preferredItemEncoding: .current)
+            .onChange(of: systemPicked) { _, items in
+                guard !items.isEmpty else { return }
+                systemPicked = []
+                picked(items.map(PickedMedia.system))
+            }
+            .fullScreenCover(isPresented: $browsing, onDismiss: {
+                if systemAfterBrowser {
+                    systemAfterBrowser = false
+                    system = true
+                }
+            }) {
+                MediaBrowser(
+                    most: most, kinds: kinds,
+                    add: { assets in
+                        browsing = false
+                        picked(assets.map(PickedMedia.library))
+                    },
+                    close: { browsing = false },
+                    useSystemPicker: {
+                        systemAfterBrowser = true
+                        browsing = false
+                    })
+            }
+    }
+
+    private var filter: PHPickerFilter {
+        switch kinds {
+        case .all: .any(of: [.images, .videos])
+        case .videos: .videos
+        case .photos: .images
+        }
     }
 }

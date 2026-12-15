@@ -36,7 +36,7 @@ struct PickedFile: Transferable {
 
 /// A fresh folder in the temporary directory, so a picked file keeps its own
 /// name. The caller removes the folder once the file is imported.
-nonisolated private func scratchFolder() throws -> URL {
+nonisolated func scratchFolder() throws -> URL {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     return folder

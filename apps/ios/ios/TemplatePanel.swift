@@ -1,5 +1,5 @@
-import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension EditorModel {
     /// The clip as a template; nil for any other clip.
@@ -66,7 +66,8 @@ struct TemplatePanel: View {
 
     @State private var filling: String?
     @State private var picking = false
-    @State private var picked: [PhotosPickerItem] = []
+    /// What the place being filled takes, so the browser shows only that.
+    @State private var fillingKinds = MediaLibrary.Kinds.all
     @State private var choosingMusic = false
     @State private var words: [String: String] = [:]
     @State private var volume = 1.0
@@ -101,10 +102,7 @@ struct TemplatePanel: View {
                 Text("Select a template clip").font(.footnote).foregroundStyle(Palette.muted)
             }
         }
-        .photosPicker(
-            isPresented: $picking, selection: $picked, maxSelectionCount: 1,
-            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .onChange(of: picked) { _, items in fill(items) }
+        .mediaBrowser(isPresented: $picking, most: 1, kinds: fillingKinds) { fill($0) }
         .fileImporter(
             isPresented: $choosingMusic, allowedContentTypes: [.audio], allowsMultipleSelection: false
         ) { result in
@@ -130,6 +128,7 @@ struct TemplatePanel: View {
         VStack(spacing: 4) {
             Button {
                 filling = place.slotId
+                fillingKinds = Self.kinds(place.takes)
                 picking = true
             } label: {
                 Color(white: 0.18)
@@ -195,12 +194,20 @@ struct TemplatePanel: View {
         }
     }
 
-    private func fill(_ items: [PhotosPickerItem]) {
+    /// A sticker place takes a still, so the browser shows photos for it.
+    private static func kinds(_ takes: SlotKind) -> MediaLibrary.Kinds {
+        switch takes {
+        case .either: .all
+        case .video: .videos
+        case .photo, .sticker: .photos
+        }
+    }
+
+    private func fill(_ items: [PickedMedia]) {
         guard let item = items.first, let slot = filling else { return }
-        picked = []
         Task {
             do {
-                let file = try await PickedFile.load(item)
+                let file = try await item.load()
                 model.fillTemplateSlot(clip, slot, with: file)
                 model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
             } catch {

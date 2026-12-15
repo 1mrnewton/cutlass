@@ -1,0 +1,356 @@
+import Photos
+import SwiftUI
+
+/// Cutlass's own media browser: the phone library in tabs, picked in order.
+///
+/// Each tap numbers the item, and that number is its place on the
+/// timeline. The picks are kept in Rust (`LibraryPick`), so Android numbers
+/// them the same way. When the library is closed to Cutlass, the screen
+/// that opened the browser uses the system picker instead.
+struct MediaBrowser: View {
+    /// The most items the screen takes, 0 for any number, and of what kind.
+    let most: UInt32
+    let kinds: MediaLibrary.Kinds
+    /// The picked items, in pick order.
+    let add: ([PHAsset]) -> Void
+    /// Close without picking.
+    let close: () -> Void
+    /// Access was refused: close, and pick with the system picker instead.
+    let useSystemPicker: () -> Void
+
+    @State private var library: MediaLibrary
+    @State private var pick: LibraryPick
+    /// The picks, mirrored so SwiftUI redraws the numbers when they change.
+    @State private var picks: [String] = []
+    @State private var notice: String?
+
+    init(
+        most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
+        add: @escaping ([PHAsset]) -> Void, close: @escaping () -> Void,
+        useSystemPicker: @escaping () -> Void
+    ) {
+        self.most = most
+        self.kinds = kinds
+        self.add = add
+        self.close = close
+        self.useSystemPicker = useSystemPicker
+        _library = State(initialValue: MediaLibrary(kinds: kinds))
+        _pick = State(initialValue: LibraryPick(most: most))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            switch library.access {
+            case .notAsked: askFirst
+            case .none: Color.clear.onAppear(perform: useSystemPicker)
+            case .all, .some:
+                if kinds.tabs.count > 1 { tabs }
+                if library.access == .some { someBanner }
+                grid
+                if !picks.isEmpty { addBar }
+            }
+        }
+        .background(Color(white: 0.06))
+        .overlay(alignment: .bottom) {
+            if let notice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(Palette.text)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Palette.bar, in: Capsule())
+                    .padding(.bottom, picks.isEmpty ? 24 : 84)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: picks.isEmpty)
+        .animation(.easeOut(duration: 0.2), value: notice)
+        .preferredColorScheme(.dark)
+    }
+
+    private var header: some View {
+        ZStack {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Palette.text)
+            HStack {
+                Button(action: close) {
+                    HugeIcon("close")
+                        .foregroundStyle(Palette.text)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Close")
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 48)
+    }
+
+    private var title: String {
+        switch kinds {
+        case .all: "Add media"
+        case .videos: "Choose a video"
+        case .photos: "Choose a photo"
+        }
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 22) {
+            ForEach(kinds.tabs) { tab in
+                let on = library.tab == tab
+                Button {
+                    library.tab = tab
+                } label: {
+                    VStack(spacing: 6) {
+                        Text(tab.rawValue)
+                            .font(.subheadline.weight(on ? .semibold : .regular))
+                            .foregroundStyle(on ? Palette.text : Palette.muted)
+                        Capsule()
+                            .fill(on ? Palette.text : .clear)
+                            .frame(width: 18, height: 2.5)
+                    }
+                }
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+
+    /// Limited access: say so, and offer to change the chosen items.
+    private var someBanner: some View {
+        HStack(spacing: 10) {
+            Text("Cutlass sees only the items you chose.")
+                .font(.footnote)
+                .foregroundStyle(Palette.muted)
+            Spacer()
+            Button("Manage") { library.manage() }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Palette.accent)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Palette.panel)
+    }
+
+    /// Before iOS asks, one line on what the access is for.
+    private var askFirst: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            HugeIcon("media", size: 40)
+                .foregroundStyle(Palette.text)
+            Text("Your photos and videos")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Palette.text)
+            Text("Cutlass shows your library here so you can pick clips in the order they play. You can allow all of it or only some items.")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Button {
+                Task { await library.ask() }
+            } label: {
+                Text("Continue")
+                    .font(.headline)
+                    .foregroundStyle(Palette.exportInk)
+                    .frame(maxWidth: 260)
+                    .padding(.vertical, 12)
+                    .background(Palette.accent, in: Capsule())
+            }
+            .padding(.top, 8)
+            Button("Use the system picker", action: useSystemPicker)
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+            Spacer()
+            Spacer()
+        }
+    }
+
+    private var grid: some View {
+        let items = library.items
+        return Group {
+            if items.count == 0 {
+                empty
+            } else {
+                ScrollView {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 4),
+                        spacing: 2
+                    ) {
+                        ForEach(0..<items.count, id: \.self) { index in
+                            let asset = items.object(at: index)
+                            let id = asset.localIdentifier
+                            LibraryTile(
+                                asset: asset, number: picks.isEmpty ? nil : pick.number(id: id),
+                                showsCircle: most != 1, thumbnails: library.thumbnails
+                            ) { tap(id) }
+                            .id(id)
+                        }
+                    }
+                    .padding(.bottom, picks.isEmpty ? 0 : 8)
+                }
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private var empty: some View {
+        VStack(spacing: 12) {
+            Text(emptyText)
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+            if library.access == .some {
+                Button("Choose items") { library.manage() }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Palette.accent)
+            }
+        }
+    }
+
+    private var emptyText: String {
+        switch library.tab {
+        case .recents: "No photos or videos"
+        case .videos: "No videos"
+        case .photos: "No photos"
+        }
+    }
+
+    private var addBar: some View {
+        HStack {
+            Text(picks.count == 1 ? "1 selected" : "\(picks.count) selected")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+            Spacer()
+            Button {
+                add(library.assets(picks))
+            } label: {
+                Text(most == 1 ? "Add" : "Add (\(picks.count))")
+                    .font(.headline)
+                    .foregroundStyle(Palette.exportInk)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 10)
+                    .background(Palette.accent, in: Capsule())
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Palette.panel)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func tap(_ id: String) {
+        if pick.tap(id: id) == .full {
+            say("You can add up to \(most) items")
+        }
+        picks = pick.ids()
+    }
+
+    private func say(_ text: String) {
+        notice = text
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if notice == text { notice = nil }
+        }
+    }
+}
+
+/// One library item: its picture, its length when it is a video, and its
+/// pick number.
+private struct LibraryTile: View {
+    let asset: PHAsset
+    let number: UInt32?
+    let showsCircle: Bool
+    let thumbnails: PHCachingImageManager
+    let tap: () -> Void
+
+    @Environment(\.displayScale) private var scale
+    @State private var image: UIImage?
+    @State private var request: PHImageRequestID?
+
+    var body: some View {
+        Button(action: tap) {
+            Palette.lane
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    }
+                }
+                .clipped()
+                .overlay {
+                    if number != nil { Color.black.opacity(0.35) }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if asset.mediaType == .video {
+                        Text(mediaLength(lengthUs: Int64(asset.duration * 1_000_000)))
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.6), radius: 2)
+                            .padding(5)
+                    }
+                }
+                .overlay(alignment: .topTrailing) { badge.padding(5) }
+                .overlay {
+                    if number != nil {
+                        Rectangle().strokeBorder(Palette.accent, lineWidth: 2)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(number.map { "Picked, number \($0)" } ?? "")
+        .accessibilityAddTraits(number != nil ? .isSelected : [])
+        .onAppear(perform: load)
+        .onDisappear(perform: cancel)
+    }
+
+    @ViewBuilder
+    private var badge: some View {
+        if let number {
+            Text("\(number)")
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(Palette.exportInk)
+                .frame(width: 22, height: 22)
+                .background(Palette.accent, in: Circle())
+        } else if showsCircle {
+            Circle()
+                .strokeBorder(.white.opacity(0.9), lineWidth: 1.5)
+                .background(Circle().fill(.black.opacity(0.2)))
+                .frame(width: 22, height: 22)
+        }
+    }
+
+    private var label: String {
+        asset.mediaType == .video
+            ? "Video, \(mediaLength(lengthUs: Int64(asset.duration * 1_000_000)))"
+            : "Photo"
+    }
+
+    private func load() {
+        guard request == nil else { return }
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        let side = 110 * scale
+        // Photos calls back on the main thread, first with a quick picture
+        // and then the sharp one.
+        request = thumbnails.requestImage(
+            for: asset, targetSize: CGSize(width: side, height: side),
+            contentMode: .aspectFill, options: options
+        ) { picture, _ in
+            if let picture { image = picture }
+        }
+    }
+
+    private func cancel() {
+        if let request { thumbnails.cancelImageRequest(request) }
+        request = nil
+    }
+}

@@ -4,39 +4,58 @@ import Photos
 import SwiftUI
 import UIKit
 
-/// Where each visible tile sits in the browser, for the previewer to grow
-/// out of and shrink back into. A plain class, so that scrolling does not
-/// redraw the browser.
+/// Where each visible tile sits in the browser, and where the grid is, for
+/// the previewer to grow out of a tile and shrink back into it. A plain
+/// class, so that scrolling does not redraw the browser.
 final class TileFrames {
     var frames: [String: CGRect] = [:]
+    var grid: CGRect = .zero
+
+    /// Whether the tile `id` is wholly in view.
+    func shows(_ id: String) -> Bool {
+        guard let frame = frames[id] else { return false }
+        return grid.insetBy(dx: -1, dy: -1).contains(frame)
+    }
 }
 
-/// One library item filling the browser, grown out of its tile as Photos
-/// opens a picture, and shrunk back into it when dragged down. A video
-/// plays at once; a tap pauses or plays it, and the strip under it scrubs
-/// and, where the screen takes a part of a video, trims it. A photo zooms
-/// with a pinch or a double tap.
+/// The browser's items one at a time, filling the browser. The first grows
+/// out of its tile as Photos opens a picture; a swipe sideways moves to the
+/// item before or after it in the grid, and a drag down shrinks the one
+/// shown back into its tile. A video plays at once; a tap pauses or plays
+/// it, and the strip under it scrubs and, where the screen takes a part of
+/// a video, trims it. A photo zooms with a pinch or a double tap.
 struct MediaPreview: View {
-    let asset: PHAsset
-    /// The tile's frame in the browser, or nil when it is off screen.
-    let tile: CGRect?
-    let number: UInt32?
-    let used: Bool
+    /// The grid's items, in its order.
+    let items: PHFetchResult<PHAsset>
+    /// The tile's frame in the browser, by id, or nil when it is off screen.
+    let tile: (String) -> CGRect?
+    let number: (String) -> UInt32?
+    let used: (String) -> Bool
     /// Whether the screen that opened the browser takes a part of a video.
     let trims: Bool
-    let part: ClipPart?
+    let part: (String) -> ClipPart?
     /// Pick the item, or take it out.
-    let toggle: () -> Void
+    let toggle: (String) -> Void
     /// Keep `start..end` (microseconds) of the video; returns what was kept.
-    let setPart: (Int64, Int64) -> ClipPart
+    let setPart: (PHAsset, Int64, Int64) -> ClipPart
+    /// Another item is shown now.
+    let moved: (PHAsset) -> Void
     let close: () -> Void
 
+    @State private var current: PHAsset
+    @State private var index: Int
     @State private var open = false
     @State private var settled = false
     @State private var closing = false
+    /// A drag down, which shrinks the item toward its tile.
     @State private var drag: CGSize = .zero
-    @State private var poster: UIImage?
-    @State private var posterRequest: PHImageRequestID?
+    /// A swipe sideways, which moves to the item before or after.
+    @State private var slide: CGFloat = 0
+    /// Which way the drag going on was read, once it has moved far enough.
+    @State private var axis: Axis?
+    /// Screen-sized pictures of the item shown and those beside it, by id.
+    @State private var images: [String: UIImage] = [:]
+    @State private var requests: [String: PHImageRequestID] = [:]
     @State private var player = PreviewPlayer()
     @State private var zoom: CGFloat = 1
     @State private var zoomBase: CGFloat = 1
@@ -47,36 +66,78 @@ struct MediaPreview: View {
     @State private var end: Double = 0
     @Environment(\.displayScale) private var scale
 
-    private var video: Bool { asset.mediaType == .video }
-    private var length: Double { max(asset.duration, 0.1) }
+    /// The pictures come from here, so those beside the item shown are
+    /// ready before a swipe reaches them.
+    private static let pictures = PHCachingImageManager()
+    private static let gap: CGFloat = 24
+
+    init(
+        items: PHFetchResult<PHAsset>, first: PHAsset,
+        tile: @escaping (String) -> CGRect?, number: @escaping (String) -> UInt32?,
+        used: @escaping (String) -> Bool, trims: Bool, part: @escaping (String) -> ClipPart?,
+        toggle: @escaping (String) -> Void,
+        setPart: @escaping (PHAsset, Int64, Int64) -> ClipPart,
+        moved: @escaping (PHAsset) -> Void, close: @escaping () -> Void
+    ) {
+        self.items = items
+        self.tile = tile
+        self.number = number
+        self.used = used
+        self.trims = trims
+        self.part = part
+        self.toggle = toggle
+        self.setPart = setPart
+        self.moved = moved
+        self.close = close
+        _current = State(initialValue: first)
+        let at = items.index(of: first)
+        _index = State(initialValue: at == NSNotFound ? 0 : at)
+    }
+
+    private var id: String { current.localIdentifier }
+    private var video: Bool { current.mediaType == .video }
+    private var length: Double { max(current.duration, 0.1) }
 
     var body: some View {
         GeometryReader { geo in
             let origin = geo.frame(in: .named(MediaBrowser.space)).origin
             let bounds = CGRect(origin: .zero, size: geo.size)
-            let full = fit(in: bounds)
-            let from = tile.map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }
+            let full = fit(current, in: bounds)
+            let from = tile(id).map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }
                 ?? CGRect(x: full.midX - 40, y: full.midY - 40, width: 80, height: 80)
             let rect = open ? full : from
             let pull = max(0, drag.height) / max(geo.size.height, 1)
+            let page = geo.size.width + Self.gap
             ZStack {
                 Color.black
                     .opacity(open ? 1 - min(1, pull * 2.4) : 0)
                     .ignoresSafeArea()
+                if open, !closing {
+                    ForEach([-1, 1], id: \.self) { side in
+                        if let beside = neighbor(side) {
+                            let frame = fit(beside, in: bounds)
+                            picture(beside)
+                                .frame(width: frame.width, height: frame.height)
+                                .clipped()
+                                .position(x: frame.midX + CGFloat(side) * page + slide, y: frame.midY)
+                                .opacity(drag == .zero ? 1 : 0)
+                        }
+                    }
+                }
                 media
                     .frame(width: rect.width, height: rect.height)
                     .clipped()
                     .scaleEffect(1 - min(0.4, pull * 0.8))
-                    .offset(drag)
+                    .offset(x: drag.width + slide, y: drag.height)
                     .position(x: rect.midX, y: rect.midY)
-                    .opacity(tile == nil && !open ? 0 : 1)
+                    .opacity(tile(id) == nil && !open ? 0 : 1)
                 if showsChrome {
                     chromeViews
                         .transition(.opacity)
                 }
             }
             .contentShape(Rectangle())
-            .gesture(dragGesture(height: geo.size.height))
+            .gesture(dragGesture(size: geo.size, page: page))
             .simultaneousGesture(video ? nil : magnifyGesture)
             .onTapGesture(count: 2) { if !video { doubleTap() } }
             .onTapGesture { singleTap() }
@@ -85,29 +146,44 @@ struct MediaPreview: View {
         .onAppear(perform: appear)
         .onDisappear(perform: disappear)
         .accessibilityAction(.escape) { dismiss() }
+        .accessibilityScrollAction { edge in
+            switch edge {
+            case .leading: step(-1, animated: false)
+            case .trailing: step(1, animated: false)
+            default: break
+            }
+        }
     }
 
     // MARK: Pieces
 
-    private var media: some View {
+    private func picture(_ asset: PHAsset) -> some View {
         ZStack {
             Palette.lane
-            if let poster {
-                Image(uiImage: poster)
+            if let image = images[asset.localIdentifier] {
+                Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
             }
+        }
+    }
+
+    private var media: some View {
+        ZStack {
+            picture(current)
             if video, settled, !closing {
                 PlayerLayerView(player: player.player)
+                    .id(id)
             }
         }
         .scaleEffect(zoom)
         .offset(pan)
         .accessibilityLabel(video ? "Video" : "Photo")
+        .accessibilityValue("\(index + 1) of \(items.count)")
     }
 
     private var showsChrome: Bool {
-        open && settled && !closing && chrome && drag == .zero
+        open && settled && !closing && chrome && drag == .zero && slide == 0
     }
 
     private var chromeViews: some View {
@@ -119,7 +195,8 @@ struct MediaPreview: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 10) {
+        let number = number(id)
+        return HStack(spacing: 10) {
             Button(action: dismiss) {
                 HugeIcon("close")
                     .foregroundStyle(Palette.text)
@@ -128,7 +205,7 @@ struct MediaPreview: View {
             }
             .accessibilityLabel("Close")
             Spacer()
-            if used {
+            if used(id) {
                 Text("Added")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
@@ -136,7 +213,7 @@ struct MediaPreview: View {
                     .padding(.vertical, 4)
                     .background(.white.opacity(0.18), in: Capsule())
             }
-            Button(action: toggle) {
+            Button { toggle(id) } label: {
                 Group {
                     if let number {
                         Text("\(number)")
@@ -168,6 +245,7 @@ struct MediaPreview: View {
                 player: player, length: length, trims: trims,
                 start: $start, end: $end, done: commitPart)
                 .frame(height: 52)
+                .id(id)
             HStack(spacing: 14) {
                 Button { player.toggle() } label: {
                     HugeIcon(player.playing ? "pause" : "play", size: 22)
@@ -220,7 +298,7 @@ struct MediaPreview: View {
 
     // MARK: Gestures
 
-    private func dragGesture(height: CGFloat) -> some Gesture {
+    private func dragGesture(size: CGSize, page: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
                 guard settled, !closing else { return }
@@ -228,18 +306,39 @@ struct MediaPreview: View {
                     pan = CGSize(
                         width: panBase.width + value.translation.width,
                         height: panBase.height + value.translation.height)
+                    return
+                }
+                let moved = value.translation
+                if axis == nil {
+                    axis = abs(moved.width) > abs(moved.height) ? .horizontal : .vertical
+                }
+                if axis == .horizontal {
+                    // With nothing on that side, the item only gives a little.
+                    let side = moved.width < 0 ? 1 : -1
+                    slide = neighbor(side) == nil ? moved.width * 0.3 : moved.width
                 } else {
-                    drag = value.translation
+                    drag = moved
                 }
             }
             .onEnded { value in
                 guard settled, !closing else { return }
+                defer { axis = nil }
                 if zoom > 1.01 {
                     panBase = pan
                     return
                 }
-                let down = value.translation.height
-                if down > 110 || value.predictedEndTranslation.height > height * 0.35 {
+                if axis == .horizontal {
+                    let moved = value.translation.width
+                    let thrown = value.predictedEndTranslation.width
+                    let side = moved < 0 ? 1 : -1
+                    if neighbor(side) != nil, abs(moved) > page * 0.2 || abs(thrown) > page * 0.5 {
+                        turn(side, page: page)
+                    } else {
+                        withAnimation(.spring(duration: 0.3, bounce: 0.15)) { slide = 0 }
+                    }
+                    return
+                }
+                if value.translation.height > 110 || value.predictedEndTranslation.height > size.height * 0.35 {
                     dismiss()
                 } else {
                     withAnimation(.spring(duration: 0.3, bounce: 0.15)) { drag = .zero }
@@ -289,14 +388,70 @@ struct MediaPreview: View {
         }
     }
 
+    // MARK: Paging
+
+    /// The item `side` places after the one shown (-1 before), if any.
+    private func neighbor(_ side: Int) -> PHAsset? {
+        let at = index + side
+        guard at >= 0, at < items.count else { return nil }
+        return items.object(at: at)
+    }
+
+    /// Slide the item beside on `side` in, then show it.
+    private func turn(_ side: Int, page: CGFloat) {
+        player.pause()
+        withAnimation(.spring(duration: 0.3, bounce: 0)) {
+            slide = -CGFloat(side) * page
+        } completion: {
+            step(side, animated: true)
+        }
+    }
+
+    /// Show the item beside on `side`, in place of the one shown.
+    private func step(_ side: Int, animated: Bool) {
+        guard let next = neighbor(side) else { return }
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) {
+            index += side
+            current = next
+            slide = 0
+            zoom = 1
+            zoomBase = 1
+            pan = .zero
+            panBase = .zero
+            chrome = true
+        }
+        show()
+        moved(next)
+        if !animated { UIAccessibility.post(notification: .pageScrolled, argument: "\(index + 1) of \(items.count)") }
+    }
+
+    /// Load the item shown, play it when it is a video, and get the ones
+    /// beside it ready.
+    private func show() {
+        let kept = part(id).map { (Double($0.startUs) / 1e6, Double($0.endUs) / 1e6) } ?? (0, length)
+        start = kept.0
+        end = min(kept.1, length)
+        player.stop()
+        if video {
+            player.load(current, range: start...end)
+            if settled { player.play() }
+        }
+        let near = [current, neighbor(-1), neighbor(1)].compactMap { $0 }
+        let wanted = Set(near.map(\.localIdentifier))
+        for (id, request) in requests where !wanted.contains(id) {
+            Self.pictures.cancelImageRequest(request)
+            requests[id] = nil
+        }
+        images = images.filter { wanted.contains($0.key) }
+        near.forEach(loadPicture)
+    }
+
     // MARK: Opening and closing
 
     private func appear() {
-        loadPoster()
-        let kept = part.map { (Double($0.startUs) / 1e6, Double($0.endUs) / 1e6) } ?? (0, length)
-        start = kept.0
-        end = min(kept.1, length)
-        if video { player.load(asset, range: start...end) }
+        show()
         withAnimation(.spring(duration: 0.4, bounce: 0.12)) {
             open = true
         } completion: {
@@ -307,7 +462,7 @@ struct MediaPreview: View {
 
     private func disappear() {
         player.stop()
-        if let posterRequest { PHImageManager.default().cancelImageRequest(posterRequest) }
+        for request in requests.values { Self.pictures.cancelImageRequest(request) }
     }
 
     /// Shrink back into the tile, starting from the frame on screen.
@@ -315,7 +470,7 @@ struct MediaPreview: View {
         guard !closing else { return }
         player.pause()
         Task {
-            if video, settled, let still = await player.still() { poster = still }
+            if video, settled, let still = await player.still() { images[id] = still }
             closing = true
             withAnimation(.spring(duration: 0.35, bounce: 0.08)) {
                 open = false
@@ -328,22 +483,25 @@ struct MediaPreview: View {
         }
     }
 
-    /// The picture at the screen's size: a quick one first, then the sharp one.
-    private func loadPoster() {
+    /// The item's picture at the screen's size: a quick one first, then the
+    /// sharp one.
+    private func loadPicture(_ asset: PHAsset) {
+        let id = asset.localIdentifier
+        guard requests[id] == nil else { return }
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.isNetworkAccessAllowed = true
         let screen = UIScreen.main.bounds.size
         let pixels = CGSize(width: screen.width * scale, height: screen.height * scale)
-        posterRequest = PHImageManager.default().requestImage(
+        requests[id] = Self.pictures.requestImage(
             for: asset, targetSize: pixels, contentMode: .aspectFit, options: options
         ) { picture, _ in
-            if let picture { poster = picture }
+            if let picture { images[id] = picture }
         }
     }
 
     /// The item's frame filling `bounds` without cropping.
-    private func fit(in bounds: CGRect) -> CGRect {
+    private func fit(_ asset: PHAsset, in bounds: CGRect) -> CGRect {
         let size = CGSize(width: max(asset.pixelWidth, 1), height: max(asset.pixelHeight, 1))
         return AVMakeRect(aspectRatio: size, insideRect: bounds)
     }
@@ -351,7 +509,7 @@ struct MediaPreview: View {
     // MARK: Trim
 
     private func commitPart() {
-        let kept = setPart(Int64(start * 1e6), Int64(end * 1e6))
+        let kept = setPart(current, Int64(start * 1e6), Int64(end * 1e6))
         start = Double(kept.startUs) / 1e6
         end = Double(kept.endUs) / 1e6
         player.range = start...end
@@ -545,6 +703,8 @@ final class PreviewPlayer {
     @ObservationIgnored private var status: NSKeyValueObservation?
     @ObservationIgnored private var request: PHImageRequestID?
     @ObservationIgnored private var asset: AVAsset?
+    /// Counts loads, so a video that arrives after another was asked for is dropped.
+    @ObservationIgnored private var loading = 0
 
     func load(_ library: PHAsset, range: ClosedRange<Double>) {
         self.range = range
@@ -552,9 +712,13 @@ final class PreviewPlayer {
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .automatic
+        let ticket = loading
         request = PHImageManager.default().requestPlayerItem(forVideo: library, options: options) {
             [weak self] item, _ in
-            DispatchQueue.main.async { self?.attach(item) }
+            DispatchQueue.main.async {
+                guard let self, self.loading == ticket else { return }
+                self.attach(item)
+            }
         }
     }
 
@@ -574,7 +738,8 @@ final class PreviewPlayer {
             MainActor.assumeIsolated { self?.tick(now.seconds) }
         }
         let video = item.asset
-        Task { await makeFrames(video) }
+        let ticket = loading
+        Task { await makeFrames(video, ticket: ticket) }
     }
 
     private func becameReady() {
@@ -629,7 +794,7 @@ final class PreviewPlayer {
         return UIImage(cgImage: image)
     }
 
-    private func makeFrames(_ asset: AVAsset) async {
+    private func makeFrames(_ asset: AVAsset, ticket: Int) async {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 160, height: 160)
@@ -646,16 +811,23 @@ final class PreviewPlayer {
                 made.append(UIImage(cgImage: image))
             }
         }
-        frames = made
+        if loading == ticket { frames = made }
     }
 
+    /// Let the video go, ready to load another.
     func stop() {
+        playing = false
         player.pause()
         if let observer { player.removeTimeObserver(observer) }
         observer = nil
         status = nil
         if let request { PHImageManager.default().cancelImageRequest(request) }
+        request = nil
         player.replaceCurrentItem(with: nil)
+        ready = false
+        asset = nil
+        frames = []
+        loading += 1
     }
 }
 

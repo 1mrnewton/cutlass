@@ -28,6 +28,31 @@ impl From<cutlass_ffi::LibraryTap> for LibraryTap {
     }
 }
 
+/// The stretch of a video the browser adds, in the file's own microseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ClipPart {
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
+impl From<cutlass_ffi::ClipPart> for ClipPart {
+    fn from(part: cutlass_ffi::ClipPart) -> Self {
+        Self {
+            start_us: part.start.0,
+            end_us: part.end.0,
+        }
+    }
+}
+
+impl From<ClipPart> for cutlass_ffi::ClipPart {
+    fn from(part: ClipPart) -> Self {
+        Self {
+            start: Micros(part.start_us),
+            end: Micros(part.end_us),
+        }
+    }
+}
+
 /// The browser's picks in tap order, named by the phone library's ids.
 #[derive(uniffi::Object)]
 pub struct LibraryPick {
@@ -74,9 +99,24 @@ impl LibraryPick {
         self.with(|pick| pick.is_full())
     }
 
-    /// Drop every pick.
+    /// Drop every pick and every part.
     pub fn clear(&self) {
         self.with(cutlass_ffi::LibraryPick::clear);
+    }
+
+    /// Use only `start_us..end_us` of the video `id`, whose file is
+    /// `length_us` long; kept inside the file and at least a tenth of a
+    /// second. Returns the part kept, which is the whole file when it
+    /// covers all of it.
+    pub fn set_part(&self, id: String, start_us: i64, end_us: i64, length_us: i64) -> ClipPart {
+        self.with(|pick| pick.set_part(&id, Micros(start_us), Micros(end_us), Micros(length_us)))
+            .into()
+    }
+
+    /// The part of `id` to use, or `None` for the whole file.
+    #[must_use]
+    pub fn part(&self, id: String) -> Option<ClipPart> {
+        self.with(|pick| pick.part(&id)).map(Into::into)
     }
 }
 

@@ -2384,6 +2384,18 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// Add `part` of a library item, or all of it for none, at the end of
+    /// its lane. Returns the clip id.
+    pub fn append_part(
+        &self,
+        material_id: String,
+        part: Option<library_pick::ClipPart>,
+    ) -> Result<String, EditorError> {
+        self.run(move |host| host.append_part(&material_id, part.map(Into::into)))?
+            .map(|id| id.as_str().to_owned())
+            .map_err(EditorError::from)
+    }
+
     /// Look for faces in `folders` and the folders below them, replacing
     /// any found before.
     pub fn set_font_folders(&self, folders: Vec<String>) -> Result<(), EditorError> {
@@ -2910,6 +2922,21 @@ impl Editor {
         self.run(move |host| host.add_overlay(&material_id, Micros(at_us)))?
             .map(|id| id.as_str().to_owned())
             .map_err(EditorError::from)
+    }
+
+    /// Put `part` of a library picture, or all of it for none, at `at_us`
+    /// on a row above main. Returns the clip.
+    pub fn add_overlay_part(
+        &self,
+        material_id: String,
+        at_us: i64,
+        part: Option<library_pick::ClipPart>,
+    ) -> Result<String, EditorError> {
+        self.run(move |host| {
+            host.add_overlay_part(&material_id, Micros(at_us), part.map(Into::into))
+        })?
+        .map(|id| id.as_str().to_owned())
+        .map_err(EditorError::from)
     }
 
     /// Whether clips on other rows go with the main clip they sit on.

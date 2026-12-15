@@ -27,8 +27,20 @@ final class MediaLibrary {
         case recents = "Recents"
         case videos = "Videos"
         case photos = "Photos"
+        case albums = "Albums"
 
         var id: Self { self }
+    }
+
+    /// One album in the Albums tab, counted for what the screen takes.
+    struct Album: Identifiable {
+        let collection: PHAssetCollection
+        let title: String
+        let count: Int
+        /// Its newest item, for its picture.
+        let cover: PHAsset?
+
+        var id: String { collection.localIdentifier }
     }
 
     /// What the screen that opened the browser takes.
@@ -37,9 +49,9 @@ final class MediaLibrary {
 
         var tabs: [Tab] {
             switch self {
-            case .all: [.recents, .videos, .photos]
-            case .videos: [.videos]
-            case .photos: [.photos]
+            case .all: [.recents, .videos, .photos, .albums]
+            case .videos: [.videos, .albums]
+            case .photos: [.photos, .albums]
             }
         }
     }
@@ -47,14 +59,26 @@ final class MediaLibrary {
     private(set) var access: Access
     private(set) var items = PHFetchResult<PHAsset>()
     var tab: Tab {
-        didSet { if tab != oldValue { fetch() } }
+        didSet {
+            guard tab != oldValue else { return }
+            album = nil
+            fetch()
+        }
     }
+    /// The albums with anything the screen takes, Favorites first.
+    private(set) var albums: [Album] = []
+    /// The album open in the Albums tab; nil shows the list.
+    var album: Album? {
+        didSet { if album?.id != oldValue?.id { fetch() } }
+    }
+    private let kinds: Kinds
 
     let thumbnails = PHCachingImageManager()
     @ObservationIgnored private var watcher: ChangeWatcher?
 
     init(kinds: Kinds) {
         access = Self.access(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        self.kinds = kinds
         tab = kinds.tabs[0]
         start()
     }
@@ -104,16 +128,53 @@ final class MediaLibrary {
     }
 
     private func fetch() {
+        switch tab {
+        case .recents: items = PHAsset.fetchAssets(with: Self.newest(.all))
+        case .videos: items = PHAsset.fetchAssets(with: Self.newest(.videos))
+        case .photos: items = PHAsset.fetchAssets(with: Self.newest(.photos))
+        case .albums:
+            if let album {
+                items = PHAsset.fetchAssets(in: album.collection, options: Self.newest(kinds))
+            } else {
+                items = PHFetchResult()
+                albums = findAlbums()
+            }
+        }
+    }
+
+    /// Newest first, only what `kinds` takes.
+    private static func newest(_ kinds: Kinds) -> PHFetchOptions {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         let image = PHAssetMediaType.image.rawValue
         let video = PHAssetMediaType.video.rawValue
-        options.predicate = switch tab {
-        case .recents: NSPredicate(format: "mediaType == %d OR mediaType == %d", image, video)
+        options.predicate = switch kinds {
+        case .all: NSPredicate(format: "mediaType == %d OR mediaType == %d", image, video)
         case .videos: NSPredicate(format: "mediaType == %d", video)
         case .photos: NSPredicate(format: "mediaType == %d", image)
         }
-        items = PHAsset.fetchAssets(with: options)
+        return options
+    }
+
+    /// Favorites, then the user's own albums by name, each counted for
+    /// what the screen takes; an album with nothing to offer is left out.
+    private func findAlbums() -> [Album] {
+        var collections: [PHAssetCollection] = []
+        PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumFavorites, options: nil)
+            .enumerateObjects { collection, _, _ in collections.append(collection) }
+        var own: [PHAssetCollection] = []
+        PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+            .enumerateObjects { collection, _, _ in own.append(collection) }
+        own.sort { ($0.localizedTitle ?? "").localizedStandardCompare($1.localizedTitle ?? "") == .orderedAscending }
+        collections += own
+        let options = Self.newest(kinds)
+        return collections.compactMap { collection in
+            let inside = PHAsset.fetchAssets(in: collection, options: options)
+            guard inside.count > 0 else { return nil }
+            return Album(
+                collection: collection, title: collection.localizedTitle ?? "Album",
+                count: inside.count, cover: inside.firstObject)
+        }
     }
 
     private static func access(_ status: PHAuthorizationStatus) -> Access {

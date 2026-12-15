@@ -52,7 +52,11 @@ struct MediaBrowser: View {
             case .all, .some:
                 if kinds.tabs.count > 1 { tabs }
                 if library.access == .some { someBanner }
-                grid
+                if library.tab == .albums && library.album == nil {
+                    albumList
+                } else {
+                    grid
+                }
                 if !picks.isEmpty { addBar }
             }
         }
@@ -76,17 +80,29 @@ struct MediaBrowser: View {
 
     private var header: some View {
         ZStack {
-            Text(title)
+            Text(library.album?.title ?? title)
                 .font(.headline)
                 .foregroundStyle(Palette.text)
+                .lineLimit(1)
+                .padding(.horizontal, 52)
             HStack {
-                Button(action: close) {
-                    HugeIcon("close")
-                        .foregroundStyle(Palette.text)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                if library.album != nil {
+                    Button { library.album = nil } label: {
+                        HugeIcon("chevronLeft")
+                            .foregroundStyle(Palette.text)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Albums")
+                } else {
+                    Button(action: close) {
+                        HugeIcon("close")
+                            .foregroundStyle(Palette.text)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Close")
                 }
-                .accessibilityLabel("Close")
                 Spacer()
             }
         }
@@ -205,6 +221,49 @@ struct MediaBrowser: View {
         .frame(maxHeight: .infinity)
     }
 
+    /// The albums, each with its newest picture, name and count.
+    private var albumList: some View {
+        Group {
+            if library.albums.isEmpty {
+                Text("No albums")
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.muted)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(library.albums) { album in
+                            Button { library.album = album } label: {
+                                HStack(spacing: 12) {
+                                    AssetThumbnail(asset: album.cover, side: 64, thumbnails: library.thumbnails)
+                                        .frame(width: 64, height: 64)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(album.title)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(Palette.text)
+                                            .lineLimit(1)
+                                        Text("\(album.count)")
+                                            .font(.footnote.monospacedDigit())
+                                            .foregroundStyle(Palette.muted)
+                                    }
+                                    Spacer()
+                                    HugeIcon("chevron", size: 16)
+                                        .foregroundStyle(Palette.faint)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(album.title), \(album.count) items")
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
     private var empty: some View {
         VStack(spacing: 12) {
             Text(emptyText)
@@ -223,6 +282,7 @@ struct MediaBrowser: View {
         case .recents: "No photos or videos"
         case .videos: "No videos"
         case .photos: "No photos"
+        case .albums: "Nothing in this album"
         }
     }
 
@@ -276,21 +336,11 @@ private struct LibraryTile: View {
     let thumbnails: PHCachingImageManager
     let tap: () -> Void
 
-    @Environment(\.displayScale) private var scale
-    @State private var image: UIImage?
-    @State private var request: PHImageRequestID?
-
     var body: some View {
         Button(action: tap) {
             Palette.lane
                 .aspectRatio(1, contentMode: .fit)
-                .overlay {
-                    if let image {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                    }
-                }
+                .overlay { AssetThumbnail(asset: asset, side: 110, thumbnails: thumbnails) }
                 .clipped()
                 .overlay {
                     if number != nil { Color.black.opacity(0.35) }
@@ -326,8 +376,6 @@ private struct LibraryTile: View {
         .accessibilityLabel(label)
         .accessibilityValue(number.map { "Picked, number \($0)" } ?? "")
         .accessibilityAddTraits(number != nil ? .isSelected : [])
-        .onAppear(perform: load)
-        .onDisappear(perform: cancel)
     }
 
     @ViewBuilder
@@ -352,18 +400,44 @@ private struct LibraryTile: View {
             : "Photo"
         return used ? kind + ", in this project" : kind
     }
+}
+
+/// A library item's picture, filled to its frame; `side` is the frame's
+/// width in points. Nothing is drawn for no item.
+private struct AssetThumbnail: View {
+    let asset: PHAsset?
+    let side: CGFloat
+    let thumbnails: PHCachingImageManager
+
+    @Environment(\.displayScale) private var scale
+    @State private var image: UIImage?
+    @State private var request: PHImageRequestID?
+
+    var body: some View {
+        Palette.lane
+            .overlay {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                }
+            }
+            .clipped()
+            .onAppear(perform: load)
+            .onDisappear(perform: cancel)
+    }
 
     private func load() {
-        guard request == nil else { return }
+        guard request == nil, let asset else { return }
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.resizeMode = .fast
         options.isNetworkAccessAllowed = true
-        let side = 110 * scale
+        let pixels = side * scale
         // Photos calls back on the main thread, first with a quick picture
         // and then the sharp one.
         request = thumbnails.requestImage(
-            for: asset, targetSize: CGSize(width: side, height: side),
+            for: asset, targetSize: CGSize(width: pixels, height: pixels),
             contentMode: .aspectFill, options: options
         ) { picture, _ in
             if let picture { image = picture }

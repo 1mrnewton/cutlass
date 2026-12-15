@@ -2325,6 +2325,23 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// Where to write a photo library item called `name` straight into
+    /// the project, for `import_in_place`; nothing is written.
+    pub fn library_destination(&self, name: String) -> Result<String, EditorError> {
+        let path = self
+            .run(move |host| host.library_destination(&name))?
+            .map_err(EditorError::from)?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// Import the library item the phone wrote at `path`, a path from
+    /// `library_destination`, without copying it, keeping `library_id`.
+    /// A refused file there is removed. Returns the material id.
+    pub fn import_in_place(&self, path: String, library_id: String) -> Result<String, EditorError> {
+        self.run(move |host| host.import_in_place(&PathBuf::from(path), &library_id))?
+            .map_err(EditorError::from)
+    }
+
     /// [`Self::replace_file`] with an item of the phone's photo library,
     /// keeping its `library_id`.
     pub fn replace_file_from_library(

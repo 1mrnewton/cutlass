@@ -18,7 +18,7 @@ pub struct LibraryPick {
 
 /// What tapping an item did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PickTap {
+pub enum LibraryTap {
     /// It was added at the end.
     Added,
     /// It was taken out; the ones after it moved up a number.
@@ -43,21 +43,21 @@ impl LibraryPick {
     ///
     /// A screen that takes one item swaps the pick instead of refusing, so
     /// a second tap on another item reads as "this one instead".
-    pub fn tap(&mut self, id: &str) -> PickTap {
+    pub fn tap(&mut self, id: &str) -> LibraryTap {
         if let Some(at) = self.ids.iter().position(|picked| picked == id) {
             self.ids.remove(at);
-            return PickTap::Removed;
+            return LibraryTap::Removed;
         }
         if self.most == 1 && !self.ids.is_empty() {
             self.ids.clear();
             self.ids.push(id.to_owned());
-            return PickTap::Replaced;
+            return LibraryTap::Replaced;
         }
         if self.most != 0 && self.ids.len() >= self.most {
-            return PickTap::Full;
+            return LibraryTap::Full;
         }
         self.ids.push(id.to_owned());
-        PickTap::Added
+        LibraryTap::Added
     }
 
     /// The number shown on `id`'s tile, from 1, or `None` when it is not
@@ -110,11 +110,11 @@ mod tests {
     #[test]
     fn picks_are_numbered_in_tap_order_and_close_up_when_one_goes() {
         let mut pick = LibraryPick::new(0);
-        assert_eq!(pick.tap("a"), PickTap::Added);
-        assert_eq!(pick.tap("b"), PickTap::Added);
-        assert_eq!(pick.tap("c"), PickTap::Added);
+        assert_eq!(pick.tap("a"), LibraryTap::Added);
+        assert_eq!(pick.tap("b"), LibraryTap::Added);
+        assert_eq!(pick.tap("c"), LibraryTap::Added);
         assert_eq!(pick.number("c"), Some(3));
-        assert_eq!(pick.tap("a"), PickTap::Removed);
+        assert_eq!(pick.tap("a"), LibraryTap::Removed);
         assert_eq!(pick.number("a"), None);
         assert_eq!(pick.number("b"), Some(1));
         assert_eq!(pick.number("c"), Some(2));
@@ -127,20 +127,20 @@ mod tests {
         pick.tap("a");
         pick.tap("b");
         assert!(pick.is_full());
-        assert_eq!(pick.tap("c"), PickTap::Full);
+        assert_eq!(pick.tap("c"), LibraryTap::Full);
         assert_eq!(pick.ids(), ["a", "b"]);
-        assert_eq!(pick.tap("a"), PickTap::Removed);
+        assert_eq!(pick.tap("a"), LibraryTap::Removed);
         assert!(!pick.is_full());
     }
 
     #[test]
     fn a_single_item_screen_swaps_the_pick() {
         let mut pick = LibraryPick::new(1);
-        assert_eq!(pick.tap("a"), PickTap::Added);
-        assert_eq!(pick.tap("b"), PickTap::Replaced);
+        assert_eq!(pick.tap("a"), LibraryTap::Added);
+        assert_eq!(pick.tap("b"), LibraryTap::Replaced);
         assert_eq!(pick.ids(), ["b"]);
         assert!(!pick.is_full());
-        assert_eq!(pick.tap("b"), PickTap::Removed);
+        assert_eq!(pick.tap("b"), LibraryTap::Removed);
         assert!(pick.ids().is_empty());
     }
 

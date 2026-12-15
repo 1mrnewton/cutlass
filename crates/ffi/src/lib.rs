@@ -152,7 +152,7 @@ pub use layer::{
     phone_own_stickers, phone_shapes, phone_stickers, phone_stickers_in, remove_own_sticker,
     sticker_poster, sticker_sets,
 };
-pub use library_pick::{LibraryPick, PickTap, media_length};
+pub use library_pick::{LibraryPick, LibraryTap, media_length};
 pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };

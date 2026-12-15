@@ -962,6 +962,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func addOverlay(materialId: String, atUs: Int64) throws  -> String
     
     /**
+     * Put `part` of a library picture, or all of it for none, at `at_us`
+     * on a row above main. Returns the clip.
+     */
+    func addOverlayPart(materialId: String, atUs: Int64, part: ClipPart?) throws  -> String
+    
+    /**
      * Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
      * shipped one. One undo step. Returns the clip's id.
      */
@@ -1001,6 +1007,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Add a library item at the end of its lane. Returns the clip id.
      */
     func append(materialId: String) throws  -> String
+    
+    /**
+     * Add `part` of a library item, or all of it for none, at the end of
+     * its lane. Returns the clip id.
+     */
+    func appendPart(materialId: String, part: ClipPart?) throws  -> String
     
     /**
      * Show the live picture on the `CAMetalLayer` at the address `layer`,
@@ -2632,6 +2644,22 @@ nonisolated open func addOverlay(materialId: String, atUs: Int64)throws  -> Stri
 }
     
     /**
+     * Put `part` of a library picture, or all of it for none, at `at_us`
+     * on a row above main. Returns the clip.
+     */
+nonisolated open func addOverlayPart(materialId: String, atUs: Int64, part: ClipPart?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_add_overlay_part(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(materialId),
+        FfiConverterInt64.lower(atUs),
+        FfiConverterOptionTypeClipPart.lower(part),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
      * shipped one. One undo step. Returns the clip's id.
      */
@@ -2729,6 +2757,21 @@ nonisolated open func append(materialId: String)throws  -> String  {
     uniffi_cutlass_ffi_bindings_fn_method_editor_append(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(materialId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Add `part` of a library item, or all of it for none, at the end of
+     * its lane. Returns the clip id.
+     */
+nonisolated open func appendPart(materialId: String, part: ClipPart?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_append_part(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(materialId),
+        FfiConverterOptionTypeClipPart.lower(part),uniffiCallStatus
     )
 })
 }
@@ -6739,7 +6782,7 @@ nonisolated public func FfiConverterTypeJobProgress_lower(_ value: JobProgress) 
 nonisolated public protocol LibraryPickProtocol: AnyObject, Sendable {
     
     /**
-     * Drop every pick.
+     * Drop every pick and every part.
      */
     func clear() 
     
@@ -6757,6 +6800,19 @@ nonisolated public protocol LibraryPickProtocol: AnyObject, Sendable {
      * The number on `id`'s tile, from 1, or `None` when it is not picked.
      */
     func number(id: String)  -> UInt32?
+    
+    /**
+     * The part of `id` to use, or `None` for the whole file.
+     */
+    func part(id: String)  -> ClipPart?
+    
+    /**
+     * Use only `start_us..end_us` of the video `id`, whose file is
+     * `length_us` long; kept inside the file and at least a tenth of a
+     * second. Returns the part kept, which is the whole file when it
+     * covers all of it.
+     */
+    func setPart(id: String, startUs: Int64, endUs: Int64, lengthUs: Int64)  -> ClipPart
     
     /**
      * Add `id` at the end, or take it out when it is picked already.
@@ -6833,7 +6889,7 @@ public convenience init(most: UInt32) {
 
     
     /**
-     * Drop every pick.
+     * Drop every pick and every part.
      */
 nonisolated open func clear()  {try! rustCall() {
         uniffiCallStatus in
@@ -6876,6 +6932,38 @@ nonisolated open func number(id: String) -> UInt32?  {
     uniffi_cutlass_ffi_bindings_fn_method_librarypick_number(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The part of `id` to use, or `None` for the whole file.
+     */
+nonisolated open func part(id: String) -> ClipPart?  {
+    return try!  FfiConverterOptionTypeClipPart.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_part(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Use only `start_us..end_us` of the video `id`, whose file is
+     * `length_us` long; kept inside the file and at least a tenth of a
+     * second. Returns the part kept, which is the whole file when it
+     * covers all of it.
+     */
+nonisolated open func setPart(id: String, startUs: Int64, endUs: Int64, lengthUs: Int64) -> ClipPart  {
+    return try!  FfiConverterTypeClipPart_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_set_part(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterInt64.lower(startUs),
+        FfiConverterInt64.lower(endUs),
+        FfiConverterInt64.lower(lengthUs),uniffiCallStatus
     )
 })
 }
@@ -8726,6 +8814,63 @@ nonisolated public func FfiConverterTypeClipMask_lift(_ buf: RustBuffer) throws 
 #endif
 nonisolated public func FfiConverterTypeClipMask_lower(_ value: ClipMask) -> RustBuffer {
     return FfiConverterTypeClipMask.lower(value)
+}
+
+
+/**
+ * The stretch of a video the browser adds, in the file's own microseconds.
+ */
+nonisolated public struct ClipPart: Equatable, Hashable {
+    public var startUs: Int64
+    public var endUs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(startUs: Int64, endUs: Int64) {
+        self.startUs = startUs
+        self.endUs = endUs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ClipPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeClipPart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipPart {
+        return
+            try ClipPart(
+                startUs: FfiConverterInt64.read(from: &buf), 
+                endUs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipPart, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.startUs, into: &buf)
+        FfiConverterInt64.write(value.endUs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipPart_lift(_ buf: RustBuffer) throws -> ClipPart {
+    return try FfiConverterTypeClipPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipPart_lower(_ value: ClipPart) -> RustBuffer {
+    return FfiConverterTypeClipPart.lower(value)
 }
 
 
@@ -18498,6 +18643,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeClipGrade: FfiConverterRust
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeClipPart: FfiConverterRustBuffer {
+    typealias SwiftType = ClipPart?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipPart.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipPart.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeClipPlace: FfiConverterRustBuffer {
     typealias SwiftType = ClipPlace?
 
@@ -22462,6 +22631,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay() != 34969) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay_part() != 44532) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_own_sticker() != 208) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22481,6 +22653,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_append() != 14214) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_append_part() != 51401) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_attach_preview() != 50312) {
@@ -23239,7 +23414,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction() != 8011) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_clear() != 8723) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_clear() != 42155) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_ids() != 16685) {
@@ -23249,6 +23424,12 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_number() != 19125) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_part() != 10023) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_set_part() != 16143) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_tap() != 34435) {

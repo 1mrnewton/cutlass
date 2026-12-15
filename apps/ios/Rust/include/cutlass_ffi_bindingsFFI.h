@@ -400,6 +400,11 @@ uint32_t uniffi_cutlass_ffi_bindings_fn_method_editor_add_mask(uint64_t ptr, Rus
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_add_overlay(uint64_t ptr, RustBuffer material_id, int64_t at_us, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ADD_OVERLAY_PART
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ADD_OVERLAY_PART
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_add_overlay_part(uint64_t ptr, RustBuffer material_id, int64_t at_us, RustBuffer part, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ADD_OWN_STICKER
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ADD_OWN_STICKER
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_add_own_sticker(uint64_t ptr, RustBuffer file_name, int64_t at_us, RustCallStatus *_Nonnull out_status
@@ -433,6 +438,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_animations(uint64_t ptr,
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_APPEND
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_APPEND
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_append(uint64_t ptr, RustBuffer material_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_APPEND_PART
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_APPEND_PART
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_append_part(uint64_t ptr, RustBuffer material_id, RustBuffer part, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ATTACH_PREVIEW
@@ -1773,6 +1783,16 @@ int8_t uniffi_cutlass_ffi_bindings_fn_method_librarypick_is_full(uint64_t ptr, R
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_LIBRARYPICK_NUMBER
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_LIBRARYPICK_NUMBER
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_librarypick_number(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_LIBRARYPICK_PART
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_LIBRARYPICK_PART
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_librarypick_part(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_LIBRARYPICK_SET_PART
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_LIBRARYPICK_SET_PART
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_librarypick_set_part(uint64_t ptr, RustBuffer id, int64_t start_us, int64_t end_us, int64_t length_us, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_LIBRARYPICK_TAP
@@ -3502,6 +3522,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ADD_OVERLAY_PART
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ADD_OVERLAY_PART
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay_part(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ADD_OWN_STICKER
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ADD_OWN_STICKER
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_add_own_sticker(void
@@ -3541,6 +3567,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_animations(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_APPEND
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_APPEND
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_append(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_APPEND_PART
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_APPEND_PART
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_append_part(void
     
 );
 #endif
@@ -5077,6 +5109,18 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_librarypick_is_full(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_LIBRARYPICK_NUMBER
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_LIBRARYPICK_NUMBER
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_librarypick_number(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_LIBRARYPICK_PART
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_LIBRARYPICK_PART
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_librarypick_part(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_LIBRARYPICK_SET_PART
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_LIBRARYPICK_SET_PART
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_librarypick_set_part(void
     
 );
 #endif

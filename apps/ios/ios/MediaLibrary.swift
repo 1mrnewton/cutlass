@@ -212,6 +212,34 @@ private final class ChangeWatcher: NSObject, PHPhotoLibraryChangeObserver {
     }
 }
 
+extension EditorModel {
+    /// Where a library video goes in the project.
+    enum Placement {
+        /// At the end of the main row.
+        case main
+        /// Over the main row at the playhead.
+        case overlay
+    }
+
+    /// Bring in a library video by writing it straight into the project,
+    /// where Rust imports it without a copy, and place it.
+    func placeLibraryVideo(_ asset: PHAsset, _ placement: Placement) async throws {
+        let resource = try LibraryFile.resource(of: asset)
+        let id = asset.localIdentifier
+        let name = resource.originalFilename
+        let path = try await answer { try $0.libraryDestination(name: name) }
+        try await LibraryFile.write(resource, to: URL(filePath: path))
+        let at = playheadUs
+        edit {
+            let material = try $0.importInPlace(path: path, libraryId: id)
+            return switch placement {
+            case .main: try $0.append(materialId: material)
+            case .overlay: try $0.addOverlay(materialId: material, atUs: at)
+            }
+        } then: { self.selectedClip = $0 }
+    }
+}
+
 /// A library item written out to a temporary file that keeps its own name,
 /// for Rust to read and copy into the project.
 ///
@@ -220,22 +248,38 @@ private final class ChangeWatcher: NSObject, PHPhotoLibraryChangeObserver {
 /// the system picker hands it over.
 enum LibraryFile {
     static func load(_ asset: PHAsset) async throws -> URL {
-        let resources = PHAssetResource.assetResources(for: asset)
-        let video = asset.mediaType == .video
-        let wanted: [PHAssetResourceType] = video ? [.fullSizeVideo, .video] : [.fullSizePhoto, .photo]
-        guard let resource = wanted.lazy.compactMap({ kind in resources.first { $0.type == kind } }).first
-        else { throw ImportFailure("The item could not be read") }
-
+        let resource = try resource(of: asset)
         let file = try scratchFolder().appending(path: resource.originalFilename)
-        let options = PHAssetResourceRequestOptions()
-        // An item kept only in iCloud downloads first.
-        options.isNetworkAccessAllowed = true
-        try await PHAssetResourceManager.default().writeData(for: resource, toFile: file, options: options)
-        if video { return file }
+        try await write(resource, to: file)
+        if asset.mediaType == .video { return file }
 
         let type = UTType(resource.uniformTypeIdentifier)
         if type?.conforms(to: .jpeg) == true || type?.conforms(to: .png) == true { return file }
         return try jpeg(from: file)
+    }
+
+    /// The file that stands for `asset` as it looks now: the edited version
+    /// when it has edits, else the original.
+    static func resource(of asset: PHAsset) throws -> PHAssetResource {
+        let resources = PHAssetResource.assetResources(for: asset)
+        let wanted: [PHAssetResourceType] =
+            asset.mediaType == .video ? [.fullSizeVideo, .video] : [.fullSizePhoto, .photo]
+        guard let resource = wanted.lazy.compactMap({ kind in resources.first { $0.type == kind } }).first
+        else { throw ImportFailure("The item could not be read") }
+        return resource
+    }
+
+    /// Write `resource` to `file`, which must not exist yet. An item kept
+    /// only in iCloud downloads first. A failed write leaves no file.
+    static func write(_ resource: PHAssetResource, to file: URL) async throws {
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        do {
+            try await PHAssetResourceManager.default().writeData(for: resource, toFile: file, options: options)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
     }
 
     /// Write `file` again as JPEG beside it, keeping its orientation, and

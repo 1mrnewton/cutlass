@@ -1,3 +1,4 @@
+import Photos
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -157,10 +158,10 @@ struct EditorScreen: View {
             Text(model.speechQuestion)
         }
         .mediaBrowser(isPresented: $pickingMain, inProject: model.libraryIdsInUse) {
-            importEach($0) { model.importFile(at: $0, libraryId: $1) }
+            importEach($0, inPlace: .main) { model.importFile(at: $0, libraryId: $1) }
         }
         .mediaBrowser(isPresented: $pickingOverlay, inProject: model.libraryIdsInUse) {
-            importEach($0) { model.addOverlay(at: $0, libraryId: $1) }
+            importEach($0, inPlace: .overlay) { model.addOverlay(at: $0, libraryId: $1) }
         }
         .mediaBrowser(isPresented: $pickingReplace, most: 1, inProject: model.libraryIdsInUse) {
             importEach($0) { model.replaceSelected(with: $0, libraryId: $1) }
@@ -729,12 +730,25 @@ struct EditorScreen: View {
         + [.plainText]
 
     /// Write each picked item to a file and hand it to `use`, in pick
-    /// order, then drop the copy once Rust has read it.
-    private func importEach(_ items: [PickedMedia], use: @escaping (URL, String?) -> Void) {
+    /// order, then drop the copy once Rust has read it. With `inPlace`, a
+    /// library video is instead written straight into the project and
+    /// placed there, with no copy.
+    private func importEach(
+        _ items: [PickedMedia], inPlace: EditorModel.Placement? = nil,
+        use: @escaping (URL, String?) -> Void
+    ) {
         guard !items.isEmpty else { return }
         model.beginImport()
         Task {
             for item in items {
+                if let inPlace, case let .library(asset) = item, asset.mediaType == .video {
+                    do {
+                        try await model.placeLibraryVideo(asset, inPlace)
+                    } catch {
+                        model.show(error)
+                    }
+                    continue
+                }
                 do {
                     let file = try await item.load()
                     use(file, item.libraryId)

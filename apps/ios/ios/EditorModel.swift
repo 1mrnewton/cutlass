@@ -1624,6 +1624,15 @@ final class EditorModel {
         rust?.send({ try read($0.editor) }, then: then)
     }
 
+    /// Ask Rust off the main thread and wait for the answer, after the
+    /// answers to every call sent before.
+    func answer<T>(_ read: @escaping @Sendable (Editor) throws -> T) async throws -> T {
+        guard let rust else { throw ImportFailure("The project is busy") }
+        return try await withCheckedThrowingContinuation { done in
+            rust.send({ try read($0.editor) }, then: { done.resume(with: $0) })
+        }
+    }
+
     /// Run `work` on the main actor once every call sent before it is done,
     /// as dropping a picked file Rust is reading.
     func afterSent(_ work: @escaping () -> Void) {

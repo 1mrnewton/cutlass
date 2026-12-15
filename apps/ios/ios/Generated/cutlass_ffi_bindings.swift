@@ -1143,6 +1143,13 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func `import`(path: String) throws  -> String
     
     /**
+     * [`Self::import`] for an item of the phone's photo library: the
+     * material keeps `library_id`, the library's own id for the item, so
+     * the media browser can mark it as used.
+     */
+    func importFromLibrary(path: String, libraryId: String) throws  -> String
+    
+    /**
      * Keep the file at `path` as your own sticker. Returns its name.
      */
     func importOwnSticker(path: String) throws  -> String
@@ -1175,6 +1182,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * The rows to draw, top first.
      */
     func lanes() throws  -> [Lane]
+    
+    /**
+     * The phone library ids of the photos and videos the project's clips
+     * play now, for the media browser's "in project" marks.
+     */
+    func libraryIdsInUse() throws  -> [String]
     
     /**
      * Whether clips on other rows go with the main clip they sit on.
@@ -1320,6 +1333,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * a photo or video, a sound a sound.
      */
     func replaceFile(clipId: String, path: String) throws 
+    
+    /**
+     * [`Self::replace_file`] with an item of the phone's photo library,
+     * keeping its `library_id`.
+     */
+    func replaceFileFromLibrary(clipId: String, path: String, libraryId: String) throws 
     
     /**
      * The attached view was laid out at `width` by `height` pixels. Does
@@ -3040,6 +3059,22 @@ nonisolated open func `import`(path: String)throws  -> String  {
 }
     
     /**
+     * [`Self::import`] for an item of the phone's photo library: the
+     * material keeps `library_id`, the library's own id for the item, so
+     * the media browser can mark it as used.
+     */
+nonisolated open func importFromLibrary(path: String, libraryId: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_import_from_library(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(libraryId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Keep the file at `path` as your own sticker. Returns its name.
      */
 nonisolated open func importOwnSticker(path: String)throws  -> String  {
@@ -3115,6 +3150,19 @@ nonisolated open func lanes()throws  -> [Lane]  {
     return try  FfiConverterSequenceTypeLane.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_lanes(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The phone library ids of the photos and videos the project's clips
+     * play now, for the media browser's "in project" marks.
+     */
+nonisolated open func libraryIdsInUse()throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_library_ids_in_use(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -3483,6 +3531,21 @@ nonisolated open func replaceFile(clipId: String, path: String)throws   {try rus
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * [`Self::replace_file`] with an item of the phone's photo library,
+     * keeping its `library_id`.
+     */
+nonisolated open func replaceFileFromLibrary(clipId: String, path: String, libraryId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_replace_file_from_library(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(libraryId),uniffiCallStatus
     )
 }
 }
@@ -22446,6 +22509,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import() != 38694) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_from_library() != 11513) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_own_sticker() != 47172) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22462,6 +22528,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_lanes() != 20121) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_ids_in_use() != 35833) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_linkage_enabled() != 52789) {
@@ -22543,6 +22612,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file() != 25348) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file_from_library() != 6319) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_resize_preview() != 21703) {

@@ -6628,6 +6628,216 @@ nonisolated public func FfiConverterTypeJobProgress_lower(_ value: JobProgress) 
 
 
 /**
+ * The browser's picks in tap order, named by the phone library's ids.
+ */
+nonisolated public protocol LibraryPickProtocol: AnyObject, Sendable {
+    
+    /**
+     * Drop every pick.
+     */
+    func clear() 
+    
+    /**
+     * The picks in tap order.
+     */
+    func ids()  -> [String]
+    
+    /**
+     * Whether no more items can be added.
+     */
+    func isFull()  -> Bool
+    
+    /**
+     * The number on `id`'s tile, from 1, or `None` when it is not picked.
+     */
+    func number(id: String)  -> UInt32?
+    
+    /**
+     * Add `id` at the end, or take it out when it is picked already.
+     */
+    func tap(id: String)  -> LibraryTap
+    
+}
+/**
+ * The browser's picks in tap order, named by the phone library's ids.
+ */
+nonisolated open class LibraryPick: LibraryPickProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_cutlass_ffi_bindings_fn_clone_librarypick(self.handle, $0) }
+    }
+    /**
+     * An empty list holding at most `most` items, or any number for 0.
+     */
+public convenience init(most: UInt32) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_constructor_librarypick_new(
+        FfiConverterUInt32.lower(most),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_cutlass_ffi_bindings_fn_free_librarypick(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Drop every pick.
+     */
+nonisolated open func clear()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_clear(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The picks in tap order.
+     */
+nonisolated open func ids() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_ids(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether no more items can be added.
+     */
+nonisolated open func isFull() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_is_full(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The number on `id`'s tile, from 1, or `None` when it is not picked.
+     */
+nonisolated open func number(id: String) -> UInt32?  {
+    return try!  FfiConverterOptionUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_number(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Add `id` at the end, or take it out when it is picked already.
+     */
+nonisolated open func tap(id: String) -> LibraryTap  {
+    return try!  FfiConverterTypeLibraryTap_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_tap(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeLibraryPick: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LibraryPick
+
+    public static func lift(_ handle: UInt64) throws -> LibraryPick {
+        return LibraryPick(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LibraryPick) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibraryPick {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LibraryPick, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLibraryPick_lift(_ handle: UInt64) throws -> LibraryPick {
+    return try FfiConverterTypeLibraryPick.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLibraryPick_lower(_ value: LibraryPick) -> UInt64 {
+    return FfiConverterTypeLibraryPick.lower(value)
+}
+
+
+
+
+
+
+/**
  * Hears the speech model's download or a transcript. `fraction` is how
  * much of the download is in, 0 to 1; returning false stops it, and the
  * next download goes on from what came in.
@@ -15658,6 +15868,101 @@ nonisolated public func FfiConverterTypeLayerStep_lower(_ value: LayerStep) -> R
 
 
 /**
+ * What tapping a tile did.
+ */
+
+nonisolated public enum LibraryTap: Equatable, Hashable {
+    
+    /**
+     * It was added at the end.
+     */
+    case added
+    /**
+     * It was taken out; the ones after it moved up a number.
+     */
+    case removed
+    /**
+     * It took the place of the one pick a single-item screen holds.
+     */
+    case replaced
+    /**
+     * The list is full, so nothing changed.
+     */
+    case full
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension LibraryTap: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeLibraryTap: FfiConverterRustBuffer {
+    typealias SwiftType = LibraryTap
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibraryTap {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .added
+        
+        case 2: return .removed
+        
+        case 3: return .replaced
+        
+        case 4: return .full
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LibraryTap, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .added:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .removed:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .replaced:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .full:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLibraryTap_lift(_ buf: RustBuffer) throws -> LibraryTap {
+    return try FfiConverterTypeLibraryTap.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLibraryTap_lower(_ value: LibraryTap) -> RustBuffer {
+    return FfiConverterTypeLibraryTap.lower(value)
+}
+
+
+
+/**
  * A picking model to time on the phone.
  */
 
@@ -21063,6 +21368,17 @@ nonisolated public func hslColorNames() -> [String]  {
 })
 }
 /**
+ * A video's length on its browser tile, such as `0:07` or `1:02:03`.
+ */
+nonisolated public func mediaLength(lengthUs: Int64) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_media_length(
+        FfiConverterInt64.lower(lengthUs),uniffiCallStatus
+    )
+})
+}
+/**
  * The limiter ceilings offered, in dBTP.
  */
 nonisolated public func limiterCeilings() -> [Float]  {
@@ -21873,6 +22189,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() != 4597) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_media_length() != 1690) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_limiter_ceilings() != 29192) {
@@ -22799,6 +23118,21 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction() != 8011) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_clear() != 8723) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_ids() != 16685) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_is_full() != 24863) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_number() != 19125) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_tap() != 34435) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() != 50612) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22812,6 +23146,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open() != 960) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_constructor_librarypick_new() != 59632) {
         return InitializationResult.apiChecksumMismatch
     }
 

@@ -808,6 +808,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetShapeGlow { .. } => "set_shape_glow",
         Request::AddEffect { .. } => "add_effect",
         Request::BindEffect { .. } => "bind_effect",
+        Request::EffectOnMainVideo { .. } => "effect_on_main_video",
         Request::SetBlend { .. } => "set_blend",
         Request::SetBlendOn { .. } => "set_blend_on",
         Request::SetTemplateMark { .. } => "set_template_mark",

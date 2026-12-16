@@ -351,3 +351,104 @@ fn an_unbound_effect_changes_the_rows_under_its_lane_and_none_above() {
         "unbound, the canvas takes it too: {canvas:?}"
     );
 }
+
+/// A grey colour clip on the main row, a small grey badge over it, and a
+/// full tint on an effect lane over both, aimed at the main video when
+/// `main_only`.
+fn over_main(main_only: bool) -> Draft {
+    let mut session = Session::open({
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = WIDTH as i32;
+        draft.canvas_config.height = HEIGHT as i32;
+        draft
+    });
+    let mut requests = vec![
+        Request::AddColor {
+            track_id: "main".into(),
+            segment_id: "plate".into(),
+            material_id: "plate-m".into(),
+            start: Micros(0),
+            duration: Micros(2_000_000),
+            color: "#808080".to_owned(),
+        },
+        Request::AddShape {
+            track_id: "over".into(),
+            segment_id: "badge".into(),
+            material_id: "badge-m".into(),
+            start: Micros(0),
+            duration: Micros(2_000_000),
+            kind: ShapeKind::Circle,
+        },
+        Request::SetShapeSize {
+            segment_id: "badge".into(),
+            width: 10.0,
+            height: 10.0,
+        },
+        Request::SetShapeFill {
+            segment_id: "badge".into(),
+            color: "#808080".to_owned(),
+            opacity: 1.0,
+        },
+        Request::InsertTrackAt {
+            track_id: "fx".into(),
+            kind: TrackType::Effect,
+            index: 0,
+        },
+        Request::AddEffect {
+            track_id: "fx".into(),
+            segment_id: "fx".into(),
+            material_id: "fx-m".into(),
+            start: Micros(0),
+            duration: Micros(2_000_000),
+            effect_id: "recipe/tint".to_owned(),
+        },
+        Request::SetEffectControl {
+            segment_id: "fx".into(),
+            material_id: "fx-m".into(),
+            control: "amount".to_owned(),
+            value: 1.0,
+        },
+    ];
+    if main_only {
+        requests.push(Request::EffectOnMainVideo {
+            segment_id: "fx".into(),
+        });
+    }
+    session.apply(0, &requests).expect("scene");
+    session.draft().clone()
+}
+
+/// Aimed at the main video, an effect on the top lane changes the main
+/// row's clip and leaves what is drawn over it, as an overlay would be.
+#[test]
+fn an_effect_on_the_main_video_leaves_what_is_over_the_main_row() {
+    let Some(renderer) = renderer() else { return };
+    let draft = over_main(true);
+    assert_eq!(
+        draft.main_track().map(|track| track.id.as_str()),
+        Some("main")
+    );
+    assert_eq!(
+        draft.tracks[0].id.as_str(),
+        "fx",
+        "the effect lane is on top"
+    );
+    let frame = draw(&renderer, &draft, 500_000);
+    let badge = at(&frame, WIDTH / 2, HEIGHT / 2);
+    assert!(
+        badge[0].abs_diff(badge[2]) <= 2,
+        "the badge over the main row stays grey: {badge:?}"
+    );
+    let plate = at(&frame, 4, HEIGHT / 2);
+    assert!(
+        plate[0] > plate[2] + 20,
+        "the main row's clip takes the tint: {plate:?}"
+    );
+    // Over every video, the same lane tints the badge too.
+    let all = draw(&renderer, &over_main(false), 500_000);
+    let badge = at(&all, WIDTH / 2, HEIGHT / 2);
+    assert!(
+        badge[0] > badge[2] + 20,
+        "over all, the badge is tinted: {badge:?}"
+    );
+}

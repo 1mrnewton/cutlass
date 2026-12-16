@@ -114,7 +114,7 @@ pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
 pub use cutlass_logger::InitError as LogError;
 pub use cutlass_model::Reframe;
-pub use cutlass_model::TrackType;
+pub use cutlass_model::{EffectTarget, TrackType};
 pub use cutlass_model::{CleanVoice, FillChannel, Normalize, VoiceChange};
 pub use cutlass_model::{PatternChange, SlotTakes};
 pub use cutlass_picks::bench::{Bench as PickBench, profile_auto, time_pick_model};
@@ -132,8 +132,8 @@ pub use cutlass_store::{
 };
 pub use cutlass_vision::{Compute, Part};
 pub use effect::{
-    NEW_EFFECT_LENGTH, PhoneEffect, PhoneEffectControl, phone_effect_categories, phone_effects,
-    phone_effects_in,
+    AimClip, EffectAims, NEW_EFFECT_LENGTH, PhoneEffect, PhoneEffectControl,
+    phone_effect_categories, phone_effects, phone_effects_in,
 };
 pub use error::FfiError;
 pub use export::{
@@ -1190,11 +1190,12 @@ impl PhoneHost {
         Ok(Some(segment_id.clone()))
     }
 
-    /// Add the bundled effect `effect_id` at `at` over everything below it,
-    /// as one undo step. Returns the new clip's id.
+    /// Add the bundled effect `effect_id` at `at` over the main video
+    /// alone, so overlays stay over it, as one undo step. Returns the new
+    /// clip's id.
     pub fn add_effect(&mut self, effect_id: &str, at: Micros) -> Result<SegmentId, FfiError> {
-        let (request, segment_id) = effect::add_request(self.draft(), effect_id, at);
-        self.apply(self.revision(), &[request])?;
+        let (requests, segment_id) = effect::add_requests(self.draft(), effect_id, at);
+        self.apply(self.revision(), &requests)?;
         Ok(segment_id)
     }
 

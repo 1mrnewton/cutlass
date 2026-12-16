@@ -1389,6 +1389,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_cover_image(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_aim_effect(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_aims(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_controls(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_preset_size(
@@ -1952,6 +1956,10 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_cover_image(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_aim_effect(`ptr`: Long,`effectId`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_effect_aims(`ptr`: Long,`effectId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_effect_controls(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_effect_preset_size(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -3399,6 +3407,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_cover_image() and 0xFFFF) != 18017) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_aim_effect() and 0xFFFF) != 20496) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_aims() and 0xFFFF) != 32644) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_controls() and 0xFFFF) != 21257) {
@@ -5589,6 +5603,17 @@ public interface EditorInterface {
      * middle. One undo step.
      */
     fun `setCoverImage`(`path`: kotlin.String)
+    
+    /**
+     * Run effect clip `effect_id` over `target`, as one undo step.
+     */
+    fun `aimEffect`(`effectId`: kotlin.String, `target`: EffectTarget)
+    
+    /**
+     * What effect clip `effect_id` runs over, and the overlay clips drawn
+     * at `at_us` (and the one it runs over now) it could run over instead.
+     */
+    fun `effectAims`(`effectId`: kotlin.String, `atUs`: kotlin.Long): EffectAims
     
     /**
      * The effect clip's own controls with their values at `at_us`; nil
@@ -9489,6 +9514,44 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Run effect clip `effect_id` over `target`, as one undo step.
+     */
+    @Throws(EditorException::class)override fun `aimEffect`(`effectId`: kotlin.String, `target`: EffectTarget)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_aim_effect(
+        it,
+        
+        FfiConverterString.lower(`effectId`),
+        FfiConverterTypeEffectTarget.lower(`target`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * What effect clip `effect_id` runs over, and the overlay clips drawn
+     * at `at_us` (and the one it runs over now) it could run over instead.
+     */
+    @Throws(EditorException::class)override fun `effectAims`(`effectId`: kotlin.String, `atUs`: kotlin.Long): EffectAims {
+            return FfiConverterTypeEffectAims.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_effect_aims(
+        it,
+        
+        FfiConverterString.lower(`effectId`),
+        FfiConverterLong.lower(`atUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The effect clip's own controls with their values at `at_us`; nil
      * for a clip that is not an effect.
      */
@@ -12719,6 +12782,47 @@ public object FfiConverterTypeAiRemoveState: FfiConverterRustBuffer<AiRemoveStat
 
 
 /**
+ * An overlay clip an effect can run over alone.
+ */
+data class AimClip (
+    var `clipId`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAimClip: FfiConverterRustBuffer<AimClip> {
+    override fun read(buf: ByteBuffer): AimClip {
+        return AimClip(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AimClip) = (
+            FfiConverterString.allocationSize(value.`clipId`) +
+            FfiConverterString.allocationSize(value.`name`)
+    )
+
+    override fun write(value: AimClip, buf: ByteBuffer) {
+            FfiConverterString.write(value.`clipId`, buf)
+            FfiConverterString.write(value.`name`, buf)
+    }
+}
+
+
+
+/**
  * One animation in the Animations panel.
  */
 data class AnimationPreset (
@@ -14314,6 +14418,48 @@ public object FfiConverterTypeCut: FfiConverterRustBuffer<Cut> {
             FfiConverterLong.write(value.`durationUs`, buf)
             FfiConverterLong.write(value.`shortestUs`, buf)
             FfiConverterLong.write(value.`longestUs`, buf)
+    }
+}
+
+
+
+/**
+ * What the Applies to sheet shows: what the effect runs over now, and the
+ * overlay clips it could run over instead.
+ */
+data class EffectAims (
+    var `current`: EffectTarget
+    , 
+    var `clips`: List<AimClip>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeEffectAims: FfiConverterRustBuffer<EffectAims> {
+    override fun read(buf: ByteBuffer): EffectAims {
+        return EffectAims(
+            FfiConverterTypeEffectTarget.read(buf),
+            FfiConverterSequenceTypeAimClip.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: EffectAims) = (
+            FfiConverterTypeEffectTarget.allocationSize(value.`current`) +
+            FfiConverterSequenceTypeAimClip.allocationSize(value.`clips`)
+    )
+
+    override fun write(value: EffectAims, buf: ByteBuffer) {
+            FfiConverterTypeEffectTarget.write(value.`current`, buf)
+            FfiConverterSequenceTypeAimClip.write(value.`clips`, buf)
     }
 }
 
@@ -18804,6 +18950,105 @@ public object FfiConverterTypeEditorError : FfiConverterRustBuffer<EditorExcepti
 
 
 /**
+ * What an effect clip runs over.
+ */
+sealed class EffectTarget {
+    
+    /**
+     * Every video under it: the main video and the overlays.
+     */
+    object AllVideos : EffectTarget()
+    
+    
+    /**
+     * The main video alone, so overlays stay over it.
+     */
+    object MainVideo : EffectTarget()
+    
+    
+    /**
+     * One overlay clip alone.
+     */
+    data class Clip(
+        val `clipId`: kotlin.String) : EffectTarget()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeEffectTarget : FfiConverterRustBuffer<EffectTarget>{
+    override fun read(buf: ByteBuffer): EffectTarget {
+        return when(buf.getInt()) {
+            1 -> EffectTarget.AllVideos
+            2 -> EffectTarget.MainVideo
+            3 -> EffectTarget.Clip(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: EffectTarget): ULong = when(value) {
+        is EffectTarget.AllVideos -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is EffectTarget.MainVideo -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is EffectTarget.Clip -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`clipId`)
+            )
+        }
+    }
+
+    override fun write(value: EffectTarget, buf: ByteBuffer) {
+        when(value) {
+            is EffectTarget.AllVideos -> {
+                buf.putInt(1)
+                Unit
+            }
+            is EffectTarget.MainVideo -> {
+                buf.putInt(2)
+                Unit
+            }
+            is EffectTarget.Clip -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`clipId`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
  * How many bits a second an export's picture gets.
  */
 
@@ -20370,6 +20615,11 @@ enum class ToolKind {
      * An effect clip's own sliders and Save as preset.
      */
     EFFECT_SETTINGS,
+    /**
+     * What an effect clip runs over: every video, the main video or one
+     * overlay.
+     */
+    EFFECT_TARGET,
     CHROMA_KEY,
     STABILIZE,
     REMOVE_BG,
@@ -21969,6 +22219,34 @@ public object FfiConverterSequenceTypeAdjustSlider: FfiConverterRustBuffer<List<
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAdjustSlider.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAimClip: FfiConverterRustBuffer<List<AimClip>> {
+    override fun read(buf: ByteBuffer): List<AimClip> {
+        val len = buf.getInt()
+        return List<AimClip>(len) {
+            FfiConverterTypeAimClip.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AimClip>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAimClip.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AimClip>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAimClip.write(it, buf)
         }
     }
 }

@@ -109,7 +109,9 @@ pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, m
 pub use meta::MetaType;
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
-pub use segment::{APPLY_ONE_CLIP, HdrSettings, MAX_MOVE_BLUR, ResponsiveLayout, Segment};
+pub use segment::{
+    APPLY_ONE_CLIP, EffectTarget, HdrSettings, MAX_MOVE_BLUR, ResponsiveLayout, Segment,
+};
 pub use shape_keys::{
     MAX_SHAPE_FROST, MAX_SHAPE_SHADOW_DISTANCE, MAX_SHAPE_SIZE, MAX_SHAPE_SOFTNESS,
     MAX_SHAPE_STROKE, SHAPE_STYLE_KEYS, ShapeStyleKey, shape_style_at,

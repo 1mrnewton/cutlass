@@ -98,6 +98,9 @@ pub enum ToolId {
     DeselectAll,
     /// An effect clip's own sliders and Save as preset.
     EffectSettings,
+    /// What an effect clip runs over: every video, the main video or one
+    /// overlay.
+    EffectTarget,
     /// Key a colour out of a picture.
     ChromaKey,
     /// Steady a shaky video.
@@ -330,6 +333,7 @@ const ADJUST_CLIP: &[Tool] = &[
 
 const OTHER_CLIP: &[Tool] = &[
     ready(T::EffectSettings, "Settings"),
+    ready(T::EffectTarget, "Applies to"),
     ready(T::Split, "Split"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),

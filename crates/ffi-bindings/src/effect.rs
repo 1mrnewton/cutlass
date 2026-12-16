@@ -115,3 +115,76 @@ impl Editor {
             .map_err(EditorError::from)
     }
 }
+
+/// What an effect clip runs over.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum EffectTarget {
+    /// Every video under it: the main video and the overlays.
+    AllVideos,
+    /// The main video alone, so overlays stay over it.
+    MainVideo,
+    /// One overlay clip alone.
+    Clip { clip_id: String },
+}
+
+impl EffectTarget {
+    fn of(target: cutlass_ffi::EffectTarget) -> Self {
+        match target {
+            cutlass_ffi::EffectTarget::AllVideos => Self::AllVideos,
+            cutlass_ffi::EffectTarget::MainVideo => Self::MainVideo,
+            cutlass_ffi::EffectTarget::Clip(clip) => Self::Clip {
+                clip_id: clip.as_str().to_owned(),
+            },
+        }
+    }
+
+    fn into_model(self) -> cutlass_ffi::EffectTarget {
+        match self {
+            Self::AllVideos => cutlass_ffi::EffectTarget::AllVideos,
+            Self::MainVideo => cutlass_ffi::EffectTarget::MainVideo,
+            Self::Clip { clip_id } => cutlass_ffi::EffectTarget::Clip(SegmentId::new(clip_id)),
+        }
+    }
+}
+
+/// An overlay clip an effect can run over alone.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AimClip {
+    pub clip_id: String,
+    pub name: String,
+}
+
+/// What the Applies to sheet shows: what the effect runs over now, and the
+/// overlay clips it could run over instead.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct EffectAims {
+    pub current: EffectTarget,
+    pub clips: Vec<AimClip>,
+}
+
+#[uniffi::export]
+impl Editor {
+    /// What effect clip `effect_id` runs over, and the overlay clips drawn
+    /// at `at_us` (and the one it runs over now) it could run over instead.
+    pub fn effect_aims(&self, effect_id: String, at_us: i64) -> Result<EffectAims, EditorError> {
+        let aims =
+            self.run(move |host| host.effect_aims(&SegmentId::new(effect_id), Micros(at_us)))??;
+        Ok(EffectAims {
+            current: EffectTarget::of(aims.current),
+            clips: aims
+                .clips
+                .into_iter()
+                .map(|clip| AimClip {
+                    clip_id: clip.segment_id.as_str().to_owned(),
+                    name: clip.name,
+                })
+                .collect(),
+        })
+    }
+
+    /// Run effect clip `effect_id` over `target`, as one undo step.
+    pub fn aim_effect(&self, effect_id: String, target: EffectTarget) -> Result<(), EditorError> {
+        self.run(move |host| host.aim_effect(&SegmentId::new(effect_id), &target.into_model()))??;
+        Ok(())
+    }
+}

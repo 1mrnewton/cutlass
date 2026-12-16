@@ -1659,6 +1659,9 @@ pub enum ToolKind {
     MultiSelect,
     /// An effect clip's own sliders and Save as preset.
     EffectSettings,
+    /// What an effect clip runs over: every video, the main video or one
+    /// overlay.
+    EffectTarget,
     ChromaKey,
     Stabilize,
     RemoveBg,
@@ -1808,6 +1811,7 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::Layers => ToolKind::Layers,
         T::MultiSelect => ToolKind::MultiSelect,
         T::EffectSettings => ToolKind::EffectSettings,
+        T::EffectTarget => ToolKind::EffectTarget,
         T::ChromaKey => ToolKind::ChromaKey,
         T::Stabilize => ToolKind::Stabilize,
         T::RemoveBg => ToolKind::RemoveBg,

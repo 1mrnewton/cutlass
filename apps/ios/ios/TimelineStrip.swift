@@ -689,6 +689,7 @@ struct TimelineStrip: View {
             .onChanged { value in
                 guard case .second(true, let drag) = value else { return }
                 if moving == nil {
+                    takeTouch()
                     model.pause()
                     model.holdingRows = true
                     model.selectedClip = clip.id
@@ -824,6 +825,7 @@ struct TimelineStrip: View {
                     // The hold ends before the finger moves, so there is no
                     // drag location yet: the squares gather on the middle of
                     // the held clip's part on screen.
+                    takeTouch()
                     model.pause()
                     model.selectedClip = clip.id
                     #if DEBUG
@@ -988,7 +990,8 @@ struct TimelineStrip: View {
     private func scrub(shown: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { drag in
-                guard reordering == nil else { return }
+                // A held clip has the touch.
+                guard reordering == nil, moving == nil else { return }
                 if dragStart == nil, scrollStart == nil {
                     let upright = abs(drag.translation.height) > abs(drag.translation.width)
                     if upright, rowsHeight > shown {
@@ -1016,6 +1019,23 @@ struct TimelineStrip: View {
                 dragStart = nil
                 model.coast(from: drag.velocity.width)
             }
+    }
+
+    /// A clip held long enough takes the touch from the strip. A finger
+    /// never holds still, so the strip's drag may have begun sliding time
+    /// or scrolling the rows during the hold: that is put back, with any
+    /// fling, so the clip lifts where it was pressed and time stays still
+    /// under it. The strip's drag then sits out the rest of the touch.
+    private func takeTouch() {
+        model.stopCoast()
+        if let start = dragStart {
+            model.seek(start)
+            dragStart = nil
+        }
+        if let start = scrollStart {
+            scrollY = start
+            scrollStart = nil
+        }
     }
 
     private func zoom(width: CGFloat) -> some Gesture {

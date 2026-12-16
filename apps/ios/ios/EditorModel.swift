@@ -764,6 +764,16 @@ final class EditorModel {
         } then: { _ in } read: { landed() }
     }
 
+    /// Snapping for a timeline drag starting now: of the whole clip when
+    /// `edge` is nil, else of its start (`true`) or end edge. `got` hears it
+    /// on the main actor; a refusal shows nothing, and the drag goes on
+    /// without live snapping.
+    func dragSnap(_ clip: String, edge: Bool?, snapUs: Int64, got: @escaping (DragSnap) -> Void) {
+        ask({ try $0.dragSnap(clipId: clip, edge: edge, snapUs: snapUs) }) { result in
+            if case let .success(snap) = result { got(snap) }
+        }
+    }
+
     /// Drag the start or end edge of `clip` to `timeUs`. `landed` hears
     /// when the rows are read back after it, refused or not.
     func trim(

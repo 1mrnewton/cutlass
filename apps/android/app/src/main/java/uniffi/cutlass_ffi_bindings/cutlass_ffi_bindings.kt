@@ -1477,6 +1477,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_drag_snap(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clean_voice(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_normalize(
@@ -1568,6 +1570,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_stage(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction(
     ): Int
@@ -2038,6 +2042,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_slip_look(`ptr`: Long,`clipId`: RustBuffer.ByValue,`movedUs`: Long,`fromUs`: Long,`toUs`: Long,`pixelSize`: Double,`height`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_drag_snap(`ptr`: Long,`clipId`: RustBuffer.ByValue,`edge`: RustBuffer.ByValue,`snapUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clean_voice(`ptr`: Long,`clipId`: RustBuffer.ByValue,`reduceNoise`: Byte,`enhance`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clear_normalize(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2148,6 +2154,12 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_aiprogress_fraction(`ptr`: Long,`done`: Float,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_clone_dragsnap(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_free_dragsnap(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(`ptr`: Long,`timeUs`: Long,`playheadUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_clone_jobprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_free_jobprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -3529,6 +3541,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look() and 0xFFFF) != 64310) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_drag_snap() and 0xFFFF) != 25951) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_clean_voice() and 0xFFFF) != 40947) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3665,6 +3680,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction() and 0xFFFF) != 8011) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at() and 0xFFFF) != 798) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() and 0xFFFF) != 50612) {
@@ -4480,6 +4498,279 @@ public object FfiConverterTypeAiProgress: FfiConverter<AiProgress, Long> {
     override fun allocationSize(value: AiProgress) = 8UL
 
     override fun write(value: AiProgress, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * One drag's snapping, taken when the drag starts. Asking it does not wait
+ * on the editor, so a phone asks on every finger move.
+ */
+public interface DragSnapInterface {
+    
+    /**
+     * Where the clip starts, or the edge sits, with the finger at
+     * `time_us` and the playhead at `playhead_us`.
+     */
+    fun `at`(`timeUs`: kotlin.Long, `playheadUs`: kotlin.Long): SnapLook
+    
+    companion object
+}
+
+/**
+ * One drag's snapping, taken when the drag starts. Asking it does not wait
+ * on the editor, so a phone asks on every finger move.
+ */
+open class DragSnap: Disposable, AutoCloseable, DragSnapInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_cutlass_ffi_bindings_fn_free_dragsnap(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_cutlass_ffi_bindings_fn_clone_dragsnap(handle, status)
+        }
+    }
+
+    
+    /**
+     * Where the clip starts, or the edge sits, with the finger at
+     * `time_us` and the playhead at `playhead_us`.
+     */override fun `at`(`timeUs`: kotlin.Long, `playheadUs`: kotlin.Long): SnapLook {
+            return FfiConverterTypeSnapLook.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(
+        it,
+        
+        FfiConverterLong.lower(`timeUs`),
+        FfiConverterLong.lower(`playheadUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDragSnap: FfiConverter<DragSnap, Long> {
+    override fun lower(value: DragSnap): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): DragSnap {
+        return DragSnap(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): DragSnap {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: DragSnap) = 8UL
+
+    override fun write(value: DragSnap, buf: ByteBuffer) {
         buf.putLong(lower(value))
     }
 }
@@ -5842,6 +6133,13 @@ public interface EditorInterface {
      * then. Nothing is recorded.
      */
     fun `slipLook`(`clipId`: kotlin.String, `movedUs`: kotlin.Long, `fromUs`: kotlin.Long, `toUs`: kotlin.Long, `pixelSize`: kotlin.Double, `height`: kotlin.Double): SlipLook
+    
+    /**
+     * Snapping for a drag of a clip that starts now: moving the whole clip
+     * when `edge` is `None`, else trimming its start (`true`) or end edge.
+     * A target within `snap_us` pulls it.
+     */
+    fun `dragSnap`(`clipId`: kotlin.String, `edge`: kotlin.Boolean?, `snapUs`: kotlin.Long): DragSnap
     
     /**
      * Turn Reduce noise on or off for the clip, and Enhance voice on at
@@ -10326,6 +10624,28 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         FfiConverterLong.lower(`toUs`),
         FfiConverterDouble.lower(`pixelSize`),
         FfiConverterDouble.lower(`height`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Snapping for a drag of a clip that starts now: moving the whole clip
+     * when `edge` is `None`, else trimming its start (`true`) or end edge.
+     * A target within `snap_us` pulls it.
+     */
+    @Throws(EditorException::class)override fun `dragSnap`(`clipId`: kotlin.String, `edge`: kotlin.Boolean?, `snapUs`: kotlin.Long): DragSnap {
+            return FfiConverterTypeDragSnap.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_drag_snap(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterOptionalBoolean.lower(`edge`),
+        FfiConverterLong.lower(`snapUs`),_status)
 }
     }
     )
@@ -16456,6 +16776,53 @@ public object FfiConverterTypeSlipLook: FfiConverterRustBuffer<SlipLook> {
             FfiConverterLong.write(value.`lengthUs`, buf)
             FfiConverterLong.write(value.`mediaUs`, buf)
             FfiConverterSequenceTypeTile.write(value.`tiles`, buf)
+    }
+}
+
+
+
+/**
+ * Where a dragged clip or edge sits, and the snap line it is pulled to.
+ */
+data class SnapLook (
+    /**
+     * A moved clip's start, or a trimmed edge's time.
+     */
+    var `timeUs`: kotlin.Long
+    , 
+    /**
+     * Where to draw the snap line; `None` when nothing is near.
+     */
+    var `lineUs`: kotlin.Long?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSnapLook: FfiConverterRustBuffer<SnapLook> {
+    override fun read(buf: ByteBuffer): SnapLook {
+        return SnapLook(
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SnapLook) = (
+            FfiConverterLong.allocationSize(value.`timeUs`) +
+            FfiConverterOptionalLong.allocationSize(value.`lineUs`)
+    )
+
+    override fun write(value: SnapLook, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`timeUs`, buf)
+            FfiConverterOptionalLong.write(value.`lineUs`, buf)
     }
 }
 

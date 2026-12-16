@@ -139,9 +139,10 @@ private const val ADD_ROW = 34f
 
 /**
  * How near a side of the strip a held clip or edge slides time, in dp.
- * 240 dp a second at the inner end, rising to 1200 at the side.
+ * Narrow, so a clip dragged a little toward a side does not set time
+ * sliding; 120 dp a second at the inner end, rising to 720 at the side.
  */
-private const val EDGE_REACH = 50f
+private const val EDGE_REACH = 32f
 
 /**
  * How far past each side of the strip a clip is still drawn. A long clip
@@ -449,20 +450,29 @@ private fun clamped(offset: Float, state: StripState): Float =
 private fun slid(model: EditorModel, state: StripState): Float =
     state.heldAt?.let { model.stripX(model.playheadUs - it) } ?: 0f
 
-/** Slide time while a held clip or edge is within reach of a side of the strip, faster the nearer the side. */
-private fun slideNear(model: EditorModel, state: StripState, fingerX: Float) {
+/**
+ * Slide time while a held clip or edge is within reach of a side of the
+ * strip, faster the nearer the side. Only once the finger has gone toward
+ * that side since it took the clip or edge at `startX`: a clip held where it
+ * already sits near a side, as an overlay running off the right often does,
+ * stays still under the finger rather than sliding off while it is only held.
+ */
+private fun slideNear(model: EditorModel, state: StripState, fingerX: Float, startX: Float) {
     val right = state.stripWidth - fingerX
     when {
-        right < EDGE_REACH -> model.edgeSlide(edgePace(right))
-        fingerX < EDGE_REACH -> model.edgeSlide(-edgePace(fingerX))
+        right < EDGE_REACH && fingerX > startX + EDGE_LEAD -> model.edgeSlide(edgePace(right))
+        fingerX < EDGE_REACH && fingerX < startX - EDGE_LEAD -> model.edgeSlide(-edgePace(fingerX))
         else -> model.edgeSlide(0.0)
     }
 }
 
-/** 240 dp a second at the reach's inner end, rising to 1200 at the side: 4 to 20 dp a frame at 60 a second. */
+/** How far, in dp, a finger goes toward a side before time slides there. */
+private const val EDGE_LEAD = 12f
+
+/** 120 dp a second at the reach's inner end, rising to 720 at the side: 2 to 12 dp a frame at 60 a second. */
 private fun edgePace(distance: Float): Double {
     val inside = (EDGE_REACH - distance.coerceIn(0f, EDGE_REACH)) / EDGE_REACH
-    return 240.0 + 960.0 * inside
+    return 120.0 + 600.0 * inside
 }
 
 /**
@@ -1123,7 +1133,7 @@ private suspend fun PointerInputScope.trimEdge(
                 }
                 dx = at.x - start.x
                 state.trimming = StripTrim(clip.id, startEdge, dx)
-                slideNear(model, state, at.x)
+                slideNear(model, state, at.x, start.x)
                 askTrimFilm(model, state)
             }
             if (dragged) {
@@ -1247,7 +1257,7 @@ private suspend fun PointerInputScope.move(
                 }
                 val at = state.inStrip(placed, change.position, density) ?: continue
                 state.moving = StripMove(clip.id, at - start)
-                slideNear(model, state, at.x)
+                slideNear(model, state, at.x, start.x)
                 askLanding(model, state, clip, row, at - start)
             }
             model.edgeSlide(0.0)

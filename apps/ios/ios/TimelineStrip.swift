@@ -212,24 +212,34 @@ struct TimelineStrip: View {
 
     /// Slide time while a held clip or edge is within `edgeReach` points
     /// of a side of the strip, faster the nearer the side.
-    private func slideNear(_ fingerX: CGFloat) {
+    ///
+    /// Only once the finger has gone toward that side since it took the
+    /// clip or edge: a clip held where it already sits near a side, as an
+    /// overlay running off the right often does, stays still under the
+    /// finger rather than sliding off while it is only held.
+    private func slideNear(_ fingerX: CGFloat, from startX: CGFloat) {
         let right = stripWidth - fingerX
-        if right < edgeReach {
+        if right < edgeReach, fingerX > startX + edgeLead {
             model.edgeSlide(edgePace(right))
-        } else if fingerX < edgeReach {
+        } else if fingerX < edgeReach, fingerX < startX - edgeLead {
             model.edgeSlide(-edgePace(fingerX))
         } else {
             model.edgeSlide(0)
         }
     }
 
-    private let edgeReach: CGFloat = 50
+    /// How far a finger goes toward a side before time slides there.
+    private let edgeLead: CGFloat = 12
 
-    /// 240 points a second at the reach's inner end, rising to 1200 at the
-    /// side: 4 to 20 points a frame at 60 frames a second.
+    /// Narrow, so a clip dragged a little toward a side on a phone does not
+    /// set time sliding.
+    private let edgeReach: CGFloat = 32
+
+    /// 120 points a second at the reach's inner end, rising to 720 at the
+    /// side: 2 to 12 points a frame at 60 frames a second.
     private func edgePace(_ distance: CGFloat) -> Double {
         let inside = Double(edgeReach - min(max(distance, 0), edgeReach)) / Double(edgeReach)
-        return 240 + 960 * inside
+        return 120 + 600 * inside
     }
 
     /// While the start of the first main clip is dragged out past the row's
@@ -637,7 +647,7 @@ struct TimelineStrip: View {
                         heldAt = model.playheadUs
                     }
                     trimming = (clip.id, startEdge, drag.translation.width)
-                    slideNear(drag.location.x)
+                    slideNear(drag.location.x, from: drag.startLocation.x)
                     askTrimFilm()
                 }
                 .onEnded { drag in
@@ -699,7 +709,7 @@ struct TimelineStrip: View {
                 }
                 moving = (clip.id, drag?.translation ?? .zero)
                 if let drag {
-                    slideNear(drag.location.x)
+                    slideNear(drag.location.x, from: drag.startLocation.x)
                     askLanding(clip, row: row, drag: drag.translation)
                 }
             }

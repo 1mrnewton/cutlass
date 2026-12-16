@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.AnimationPreset
 import uniffi.cutlass_ffi_bindings.Background
+import uniffi.cutlass_ffi_bindings.DragSnap
 import uniffi.cutlass_ffi_bindings.AdjustSlider
 import uniffi.cutlass_ffi_bindings.CanvasRatio
 import uniffi.cutlass_ffi_bindings.Clip
@@ -787,6 +788,15 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     }
 
     /** Drag the start or end edge of `clip` to `timeUs`. `landed` runs as the rows are read back, refused or not. */
+    /**
+     * Snapping for a timeline drag starting now: of the whole clip when `edge` is null, else of its
+     * start (`true`) or end edge. `got` hears it on the main thread; a refusal shows nothing, and the
+     * drag goes on without live snapping.
+     */
+    fun dragSnap(clip: String, edge: Boolean?, snapUs: Long, got: (DragSnap) -> Unit) {
+        ask({ it.dragSnap(clip, edge, snapUs) }) { result -> result.onSuccess(got) }
+    }
+
     fun trim(clip: String, startEdge: Boolean, timeUs: Long, snapUs: Long, landed: () -> Unit = {}) {
         val at = playheadUs
         edit(read = landed) { it.trim(clip, startEdge, timeUs, snapUs, at) }

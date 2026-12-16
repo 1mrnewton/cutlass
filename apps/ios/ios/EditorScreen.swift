@@ -58,7 +58,7 @@ struct EditorScreen: View {
         case crop, opacity, fade, mask
         case filters, adjust, clipEffects
         case stickers, draw, transitions, shapeStyle
-        case basic, layers, effectSettings, chromaKey, stabilize, template, templateMark
+        case basic, layers, effectSettings, effectTarget, chromaKey, stabilize, template, templateMark
         case deflicker, reframe
         case removeBg, aiRemove, tracking, retouch
         case captionList, captionPresets, textToSpeech
@@ -530,6 +530,10 @@ struct EditorScreen: View {
             EffectSettingsPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .effectTarget, let clip = model.selectedClip {
+            EffectTargetPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .transitions, model.cut != nil {
             TransitionsPanel(model: model) { self.panel = nil }
                 .transition(.move(edge: .bottom))
@@ -547,7 +551,7 @@ struct EditorScreen: View {
                 case .fade: FadePanel(model: model, clip: clip) { self.panel = nil }
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
-                     .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
+                     .basic, .layers, .effectSettings, .effectTarget, .chromaKey, .stabilize, .template,
                      .templateMark, .captionList, .captionPresets, .textToSpeech, .deflicker,
                      .reframe, .removeBg, .aiRemove, .tracking, .retouch, .slip, .frameless,
                      .normalize, .fillChannel, .voiceChanger, .reduceNoise, .enhanceVoice,
@@ -672,6 +676,7 @@ struct EditorScreen: View {
         case .basic: panel = .basic
         case .layers: panel = .layers
         case .effectSettings: panel = .effectSettings
+        case .effectTarget: panel = .effectTarget
         case .chromaKey: panel = .chromaKey
         case .stabilize: panel = .stabilize
         case .deflicker: panel = .deflicker

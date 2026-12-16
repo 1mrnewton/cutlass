@@ -1909,6 +1909,17 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func setCoverImage(path: String) throws 
     
     /**
+     * Run effect clip `effect_id` over `target`, as one undo step.
+     */
+    func aimEffect(effectId: String, target: EffectTarget) throws 
+    
+    /**
+     * What effect clip `effect_id` runs over, and the overlay clips drawn
+     * at `at_us` (and the one it runs over now) it could run over instead.
+     */
+    func effectAims(effectId: String, atUs: Int64) throws  -> EffectAims
+    
+    /**
      * The effect clip's own controls with their values at `at_us`; nil
      * for a clip that is not an effect.
      */
@@ -4900,6 +4911,34 @@ nonisolated open func setCoverImage(path: String)throws   {try rustCallWithError
 }
     
     /**
+     * Run effect clip `effect_id` over `target`, as one undo step.
+     */
+nonisolated open func aimEffect(effectId: String, target: EffectTarget)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_aim_effect(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(effectId),
+        FfiConverterTypeEffectTarget_lower(target),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * What effect clip `effect_id` runs over, and the overlay clips drawn
+     * at `at_us` (and the one it runs over now) it could run over instead.
+     */
+nonisolated open func effectAims(effectId: String, atUs: Int64)throws  -> EffectAims  {
+    return try  FfiConverterTypeEffectAims_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_effect_aims(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(effectId),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The effect clip's own controls with their values at `at_us`; nil
      * for a clip that is not an effect.
      */
@@ -7293,6 +7332,63 @@ nonisolated public func FfiConverterTypeAiRemoveState_lower(_ value: AiRemoveSta
 
 
 /**
+ * An overlay clip an effect can run over alone.
+ */
+nonisolated public struct AimClip: Equatable, Hashable {
+    public var clipId: String
+    public var name: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(clipId: String, name: String) {
+        self.clipId = clipId
+        self.name = name
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension AimClip: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeAimClip: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AimClip {
+        return
+            try AimClip(
+                clipId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AimClip, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.clipId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAimClip_lift(_ buf: RustBuffer) throws -> AimClip {
+    return try FfiConverterTypeAimClip.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAimClip_lower(_ value: AimClip) -> RustBuffer {
+    return FfiConverterTypeAimClip.lower(value)
+}
+
+
+/**
  * One animation in the Animations panel.
  */
 nonisolated public struct AnimationPreset: Equatable, Hashable {
@@ -9375,6 +9471,64 @@ nonisolated public func FfiConverterTypeCut_lift(_ buf: RustBuffer) throws -> Cu
 #endif
 nonisolated public func FfiConverterTypeCut_lower(_ value: Cut) -> RustBuffer {
     return FfiConverterTypeCut.lower(value)
+}
+
+
+/**
+ * What the Applies to sheet shows: what the effect runs over now, and the
+ * overlay clips it could run over instead.
+ */
+nonisolated public struct EffectAims: Equatable, Hashable {
+    public var current: EffectTarget
+    public var clips: [AimClip]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(current: EffectTarget, clips: [AimClip]) {
+        self.current = current
+        self.clips = clips
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension EffectAims: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeEffectAims: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EffectAims {
+        return
+            try EffectAims(
+                current: FfiConverterTypeEffectTarget.read(from: &buf), 
+                clips: FfiConverterSequenceTypeAimClip.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EffectAims, into buf: inout [UInt8]) {
+        FfiConverterTypeEffectTarget.write(value.current, into: &buf)
+        FfiConverterSequenceTypeAimClip.write(value.clips, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeEffectAims_lift(_ buf: RustBuffer) throws -> EffectAims {
+    return try FfiConverterTypeEffectAims.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeEffectAims_lower(_ value: EffectAims) -> RustBuffer {
+    return FfiConverterTypeEffectAims.lower(value)
 }
 
 
@@ -15215,6 +15369,94 @@ nonisolated public func FfiConverterTypeEditorError_lower(_ value: EditorError) 
 
 
 /**
+ * What an effect clip runs over.
+ */
+
+nonisolated public enum EffectTarget: Equatable, Hashable {
+    
+    /**
+     * Every video under it: the main video and the overlays.
+     */
+    case allVideos
+    /**
+     * The main video alone, so overlays stay over it.
+     */
+    case mainVideo
+    /**
+     * One overlay clip alone.
+     */
+    case clip(clipId: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension EffectTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeEffectTarget: FfiConverterRustBuffer {
+    typealias SwiftType = EffectTarget
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EffectTarget {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .allVideos
+        
+        case 2: return .mainVideo
+        
+        case 3: return .clip(clipId: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EffectTarget, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .allVideos:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .mainVideo:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .clip(clipId):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(clipId, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeEffectTarget_lift(_ buf: RustBuffer) throws -> EffectTarget {
+    return try FfiConverterTypeEffectTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeEffectTarget_lower(_ value: EffectTarget) -> RustBuffer {
+    return FfiConverterTypeEffectTarget.lower(value)
+}
+
+
+
+/**
  * How many bits a second an export's picture gets.
  */
 
@@ -17180,6 +17422,11 @@ nonisolated public enum ToolKind: Equatable, Hashable {
      * An effect clip's own sliders and Save as preset.
      */
     case effectSettings
+    /**
+     * What an effect clip runs over: every video, the main video or one
+     * overlay.
+     */
+    case effectTarget
     case chromaKey
     case stabilize
     case removeBg
@@ -17312,59 +17559,61 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case 42: return .effectSettings
         
-        case 43: return .chromaKey
+        case 43: return .effectTarget
         
-        case 44: return .stabilize
+        case 44: return .chromaKey
         
-        case 45: return .removeBg
+        case 45: return .stabilize
         
-        case 46: return .aiRemove
+        case 46: return .removeBg
         
-        case 47: return .retouch
+        case 47: return .aiRemove
         
-        case 48: return .tracking
+        case 48: return .retouch
         
-        case 49: return .deflicker
+        case 49: return .tracking
         
-        case 50: return .autoReframe
+        case 50: return .deflicker
         
-        case 51: return .autoBeats
+        case 51: return .autoReframe
         
-        case 52: return .template
+        case 52: return .autoBeats
         
-        case 53: return .templateMark
+        case 53: return .template
         
-        case 54: return .compound
+        case 54: return .templateMark
         
-        case 55: return .openCompound
+        case 55: return .compound
         
-        case 56: return .ungroup
+        case 56: return .openCompound
         
-        case 57: return .captionList
+        case 57: return .ungroup
         
-        case 58: return .captionPresets
+        case 58: return .captionList
         
-        case 59: return .textToSpeech
+        case 59: return .captionPresets
         
-        case 60: return .deselectAll
+        case 60: return .textToSpeech
         
-        case 61: return .slip
+        case 61: return .deselectAll
         
-        case 62: return .frameless
+        case 62: return .slip
         
-        case 63: return .sound
+        case 63: return .frameless
         
-        case 64: return .normalize
+        case 64: return .sound
         
-        case 65: return .fillChannel
+        case 65: return .normalize
         
-        case 66: return .voiceChanger
+        case 66: return .fillChannel
         
-        case 67: return .reduceNoise
+        case 67: return .voiceChanger
         
-        case 68: return .enhanceVoice
+        case 68: return .reduceNoise
         
-        case 69: return .isolateVoice
+        case 69: return .enhanceVoice
+        
+        case 70: return .isolateVoice
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -17542,112 +17791,116 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(42))
         
         
-        case .chromaKey:
+        case .effectTarget:
             writeInt(&buf, Int32(43))
         
         
-        case .stabilize:
+        case .chromaKey:
             writeInt(&buf, Int32(44))
         
         
-        case .removeBg:
+        case .stabilize:
             writeInt(&buf, Int32(45))
         
         
-        case .aiRemove:
+        case .removeBg:
             writeInt(&buf, Int32(46))
         
         
-        case .retouch:
+        case .aiRemove:
             writeInt(&buf, Int32(47))
         
         
-        case .tracking:
+        case .retouch:
             writeInt(&buf, Int32(48))
         
         
-        case .deflicker:
+        case .tracking:
             writeInt(&buf, Int32(49))
         
         
-        case .autoReframe:
+        case .deflicker:
             writeInt(&buf, Int32(50))
         
         
-        case .autoBeats:
+        case .autoReframe:
             writeInt(&buf, Int32(51))
         
         
-        case .template:
+        case .autoBeats:
             writeInt(&buf, Int32(52))
         
         
-        case .templateMark:
+        case .template:
             writeInt(&buf, Int32(53))
         
         
-        case .compound:
+        case .templateMark:
             writeInt(&buf, Int32(54))
         
         
-        case .openCompound:
+        case .compound:
             writeInt(&buf, Int32(55))
         
         
-        case .ungroup:
+        case .openCompound:
             writeInt(&buf, Int32(56))
         
         
-        case .captionList:
+        case .ungroup:
             writeInt(&buf, Int32(57))
         
         
-        case .captionPresets:
+        case .captionList:
             writeInt(&buf, Int32(58))
         
         
-        case .textToSpeech:
+        case .captionPresets:
             writeInt(&buf, Int32(59))
         
         
-        case .deselectAll:
+        case .textToSpeech:
             writeInt(&buf, Int32(60))
         
         
-        case .slip:
+        case .deselectAll:
             writeInt(&buf, Int32(61))
         
         
-        case .frameless:
+        case .slip:
             writeInt(&buf, Int32(62))
         
         
-        case .sound:
+        case .frameless:
             writeInt(&buf, Int32(63))
         
         
-        case .normalize:
+        case .sound:
             writeInt(&buf, Int32(64))
         
         
-        case .fillChannel:
+        case .normalize:
             writeInt(&buf, Int32(65))
         
         
-        case .voiceChanger:
+        case .fillChannel:
             writeInt(&buf, Int32(66))
         
         
-        case .reduceNoise:
+        case .voiceChanger:
             writeInt(&buf, Int32(67))
         
         
-        case .enhanceVoice:
+        case .reduceNoise:
             writeInt(&buf, Int32(68))
         
         
-        case .isolateVoice:
+        case .enhanceVoice:
             writeInt(&buf, Int32(69))
+        
+        
+        case .isolateVoice:
+            writeInt(&buf, Int32(70))
         
         }
     }
@@ -18878,6 +19131,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeAdjustSlider: FfiConverte
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeAdjustSlider.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeAimClip: FfiConverterRustBuffer {
+    typealias SwiftType = [AimClip]
+
+    public static func write(_ value: [AimClip], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAimClip.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AimClip] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AimClip]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAimClip.read(from: &buf))
         }
         return seq
     }
@@ -22524,6 +22802,12 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_cover_image() != 18017) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_aim_effect() != 20496) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_aims() != 32644) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_controls() != 21257) {

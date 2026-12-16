@@ -916,6 +916,141 @@ nonisolated public func FfiConverterTypeAiProgress_lower(_ value: AiProgress) ->
 
 
 /**
+ * One drag's snapping, taken when the drag starts. Asking it does not wait
+ * on the editor, so a phone asks on every finger move.
+ */
+nonisolated public protocol DragSnapProtocol: AnyObject, Sendable {
+    
+    /**
+     * Where the clip starts, or the edge sits, with the finger at
+     * `time_us` and the playhead at `playhead_us`.
+     */
+    func at(timeUs: Int64, playheadUs: Int64)  -> SnapLook
+    
+}
+/**
+ * One drag's snapping, taken when the drag starts. Asking it does not wait
+ * on the editor, so a phone asks on every finger move.
+ */
+nonisolated open class DragSnap: DragSnapProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_cutlass_ffi_bindings_fn_clone_dragsnap(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_cutlass_ffi_bindings_fn_free_dragsnap(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Where the clip starts, or the edge sits, with the finger at
+     * `time_us` and the playhead at `playhead_us`.
+     */
+nonisolated open func at(timeUs: Int64, playheadUs: Int64) -> SnapLook  {
+    return try!  FfiConverterTypeSnapLook_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeDragSnap: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = DragSnap
+
+    public static func lift(_ handle: UInt64) throws -> DragSnap {
+        return DragSnap(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: DragSnap) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DragSnap {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: DragSnap, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeDragSnap_lift(_ handle: UInt64) throws -> DragSnap {
+    return try FfiConverterTypeDragSnap.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeDragSnap_lower(_ value: DragSnap) -> UInt64 {
+    return FfiConverterTypeDragSnap.lower(value)
+}
+
+
+
+
+
+
+/**
  * One open project.
  *
  * Its host lives on a thread of its own. Dropping the editor ends that
@@ -2177,6 +2312,13 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * then. Nothing is recorded.
      */
     func slipLook(clipId: String, movedUs: Int64, fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double) throws  -> SlipLook
+    
+    /**
+     * Snapping for a drag of a clip that starts now: moving the whole clip
+     * when `edge` is `None`, else trimming its start (`true`) or end edge.
+     * A target within `snap_us` pulls it.
+     */
+    func dragSnap(clipId: String, edge: Bool?, snapUs: Int64) throws  -> DragSnap
     
     /**
      * Turn Reduce noise on or off for the clip, and Enhance voice on at
@@ -5561,6 +5703,23 @@ nonisolated open func slipLook(clipId: String, movedUs: Int64, fromUs: Int64, to
         FfiConverterInt64.lower(toUs),
         FfiConverterDouble.lower(pixelSize),
         FfiConverterDouble.lower(height),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Snapping for a drag of a clip that starts now: moving the whole clip
+     * when `edge` is `None`, else trimming its start (`true`) or end edge.
+     * A target within `snap_us` pulls it.
+     */
+nonisolated open func dragSnap(clipId: String, edge: Bool?, snapUs: Int64)throws  -> DragSnap  {
+    return try  FfiConverterTypeDragSnap_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_drag_snap(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterOptionBool.lower(edge),
+        FfiConverterInt64.lower(snapUs),uniffiCallStatus
     )
 })
 }
@@ -12249,6 +12408,75 @@ nonisolated public func FfiConverterTypeSlipLook_lift(_ buf: RustBuffer) throws 
 #endif
 nonisolated public func FfiConverterTypeSlipLook_lower(_ value: SlipLook) -> RustBuffer {
     return FfiConverterTypeSlipLook.lower(value)
+}
+
+
+/**
+ * Where a dragged clip or edge sits, and the snap line it is pulled to.
+ */
+nonisolated public struct SnapLook: Equatable, Hashable {
+    /**
+     * A moved clip's start, or a trimmed edge's time.
+     */
+    public var timeUs: Int64
+    /**
+     * Where to draw the snap line; `None` when nothing is near.
+     */
+    public var lineUs: Int64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * A moved clip's start, or a trimmed edge's time.
+         */timeUs: Int64, 
+        /**
+         * Where to draw the snap line; `None` when nothing is near.
+         */lineUs: Int64?) {
+        self.timeUs = timeUs
+        self.lineUs = lineUs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension SnapLook: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeSnapLook: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SnapLook {
+        return
+            try SnapLook(
+                timeUs: FfiConverterInt64.read(from: &buf), 
+                lineUs: FfiConverterOptionInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SnapLook, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.timeUs, into: &buf)
+        FfiConverterOptionInt64.write(value.lineUs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSnapLook_lift(_ buf: RustBuffer) throws -> SnapLook {
+    return try FfiConverterTypeSnapLook.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSnapLook_lower(_ value: SnapLook) -> RustBuffer {
+    return FfiConverterTypeSnapLook.lower(value)
 }
 
 
@@ -22661,6 +22889,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look() != 64310) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_drag_snap() != 25951) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clean_voice() != 40947) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22797,6 +23028,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction() != 8011) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at() != 798) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() != 50612) {

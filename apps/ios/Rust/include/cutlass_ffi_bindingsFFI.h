@@ -1440,6 +1440,11 @@ int64_t uniffi_cutlass_ffi_bindings_fn_method_editor_slip(uint64_t ptr, RustBuff
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_slip_look(uint64_t ptr, RustBuffer clip_id, int64_t moved_us, int64_t from_us, int64_t to_us, double pixel_size, double height, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_DRAG_SNAP
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_DRAG_SNAP
+uint64_t uniffi_cutlass_ffi_bindings_fn_method_editor_drag_snap(uint64_t ptr, RustBuffer clip_id, RustBuffer edge, int64_t snap_us, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CLEAN_VOICE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CLEAN_VOICE
 void uniffi_cutlass_ffi_bindings_fn_method_editor_clean_voice(uint64_t ptr, RustBuffer clip_id, int8_t reduce_noise, RustBuffer enhance, uint64_t progress, RustCallStatus *_Nonnull out_status
@@ -1713,6 +1718,21 @@ void uniffi_cutlass_ffi_bindings_fn_method_aiprogress_stage(uint64_t ptr, RustBu
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_AIPROGRESS_FRACTION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_AIPROGRESS_FRACTION
 int8_t uniffi_cutlass_ffi_bindings_fn_method_aiprogress_fraction(uint64_t ptr, float done, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_CLONE_DRAGSNAP
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_CLONE_DRAGSNAP
+uint64_t uniffi_cutlass_ffi_bindings_fn_clone_dragsnap(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FREE_DRAGSNAP
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FREE_DRAGSNAP
+void uniffi_cutlass_ffi_bindings_fn_free_dragsnap(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_DRAGSNAP_AT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_DRAGSNAP_AT
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(uint64_t ptr, int64_t time_us, int64_t playhead_us, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_CLONE_JOBPROGRESS
@@ -4674,6 +4694,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_DRAG_SNAP
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_DRAG_SNAP
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_drag_snap(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_CLEAN_VOICE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_CLEAN_VOICE
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_clean_voice(void
@@ -4947,6 +4973,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_stage(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_AIPROGRESS_FRACTION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_AIPROGRESS_FRACTION
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_DRAGSNAP_AT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_DRAGSNAP_AT
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at(void
     
 );
 #endif

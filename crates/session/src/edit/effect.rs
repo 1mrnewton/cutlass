@@ -81,6 +81,19 @@ pub fn bind_effect(
     Ok(())
 }
 
+/// Run the effect clip `segment_id` over the main row's clips alone. It
+/// is no longer bound to a clip, and no longer follows one.
+pub fn effect_on_main_video(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError> {
+    let (track_index, segment_index) = super::locate(draft, segment_id)?;
+    let track = &draft.tracks[track_index];
+    if !matches!(track.kind, TrackType::Effect) {
+        return Err(EditError::EffectTarget);
+    }
+    ensure_unlocked(track.attribute)?;
+    draft.tracks[track_index].segments[segment_index].bind_to_main_video();
+    Ok(())
+}
+
 /// Store `value`, from 0 to 1, as the strength of the effect, filter, or
 /// adjustment `segment_id` uses. A material other clips also use is copied
 /// to `material_id` first, so only this clip changes. A glow is a title's,
@@ -392,6 +405,49 @@ mod tests {
                 .all(|track| track.id.as_str() != "fx")
         );
         assert!(session.draft().materials.video_effects.is_empty());
+    }
+
+    #[test]
+    fn an_effect_runs_over_the_main_video_until_aimed_again() {
+        let mut session = open();
+        let target = |session: &Session| {
+            session
+                .draft()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| segment.id.as_str() == "shake")
+                .map(cutlass_model::Segment::effect_target)
+        };
+        let on_main = Request::EffectOnMainVideo {
+            segment_id: SegmentId::new("shake"),
+        };
+        session
+            .apply(0, &[add("fx", "shake", 0, "recipe/shake"), on_main])
+            .unwrap();
+        assert_eq!(
+            target(&session),
+            Some(cutlass_model::EffectTarget::MainVideo)
+        );
+        let everything = Request::BindEffect {
+            segment_id: SegmentId::new("shake"),
+            clip: None,
+        };
+        session.apply(1, &[everything]).unwrap();
+        assert_eq!(
+            target(&session),
+            Some(cutlass_model::EffectTarget::AllVideos)
+        );
+        session.undo().unwrap();
+        assert_eq!(
+            target(&session),
+            Some(cutlass_model::EffectTarget::MainVideo)
+        );
+        let wrong = Request::EffectOnMainVideo {
+            segment_id: SegmentId::new("a"),
+        };
+        let revision = session.revision();
+        assert_eq!(session.apply(revision, &[wrong]), Err(EditError::EffectTarget));
     }
 
     #[test]

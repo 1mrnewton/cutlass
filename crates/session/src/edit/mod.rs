@@ -1324,6 +1324,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::BindEffect { segment_id, clip } => {
             effect::bind_effect(draft, segment_id, clip.as_ref())
         }
+        Request::EffectOnMainVideo { segment_id } => {
+            effect::effect_on_main_video(draft, segment_id)
+        }
         Request::SetBlend {
             segment_id,
             material_id,

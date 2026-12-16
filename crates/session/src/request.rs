@@ -893,6 +893,10 @@ pub enum Request {
         segment_id: SegmentId,
         clip: Option<SegmentId>,
     },
+    /// Run the effect clip `segment_id` over the main row's clips alone,
+    /// drawn just over them and under every overlay, title and sticker.
+    /// `BindEffect` aims it elsewhere again.
+    EffectOnMainVideo { segment_id: SegmentId },
     /// Blend the clip with the picture below by `mode`, a blend package id
     /// such as `blend-multiply`. Normal or empty takes the blend off.
     /// `material_id` names the new `mix_mode` material.

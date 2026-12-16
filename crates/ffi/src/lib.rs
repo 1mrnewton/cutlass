@@ -197,7 +197,7 @@ pub use text_catalog::{
     text_presets,
 };
 pub use tile::{TILE_SIDE, draw_tiles, warm_tiles};
-pub use timeline::{Drag, PhoneClip, PhoneLane, phone_lanes};
+pub use timeline::{Drag, DragSnap, PhoneClip, PhoneLane, SnapLook, phone_lanes};
 pub use track::{PhoneFinding, PhoneFollowing, PhoneTrackStart, PhoneTracking, load_detector};
 pub use transition::{
     PhoneCut, PhoneTransition, phone_cuts, phone_transition_categories, phone_transitions,
@@ -1547,6 +1547,17 @@ impl PhoneHost {
             .flat_map(|track| &track.segments)
             .find(|segment| &segment.id == segment_id)
             .map_or(asked, |segment| segment.target.start))
+    }
+
+    /// Snapping for a drag of `segment_id` that starts now: the whole clip
+    /// when `edge` is `None`, else its start or end edge. Nothing is recorded.
+    pub fn drag_snap(
+        &self,
+        segment_id: &SegmentId,
+        edge: Option<bool>,
+        snap: Micros,
+    ) -> Result<DragSnap, FfiError> {
+        DragSnap::new(self.draft(), segment_id, edge, snap)
     }
 
     /// Drag the start or end edge of `segment_id` to `drag.time`, as one undo
@@ -4093,6 +4104,95 @@ mod tests {
                 .is_empty()
         );
         assert!(host.film(Micros(0), Micros(1), 0.0, 40.0).is_empty());
+    }
+
+    fn span(host: &PhoneHost, id: &cutlass_session::SegmentId) -> (i64, i64) {
+        host.draft()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == id)
+            .map(|segment| (segment.target.start.0, segment.target.end().0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_trim_snap_shows_the_line_and_lands_where_the_trim_does() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (first, _) = two_stills(&mut host);
+        let (start, end) = span(&host, &first);
+        let playhead = Micros(end - 1_000_000);
+        let snap = Micros(100_000);
+        let looks = host.drag_snap(&first, Some(false), snap).unwrap();
+        let revision = host.revision();
+        // Near the playhead the edge sits on it, and the line shows there.
+        let near = looks.at(Micros(playhead.0 + 60_000), playhead);
+        assert_eq!(
+            near,
+            crate::timeline::SnapLook {
+                time: playhead,
+                line: Some(playhead)
+            }
+        );
+        // Out of reach of everything it follows the finger with no line.
+        let free = Micros(start + (end - start) / 3);
+        assert_eq!(
+            looks.at(free, playhead),
+            crate::timeline::SnapLook {
+                time: free,
+                line: None
+            }
+        );
+        assert_eq!(host.revision(), revision, "a look records nothing");
+        let drag = crate::timeline::Drag {
+            row: 0,
+            time: Micros(playhead.0 + 60_000),
+            snap,
+            playhead,
+        };
+        assert_eq!(host.trim(&first, false, drag).unwrap(), near.time);
+    }
+
+    #[test]
+    fn a_move_snap_pulls_the_nearer_edge_to_the_playhead() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (first, _) = two_stills(&mut host);
+        let (start, end) = span(&host, &first);
+        let length = end - start;
+        let looks = host.drag_snap(&first, None, Micros(100_000)).unwrap();
+        let playhead = Micros(50_000_000);
+        // The start lines up with the playhead.
+        let look = looks.at(Micros(playhead.0 - 40_000), playhead);
+        assert_eq!(
+            look,
+            crate::timeline::SnapLook {
+                time: playhead,
+                line: Some(playhead)
+            }
+        );
+        // The end lines up with it: the start sits a length before.
+        let look = looks.at(Micros(playhead.0 - length + 30_000), playhead);
+        assert_eq!(
+            look,
+            crate::timeline::SnapLook {
+                time: Micros(playhead.0 - length),
+                line: Some(playhead)
+            }
+        );
+        // A drag before zero starts at zero, which is a target too.
+        assert_eq!(looks.at(Micros(-5_000_000), playhead).time, Micros(0));
+        assert!(
+            host.drag_snap(
+                &cutlass_session::SegmentId::new("none".to_owned()),
+                None,
+                Micros(0)
+            )
+            .is_err()
+        );
     }
 
     #[test]

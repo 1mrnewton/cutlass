@@ -7,7 +7,7 @@ use std::path::Path;
 
 use cutlass_editor::{
     GestureError, GestureOutcome, MoveGesture, Pointer, RowGroup, TimelineScale, TrimGesture,
-    lanes, move_gesture, row_group, row_off, trim_gesture,
+    TrimPlan, lanes, move_gesture, row_group, row_off, snap_span, trim_gesture,
 };
 use cutlass_model::{MaterialRef, Segment, TrackAttribute, TrackType};
 use cutlass_session::{Draft, Micros, Request, SegmentId, TrackId, TrimEdge};
@@ -222,7 +222,17 @@ pub(crate) fn trim_request(
     start: bool,
     drag: Drag,
 ) -> Result<(Request, Micros), FfiError> {
-    let plan = trim_gesture(
+    let plan = trim_plan(draft, segment_id, start, drag)?;
+    Ok((plan.request(), plan.time))
+}
+
+fn trim_plan(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    start: bool,
+    drag: Drag,
+) -> Result<TrimPlan, FfiError> {
+    trim_gesture(
         draft,
         &TrimGesture {
             segment_id: segment_id.clone(),
@@ -240,8 +250,95 @@ pub(crate) fn trim_request(
             snap_threshold: drag.snap,
         },
     )
-    .map_err(gesture_refused)?;
-    Ok((plan.request(), plan.time))
+    .map_err(gesture_refused)
+}
+
+/// Where a dragged clip or edge sits under the finger, and the time of the
+/// snap line it is pulled to, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnapLook {
+    /// A moved clip's start, or a trimmed edge's time.
+    pub time: Micros,
+    /// Where the snap line goes: the target the clip or edge lined up with.
+    pub line: Option<Micros>,
+}
+
+/// A drag's snapping, worked out on a copy of the draft taken when the drag
+/// began, so the phone asks it on every finger move without waiting on the
+/// editor. It runs the same snap the drop runs, so the clip sits where it
+/// will land.
+#[derive(Clone, Debug)]
+pub struct DragSnap {
+    draft: Draft,
+    segment_id: SegmentId,
+    /// `None` moves the whole clip; `Some(true)` trims its start edge.
+    edge: Option<bool>,
+    duration: Micros,
+    snap: Micros,
+}
+
+impl DragSnap {
+    /// Snapping for moving `segment_id`, or for trimming its `edge`, within
+    /// `snap` of a target.
+    pub fn new(
+        draft: &Draft,
+        segment_id: &SegmentId,
+        edge: Option<bool>,
+        snap: Micros,
+    ) -> Result<Self, FfiError> {
+        let duration = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == segment_id)
+            .map(|segment| segment.target.duration)
+            .ok_or_else(|| refused("the clip is not on the timeline"))?;
+        Ok(Self {
+            draft: draft.clone(),
+            segment_id: segment_id.clone(),
+            edge,
+            duration,
+            snap,
+        })
+    }
+
+    /// Where the clip starts, or the edge sits, with the finger at `time`
+    /// and the playhead at `playhead`.
+    #[must_use]
+    pub fn at(&self, time: Micros, playhead: Micros) -> SnapLook {
+        match self.edge {
+            None => {
+                let time = Micros(time.0.max(0));
+                snap_span(
+                    &self.draft,
+                    time,
+                    self.duration,
+                    playhead,
+                    self.snap,
+                    Some(&self.segment_id),
+                )
+                .map_or(SnapLook { time, line: None }, |(start, line)| SnapLook {
+                    time: start,
+                    line: Some(line),
+                })
+            }
+            Some(start) => {
+                let drag = Drag {
+                    row: 0,
+                    time,
+                    snap: self.snap,
+                    playhead,
+                };
+                match trim_plan(&self.draft, &self.segment_id, start, drag) {
+                    Ok(plan) => SnapLook {
+                        time: plan.time,
+                        line: plan.snapped.then_some(plan.time),
+                    },
+                    Err(_) => SnapLook { time, line: None },
+                }
+            }
+        }
+    }
 }
 
 /// One pixel per microsecond and one pixel per row, so a phone passes times

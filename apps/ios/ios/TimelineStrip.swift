@@ -494,7 +494,9 @@ struct TimelineStrip: View {
                 .allowsHitTesting(false)
             }
         }
-        .scaleEffect(moving?.id == clip.id ? 1.04 : 1)
+        // Lifted in height only: grown along time, a long clip's edges
+        // would leave their times and the finger.
+        .scaleEffect(x: 1, y: moving?.id == clip.id ? 1.04 : 1)
         .shadow(radius: moving?.id == clip.id ? 6 : 0)
         .offset(x: left + 1 + moved.width + (trimming?.id == clip.id ? 0 : pushed(at: clip.startUs, in: lane)), y: moved.height)
         .onTapGesture {

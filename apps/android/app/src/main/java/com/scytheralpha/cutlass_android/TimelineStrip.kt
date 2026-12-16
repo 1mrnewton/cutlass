@@ -941,7 +941,8 @@ private fun ClipView(
                 // A row turned off from its icon is faded along its length.
                 if (lane.off) alpha = 0.4f
                 if (moving != null) {
-                    scaleX = 1.04f
+                    // Lifted in height only: grown along time, a long clip's
+                    // edges would leave their times and the finger.
                     scaleY = 1.04f
                     shadowElevation = 6.dp.toPx()
                     shape = RoundedCornerShape(6.dp)

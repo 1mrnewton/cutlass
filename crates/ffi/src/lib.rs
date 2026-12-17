@@ -32,6 +32,7 @@ mod grade;
 mod host;
 mod keys;
 mod layer;
+mod library_pick;
 mod link;
 mod look;
 mod mask;
@@ -151,6 +152,7 @@ pub use layer::{
     phone_own_stickers, phone_shapes, phone_stickers, phone_stickers_in, remove_own_sticker,
     sticker_poster, sticker_sets,
 };
+pub use library_pick::{ClipPart, LibraryPick, LibraryTap, media_length};
 pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
@@ -535,12 +537,77 @@ impl PhoneHost {
         self.import_probed(source, probed)
     }
 
+    /// [`Self::import`] for an item of the phone's photo library: the
+    /// material remembers `library_id`, the library's own id for it, so
+    /// the media browser can mark it as used.
+    pub fn import_from_library(
+        &mut self,
+        source: &Path,
+        library_id: &str,
+    ) -> Result<String, FfiError> {
+        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
+            reason: error.to_string(),
+        })?;
+        self.import_probed_from(source, probed, library_id)
+    }
+
+    /// Where the phone may write a library item called `name` straight
+    /// into the project, for [`Self::import_in_place`]: a free path in the
+    /// project's `Resources` folder. Nothing is written.
+    pub fn library_destination(&self, name: &str) -> Result<PathBuf, FfiError> {
+        media::reserve_in(self.root(), name).map(|(_, path)| path)
+    }
+
+    /// Import a library item the phone wrote at `file`, a path from
+    /// [`Self::library_destination`], without copying it: a large video is
+    /// then written once, not twice. The material keeps `library_id`. A
+    /// file anywhere but directly in the project's `Resources` folder is
+    /// refused and left alone; a refused file in that folder is removed, as
+    /// an import leaves no copy behind.
+    pub fn import_in_place(&mut self, file: &Path, library_id: &str) -> Result<String, FfiError> {
+        let stored = media::stored_in(self.root(), file).ok_or_else(|| FfiError::Refused {
+            reason: "the file is not in the project's Resources folder".to_owned(),
+        })?;
+        let result = self.import_placed(file, stored, library_id);
+        if result.is_err() {
+            let _ = std::fs::remove_file(file);
+        }
+        result
+    }
+
+    fn import_placed(
+        &mut self,
+        file: &Path,
+        stored: String,
+        library_id: &str,
+    ) -> Result<String, FfiError> {
+        let probed = cutlass_probe::probe(file).map_err(|error| FfiError::Refused {
+            reason: error.to_string(),
+        })?;
+        media::check(&probed)?;
+        let id = media::fresh(&media::ids(self.draft()), "mat");
+        let request = Request::Import {
+            medium: media::from_library(media::imported(&id, stored, probed), library_id),
+        };
+        self.apply(self.revision(), &[request])?;
+        Ok(id)
+    }
+
     fn import_probed(&mut self, source: &Path, probed: Probed) -> Result<String, FfiError> {
+        self.import_probed_from(source, probed, "")
+    }
+
+    pub(crate) fn import_probed_from(
+        &mut self,
+        source: &Path,
+        probed: Probed,
+        library_id: &str,
+    ) -> Result<String, FfiError> {
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
         let (stored, copy) = media::copy_in(self.root(), source)?;
         let request = Request::Import {
-            medium: media::imported(&id, stored, probed),
+            medium: media::from_library(media::imported(&id, stored, probed), library_id),
         };
         if let Err(error) = self.apply(self.revision(), &[request]) {
             let _ = std::fs::remove_file(copy);
@@ -554,6 +621,17 @@ impl PhoneHost {
     /// takes a photo or video and a sound a sound; the file must be as
     /// long as the part the clip plays. A refusal leaves no copy behind.
     pub fn replace_file(&mut self, segment_id: &SegmentId, source: &Path) -> Result<(), FfiError> {
+        self.replace_file_from(segment_id, source, "")
+    }
+
+    /// [`Self::replace_file`] with an item of the phone's photo library,
+    /// remembering its `library_id` as [`Self::import_from_library`] does.
+    pub fn replace_file_from(
+        &mut self,
+        segment_id: &SegmentId,
+        source: &Path,
+        library_id: &str,
+    ) -> Result<(), FfiError> {
         let (_, track) = clip::unlocked(self.draft(), segment_id)?;
         let wants_picture = matches!(track.kind, TrackType::Video);
         if !wants_picture && track.kind != TrackType::Audio {
@@ -578,7 +656,7 @@ impl PhoneHost {
         let (stored, copy) = media::copy_in(self.root(), source)?;
         let requests = [
             Request::Import {
-                medium: media::imported(&id, stored, probed),
+                medium: media::from_library(media::imported(&id, stored, probed), library_id),
             },
             Request::ReplaceMedia {
                 segment_id: segment_id.clone(),
@@ -637,7 +715,17 @@ impl PhoneHost {
     /// Add the whole of `material_id` at the end of its lane, as one undo step.
     /// A picture goes on main; a sound opens an audio lane when there is none.
     pub fn append(&mut self, material_id: &str) -> Result<SegmentId, FfiError> {
-        let (requests, segment_id) = media::append_requests(self.draft(), material_id)?;
+        self.append_part(material_id, None)
+    }
+
+    /// Add `part` of a library item, or all of it for `None`, at the end of
+    /// its lane, as one undo step. A part reaching past the file is cut to it.
+    pub fn append_part(
+        &mut self,
+        material_id: &str,
+        part: Option<ClipPart>,
+    ) -> Result<SegmentId, FfiError> {
+        let (requests, segment_id) = media::append_requests(self.draft(), material_id, part)?;
         self.apply(self.revision(), &requests)?;
         Ok(segment_id)
     }
@@ -2137,10 +2225,25 @@ impl PhoneHost {
     /// main, a new one when none is clear, as one undo step. Returns the
     /// new clip.
     pub fn add_overlay(&mut self, material_id: &str, at: Micros) -> Result<SegmentId, FfiError> {
-        let (kind, duration) = cutlass_editor::material_span(self.draft(), material_id)
-            .ok_or_else(|| FfiError::Refused {
-                reason: "the media is not in the library".to_owned(),
+        self.add_overlay_part(material_id, at, None)
+    }
+
+    /// Put `part` of a library picture, or all of it for `None`, at `at` on
+    /// a row above main, as one undo step.
+    pub fn add_overlay_part(
+        &mut self,
+        material_id: &str,
+        at: Micros,
+        part: Option<ClipPart>,
+    ) -> Result<SegmentId, FfiError> {
+        let (kind, whole) =
+            cutlass_editor::material_span(self.draft(), material_id).ok_or_else(|| {
+                FfiError::Refused {
+                    reason: "the media is not in the library".to_owned(),
+                }
             })?;
+        let part = media::part_within(part, whole);
+        let duration = part.length();
         if kind != TrackType::Video {
             return Err(FfiError::Refused {
                 reason: "an overlay is a photo or a video".to_owned(),
@@ -2160,7 +2263,9 @@ impl PhoneHost {
             duration,
             new_lane,
         };
-        let requests = cutlass_editor::media_requests(self.draft(), &place, self.linkage().enabled);
+        let mut requests =
+            cutlass_editor::media_requests(self.draft(), &place, self.linkage().enabled);
+        media::play_from(&mut requests, &place.segment_id, part.start);
         self.apply(self.revision(), &requests)?;
         Ok(place.segment_id)
     }

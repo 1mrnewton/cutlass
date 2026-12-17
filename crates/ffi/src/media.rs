@@ -15,6 +15,7 @@ use cutlass_probe::Probed;
 use cutlass_session::{Draft, ImportedMedium, Micros, Request, SegmentId, TrackId};
 
 use crate::error::FfiError;
+use crate::library_pick::ClipPart;
 
 fn duration(probed: &Probed) -> i64 {
     match probed {
@@ -48,6 +49,18 @@ pub(crate) fn imported(id: &str, path: String, probed: Probed) -> ImportedMedium
             duration: Micros(duration),
             ..MaterialAudio::default()
         })),
+    }
+}
+
+/// `medium` remembering the phone library item it was copied from; a
+/// sound, or an empty id, is left as it is.
+pub(crate) fn from_library(medium: ImportedMedium, library_id: &str) -> ImportedMedium {
+    match medium {
+        ImportedMedium::Video(mut video) if !library_id.is_empty() => {
+            video.library_id = library_id.to_owned();
+            ImportedMedium::Video(video)
+        }
+        other => other,
     }
 }
 
@@ -86,24 +99,9 @@ pub(crate) fn copy_in(root: &Path, source: &Path) -> Result<(String, PathBuf), F
         .ok_or_else(|| FfiError::Refused {
             reason: "the file has no name".to_owned(),
         })?;
-    let resources = root.join("Resources");
-    std::fs::create_dir_all(&resources).map_err(io)?;
-    let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
-        _ => (name, None),
-    };
-    let mut candidate = name.to_owned();
-    let mut n = 1_u32;
-    while resources.join(&candidate).exists() {
-        n = n.saturating_add(1);
-        candidate = match extension {
-            Some(extension) => format!("{stem} {n}.{extension}"),
-            None => format!("{stem} {n}"),
-        };
-    }
-    let destination = resources.join(&candidate);
+    let (stored, destination) = free_slot(root, name)?;
     std::fs::copy(source, &destination).map_err(io)?;
-    Ok((format!("Resources/{candidate}"), destination))
+    Ok((stored, destination))
 }
 
 /// Write `bytes` into `root/Resources` as `name`, or a name beside it not
@@ -116,11 +114,40 @@ pub(crate) fn write_in(
     let io = |error: std::io::Error| FfiError::Refused {
         reason: error.to_string(),
     };
+    let (stored, destination) = reserve_in(root, name)?;
+    std::fs::write(&destination, bytes).map_err(io)?;
+    Ok((stored, destination))
+}
+
+/// A path in `root/Resources` for a new file called `name`, or a name
+/// beside it not already taken, for the phone to write straight into.
+/// Returns the stored relative path and the path; nothing is written.
+pub(crate) fn reserve_in(root: &Path, name: &str) -> Result<(String, PathBuf), FfiError> {
     if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
         return Err(FfiError::Refused {
             reason: "the file has no name".to_owned(),
         });
     }
+    free_slot(root, name)
+}
+
+/// The stored relative path of `file` when it sits directly in
+/// `root/Resources`, so it can be imported without a copy.
+pub(crate) fn stored_in(root: &Path, file: &Path) -> Option<String> {
+    let resources = root.join("Resources").canonicalize().ok()?;
+    let file = file.canonicalize().ok()?;
+    if file.parent()? != resources || !file.is_file() {
+        return None;
+    }
+    Some(format!("Resources/{}", file.file_name()?.to_str()?))
+}
+
+/// The first of `name`, `stem 2.ext`, `stem 3.ext` and so on not taken in
+/// `root/Resources`, which is made if missing.
+fn free_slot(root: &Path, name: &str) -> Result<(String, PathBuf), FfiError> {
+    let io = |error: std::io::Error| FfiError::Refused {
+        reason: error.to_string(),
+    };
     let resources = root.join("Resources");
     std::fs::create_dir_all(&resources).map_err(io)?;
     let (stem, extension) = match name.rsplit_once('.') {
@@ -137,7 +164,6 @@ pub(crate) fn write_in(
         };
     }
     let destination = resources.join(&candidate);
-    std::fs::write(&destination, bytes).map_err(io)?;
     Ok((format!("Resources/{candidate}"), destination))
 }
 
@@ -145,10 +171,13 @@ pub(crate) fn write_in(
 pub(crate) fn append_requests(
     draft: &Draft,
     material_id: &str,
+    part: Option<ClipPart>,
 ) -> Result<(Vec<Request>, SegmentId), FfiError> {
-    let (kind, duration) = material_span(draft, material_id).ok_or_else(|| FfiError::Refused {
+    let (kind, whole) = material_span(draft, material_id).ok_or_else(|| FfiError::Refused {
         reason: "the media is not in the library".to_owned(),
     })?;
+    let part = part_within(part, whole);
+    let duration = part.length();
     if duration.0 <= 0 {
         return Err(FfiError::Refused {
             reason: "the media has no duration".to_owned(),
@@ -174,13 +203,43 @@ pub(crate) fn append_requests(
         material_id,
         TimeRange::new(append.start.0, duration.0),
     );
-    segment.source_range = Some(TimeRange::new(0, duration.0));
+    segment.source_range = Some(TimeRange::new(part.start.0, duration.0));
     requests.push(Request::Place {
         track_id,
         segment: Box::new(segment),
     });
     requests.extend(cutlass_session::follow_first_picture(draft, material_id));
     Ok((requests, segment_id))
+}
+
+/// `part` cut to a file `whole` long; the whole file for `None` or for a
+/// part that keeps nothing of it.
+pub(crate) fn part_within(part: Option<ClipPart>, whole: Micros) -> ClipPart {
+    let all = ClipPart {
+        start: Micros(0),
+        end: whole,
+    };
+    let Some(part) = part else { return all };
+    let end = Micros(part.end.0.min(whole.0));
+    let start = Micros(part.start.0.max(0));
+    if start.0 >= end.0 {
+        all
+    } else {
+        ClipPart { start, end }
+    }
+}
+
+/// Make the placed clip `segment_id` in `requests` play its file from
+/// `start` on, keeping its length.
+pub(crate) fn play_from(requests: &mut [Request], segment_id: &SegmentId, start: Micros) {
+    for request in requests {
+        if let Request::Place { segment, .. } = request
+            && &segment.id == segment_id
+            && let Some(source) = &mut segment.source_range
+        {
+            source.start = start;
+        }
+    }
 }
 
 /// Every track, segment, and material id in the draft.

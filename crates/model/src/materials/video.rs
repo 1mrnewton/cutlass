@@ -54,6 +54,12 @@ pub struct MaterialVideo {
     /// Absent and null are none.
     #[serde(default)]
     pub video_algorithm: Option<VideoAlgorithm>,
+    /// The phone photo library's own id for the item this file was copied
+    /// from, so the phone's media browser can mark what a project already
+    /// uses. Cutlass's own key; empty when the file came from anywhere
+    /// else, and absent from the file then.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub library_id: String,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -508,6 +514,7 @@ impl Default for MaterialVideo {
             freeze: None,
             stable: None,
             video_algorithm: None,
+            library_id: String::new(),
             rest: Map::new(),
         }
     }
@@ -539,6 +546,18 @@ mod tests {
         assert_eq!((all.upper_left_y, all.lower_right_y), (0.0, 1.0));
         assert_eq!(Crop::window((0.0, 1.0), (1.0, 1.0), (0.5, 0.5)), None);
         assert_eq!(Crop::window((1.0, 1.0), (f64::NAN, 1.0), (0.5, 0.5)), None);
+    }
+
+    #[test]
+    fn the_library_id_round_trips_and_is_left_out_when_empty() {
+        let mut video = MaterialVideo::new("m");
+        let plain = serde_json::to_value(&video).unwrap();
+        assert!(plain.get("library_id").is_none());
+        video.library_id = "ABC/L0/001".to_owned();
+        let text = serde_json::to_string(&video).unwrap();
+        let back: MaterialVideo = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.library_id, "ABC/L0/001");
+        assert!(back.rest.get("library_id").is_none());
     }
 
     #[test]

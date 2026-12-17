@@ -27,6 +27,7 @@ mod compound;
 mod cover;
 mod effect;
 mod grade;
+mod library_pick;
 mod mastering;
 mod picks;
 mod place;
@@ -2328,6 +2329,55 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// [`Self::import`] for an item of the phone's photo library: the
+    /// material keeps `library_id`, the library's own id for the item, so
+    /// the media browser can mark it as used.
+    pub fn import_from_library(
+        &self,
+        path: String,
+        library_id: String,
+    ) -> Result<String, EditorError> {
+        self.run(move |host| host.import_from_library(&PathBuf::from(path), &library_id))?
+            .map_err(EditorError::from)
+    }
+
+    /// Where to write a photo library item called `name` straight into
+    /// the project, for `import_in_place`; nothing is written.
+    pub fn library_destination(&self, name: String) -> Result<String, EditorError> {
+        let path = self
+            .run(move |host| host.library_destination(&name))?
+            .map_err(EditorError::from)?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// Import the library item the phone wrote at `path`, a path from
+    /// `library_destination`, without copying it, keeping `library_id`.
+    /// A refused file there is removed. Returns the material id.
+    pub fn import_in_place(&self, path: String, library_id: String) -> Result<String, EditorError> {
+        self.run(move |host| host.import_in_place(&PathBuf::from(path), &library_id))?
+            .map_err(EditorError::from)
+    }
+
+    /// [`Self::replace_file`] with an item of the phone's photo library,
+    /// keeping its `library_id`.
+    pub fn replace_file_from_library(
+        &self,
+        clip_id: String,
+        path: String,
+        library_id: String,
+    ) -> Result<(), EditorError> {
+        self.run(move |host| {
+            host.replace_file_from(&SegmentId::new(clip_id), &PathBuf::from(path), &library_id)
+        })?
+        .map_err(EditorError::from)
+    }
+
+    /// The phone library ids of the photos and videos the project's clips
+    /// play now, for the media browser's "in project" marks.
+    pub fn library_ids_in_use(&self) -> Result<Vec<String>, EditorError> {
+        self.run(|host| host.library_ids_in_use())
+    }
+
     /// Play the picked file at `path` in `clip_id` in place of its media,
     /// keeping the clip's place and edits: one undo step. A picture takes
     /// a photo or video, a sound a sound.
@@ -2346,6 +2396,18 @@ impl Editor {
     /// Add a library item at the end of its lane. Returns the clip id.
     pub fn append(&self, material_id: String) -> Result<String, EditorError> {
         self.run(move |host| host.append(&material_id))?
+            .map(|id| id.as_str().to_owned())
+            .map_err(EditorError::from)
+    }
+
+    /// Add `part` of a library item, or all of it for none, at the end of
+    /// its lane. Returns the clip id.
+    pub fn append_part(
+        &self,
+        material_id: String,
+        part: Option<library_pick::ClipPart>,
+    ) -> Result<String, EditorError> {
+        self.run(move |host| host.append_part(&material_id, part.map(Into::into)))?
             .map(|id| id.as_str().to_owned())
             .map_err(EditorError::from)
     }
@@ -2876,6 +2938,21 @@ impl Editor {
         self.run(move |host| host.add_overlay(&material_id, Micros(at_us)))?
             .map(|id| id.as_str().to_owned())
             .map_err(EditorError::from)
+    }
+
+    /// Put `part` of a library picture, or all of it for none, at `at_us`
+    /// on a row above main. Returns the clip.
+    pub fn add_overlay_part(
+        &self,
+        material_id: String,
+        at_us: i64,
+        part: Option<library_pick::ClipPart>,
+    ) -> Result<String, EditorError> {
+        self.run(move |host| {
+            host.add_overlay_part(&material_id, Micros(at_us), part.map(Into::into))
+        })?
+        .map(|id| id.as_str().to_owned())
+        .map_err(EditorError::from)
     }
 
     /// Whether clips on other rows go with the main clip they sit on.

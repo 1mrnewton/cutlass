@@ -1374,8 +1374,12 @@ fn description(name: &str) -> &'static str {
         }
         "catalog.search" => {
             "Search the bundled effects, filters, transitions and animations by a word or \
-             two; an empty search lists them all. Each answer is \"<kind> <id> <name>\": the \
-             id is what add_effect, add_filter, set_transition and set_animation take. An \
+             two; an empty search lists them all. The answer says how many, then one \
+             \"<kind> <id> <name>\" a line: the id is what add_effect, add_filter, \
+             set_transition and set_animation take. A recipe effect's line ends with its \
+             controls (id, range, default) for set_effect_control and how long it runs on \
+             its own clock (\"runs 3 s, fits\" takes set_effect_fit; \"runs without end\" \
+             does not). An \
              animation's kind is its side: animation-in goes with set_animation kind in, \
              animation-out with out, animation-loop with loop or caption. One ending \
              (text only) moves letters and is refused on a shape, sticker or video clip."
@@ -2760,15 +2764,16 @@ fn unquoted(text: &str) -> &str {
     text
 }
 
-/// What `catalog.search` answers for the entries `ids` it found.
+/// What `catalog.search` answers for the entries `ids` it found: how
+/// many, then one entry a line, so a long list can be read down.
 #[must_use]
 pub fn catalog_answer(ids: &[String]) -> String {
     if ids.is_empty() {
-        "ids= (nothing matches; search one word, such as blur or dissolve, \
+        "0 found (nothing matches; search one word, such as blur or dissolve, \
          or nothing at all for the whole catalog)"
             .to_owned()
     } else {
-        format!("ids={}", ids.join(","))
+        format!("{} found:\n{}", ids.len(), ids.join("\n"))
     }
 }
 
@@ -4716,7 +4721,7 @@ mod tests {
         let text = registry
             .invoke(registry.parse("catalog.search", "soft wipe").unwrap())
             .unwrap();
-        assert_eq!(text, "ids=wipe,title");
+        assert_eq!(text, "2 found:\nwipe\ntitle");
         assert_eq!(registry.catalog.calls, 1);
         assert_eq!(registry.catalog.query, "soft wipe");
     }

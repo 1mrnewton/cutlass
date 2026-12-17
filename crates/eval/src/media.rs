@@ -2359,11 +2359,17 @@ fn frame_at(
         let wanted = crate::lottie::shape_wanted(shape, &clip, &uniform, transform, canvas);
         return shape_frame(shape, transform, wanted, canvas);
     }
+    // The picture as it is drawn: a cropped clip (a fill, or a crop by
+    // hand) is measured over what is left of it, so -1 to 1 spans what
+    // shows and not the parts cut away.
     let picture = match material {
         Some(MaterialRef::Video(video)) => u32::try_from(video.width)
             .ok()
             .zip(u32::try_from(video.height).ok())
-            .filter(|&(width, height)| width > 0 && height > 0),
+            .filter(|&(width, height)| width > 0 && height > 0)
+            .map(|whole| {
+                gpu_crop(video.crop, video.crop_scale, whole).map_or(whole, |(_, size)| size)
+            }),
         _ => None,
     }
     .unwrap_or(canvas);

@@ -49,6 +49,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "audio.normalize",
     "track.start",
     "track.poll",
+    "select.object",
     "catalog.search",
     "package.ensure",
     "export.start",
@@ -238,6 +239,34 @@ pub struct TrackAsk {
     pub mode: TrackMode,
 }
 
+/// An object to cut out of a clip by taps and a box, as the host's
+/// selection model takes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectAsk {
+    pub segment_id: SegmentId,
+    /// The timeline time of the frame to select on; `None` for the clip's
+    /// first frame.
+    pub at_us: Option<i64>,
+    /// Taps in the clip's own picture (-1 to 1, y up), each keeping or
+    /// taking out what is under it.
+    pub taps: Vec<((f64, f64), bool)>,
+    /// A box around the object in the same units: two opposite corners.
+    pub area: Option<((f64, f64), (f64, f64))>,
+    /// Move the model's edge onto the object's own edge in the picture.
+    pub snap: bool,
+}
+
+/// How a selection's edge is drawn and whether it follows its object.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectEdge {
+    pub shrink: u16,
+    pub feather: u16,
+    pub invert: bool,
+    /// Follow the tapped object through a video with Remove BG's custom
+    /// removal instead of holding one frame's selection.
+    pub follow: bool,
+}
+
 /// A tracking job, the draft revision it started on, and what it will do
 /// when its path is in.
 #[derive(Clone, Debug, PartialEq)]
@@ -267,6 +296,12 @@ pub trait Tracking {
     /// 1, y up) over the clip's span, where its mask is drawn; `None` when
     /// the clip is not on the canvas.
     fn clip_path(&self, draft: &Draft, clip: &SegmentId, path: &TrackPath) -> Option<TrackPath>;
+    /// The selection `ask`'s taps and box make on its clip's frame, from
+    /// the host's selection model.
+    fn select(&mut self, ask: &SelectAsk) -> Result<cutlass_effects::Selection, String> {
+        let _ = ask;
+        Err("this host has no selection model".to_owned())
+    }
 }
 
 /// Searches bundled effect and animation ids.
@@ -419,6 +454,8 @@ pub enum Invocation {
         /// The integrated loudness to bring them to, in LUFS.
         target: f64,
     },
+    /// Cut a clip down to an object found by taps and a box.
+    SelectObject { ask: SelectAsk, edge: SelectEdge },
     /// Start a tracking job.
     TrackStart {
         /// The box to follow.
@@ -846,6 +883,7 @@ where
                 Ok(format!("job={id} revision={revision}"))
             }
             Invocation::TrackPoll { job_id } => self.poll_track(&job_id),
+            Invocation::SelectObject { ask, edge } => self.select_object(&ask, edge),
             Invocation::CatalogSearch { query } => self
                 .catalog
                 .search(&query)
@@ -953,6 +991,7 @@ where
             }),
             "audio.normalize" => parse_normalize(arguments),
             "track.start" => parse_track(arguments),
+            "select.object" => parse_select(arguments),
             "track.poll" => {
                 text_arg(arguments, "track.poll").map(|job_id| Invocation::TrackPoll { job_id })
             }
@@ -1180,6 +1219,82 @@ where
         Ok(format!("revision={} frames={frames}", result.revision))
     }
 
+    /// Cut `ask`'s clip down to the object its taps and box find, with
+    /// `edge`, as one undo step; or, to follow it, set the clip's custom
+    /// Remove BG to the taps on that frame.
+    fn select_object(&mut self, ask: &SelectAsk, edge: SelectEdge) -> Result<String, ToolError> {
+        let draft = self.draft.session().draft();
+        let there = draft.tracks.iter().any(|track| {
+            track
+                .segments
+                .iter()
+                .any(|segment| segment.id == ask.segment_id)
+        });
+        if !there {
+            return Err(ToolError::BadArguments(format!(
+                "select.object: no clip has the id {}",
+                ask.segment_id
+            )));
+        }
+        let revision = self.draft.session().revision();
+        let mut selection = self.tracking.select(ask).map_err(ToolError::Host)?;
+        let id = &ask.segment_id;
+        let (request, said) = if edge.follow {
+            let clicks = ask
+                .taps
+                .iter()
+                .map(|&((u, v), keep)| cutlass_effects::PickClick {
+                    x: ((u + 1.0) * 0.5).clamp(0.0, 1.0),
+                    y: ((1.0 - v) * 0.5).clamp(0.0, 1.0),
+                    keep,
+                })
+                .collect();
+            let matting = cutlass_effects::Matting {
+                mode: cutlass_effects::MattingMode::Custom,
+                feather: (f64::from(edge.feather) / 32.0).min(1.0),
+                clean_up: (f64::from(edge.shrink) / 32.0).min(1.0),
+                stroke: None,
+                picks: vec![cutlass_effects::Pick {
+                    frame: selection.frame,
+                    clicks,
+                    brushes: Vec::new(),
+                }],
+            };
+            let request = Request::SetMatting {
+                segment_id: id.clone(),
+                material_id: MaterialId::new(format!("{id}-matting")),
+                matting: Some(matting),
+            };
+            (
+                request,
+                " following it through the clip; the matte is made by a job".to_owned(),
+            )
+        } else {
+            selection.shrink = edge.shrink;
+            selection.feather = edge.feather;
+            selection.invert = edge.invert;
+            #[allow(clippy::cast_precision_loss)]
+            let share = selection.selected() as f64
+                / (f64::from(selection.width) * f64::from(selection.height)).max(1.0);
+            let request = Request::SetSelection {
+                segment_id: id.clone(),
+                material_id: MaterialId::new(format!("{id}-selection")),
+                selection: Some(selection),
+            };
+            (request, format!(" selected={share:.3} of the frame"))
+        };
+        let result = self
+            .draft
+            .apply(ApplyInput {
+                request_id: None,
+                expected_revision: revision,
+                requests: vec![request],
+                mode: ApplyMode::Commit,
+            })
+            .map_err(ToolError::Draft)?;
+        Ok(format!("revision={}{said}", result.revision))
+    }
+
     /// Adds a skill from outside the app after the host approves it.
     pub fn add_skill_outside(&mut self, path: &Path) -> Result<(), ToolError> {
         add_skill(&mut self.skills, &mut self.approver, path)
@@ -1353,6 +1468,24 @@ fn description(name: &str) -> &'static str {
              podcasts, -23 broadcast); all as one undo step. The gain plays under the clip's \
              volume; set_normalize with null takes it off. It answers the revision after and \
              each clip's measured lufs= and gain_db=."
+        }
+        "select.object" => {
+            "Cut a clip (video or photo) down to one object, found by MobileSAM from taps and/or a \
+             box on one of its frames, so a cut-out follows the object's own outline. JSON: \
+             {\"segment_id\":\"<clip id>\", \"at_us\":N, \"taps\":[{\"x\":X, \"y\":Y, \
+             \"keep\":true}], \"box\":[x0,y0,x1,y1], \"shrink\":N, \"feather\":N, \
+             \"invert\":false, \"follow\":false, \"snap\":true}. Taps and the box are in the clip's own \
+             picture (-1 to 1 across it, y up), as masks are; keep false takes out what is under \
+             the tap. A box around the object is the surest prompt, and taps refine it. at_us is \
+             the timeline time of the frame (the clip's first frame when left out). shrink pulls \
+             the edge in by that many of the media's pixels, leaving the rim of background behind, \
+             and feather fades it over that many (0 to 256 each). snap (on unless false) moves \
+             the model's coarse edge onto the object's own edge by colour, so no rim of the \
+             background comes along. The selection holds that frame's \
+             outline over the whole clip, which suits a photo or a still object; for an object \
+             that moves in a video, follow true follows the taps through the clip with Remove \
+             BG's custom removal instead. A lifted copy is selected on its own id: it shows the \
+             same picture, so the cut-out lines up. The model (41 MB) downloads on first use."
         }
         "track.start" => {
             "Follow a box on a video clip through it, then make clips follow it. JSON: \
@@ -2435,6 +2568,84 @@ fn parse_sandbox(arguments: &str) -> Invocation {
     }
 }
 
+fn parse_select(arguments: &str) -> Result<Invocation, ToolError> {
+    #[derive(serde::Deserialize)]
+    struct Tap {
+        x: f64,
+        y: f64,
+        #[serde(default = "keeps")]
+        keep: bool,
+    }
+    fn keeps() -> bool {
+        true
+    }
+    #[derive(serde::Deserialize)]
+    struct Select {
+        segment_id: String,
+        #[serde(default)]
+        at_us: Option<i64>,
+        #[serde(default)]
+        taps: Vec<Tap>,
+        #[serde(default, rename = "box")]
+        area: Option<[f64; 4]>,
+        #[serde(default)]
+        shrink: u16,
+        #[serde(default)]
+        feather: u16,
+        #[serde(default)]
+        invert: bool,
+        #[serde(default)]
+        follow: bool,
+        #[serde(default = "keeps")]
+        snap: bool,
+    }
+    let select: Select = serde_json::from_str(arguments)
+        .map_err(|error| ToolError::BadArguments(format!("select.object needs JSON: {error}")))?;
+    let bad = |message: &str| Err(ToolError::BadArguments(format!("select.object: {message}")));
+    let unit = |value: f64| value.is_finite() && (-1.0..=1.0).contains(&value);
+    if select.taps.is_empty() && select.area.is_none() {
+        return bad("give taps, a box or both");
+    }
+    if select.taps.iter().any(|tap| !unit(tap.x) || !unit(tap.y)) {
+        return bad("taps are in the clip's own picture, -1 to 1 each way");
+    }
+    let edge = cutlass_effects::MAX_SELECTION_EDGE;
+    if select.shrink > edge || select.feather > edge {
+        return bad("shrink and feather are 0 to 256 pixels");
+    }
+    if select.follow && select.taps.is_empty() {
+        return bad("follow needs taps, which Remove BG follows through the clip");
+    }
+    let area = match select.area {
+        None => None,
+        Some([x0, y0, x1, y1]) => {
+            if ![x0, y0, x1, y1].into_iter().all(unit) || x0 == x1 || y0 == y1 {
+                return bad("the box is two opposite corners apart, -1 to 1 each way");
+            }
+            Some(((x0.min(x1), y0.max(y1)), (x0.max(x1), y0.min(y1))))
+        }
+    };
+    Ok(Invocation::SelectObject {
+        ask: SelectAsk {
+            segment_id: SegmentId::new(select.segment_id),
+            at_us: select.at_us,
+            taps: select
+                .taps
+                .iter()
+                .map(|tap| ((tap.x, tap.y), tap.keep))
+                .collect(),
+            area,
+            snap: select.snap,
+        },
+        edge: SelectEdge {
+            shrink: select.shrink,
+            feather: select.feather,
+            invert: select.invert,
+            follow: select.follow,
+        },
+    })
+}
+
 fn parse_track(arguments: &str) -> Result<Invocation, ToolError> {
     #[derive(serde::Deserialize)]
     struct Track {
@@ -2782,7 +2993,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::HearAsk;
+    use super::{HearAsk, SelectAsk};
 
     use cutlass_model::{
         Draft, Micros, Segment, SegmentId, TimeRange, TrackId, TrackMode, TrackPath,
@@ -3144,6 +3355,12 @@ mod tests {
         ) -> Option<TrackPath> {
             Some(path.clone())
         }
+
+        /// The left half of a 2 by 1 frame, whatever is asked.
+        fn select(&mut self, _ask: &SelectAsk) -> Result<cutlass_effects::Selection, String> {
+            cutlass_effects::Selection::from_alpha(2, 1, &[255, 0], Micros(40_000))
+                .ok_or_else(|| "no selection".to_owned())
+        }
     }
 
     type TestRegistry =
@@ -3230,6 +3447,7 @@ mod tests {
                 "audio.normalize",
                 "track.start",
                 "track.poll",
+                "select.object",
                 "catalog.search",
                 "package.ensure",
                 "export.start",
@@ -3239,7 +3457,7 @@ mod tests {
                 "mcp.call",
             ]
         );
-        assert_eq!(TOOL_NAMES.len(), 27);
+        assert_eq!(TOOL_NAMES.len(), 28);
     }
 
     #[test]
@@ -5414,6 +5632,67 @@ mod tests {
                     }
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn select_object_cuts_the_clip_to_what_the_host_finds() {
+        let temp = Temp::new();
+        let mut registry = open_draft(&temp, Gate::refuse(), tracked_draft());
+        let run = |registry: &mut TestRegistry, name: &str, arguments: &str| {
+            registry.run_tool(&ToolCall {
+                id: "e".to_owned(),
+                name: name.to_owned(),
+                arguments: arguments.to_owned(),
+            })
+        };
+        let done = run(
+            &mut registry,
+            "select.object",
+            r#"{"segment_id":"v","box":[-0.5,0.5,0.5,-0.5],"shrink":2,"feather":3}"#,
+        );
+        assert!(!done.is_error, "{}", done.content);
+        assert!(done.content.contains("selected=0.500"), "{}", done.content);
+        let draft = registry.draft.session().draft();
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id == SegmentId::new("v"))
+            .unwrap();
+        let selection = cutlass_effects::segment_selection(draft, segment).unwrap();
+        assert_eq!((selection.shrink, selection.feather), (2, 3));
+        // Following sets the clip's custom Remove BG to the taps instead.
+        let followed = run(
+            &mut registry,
+            "select.object",
+            r#"{"segment_id":"v","taps":[{"x":0.5,"y":0.5}],"follow":true}"#,
+        );
+        assert!(!followed.is_error, "{}", followed.content);
+        let draft = registry.draft.session().draft();
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id == SegmentId::new("v"))
+            .unwrap();
+        let matting = cutlass_effects::segment_matting(draft, segment).unwrap();
+        assert_eq!(matting.mode, cutlass_effects::MattingMode::Custom);
+        let pick = &matting.picks[0];
+        assert_eq!(pick.frame, Micros(40_000));
+        assert!((pick.clicks[0].x - 0.75).abs() < 1e-9 && (pick.clicks[0].y - 0.25).abs() < 1e-9);
+        for refused in [
+            r#"{"segment_id":"v"}"#,
+            r#"{"segment_id":"v","box":[0,0,0,0.5]}"#,
+            r#"{"segment_id":"v","taps":[{"x":2,"y":0}]}"#,
+            r#"{"segment_id":"v","box":[-0.5,0.5,0.5,-0.5],"follow":true}"#,
+            r#"{"segment_id":"v","box":[-0.5,0.5,0.5,-0.5],"feather":999}"#,
+            r#"{"segment_id":"ghost","box":[-0.5,0.5,0.5,-0.5]}"#,
+        ] {
+            assert!(
+                run(&mut registry, "select.object", refused).is_error,
+                "{refused}"
+            );
         }
     }
 

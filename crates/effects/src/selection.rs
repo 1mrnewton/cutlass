@@ -32,7 +32,17 @@ pub struct Selection {
     pub frame: Micros,
     /// Keep everything but the object.
     pub invert: bool,
+    /// Pixels of the frame the edge is pulled in by, to leave behind a
+    /// rim of background the model took with the object.
+    #[serde(default)]
+    pub shrink: u16,
+    /// Pixels of the frame the edge fades over.
+    #[serde(default)]
+    pub feather: u16,
 }
+
+/// The widest [`Selection::shrink`] or [`Selection::feather`], in pixels.
+pub const MAX_SELECTION_EDGE: u16 = 256;
 
 impl Selection {
     /// Codes `alpha`, one byte per pixel with nonzero selected. `None` when
@@ -61,6 +71,8 @@ impl Selection {
             runs,
             frame,
             invert: false,
+            shrink: 0,
+            feather: 0,
         })
     }
 
@@ -84,11 +96,12 @@ impl Selection {
                 _ => return false,
             }
         }
-        sum == total
+        sum == total && self.shrink <= MAX_SELECTION_EDGE && self.feather <= MAX_SELECTION_EDGE
     }
 
-    /// One byte per pixel, 255 selected and 0 not, before `invert`. `None`
-    /// for a selection that is not [`Self::is_valid`].
+    /// One byte per pixel from 0 (not selected) to 255 (selected), before
+    /// `invert`: the coded pixels, pulled in by `shrink` and faded over
+    /// `feather`. `None` for a selection that is not [`Self::is_valid`].
     #[must_use]
     pub fn alpha(&self) -> Option<Vec<u8>> {
         if !self.is_valid() {
@@ -99,6 +112,17 @@ impl Selection {
         for run in &self.runs {
             alpha.resize(alpha.len() + *run as usize, value);
             value = !value;
+        }
+        let (width, height) = (self.width as usize, self.height as usize);
+        if self.shrink > 0 {
+            shrink(&mut alpha, width, height, usize::from(self.shrink));
+        }
+        if self.feather > 0 {
+            // Two box passes of half the width each: a soft ramp, not a step.
+            let radius = usize::from(self.feather).div_ceil(2);
+            for _ in 0..2 {
+                blur(&mut alpha, width, height, radius);
+            }
         }
         Some(alpha)
     }
@@ -123,6 +147,12 @@ impl Selection {
         fields.insert("runs".to_owned(), json!(self.runs));
         fields.insert("frame".to_owned(), json!(self.frame.0));
         fields.insert("invert".to_owned(), json!(self.invert));
+        if self.shrink > 0 {
+            fields.insert("shrink".to_owned(), json!(self.shrink));
+        }
+        if self.feather > 0 {
+            fields.insert("feather".to_owned(), json!(self.feather));
+        }
         fields
     }
 
@@ -131,6 +161,10 @@ impl Selection {
     #[must_use]
     pub fn from_fields(fields: &Map<String, Value>) -> Option<Self> {
         let side = |name: &str| u32::try_from(fields.get(name)?.as_u64()?).ok();
+        let edge = |name: &str| match fields.get(name) {
+            None => Some(0),
+            Some(value) => u16::try_from(value.as_u64()?).ok(),
+        };
         let (width, height) = (side("width")?, side("height")?);
         let total = pixels(width, height)?;
         let listed = fields.get("runs")?.as_array()?;
@@ -155,6 +189,8 @@ impl Selection {
                 .get("invert")
                 .and_then(Value::as_bool)
                 .unwrap_or_default(),
+            shrink: edge("shrink")?,
+            feather: edge("feather")?,
         };
         selection.is_valid().then_some(selection)
     }
@@ -238,6 +274,89 @@ impl Lookup<'_> {
     }
 }
 
+/// Take selected pixels within `reach` of an unselected one out, row then column, of a mask that is 0 or 255.
+fn shrink(alpha: &mut [u8], width: usize, height: usize, reach: usize) {
+    let mut line = Vec::new();
+    for y in 0..height {
+        let row = &mut alpha[y * width..(y + 1) * width];
+        erode_line(row.iter().copied(), &mut line, reach);
+        row.copy_from_slice(&line);
+    }
+    for x in 0..width {
+        erode_line((0..height).map(|y| alpha[y * width + x]), &mut line, reach);
+        for (y, value) in line.iter().enumerate() {
+            alpha[y * width + x] = *value;
+        }
+    }
+}
+
+/// `line` set to `values` with every pixel within `reach` of a 0 made 0.
+fn erode_line(values: impl Iterator<Item = u8>, line: &mut Vec<u8>, reach: usize) {
+    line.clear();
+    line.extend(values);
+    let len = line.len();
+    // How many unselected pixels come before each place.
+    let mut before = Vec::with_capacity(len + 1);
+    before.push(0_usize);
+    for value in line.iter() {
+        before.push(before[before.len() - 1] + usize::from(*value == 0));
+    }
+    for (index, value) in line.iter_mut().enumerate() {
+        let (low, high) = (index.saturating_sub(reach), index + reach + 1);
+        // Past the frame counts as selected, so an object the frame cuts
+        // still reaches its edge.
+        if before[high.min(len)] > before[low] {
+            *value = 0;
+        }
+    }
+}
+
+/// A box blur of `radius` pixels, row then column, with the frame's edge
+/// held.
+fn blur(alpha: &mut [u8], width: usize, height: usize, radius: usize) {
+    let mut line = Vec::new();
+    for y in 0..height {
+        let row = &mut alpha[y * width..(y + 1) * width];
+        blur_line(row.iter().copied(), &mut line, radius);
+        row.copy_from_slice(&line);
+    }
+    for x in 0..width {
+        blur_line((0..height).map(|y| alpha[y * width + x]), &mut line, radius);
+        for (y, value) in line.iter().enumerate() {
+            alpha[y * width + x] = *value;
+        }
+    }
+}
+
+fn blur_line(values: impl Iterator<Item = u8>, line: &mut Vec<u8>, radius: usize) {
+    line.clear();
+    line.extend(values);
+    let len = line.len();
+    if len == 0 {
+        return;
+    }
+    let mut sums = Vec::with_capacity(len + 1);
+    sums.push(0_u64);
+    for value in line.iter() {
+        sums.push(sums[sums.len() - 1] + u64::from(*value));
+    }
+    let last = len - 1;
+    for (index, value) in line.iter_mut().enumerate() {
+        let low = index.saturating_sub(radius);
+        let high = (index + radius).min(last);
+        let mut total = sums[high + 1] - sums[low];
+        // Past the frame the edge pixel repeats.
+        let first = sums[1];
+        let end = sums[len] - sums[last];
+        total += first * (radius.saturating_sub(index) as u64);
+        total += end * ((index + radius).saturating_sub(last) as u64);
+        let count = 2 * radius as u64 + 1;
+        #[allow(clippy::cast_possible_truncation)]
+        let mean = ((total + count / 2) / count) as u8;
+        *value = mean;
+    }
+}
+
 fn sides_ok(width: u32, height: u32) -> bool {
     (1..=MAX_SELECTION_SIDE).contains(&width) && (1..=MAX_SELECTION_SIDE).contains(&height)
 }
@@ -315,6 +434,8 @@ mod tests {
     fn the_fields_round_trip() {
         let selection = Selection {
             invert: true,
+            shrink: 0,
+            feather: 0,
             ..middle()
         };
         assert_eq!(
@@ -364,6 +485,8 @@ mod tests {
 
         let inverted = Selection {
             invert: true,
+            shrink: 0,
+            feather: 0,
             ..middle()
         };
         let mut rgba = vec![200_u8; 4 * 2 * 4];
@@ -421,5 +544,34 @@ mod tests {
                 .map(|a| if *a == 0 { 0 } else { 255 })
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn shrink_pulls_the_edge_in_and_feather_fades_it() {
+        // A 9 wide row band: columns 2 to 6 selected, over 5 rows.
+        let mut alpha = vec![0_u8; 9 * 5];
+        for y in 0..5 {
+            for x in 2..7 {
+                alpha[y * 9 + x] = 255;
+            }
+        }
+        let mut selection = Selection::from_alpha(9, 5, &alpha, Micros(0)).unwrap();
+        selection.shrink = 1;
+        let shrunk = selection.alpha().unwrap();
+        let row: Vec<u8> = shrunk[2 * 9..3 * 9].to_vec();
+        assert_eq!(row, [0, 0, 0, 255, 255, 255, 0, 0, 0]);
+        // The band touches the top and bottom of the frame and still does.
+        assert_eq!(shrunk[4], 255);
+        assert_eq!(shrunk[4 * 9 + 4], 255);
+        selection.shrink = 0;
+        selection.feather = 2;
+        let soft = selection.alpha().unwrap();
+        let row: Vec<u8> = soft[2 * 9..3 * 9].to_vec();
+        assert!(row[1] > 0 && row[1] < row[2] && row[2] < row[4], "{row:?}");
+        assert_eq!(row[4], 255);
+        let fields = selection.to_fields();
+        assert_eq!(Selection::from_fields(&fields), Some(selection.clone()));
+        selection.feather = MAX_SELECTION_EDGE + 1;
+        assert!(!selection.is_valid());
     }
 }

@@ -10,7 +10,8 @@
 
 use cutlass_effects::{COLOR_MASK, MASK, Mask, MaskArt, art_fits};
 use cutlass_model::{
-    Draft, MASK_KEYS, MaterialId, MaterialRef, RawMaterial, Segment, SegmentId, TrackType, mask_key,
+    Draft, MASK_KEYS, MASK_PEN_KEY, MaterialId, MaterialRef, RawMaterial, Segment, SegmentId,
+    TrackType, mask_key,
 };
 
 use super::{EditError, ensure_unlocked};
@@ -303,7 +304,7 @@ fn fresh(draft: &Draft, material_id: &MaterialId) -> Result<(), EditError> {
 /// plain names), dropping any keys `to` already had.
 fn rename_keys(segment: &mut Segment, from: Option<&str>, to: Option<&str>) {
     drop_keys(segment, to);
-    for name in MASK_KEYS {
+    for name in MASK_KEYS.into_iter().chain([MASK_PEN_KEY]) {
         let (old, new) = (mask_key(name, from), mask_key(name, to));
         for group in &mut segment.common_keyframes {
             if group.property_type == old {
@@ -315,7 +316,11 @@ fn rename_keys(segment: &mut Segment, from: Option<&str>, to: Option<&str>) {
 
 /// Take off the mask keys of record `record` (`None` for the plain names).
 fn drop_keys(segment: &mut Segment, record: Option<&str>) {
-    let names = MASK_KEYS.map(|name| mask_key(name, record));
+    let names: Vec<String> = MASK_KEYS
+        .into_iter()
+        .chain([MASK_PEN_KEY])
+        .map(|name| mask_key(name, record))
+        .collect();
     segment
         .common_keyframes
         .retain(|group| !names.contains(&group.property_type));

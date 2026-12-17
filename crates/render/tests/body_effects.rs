@@ -34,6 +34,7 @@ fn scene(effect: Option<&str>) -> Draft {
         .apply(
             0,
             &[Request::SetMask {
+                art: None,
                 segment_id: "square".into(),
                 material_id: "mask".into(),
                 mask: Some(Mask::new(MaskShape::Rectangle)),

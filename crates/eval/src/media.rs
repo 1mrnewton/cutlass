@@ -2336,6 +2336,76 @@ pub(crate) fn clip_frame(
     frame_at(draft, segment, time, canvas, true)
 }
 
+/// The map from `segment`'s own frame (-1 to 1 over what shows of it, y
+/// up) to its media's whole frame (-1 to 1 over every pixel decoded, y up),
+/// as `[a, b, c, d, e, f]` with `U = a·u + b·v + c` and `V = d·u + e·v + f`.
+/// A fill or a crop by hand shows part of the frame, while a selection is
+/// made on the whole of it; without a crop the two are the same.
+pub(crate) fn crop_to_whole(draft: &Draft, segment: &Segment) -> [f64; 6] {
+    const SAME: [f64; 6] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
+        return SAME;
+    };
+    let Some(whole) = u32::try_from(video.width)
+        .ok()
+        .zip(u32::try_from(video.height).ok())
+        .filter(|&(width, height)| width > 0 && height > 0)
+    else {
+        return SAME;
+    };
+    let Some((crop, shown)) = gpu_crop(video.crop, video.crop_scale, whole) else {
+        return SAME;
+    };
+    let (w, h) = (f64::from(whole.0), f64::from(whole.1));
+    let (ow, oh) = (f64::from(shown.0), f64::from(shown.1));
+    let [a0, a1, a2, a3, a4, a5] = crop.0;
+    // Own frame to shown pixels, through the crop to source pixels, to the
+    // whole frame: an affine map, read off at three points.
+    let at = |u: f64, v: f64| {
+        let (x, y) = ((u + 1.0) * 0.5 * ow, (1.0 - v) * 0.5 * oh);
+        let (sx, sy) = (a0 * x + a1 * y + a2, a3 * x + a4 * y + a5);
+        (sx * 2.0 / w - 1.0, 1.0 - sy * 2.0 / h)
+    };
+    let (o, right, up) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+    let map = [
+        right.0 - o.0,
+        up.0 - o.0,
+        o.0,
+        right.1 - o.1,
+        up.1 - o.1,
+        o.1,
+    ];
+    if map.iter().all(|value| value.is_finite()) {
+        map
+    } else {
+        SAME
+    }
+}
+
+/// Canvas pixel centre to `segment`'s media's whole frame at `time`, where
+/// its selection is measured: [`clip_frame`] carried through
+/// [`crop_to_whole`].
+pub(crate) fn selection_frame(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    canvas: (u32, u32),
+) -> Option<Projective> {
+    let [r0a, r0b, r0c, r1a, r1b, r1c, g, h, i] = clip_frame(draft, segment, time, canvas)?.0;
+    let [a, b, c, d, e, f] = crop_to_whole(draft, segment);
+    Some(Projective([
+        a * r0a + b * r1a + c * g,
+        a * r0b + b * r1b + c * h,
+        a * r0c + b * r1c + c * i,
+        d * r0a + e * r1a + f * g,
+        d * r0b + e * r1b + f * h,
+        d * r0c + e * r1c + f * i,
+        g,
+        h,
+        i,
+    ]))
+}
+
 /// As [`clip_frame`], a shape's frame its keyed outline when `keyed`, else
 /// the outline it is stored with, so only the clip's own move, turn, scale
 /// and camera change it.

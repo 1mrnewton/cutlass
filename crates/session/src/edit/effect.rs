@@ -544,7 +544,10 @@ mod tests {
             segment_id: SegmentId::new("a"),
         };
         let revision = session.revision();
-        assert_eq!(session.apply(revision, &[wrong]), Err(EditError::EffectTarget));
+        assert_eq!(
+            session.apply(revision, &[wrong]),
+            Err(EditError::EffectTarget)
+        );
     }
 
     #[test]

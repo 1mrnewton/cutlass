@@ -21,7 +21,8 @@
 //! ([`cutlass_model::mask_key`]).
 
 use cutlass_model::{
-    Draft, KeyframeGraph, MASK_KEYS, MaterialId, MaterialRef, Micros, Segment, mask_key, sample,
+    Draft, KeyframeGraph, MASK_KEYS, MASK_PEN_KEY, MaterialId, MaterialRef, Micros, Segment,
+    mask_key, sample, sample_nth,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -600,6 +601,39 @@ impl ListedMask {
     #[must_use]
     pub fn at(&self, segment: &Segment, graphs: &[KeyframeGraph], time: Micros) -> Mask {
         self.mask.keyed(segment, graphs, time, self.key_record())
+    }
+
+    /// Its drawing as its keys move it at timeline `time`: a pen mask
+    /// keyed on [`MASK_PEN_KEY`] takes each anchor from the keys, its
+    /// handles going with it. A key with too few numbers for the drawing
+    /// leaves the points it lacks where they are drawn.
+    #[must_use]
+    pub fn art_at(
+        &self,
+        segment: &Segment,
+        graphs: &[KeyframeGraph],
+        time: Micros,
+    ) -> Option<MaskArt> {
+        let mut art = self.art.clone()?;
+        let MaskArt::Pen { points } = &mut art else {
+            return Some(art);
+        };
+        let name = mask_key(MASK_PEN_KEY, self.key_record());
+        let groups = &segment.common_keyframes;
+        if !groups.iter().any(|group| group.property_type == name) {
+            return Some(art);
+        }
+        let offset = time.0.saturating_sub(segment.target.start.0);
+        for (index, point) in points.iter_mut().enumerate() {
+            for (axis, place) in point.at.iter_mut().enumerate() {
+                let nth = index.saturating_mul(2).saturating_add(axis);
+                if let Some(Some(value)) = sample_nth(groups, graphs, &[name.as_str()], offset, nth)
+                {
+                    *place = value;
+                }
+            }
+        }
+        Some(art)
     }
 }
 

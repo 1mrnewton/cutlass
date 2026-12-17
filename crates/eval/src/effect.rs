@@ -28,7 +28,7 @@ use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample, rgba_len};
 use crate::EvalError;
 use crate::canvas::project_canvas;
 use crate::gpu::{GpuLayer, GpuSource, SelectionCut};
-use crate::media::clip_frame;
+use crate::media::{clip_frame, selection_frame};
 
 /// Where a layer keyed `(layer, track_index, segment_index)` is drawn, its
 /// layer from [`cutlass_model::PaintLayers`]: the order
@@ -653,9 +653,14 @@ pub(crate) fn clip_passes(
             height,
         ));
     }
+    // A selection is measured on the media's whole frame, which a fill or
+    // a crop shows only part of.
     if let Some(selection) = cutlass_effects::segment_selection(draft, segment)
         && let Some(alpha) = selection.alpha()
+        && let Some(whole) = selection_frame(draft, segment, time, (width, height))
     {
+        #[allow(clippy::cast_possible_truncation)]
+        let frame = whole.0.map(|value| value as f32);
         passes.push(GpuLayer::cut(
             GpuSource::Select(SelectionCut {
                 width: selection.width,
@@ -1269,9 +1274,8 @@ pub(crate) fn drawn_masks(
         .map(|listed| {
             let mask = listed.at(segment, &draft.keyframe_graph_list, time);
             let art = listed
-                .art
-                .as_ref()
-                .and_then(|art| crate::mask_art::art_picture(art, &mask, canvas));
+                .art_at(segment, &draft.keyframe_graph_list, time)
+                .and_then(|art| crate::mask_art::art_picture(&art, &mask, canvas));
             cutlass_effects::DrawnMask { mask, art }
         })
         .collect()
@@ -1454,7 +1458,7 @@ fn selected(
     time: Micros,
 ) -> CpuBytes {
     let (width, height) = (input.width(), input.height());
-    let Some(frame) = clip_frame(draft, segment, time, (width, height)) else {
+    let Some(frame) = selection_frame(draft, segment, time, (width, height)) else {
         return input;
     };
     let mut rgba = input.rgba().to_vec();

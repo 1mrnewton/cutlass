@@ -1137,14 +1137,47 @@ pub enum Request {
         #[serde(default)]
         clean_up: f64,
     },
+    /// Key the outline of the clip's pen mask at `index` (0 the first) at
+    /// `offset` from the clip's start: `points` is each anchor there, in
+    /// the drawing's order and its box's units.
+    KeyMaskPoints {
+        segment_id: SegmentId,
+        #[serde(default)]
+        index: usize,
+        offset: Micros,
+        points: Vec<[f64; 2]>,
+    },
+    /// Lift a copy of the picture clip `segment_id` onto its own lane
+    /// `track_id` (opened just above the clip's when missing) as clip
+    /// `lift_id` from `start` to `end`: the same footage at the same times,
+    /// framed and posed as the clip, so it lies exactly on the clip where
+    /// they overlap and may run before and after it. It leaves the clip's
+    /// masks, transition, animations, markers and beats; `mask` (and `art`
+    /// for a pen or brush) cuts the object out.
+    Lift {
+        segment_id: SegmentId,
+        lift_id: SegmentId,
+        track_id: TrackId,
+        start: Micros,
+        end: Micros,
+        #[serde(default)]
+        mask: Option<cutlass_effects::Mask>,
+        #[serde(default)]
+        art: Option<cutlass_effects::MaskArt>,
+    },
     /// Mask the clip with `mask`, in the clip's own frame, or take its mask
-    /// off with `None`.
+    /// off with `None`. A pen or brush mask is drawn from `art`, as in
+    /// [`Request::AddMask`].
     SetMask {
         segment_id: SegmentId,
         /// Left out, the host names a new record `<segment>-<kind>`.
         #[serde(default)]
         material_id: MaterialId,
         mask: Option<cutlass_effects::Mask>,
+        /// What a pen or brush mask is drawn from; a mask already drawn
+        /// keeps its own when this is left out.
+        #[serde(default)]
+        art: Option<cutlass_effects::MaskArt>,
     },
     /// Put `mask` at the end of the clip's masks, as record `material_id`;
     /// with `color`, at the end of the masks on its colour work. A clip

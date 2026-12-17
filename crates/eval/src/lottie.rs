@@ -731,6 +731,7 @@ mod tests {
             .apply(
                 0,
                 &[cutlass_session::Request::SetMask {
+                    art: None,
                     segment_id: SegmentId::new("shape"),
                     material_id: "mask".into(),
                     mask: Some(mask),
@@ -781,6 +782,7 @@ mod tests {
             .apply(
                 0,
                 &[cutlass_session::Request::SetMask {
+                    art: None,
                     segment_id: SegmentId::new("shape"),
                     material_id: "mask".into(),
                     mask: Some(mask),

@@ -1,6 +1,6 @@
 //! A clip's mask (see `cutlass_effects::mask`).
 
-use cutlass_effects::{MATTING, Mask, Matting, REMOVAL, Removal, SELECTION, Selection};
+use cutlass_effects::{MATTING, Mask, MaskArt, Matting, REMOVAL, Removal, SELECTION, Selection};
 use cutlass_model::{Draft, MaterialId, MaterialRef, RawMaterial, SegmentId, TrackType};
 use serde_json::{Map, Value};
 
@@ -9,14 +9,16 @@ use super::{EditError, ensure_unlocked, masks};
 /// Mask `segment_id` with `mask`, or take its mask off with `None`: the
 /// clip's first mask, the others staying as they are. A mask another clip
 /// shares is left to that clip; this clip gets its own, named
-/// `material_id`.
+/// `material_id`. A pen or brush mask is drawn from `art`; left out, a mask
+/// already drawn keeps its own.
 pub fn set_mask(
     draft: &mut Draft,
     segment_id: &SegmentId,
     material_id: &MaterialId,
     mask: Option<&Mask>,
+    art: Option<&MaskArt>,
 ) -> Result<(), EditError> {
-    set_first(draft, segment_id, material_id, mask, false)
+    set_first(draft, segment_id, material_id, mask, art, false)
 }
 
 /// Limit `segment_id`'s colour work to `mask`, or take that limit off with
@@ -29,7 +31,7 @@ pub fn set_color_mask(
     material_id: &MaterialId,
     mask: Option<&Mask>,
 ) -> Result<(), EditError> {
-    set_first(draft, segment_id, material_id, mask, true)
+    set_first(draft, segment_id, material_id, mask, None, true)
 }
 
 /// Set, change or take off the clip's first mask of its kind, by the list
@@ -39,14 +41,13 @@ fn set_first(
     segment_id: &SegmentId,
     material_id: &MaterialId,
     mask: Option<&Mask>,
+    art: Option<&MaskArt>,
     color: bool,
 ) -> Result<(), EditError> {
     let count = masks::count(draft, segment_id, color)?;
     match (mask, count > 0) {
-        (Some(mask), true) => {
-            masks::edit_mask(draft, segment_id, 0, material_id, mask, None, color)
-        }
-        (Some(mask), false) => masks::add_mask(draft, segment_id, material_id, mask, None, color),
+        (Some(mask), true) => masks::edit_mask(draft, segment_id, 0, material_id, mask, art, color),
+        (Some(mask), false) => masks::add_mask(draft, segment_id, material_id, mask, art, color),
         (None, true) => masks::remove_mask(draft, segment_id, 0, color),
         (None, false) => Ok(()),
     }
@@ -208,7 +209,7 @@ mod tests {
             .push(Segment::new("a", "m", TimeRange::new(0, 1_000_000)));
         let a = SegmentId::new("a");
         let circle = Mask::new(MaskShape::Circle);
-        set_mask(&mut draft, &a, &MaterialId::new("k"), Some(&circle)).unwrap();
+        set_mask(&mut draft, &a, &MaterialId::new("k"), Some(&circle), None).unwrap();
         assert_eq!(
             segment_mask(&draft, &draft.tracks[0].segments[0]),
             Some(circle)
@@ -217,7 +218,7 @@ mod tests {
             rotation: 30.0,
             ..Mask::new(MaskShape::Star)
         };
-        set_mask(&mut draft, &a, &MaterialId::new("k2"), Some(&star)).unwrap();
+        set_mask(&mut draft, &a, &MaterialId::new("k2"), Some(&star), None).unwrap();
         assert_eq!(
             segment_mask(&draft, &draft.tracks[0].segments[0]),
             Some(star)
@@ -228,7 +229,7 @@ mod tests {
             ..star
         };
         assert_eq!(
-            set_mask(&mut draft, &a, &MaterialId::new("k3"), Some(&bad)),
+            set_mask(&mut draft, &a, &MaterialId::new("k3"), Some(&bad), None),
             Err(EditError::Mask)
         );
         // A colour mask sits beside the clip's mask and goes on its own.
@@ -236,7 +237,7 @@ mod tests {
         let segment = &draft.tracks[0].segments[0];
         assert_eq!(segment_color_mask(&draft, segment), Some(circle));
         assert_eq!(segment_mask(&draft, segment), Some(star));
-        set_mask(&mut draft, &a, &MaterialId::new("k3"), None).unwrap();
+        set_mask(&mut draft, &a, &MaterialId::new("k3"), None, None).unwrap();
         assert_eq!(draft.materials.common_mask.len(), 1);
         set_color_mask(&mut draft, &a, &MaterialId::new("c2"), None).unwrap();
         assert!(draft.materials.common_mask.is_empty());
@@ -268,7 +269,7 @@ mod tests {
         let mut draft = one_clip();
         let a = SegmentId::new("a");
         let circle = Mask::new(MaskShape::Circle);
-        set_mask(&mut draft, &a, &MaterialId::new("k"), Some(&circle)).unwrap();
+        set_mask(&mut draft, &a, &MaterialId::new("k"), Some(&circle), None).unwrap();
         super::set_selection(&mut draft, &a, &MaterialId::new("s"), Some(&selection())).unwrap();
         let segment = &draft.tracks[0].segments[0];
         assert_eq!(segment_selection(&draft, segment), Some(selection()));

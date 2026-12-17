@@ -357,7 +357,10 @@ pub fn key_values(
         });
     }
     for (property, value) in values {
-        if !is_keyable(property) {
+        // A pen outline is keyed whole, by key_mask_points.
+        let pen = cutlass_model::mask_key_parts(property)
+            .is_some_and(|(base, _)| base == cutlass_model::MASK_PEN_KEY);
+        if !is_keyable(property) || pen {
             return Err(EditError::KeyName {
                 name: property.clone(),
             });
@@ -546,6 +549,44 @@ pub fn unkey_values(
         return Err(EditError::NoKey);
     }
     prune(draft, &graphs);
+    Ok(())
+}
+
+/// Key the outline of the pen mask at `index` (0 the first) among
+/// `segment_id`'s clip masks at `offset` from its start: `points` holds
+/// each anchor where it stands then, in the drawing's order and its box's
+/// units, one for each point of the drawing. Between keys each anchor
+/// moves from one to the next, its handles going with it.
+pub fn key_mask_points(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    index: usize,
+    offset: Micros,
+    points: &[[f64; 2]],
+) -> Result<(), EditError> {
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    let listed =
+        cutlass_effects::segment_masks(draft, &draft.tracks[track_index].segments[segment_index]);
+    let listed = listed.get(index).ok_or(EditError::Mask)?;
+    let fits = matches!(
+        &listed.art,
+        Some(cutlass_effects::MaskArt::Pen { points: drawn }) if drawn.len() == points.len()
+    );
+    let finite = points
+        .iter()
+        .flatten()
+        .all(|value| value.is_finite() && value.abs() <= 4.0);
+    if !fits || !finite {
+        return Err(EditError::MaskArt);
+    }
+    let name = cutlass_model::mask_key(cutlass_model::MASK_PEN_KEY, listed.key_record());
+    let segment = keyed(draft, segment_id, offset)?;
+    cutlass_model::put_values(
+        segment,
+        &name,
+        offset,
+        points.iter().flatten().copied().collect(),
+    );
     Ok(())
 }
 
@@ -1341,5 +1382,55 @@ mod tests {
             assert_eq!(super::refused(key, 1.5), Some("0 to 1"), "{key}");
             assert_eq!(super::refused(key, -0.2), Some("0 to 1"), "{key}");
         }
+    }
+
+    #[test]
+    fn a_pen_outline_takes_keys_whole_and_moves_between_them() {
+        let mut session = open();
+        let point = |x: f64, y: f64| serde_json::json!({"at": [x, y], "handle_in": [0, 0], "handle_out": [0, 0], "round": 0});
+        let pen: Request = serde_json::from_value(serde_json::json!({
+            "op": "set_mask", "segment_id": "a", "material_id": "a-pen",
+            "mask": {"shape": "pen", "x": 0, "y": 0, "width": 1, "height": 1, "rotation": 0, "feather": 0, "round": 0, "invert": false},
+            "art": {"kind": "pen", "points": [point(-0.5, 0.5), point(0.5, 0.5), point(0.0, -0.5)]},
+        }))
+        .unwrap();
+        session.apply(session.revision(), &[pen]).unwrap();
+        let key = |offset: i64, dx: f64| Request::KeyMaskPoints {
+            segment_id: "a".into(),
+            index: 0,
+            offset: Micros(offset),
+            points: vec![[-0.5 + dx, 0.5], [0.5 + dx, 0.5], [dx, -0.5]],
+        };
+        session
+            .apply(session.revision(), &[key(0, 0.0), key(1_000_000, 0.4)])
+            .unwrap();
+        let draft = session.draft();
+        let segment = &draft.tracks[0].segments[0];
+        let listed = &cutlass_effects::segment_masks(draft, segment)[0];
+        let halfway = listed
+            .art_at(segment, &draft.keyframe_graph_list, Micros(500_000))
+            .unwrap();
+        let cutlass_effects::MaskArt::Pen { points } = halfway else {
+            panic!("a pen drawing")
+        };
+        assert!((points[1].at[0] - 0.7).abs() < 1e-9, "{:?}", points[1].at);
+        assert!((points[2].at[1] + 0.5).abs() < 1e-9);
+        // The wrong number of points, or the outline through key_values, is refused.
+        let short = Request::KeyMaskPoints {
+            segment_id: "a".into(),
+            index: 0,
+            offset: Micros(0),
+            points: vec![[0.0, 0.0]],
+        };
+        assert_eq!(
+            session.apply(session.revision(), &[short]),
+            Err(EditError::MaskArt)
+        );
+        let single = Request::KeyValues {
+            segment_id: "a".into(),
+            offset: Micros(0),
+            values: vec![(cutlass_model::MASK_PEN_KEY.to_owned(), 0.0)],
+        };
+        assert!(session.apply(session.revision(), &[single]).is_err());
     }
 }

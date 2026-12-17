@@ -24,6 +24,7 @@ mod import;
 mod keyframe;
 mod lane;
 mod layer;
+mod lift;
 mod linkage;
 mod lock;
 mod lut;
@@ -1505,11 +1506,38 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             color,
             [*strength, *shadow, *feather, *clean_up],
         ),
+        Request::KeyMaskPoints {
+            segment_id,
+            index,
+            offset,
+            points,
+        } => keyframe::key_mask_points(draft, segment_id, *index, *offset, points),
+        Request::Lift {
+            segment_id,
+            lift_id,
+            track_id,
+            start,
+            end,
+            mask,
+            art,
+        } => lift::lift(
+            draft,
+            &lift::Lift {
+                segment_id,
+                lift_id,
+                track_id,
+                start: *start,
+                end: *end,
+                mask: mask.as_ref(),
+                art: art.as_ref(),
+            },
+        ),
         Request::SetMask {
             segment_id,
             material_id,
             mask,
-        } => mask::set_mask(draft, segment_id, material_id, mask.as_ref()),
+            art,
+        } => mask::set_mask(draft, segment_id, material_id, mask.as_ref(), art.as_ref()),
         Request::AddMask {
             segment_id,
             material_id,
@@ -1710,12 +1738,22 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             height,
             duration,
         } => replace::link_media(draft, material_id, path, (*width, *height), *duration),
-        Request::InsertTrack { track_id, kind } => track::insert_track(draft, track_id, kind),
+        // A lane added on purpose may stay empty, so the project keeps
+        // its empty lanes when it is opened again.
+        Request::InsertTrack { track_id, kind } => {
+            track::insert_track(draft, track_id, kind)?;
+            draft.config.lanes_kept = true;
+            Ok(())
+        }
         Request::InsertTrackAt {
             track_id,
             kind,
             index,
-        } => track::insert_track_at(draft, track_id, kind, *index),
+        } => {
+            track::insert_track_at(draft, track_id, kind, *index)?;
+            draft.config.lanes_kept = true;
+            Ok(())
+        }
         Request::RemoveTrack { track_id } => track::remove_track(draft, track_id),
         Request::RenameTrack { track_id, name } => track::rename_track(draft, track_id, name),
         Request::AddTimeMark {

@@ -923,6 +923,29 @@ impl Tracking for Headless {
     ) -> Option<cutlass_model::TrackPath> {
         crate::shell::clip_path(draft, clip, path)
     }
+
+    /// Runs MobileSAM on the clip's frame before it answers, downloading
+    /// it first when it is not on this machine.
+    fn select(
+        &mut self,
+        ask: &cutlass_agent::SelectAsk,
+    ) -> Result<cutlass_effects::Selection, String> {
+        let clicks: Vec<cutlass_picks::select::ClipClick> = ask
+            .taps
+            .iter()
+            .map(|&(clip, keep)| cutlass_picks::select::ClipClick { clip, keep })
+            .collect();
+        self.0
+            .borrow_mut()
+            .select_object_now(
+                &ask.segment_id,
+                ask.at_us.map(cutlass_model::Micros),
+                &clicks,
+                ask.area,
+                ask.snap,
+            )
+            .map_err(|error| error.to_string())
+    }
 }
 
 impl Export for Headless {

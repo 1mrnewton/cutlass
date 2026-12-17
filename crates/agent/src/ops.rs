@@ -329,6 +329,7 @@ mod tests {
         ("set_camera_blades", &["add_camera"]),
         ("set_camera_preset", &["add_camera"]),
         ("set_effect_fit", &["add_effect"]),
+        ("key_mask_points", &["add_mask"]),
     ];
 
     fn requests(json: &str) -> Vec<Request> {

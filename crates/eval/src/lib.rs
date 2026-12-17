@@ -148,6 +148,19 @@ pub fn clip_point(
     media::clip_frame(draft, segment, time, canvas)?.apply(x, y)
 }
 
+/// A point in `segment`'s own picture (-1 to 1 over what shows of it, y up)
+/// on its media's whole frame, where a selection is made: they differ when
+/// the clip is filled or cropped.
+#[must_use]
+pub fn whole_frame_point(
+    draft: &cutlass_model::Draft,
+    segment: &cutlass_model::Segment,
+    (u, v): (f64, f64),
+) -> (f64, f64) {
+    let [a, b, c, d, e, f] = media::crop_to_whole(draft, segment);
+    (a * u + b * v + c, d * u + e * v + f)
+}
+
 /// The map from a canvas pixel to `segment`'s own picture (-1 to 1 each
 /// way, y up) at `time`, as `((a·x + b·y + c) / w, (d·x + e·y + f) / w)`
 /// with `w = g·x + h·y + i`, positive in front of the camera: the frame a
@@ -242,5 +255,46 @@ mod tests {
         assert_eq!(at(360.0, 640.0), (0.0, 0.0));
         assert_eq!(at(0.0, 0.0), (-1.0, 1.0));
         assert_eq!(at(720.0, 1280.0), (1.0, -1.0));
+    }
+
+    #[test]
+    fn a_filled_clip_shows_the_middle_of_its_whole_frame() {
+        let mut draft = Draft::empty("D");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        draft.materials.videos.push(cutlass_model::MaterialVideo {
+            id: "wide".into(),
+            width: 200,
+            height: 100,
+            ..cutlass_model::MaterialVideo::default()
+        });
+        draft.tracks[0].id = "main".into();
+        draft.tracks[0]
+            .segments
+            .push(Segment::new("s", "wide", TimeRange::new(0, 1_000_000)));
+        let near =
+            |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-9 && (b - d).abs() < 1e-9;
+        let segment = draft.tracks[0].segments[0].clone();
+        assert!(near(
+            super::whole_frame_point(&draft, &segment, (1.0, 0.5)),
+            (1.0, 0.5)
+        ));
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetFit {
+                    segment_id: "s".into(),
+                    fit: cutlass_session::CanvasFit::Fill,
+                }],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let segment = &draft.tracks[0].segments[0];
+        // The canvas shows the middle half of the frame's width.
+        let right = super::whole_frame_point(draft, segment, (1.0, 0.0));
+        let corner = super::whole_frame_point(draft, segment, (-1.0, 1.0));
+        assert!(near(right, (0.5, 0.0)), "{right:?}");
+        assert!(near(corner, (-0.5, 1.0)), "{corner:?}");
     }
 }

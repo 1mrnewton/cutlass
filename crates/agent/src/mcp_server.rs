@@ -307,7 +307,12 @@ fn tool_list() -> Vec<Value> {
 pub(crate) fn takes_object(tool: &str) -> bool {
     matches!(
         tool,
-        "draft.apply" | "sandbox.run" | "track.start" | "settings.set" | "mcp.call"
+        "draft.apply"
+            | "sandbox.run"
+            | "track.start"
+            | "select.object"
+            | "settings.set"
+            | "mcp.call"
     )
 }
 
@@ -357,6 +362,44 @@ pub(crate) fn input_schema(tool: &str) -> Value {
                 },
             },
             "required": ["target", "at_us", "box"],
+        });
+    }
+    if tool == "select.object" {
+        let unit = "in the clip's own picture: -1 to 1 across it, y up";
+        return json!({
+            "type": "object",
+            "properties": {
+                "segment_id": { "type": "string", "description": "The video or photo clip's id." },
+                "at_us": {
+                    "type": "integer",
+                    "description": "The timeline time of the frame to select on; the clip's first frame when left out.",
+                },
+                "taps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "x": { "type": "number" },
+                            "y": { "type": "number" },
+                            "keep": { "type": "boolean", "description": "false takes out what is under it; true when left out." },
+                        },
+                        "required": ["x", "y"],
+                    },
+                    "description": format!("Taps on the object, {unit}."),
+                },
+                "box": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": format!("x0, y0, x1, y1: two opposite corners of a box around the object, {unit}."),
+                },
+                "shrink": { "type": "integer", "description": "Pixels of the media the edge is pulled in by (0 to 256)." },
+                "feather": { "type": "integer", "description": "Pixels of the media the edge fades over (0 to 256)." },
+                "invert": { "type": "boolean", "description": "Keep everything but the object." },
+                "follow": { "type": "boolean", "description": "Follow the tapped object through a video with Remove BG's custom removal instead of holding one frame's outline." },
+            },
+            "required": ["segment_id"],
         });
     }
     if tool == "mcp.call" {

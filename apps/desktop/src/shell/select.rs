@@ -256,6 +256,48 @@ impl Shell {
 }
 
 impl Shell {
+    /// The selection taps and a box make on `segment_id`'s frame at
+    /// timeline `time` (its first frame when `None`), for an agent: the
+    /// model downloads first when it is not on this machine, and is kept
+    /// for the next call. Slow, so only a host with no screen calls it.
+    pub fn select_object_now(
+        &mut self,
+        segment_id: &SegmentId,
+        time: Option<Micros>,
+        clicks: &[ClipClick],
+        area: Option<cutlass_picks::select::ClipBox>,
+    ) -> Result<cutlass_effects::Selection, ShellError> {
+        if !vision_model_here() {
+            let model = &cutlass_picks::models::SELECT_DOWNLOAD;
+            let root = Shell::home().models();
+            let published = cutlass_download::fetch_model(model, &root, &|| false, &|_| {})
+                .map_err(|error| {
+                    ShellError::Unavailable(format!(
+                        "the selection model did not download: {error}"
+                    ))
+                })?;
+            cutlass_picks::models::install(model, &published, &root.join(model.folder)).map_err(
+                |error| {
+                    ShellError::Unavailable(format!("the selection model did not install: {error}"))
+                },
+            )?;
+        }
+        let draft = self.session_draft()?;
+        let start = super::placed(draft, segment_id)
+            .map(|(segment, _)| segment.target.start)
+            .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
+        let picking = self.picking_of(segment_id.clone(), time.unwrap_or(start))?;
+        let mut model = match self.vision.take() {
+            Some(model) => model,
+            None => load_vision()?,
+        };
+        let found = model.select_in(&self.readers, &frame_key(&picking), clicks, area);
+        self.vision = Some(model);
+        found.map_err(|refused| ShellError::Unavailable(refused.0))
+    }
+}
+
+impl Shell {
     /// Whether a click on the preview can find the subject of the track
     /// being set up: the selection model is on this machine.
     pub fn track_subject_enabled(&self) -> bool {

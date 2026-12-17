@@ -123,7 +123,8 @@ pub use retouch::{
     Skin, SkinKey, keyed_skin, segment_skin, segment_skin_at,
 };
 pub use selection::{
-    MAX_SELECTION_SIDE, SELECTION, Selection, segment_has_selection, segment_selection,
+    MAX_SELECTION_EDGE, MAX_SELECTION_SIDE, SELECTION, Selection, segment_has_selection,
+    segment_selection,
 };
 pub use source::{
     AnimSpan, EffectSource, PACKAGE_UNIFORM_BYTES, PACKAGE_WGSL, PackagePaint, PackagePass,

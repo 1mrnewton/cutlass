@@ -677,6 +677,7 @@ name = "cutlass-agent"
 version = "0.8.0"
 dependencies = [
  "cutlass-agent",
+ "cutlass-effects",
  "cutlass-model",
  "cutlass-session",
  "cutlass-settings",

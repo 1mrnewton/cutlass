@@ -124,6 +124,50 @@ impl SelectModel {
             .ok_or_else(|| Refused::new("the object could not be found"))
     }
 
+    /// The selection that `clicks` and the box `area` (two opposite
+    /// corners in the clip's own picture, -1 to 1, y up) make on `key`'s
+    /// frame; a box alone is enough.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the frame cannot be read, there is no tap and no
+    /// box, or nothing is found.
+    pub fn select_in(
+        &mut self,
+        readers: &ReaderFactory,
+        key: &FrameKey,
+        clicks: &[ClipClick],
+        area: Option<ClipBox>,
+    ) -> Result<Selection, Refused> {
+        self.encode(readers, key)?;
+        let (width, height) = self.size;
+        let taps = source_clicks(clicks, width, height);
+        let area = area.map(|(low, high)| {
+            let corners = source_clicks(
+                &[
+                    ClipClick {
+                        clip: low,
+                        keep: true,
+                    },
+                    ClipClick {
+                        clip: high,
+                        keep: true,
+                    },
+                ],
+                width,
+                height,
+            );
+            [corners[0].x, corners[0].y, corners[1].x, corners[1].y]
+        });
+        let mask = self.sam.select_in(&taps, area).map_err(|error| {
+            cutlass_logger::error!("select object: {error:?}");
+            Refused::new("the object could not be found; tap on it or draw a box around it")
+        })?;
+        Selection::from_alpha(mask.width, mask.height, &mask.alpha, key.source)
+            .filter(|selection| selection.selected() > 0)
+            .ok_or_else(|| Refused::new("nothing was found there"))
+    }
+
     /// The box around the object `clicks` land on, in the clip's own
     /// picture: the low corner (left, top) then the high one.
     ///

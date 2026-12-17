@@ -72,9 +72,9 @@ pub use skill::{Skill, SkillError, SkillLibrary, SkillPlan, parse_skill_md};
 pub use subagent::{Subagent, SubagentError, SubagentResult, allowed_tools, parent_apply};
 pub use tools::{
     Catalog, EXPORT_SIDES, Export, ExportAsk, Frame, HearAsk, Invocation, Media, MediaInfo,
-    Packages, Player, RESULT_LIMIT, Registry, SayAsk, SoundAsk, Speech, SpeechJob, SpeechPoll,
-    TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking, assistant_approvals, catalog_answer,
-    pending_approvals, tool_definitions,
+    Packages, Player, RESULT_LIMIT, Registry, SayAsk, SelectAsk, SelectEdge, SoundAsk, Speech,
+    SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
+    assistant_approvals, catalog_answer, pending_approvals, tool_definitions,
 };
 pub use translate::{
     Line as CaptionLine, MAX_LINE as MAX_TRANSLATED_LINE, TRANSLATE_BATCH, TRANSLATE_PROMPT,

@@ -807,6 +807,8 @@ pub enum Request {
         color: String,
         width: f64,
         opacity: f64,
+        /// Left out, solid (0).
+        #[serde(default)]
         style: i32,
     },
     /// Draw the shape's stroke with `cap` ends (a line's two ends, a
@@ -820,6 +822,8 @@ pub enum Request {
     /// every corner, or one per corner. Zeros take the rounding off.
     SetShapeCorners {
         segment_id: SegmentId,
+        /// One number, or a list of one or four.
+        #[serde(deserialize_with = "one_or_many")]
         radius: Vec<f64>,
     },
     /// Cast a `color` shadow `distance` canvas pixels away at `angle`
@@ -902,6 +906,8 @@ pub enum Request {
     /// `material_id` names the new `mix_mode` material.
     SetBlend {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         mode: String,
     },
@@ -1037,6 +1043,8 @@ pub enum Request {
     /// `saturation` and `lightness` from -1 to 1. All zero takes it off.
     SetHsl {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         color: u8,
         hue: f64,
@@ -1048,6 +1056,8 @@ pub enum Request {
     /// straight line.
     SetCurve {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         channel: String,
         points: Vec<[f64; 2]>,
@@ -1056,6 +1066,8 @@ pub enum Request {
     /// puck at `x`, `y` inside the unit circle, the ring at `luma`.
     SetWheel {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         wheel: String,
         x: f64,
@@ -1103,6 +1115,8 @@ pub enum Request {
     /// `strength`, from 0 to 1; an empty text takes the LUT off.
     SetLut {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         name: String,
         cube: Option<String>,
@@ -1127,6 +1141,8 @@ pub enum Request {
     /// off with `None`.
     SetMask {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         mask: Option<cutlass_effects::Mask>,
     },
@@ -1135,6 +1151,8 @@ pub enum Request {
     /// lists eight of each at most.
     AddMask {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         mask: cutlass_effects::Mask,
         /// What a text, brush or pen mask is drawn from.
@@ -1149,6 +1167,8 @@ pub enum Request {
     EditMask {
         segment_id: SegmentId,
         index: usize,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         mask: cutlass_effects::Mask,
         /// A new drawing for a text, brush or pen mask; without one it
@@ -1186,6 +1206,8 @@ pub enum Request {
     /// with `None`. The matte itself is made by a job after.
     SetMatting {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         matting: Option<cutlass_effects::Matting>,
     },
@@ -1249,6 +1271,8 @@ pub enum Request {
     /// take that limit off with `None`.
     SetColorMask {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         mask: Option<cutlass_effects::Mask>,
     },
@@ -1257,6 +1281,8 @@ pub enum Request {
     /// grain. Zero takes it off. `material_id` names a new slider material.
     SetAdjust {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         key: String,
         value: f64,
@@ -1268,6 +1294,8 @@ pub enum Request {
     /// project; a clip whose faces are not found yet is drawn as it is.
     SetSkin {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         key: String,
         value: f64,
@@ -1277,6 +1305,8 @@ pub enum Request {
     /// a copy named `material_id` takes its place on this clip only.
     SetEffectStrength {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         value: f64,
     },
@@ -1286,6 +1316,8 @@ pub enum Request {
     /// this clip only.
     SetEffectControl {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         control: String,
         value: f64,
@@ -1297,6 +1329,8 @@ pub enum Request {
     /// on this clip only.
     SetEffectFit {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         fit: bool,
     },
@@ -1647,4 +1681,21 @@ impl From<TrackedMaskForm> for TrackedMask {
 )]
 const fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// A list of numbers, or one number standing for a list of it alone.
+fn one_or_many<'de, D>(deserializer: D) -> Result<Vec<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(f64),
+        Many(Vec<f64>),
+    }
+    Ok(match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(value) => vec![value],
+        OneOrMany::Many(values) => values,
+    })
 }

@@ -720,12 +720,9 @@ mod tests {
             .unwrap();
         row.segments.push(twin);
         let mut session = Session::open(draft);
-        assert_eq!(
-            session.apply(0, &[fit("twin", "", true)]),
-            Err(EditError::MissingMaterial)
-        );
-        session.apply(0, &[fit("twin", "m-twin", true)]).unwrap();
-        assert!(fitted(&session, "m-twin"));
+        // Left out, the copy's id is named by the host.
+        session.apply(0, &[fit("twin", "", true)]).unwrap();
+        assert!(fitted(&session, "twin-effect"));
         assert!(!fitted(&session, "m-in"), "the other clip keeps its clock");
     }
 
@@ -984,7 +981,6 @@ mod tests {
             (strength("left", "x", f64::NAN), EditError::EffectStrength),
             (strength("bloom", "x", 0.5), EditError::NotEffect),
             (strength("nowhere", "x", 0.5), EditError::MissingSegment),
-            (strength("left", "", 0.5), EditError::MissingMaterial),
             (
                 strength("left", "glow", 0.5),
                 EditError::duplicate_material("glow"),

@@ -3763,7 +3763,7 @@ mod tests {
         let several = run(r##"{"expected_revision":0,"requests":[
                 {"op":"split","segment_id":"a","at":500000,"right_id":"b"},
                 {"op":"set_position","segment_id":"a","x":0.2},
-                {"op":"set_shape_stroke","segment_id":"s","color":"#ffffff","width":4.0,"opacity":1.0},
+                {"op":"set_shape_stroke","segment_id":"s","color":"#ffffff","width":4.0},
                 {"op":"set_background","color":"#101010"}
             ]}"##);
         assert!(several.is_error);
@@ -3779,7 +3779,7 @@ mod tests {
         );
         assert!(lines[1].contains("\"y\""), "{}", lines[1]);
         assert!(
-            lines[2].starts_with("request 2 set_shape_stroke: missing field `style`. It is written {\"op\":\"set_shape_stroke\""),
+            lines[2].starts_with("request 2 set_shape_stroke: missing field `opacity`. It is written {\"op\":\"set_shape_stroke\""),
             "{}",
             lines[2]
         );

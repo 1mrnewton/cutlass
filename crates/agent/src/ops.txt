@@ -286,13 +286,13 @@ set_shape_gradient: Run a shape's fill from its fill color to gradient.end "#rrg
 {"op":"set_shape_gradient","segment_id":"shape-1","gradient":{"radial":true,"angle":0.0,"stops":[{"at":0.0,"color":"#00000000"},{"at":0.6,"color":"#00000033"},{"at":1.0,"color":"#000000cc"}]}}
 {"op":"set_shape_gradient","segment_id":"shape-1","gradient":{"radial":false,"end":"#ffffff","angle":90.0}}
 
-set_shape_stroke: Outline a shape width canvas pixels wide (0 to 256) in color "#rrggbb" (empty keeps its color) at opacity 0 to 1; style 0 solid, 1 dashed, 2 dotted; width 0 removes it.
+set_shape_stroke: Outline a shape width canvas pixels wide (0 to 256) in color "#rrggbb" (empty keeps its color) at opacity 0 to 1; style 0 solid (left out), 1 dashed, 2 dotted; width 0 removes it.
 {"op":"set_shape_stroke","segment_id":"shape-1","color":"#ffffff","width":6.0,"opacity":1.0,"style":0}
 
 set_shape_stroke_ends: Set how a shape's stroke ends and turns: cap butt (flat at the end point, the default), round (a half circle past it) or square (a half square past it), for a line's two ends, a trimmed stroke's ends and each dash; join miter (pointed, the default), round or bevel (cut flat) at sharp corners. A dotted stroke's dots are round unless cap is square. Round caps make a ribbon drawn on with KFTypeShapeTrimEnd end soft and round.
 {"op":"set_shape_stroke_ends","segment_id":"shape-1","cap":"round","join":"round"}
 
-set_shape_corners: Round a shape's corners by radius in canvas pixels, one value for all corners or one per corner, each held to half the shorter side; zeros remove it.
+set_shape_corners: Round a shape's corners by radius in canvas pixels, one number or a list of one for all corners, or a list of four one per corner, each held to half the shorter side; zeros remove it.
 {"op":"set_shape_corners","segment_id":"shape-1","radius":[24.0]}
 
 set_shape_shadow: Cast a shape shadow in color "#rrggbb" (empty keeps its color), distance 0 to 1024 canvas pixels away at angle degrees clockwise from the right (0 right, 90 down, 45 down and right), at opacity 0 to 1; opacity 0 removes it.
@@ -388,7 +388,7 @@ set_mask: Set a clip's first mask on a video, sticker or text lane, or null to r
 add_mask: Put a mask (fields as in set_mask) at the end of a clip's masks, up to eight; masks join in order, each adding to, taking from (subtract) or keeping only where it meets (intersect) what the ones before it keep; color true adds to the masks on the clip's color work instead. A pen or brush mask (box 1 by 1 for the whole clip) is drawn from art in its box, -1 to 1 each way, y up: {"kind":"pen","points":[{"at":[x,y],"handle_in":[0,0],"handle_out":[0,0],"round":0},...]} (three or more points, closed), or {"kind":"brush","strokes":[{"points":[[x,y],...],"size":0.1,"erase":false}]} (size a part of the box's width of 2); the mask's shape must be the art's kind, pen or brush, and any other shape takes no art. A whole pen mask: {"op":"add_mask","segment_id":"a","material_id":"a-pen","mask":{"shape":"pen","x":0.0,"y":0.0,"width":1.0,"height":1.0,"rotation":0.0,"feather":0.0,"round":0.0,"invert":false},"art":{"kind":"pen","points":[{"at":[0.0,0.5],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0},{"at":[0.5,-0.5],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0},{"at":[-0.5,-0.5],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0}]}}. Masks shaped like text are made in the app.
 {"op":"add_mask","segment_id":"a","material_id":"a-mask-2","mask":{"shape":"star","x":0.3,"y":0.0,"width":0.2,"height":0.2,"rotation":0.0,"feather":0.0,"round":0.0,"invert":false,"mode":"subtract"}}
 
-edit_mask: Change the clip's mask at index (0 the first) to mask; material_id names the clip's own copy when another clip shares it; art (optional) replaces a pen or brush mask's drawing, which it keeps otherwise; color as in add_mask.
+edit_mask: Change the clip's mask at index (0 the first) to mask; material_id (optional, named by the host when left out) names the clip's own copy when another clip shares it; art (optional) replaces a pen or brush mask's drawing, which it keeps otherwise; color as in add_mask.
 {"op":"edit_mask","segment_id":"a","index":1,"material_id":"a-mask-3","mask":{"shape":"star","x":0.3,"y":0.1,"width":0.25,"height":0.25,"rotation":15.0,"feather":0.1,"round":0.0,"invert":false,"mode":"subtract"}}
 
 remove_mask: Take the clip's mask at index off, with its keys; color as in add_mask.

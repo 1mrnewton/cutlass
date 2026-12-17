@@ -707,7 +707,7 @@ impl std::fmt::Display for EditError {
                 );
             }
             Self::EffectFit => {
-                "that effect has no keyed run to fit to its clip: it holds, waves or drifts \
+                "that effect has no keyed run or wave to fit to its clip: it holds, jitters or drifts \
                  without end; set its speed instead"
             }
             Self::RecipeStrength => {

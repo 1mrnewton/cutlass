@@ -2143,10 +2143,31 @@ impl Recipe {
     /// How long the recipe's keyed animation runs on its own clock, in
     /// seconds at speed 1: until the last key at which any keyed value
     /// still changes, and no further than a repeating curve's period.
-    /// `None` when nothing keyed changes: an effect that holds, waves,
-    /// jitters or drifts without end has no run to fit.
+    /// With nothing keyed, one swell of its longest wave: a pulse fitted to
+    /// its clip rises and falls once over it, so a short clip plays the
+    /// whole hit. `None` when nothing is keyed or waves: an effect that
+    /// holds, jitters or drifts without end has no run to fit.
     #[must_use]
     pub fn run(&self) -> Option<f32> {
+        self.keyed_run().or_else(|| self.wave_run())
+    }
+
+    /// The longest wave's period, for [`Self::run`].
+    fn wave_run(&self) -> Option<f32> {
+        self.passes
+            .iter()
+            .flat_map(|pass| pass.params.values())
+            .filter_map(|curve| match curve {
+                Curve::Wave { wave } if wave.period > 0.0 && wave.from != wave.to => {
+                    Some(wave.period)
+                }
+                _ => None,
+            })
+            .reduce(f32::max)
+    }
+
+    /// The keyed part of [`Self::run`].
+    fn keyed_run(&self) -> Option<f32> {
         let mut run: Option<f32> = None;
         for curve in self.passes.iter().flat_map(|pass| pass.params.values()) {
             let Curve::Keys { keys, repeat, .. } = curve else {
@@ -3584,6 +3605,25 @@ mod tests {
         // Shake only jitters and Golden Hour holds: nothing to fit.
         assert_eq!(run("shake"), None);
         assert_eq!(run("golden-hour"), None);
+        // A pulse runs one swell of its wave.
+        assert_eq!(run("red-pulse"), Some(1.0));
+        assert_eq!(run("amber-leak"), Some(3.0));
+    }
+
+    #[test]
+    fn a_fitted_pulse_rises_and_falls_once_over_a_short_clip() {
+        let recipe = bundled_recipe("recipe/red-pulse").unwrap();
+        let amount = |time: i64, controls: &std::collections::BTreeMap<String, f32>| {
+            recipe.steps_fitted(Micros(time), Micros(250_000), controls)[0].values[0]
+        };
+        let none = std::collections::BTreeMap::new();
+        // Clear at both ends, at its height in the middle.
+        assert!(amount(0, &none).abs() < 1e-5);
+        assert!((amount(125_000, &none) - 0.35).abs() < 1e-5);
+        assert!(amount(250_000, &none).abs() < 1e-5);
+        // Intensity lifts the hit, kept to the flash's own range.
+        let strong = std::collections::BTreeMap::from([("intensity".to_owned(), 2.5)]);
+        assert!((amount(125_000, &strong) - 0.875).abs() < 1e-5);
     }
 
     #[test]

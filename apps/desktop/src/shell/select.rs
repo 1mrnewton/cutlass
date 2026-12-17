@@ -44,8 +44,9 @@ impl Picking {
     }
 }
 
-/// One click: where it is on the canvas, where that is in the clip's own
-/// picture (-1 to 1, y up), and whether it keeps or removes.
+/// One click: where it is on the canvas, where that is on the media's
+/// whole frame (-1 to 1, y up; the clip's own picture unless it is filled
+/// or cropped), and whether it keeps or removes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PickClick {
     pub canvas: (f64, f64),
@@ -139,6 +140,9 @@ impl Shell {
         let clip = cutlass_eval::clip_point(draft, segment, picking.time, canvas, x, y)
             .filter(|(u, v)| (-1.0..=1.0).contains(u) && (-1.0..=1.0).contains(v))
             .ok_or_else(|| ShellError::Unavailable("click on the clip".to_owned()))?;
+        // The model reads the media's whole frame, which a fill or a crop
+        // shows only part of.
+        let clip = cutlass_eval::whole_frame_point(draft, segment, clip);
         let mut next = picking;
         next.clicks.push(PickClick {
             canvas: (x, y),
@@ -266,6 +270,7 @@ impl Shell {
         time: Option<Micros>,
         clicks: &[ClipClick],
         area: Option<cutlass_picks::select::ClipBox>,
+        snap: bool,
     ) -> Result<cutlass_effects::Selection, ShellError> {
         if !vision_model_here() {
             let model = &cutlass_picks::models::SELECT_DOWNLOAD;
@@ -283,15 +288,30 @@ impl Shell {
             )?;
         }
         let draft = self.session_draft()?;
-        let start = super::placed(draft, segment_id)
-            .map(|(segment, _)| segment.target.start)
+        let segment = super::placed(draft, segment_id)
+            .map(|(segment, _)| segment)
             .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
+        let start = segment.target.start;
+        // Taps and the box come in the clip's own picture, over what shows
+        // of it; the model reads the media's whole frame.
+        let whole = |point| cutlass_eval::whole_frame_point(draft, segment, point);
+        let clicks: Vec<ClipClick> = clicks
+            .iter()
+            .map(|click| ClipClick {
+                clip: whole(click.clip),
+                keep: click.keep,
+            })
+            .collect();
+        let area = area.map(|(low, high)| {
+            let (a, b) = (whole(low), whole(high));
+            ((a.0.min(b.0), a.1.max(b.1)), (a.0.max(b.0), a.1.min(b.1)))
+        });
         let picking = self.picking_of(segment_id.clone(), time.unwrap_or(start))?;
         let mut model = match self.vision.take() {
             Some(model) => model,
             None => load_vision()?,
         };
-        let found = model.select_in(&self.readers, &frame_key(&picking), clicks, area);
+        let found = model.select_in(&self.readers, &frame_key(&picking), &clicks, area, snap);
         self.vision = Some(model);
         found.map_err(|refused| ShellError::Unavailable(refused.0))
     }

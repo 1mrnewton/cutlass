@@ -397,6 +397,7 @@ pub(crate) fn input_schema(tool: &str) -> Value {
                 "shrink": { "type": "integer", "description": "Pixels of the media the edge is pulled in by (0 to 256)." },
                 "feather": { "type": "integer", "description": "Pixels of the media the edge fades over (0 to 256)." },
                 "invert": { "type": "boolean", "description": "Keep everything but the object." },
+                "snap": { "type": "boolean", "description": "Move the model's coarse edge onto the object's own edge by colour; on unless false." },
                 "follow": { "type": "boolean", "description": "Follow the tapped object through a video with Remove BG's custom removal instead of holding one frame's outline." },
             },
             "required": ["segment_id"],

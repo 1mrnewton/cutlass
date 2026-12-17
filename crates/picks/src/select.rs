@@ -36,6 +36,8 @@ pub struct SelectModel {
     sam: MobileSam,
     read: Option<FrameKey>,
     size: (u32, u32),
+    /// The frame read, as RGB, for snapping a mask to its edges.
+    rgb: Vec<u8>,
 }
 
 impl SelectModel {
@@ -53,6 +55,7 @@ impl SelectModel {
             sam,
             read: None,
             size: (0, 0),
+            rgb: Vec::new(),
         })
     }
 
@@ -85,6 +88,7 @@ impl SelectModel {
             })?;
         self.read = Some(key.clone());
         self.size = (width, height);
+        self.rgb = rgb;
         Ok(())
     }
 
@@ -138,6 +142,7 @@ impl SelectModel {
         key: &FrameKey,
         clicks: &[ClipClick],
         area: Option<ClipBox>,
+        snap: bool,
     ) -> Result<Selection, Refused> {
         self.encode(readers, key)?;
         let (width, height) = self.size;
@@ -159,10 +164,13 @@ impl SelectModel {
             );
             [corners[0].x, corners[0].y, corners[1].x, corners[1].y]
         });
-        let mask = self.sam.select_in(&taps, area).map_err(|error| {
+        let mut mask = self.sam.select_in(&taps, area).map_err(|error| {
             cutlass_logger::error!("select object: {error:?}");
             Refused::new("the object could not be found; tap on it or draw a box around it")
         })?;
+        if snap {
+            mask.alpha = snap_to_edges(&mask.alpha, &self.rgb, width, height);
+        }
         Selection::from_alpha(mask.width, mask.height, &mask.alpha, key.source)
             .filter(|selection| selection.selected() > 0)
             .ok_or_else(|| Refused::new("nothing was found there"))
@@ -183,6 +191,115 @@ impl SelectModel {
         let mask = self.mask(readers, key, clicks)?;
         mask_bounds(&mask)
             .ok_or_else(|| Refused::new("nothing was found there; drag a box instead"))
+    }
+}
+
+/// `alpha` (0 or 255 a pixel) moved onto the object's own edge. SAM
+/// draws its mask at 256 by 256 and stretches it, so the edge wanders off
+/// the object by about a cell and takes a rim of the background along, or
+/// leaves a bit of the object out. In a band that wide on each side of the
+/// drawn edge, each pixel goes to the object or the background by which
+/// it is nearer in colour: the object's colour near it, read from well
+/// inside the mask, or the background's, read from well outside. Where
+/// either is missing nearby the pixel stays as drawn.
+#[must_use]
+pub fn snap_to_edges(alpha: &[u8], rgb: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let n = w * h;
+    if alpha.len() != n || rgb.len() != n * 3 || n == 0 {
+        return alpha.to_vec();
+    }
+    // A cell and a half of SAM's mask stretched to the frame.
+    let band = (w.max(h) * 3 / 512).clamp(3, 64);
+    let reach = band * 3;
+    let mut scratch = Vec::new();
+    // Inside: no unselected pixel within the band; outside: no selected one.
+    let near = |selected: bool, scratch: &mut Vec<f32>| -> Vec<bool> {
+        let mut other: Vec<f32> = alpha
+            .iter()
+            .map(|a| if (*a > 127) == selected { 0.0 } else { 1.0 })
+            .collect();
+        box_mean(&mut other, w, h, band, scratch);
+        other.iter().map(|share| *share < 1e-6).collect()
+    };
+    let inside = near(true, &mut scratch);
+    let outside = near(false, &mut scratch);
+    let side_mean = |sure: &[bool], scratch: &mut Vec<f32>| -> [Vec<f32>; 4] {
+        let mut weight: Vec<f32> = sure.iter().map(|s| f32::from(u8::from(*s))).collect();
+        let mut channels: [Vec<f32>; 3] = std::array::from_fn(|c| {
+            (0..n)
+                .map(|k| {
+                    if sure[k] {
+                        f32::from(rgb[k * 3 + c])
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        });
+        box_mean(&mut weight, w, h, reach, scratch);
+        for channel in &mut channels {
+            box_mean(channel, w, h, reach, scratch);
+        }
+        let [r, g, b] = channels;
+        [weight, r, g, b]
+    };
+    let object = side_mean(&inside, &mut scratch);
+    let ground = side_mean(&outside, &mut scratch);
+    (0..n)
+        .map(|k| {
+            let drawn = alpha[k];
+            if inside[k] || outside[k] || object[0][k] < 1e-3 || ground[0][k] < 1e-3 {
+                return if drawn > 127 { 255 } else { 0 };
+            }
+            let distance = |side: &[Vec<f32>; 4]| -> f32 {
+                (0..3)
+                    .map(|c| {
+                        let mean = side[c + 1][k] / side[0][k];
+                        let d = f32::from(rgb[k * 3 + c]) - mean;
+                        d * d
+                    })
+                    .sum()
+            };
+            let (to_object, to_ground) = (distance(&object), distance(&ground));
+            if (to_object - to_ground).abs() < 1.0 {
+                // No colour tells them apart here: keep what was drawn.
+                return if drawn > 127 { 255 } else { 0 };
+            }
+            if to_object < to_ground { 255 } else { 0 }
+        })
+        .collect()
+}
+
+/// Each value the mean of the `2 * radius + 1` square around it, the
+/// frame's edge repeated past it, row then column.
+fn box_mean(values: &mut [f32], width: usize, height: usize, radius: usize, line: &mut Vec<f32>) {
+    let pass = |line: &mut Vec<f32>,
+                get: &dyn Fn(usize) -> f32,
+                len: usize,
+                out: &mut dyn FnMut(usize, f32)| {
+        line.clear();
+        line.extend((0..len).map(get));
+        let count = (2 * radius + 1) as f32;
+        let at = |i: isize| line[i.clamp(0, len as isize - 1) as usize];
+        let mut sum: f32 = (-(radius as isize)..=radius as isize).map(at).sum();
+        for i in 0..len {
+            out(i, sum / count);
+            let i = i as isize;
+            sum += at(i + radius as isize + 1) - at(i - radius as isize);
+        }
+    };
+    for y in 0..height {
+        let row: Vec<f32> = values[y * width..(y + 1) * width].to_vec();
+        pass(line, &|x| row[x], width, &mut |x, v| {
+            values[y * width + x] = v
+        });
+    }
+    for x in 0..width {
+        let column: Vec<f32> = (0..height).map(|y| values[y * width + x]).collect();
+        pass(line, &|y| column[y], height, &mut |y, v| {
+            values[y * width + x] = v
+        });
     }
 }
 
@@ -419,6 +536,40 @@ mod tests {
     use cutlass_model::MaterialVideo;
 
     use super::*;
+
+    #[test]
+    fn a_loose_mask_snaps_to_the_object_edge() {
+        let (w, h) = (120_u32, 100_u32);
+        let mut rgb = vec![200_u8; (w * h * 3) as usize];
+        let mut loose = vec![0_u8; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let at = (y * w + x) as usize;
+                if (40..80).contains(&x) && (30..70).contains(&y) {
+                    rgb[at * 3..at * 3 + 3].copy_from_slice(&[30, 40, 160]);
+                }
+                // The model's mask: the square and a rim of 3 around it.
+                if (37..83).contains(&x) && (27..73).contains(&y) {
+                    loose[at] = 255;
+                }
+            }
+        }
+        let snapped = snap_to_edges(&loose, &rgb, w, h);
+        let wrong = |mask: &[u8]| {
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let inside = (40..80).contains(&x) && (30..70).contains(&y);
+                    (mask[(y * w + x) as usize] > 0) != inside
+                })
+                .count()
+        };
+        assert!(wrong(&loose) > 400);
+        assert!(wrong(&snapped) < 60, "{} pixels off", wrong(&snapped));
+        // A frame of one colour has no edge to snap to: the mask stays.
+        let flat = vec![90_u8; (w * h * 3) as usize];
+        assert!(wrong(&snap_to_edges(&loose, &flat, w, h)) > 400);
+    }
 
     #[test]
     fn a_mask_is_boxed_in_the_pictures_own_terms() {

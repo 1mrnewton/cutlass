@@ -252,6 +252,8 @@ pub struct SelectAsk {
     pub taps: Vec<((f64, f64), bool)>,
     /// A box around the object in the same units: two opposite corners.
     pub area: Option<((f64, f64), (f64, f64))>,
+    /// Move the model's edge onto the object's own edge in the picture.
+    pub snap: bool,
 }
 
 /// How a selection's edge is drawn and whether it follows its object.
@@ -1472,12 +1474,14 @@ fn description(name: &str) -> &'static str {
              box on one of its frames, so a cut-out follows the object's own outline. JSON: \
              {\"segment_id\":\"<clip id>\", \"at_us\":N, \"taps\":[{\"x\":X, \"y\":Y, \
              \"keep\":true}], \"box\":[x0,y0,x1,y1], \"shrink\":N, \"feather\":N, \
-             \"invert\":false, \"follow\":false}. Taps and the box are in the clip's own \
+             \"invert\":false, \"follow\":false, \"snap\":true}. Taps and the box are in the clip's own \
              picture (-1 to 1 across it, y up), as masks are; keep false takes out what is under \
              the tap. A box around the object is the surest prompt, and taps refine it. at_us is \
              the timeline time of the frame (the clip's first frame when left out). shrink pulls \
              the edge in by that many of the media's pixels, leaving the rim of background behind, \
-             and feather fades it over that many (0 to 256 each). The selection holds that frame's \
+             and feather fades it over that many (0 to 256 each). snap (on unless false) moves \
+             the model's coarse edge onto the object's own edge by colour, so no rim of the \
+             background comes along. The selection holds that frame's \
              outline over the whole clip, which suits a photo or a still object; for an object \
              that moves in a video, follow true follows the taps through the clip with Remove \
              BG's custom removal instead. A lifted copy is selected on its own id: it shows the \
@@ -2592,6 +2596,8 @@ fn parse_select(arguments: &str) -> Result<Invocation, ToolError> {
         invert: bool,
         #[serde(default)]
         follow: bool,
+        #[serde(default = "keeps")]
+        snap: bool,
     }
     let select: Select = serde_json::from_str(arguments)
         .map_err(|error| ToolError::BadArguments(format!("select.object needs JSON: {error}")))?;
@@ -2629,6 +2635,7 @@ fn parse_select(arguments: &str) -> Result<Invocation, ToolError> {
                 .map(|tap| ((tap.x, tap.y), tap.keep))
                 .collect(),
             area,
+            snap: select.snap,
         },
         edge: SelectEdge {
             shrink: select.shrink,

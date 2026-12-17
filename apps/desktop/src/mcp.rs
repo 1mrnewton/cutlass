@@ -942,6 +942,7 @@ impl Tracking for Headless {
                 ask.at_us.map(cutlass_model::Micros),
                 &clicks,
                 ask.area,
+                ask.snap,
             )
             .map_err(|error| error.to_string())
     }

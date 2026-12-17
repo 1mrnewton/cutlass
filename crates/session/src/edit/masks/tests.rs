@@ -347,7 +347,7 @@ fn taking_off_the_first_mask_by_the_one_mask_request_hands_its_names_on() {
     let x = MASK_KEYS[0];
     key(&mut draft, x, 1.0);
     key(&mut draft, &mask_key(x, Some("m2")), 2.0);
-    set_mask(&mut draft, &a(), &id("unused"), None).unwrap();
+    set_mask(&mut draft, &a(), &id("unused"), None, None).unwrap();
     assert_eq!(ids(&draft), ["m2"]);
     assert_eq!(value(&draft, x), Some(2.0));
     assert_eq!(key_names(&draft), [x]);
@@ -495,7 +495,7 @@ fn setting_a_shared_first_mask_keeps_its_place_in_the_list() {
         .extra_material_refs
         .push(id("m1"));
     let heart = Mask::new(MaskShape::Heart);
-    set_mask(&mut draft, &a(), &id("m1-own"), Some(&heart)).unwrap();
+    set_mask(&mut draft, &a(), &id("m1-own"), Some(&heart), None).unwrap();
     assert_eq!(ids(&draft), vec!["m1-own", "m2"]);
     assert_eq!(
         shapes(&draft),
@@ -565,7 +565,7 @@ fn a_title_takes_a_mask_and_a_colour_mask_stays_refused() {
     let mut draft = one_clip();
     draft.tracks[0].kind = TrackType::Text;
     let linear = Mask::new(MaskShape::Linear);
-    set_mask(&mut draft, &a(), &id("wipe"), Some(&linear)).unwrap();
+    set_mask(&mut draft, &a(), &id("wipe"), Some(&linear), None).unwrap();
     assert_eq!(shapes(&draft), [(MaskShape::Linear, MaskMode::default())]);
     assert_eq!(ids(&draft), ["wipe"]);
     // Its keys are the mask keys every clip's first mask takes.
@@ -587,7 +587,7 @@ fn a_title_takes_a_mask_and_a_colour_mask_stays_refused() {
     );
     assert_eq!(draft, before);
     // And taking it off leaves the title bare again.
-    set_mask(&mut draft, &a(), &id("wipe"), None).unwrap();
+    set_mask(&mut draft, &a(), &id("wipe"), None, None).unwrap();
     assert!(ids(&draft).is_empty());
     assert!(draft.materials.common_mask.is_empty());
 }

@@ -1510,7 +1510,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             material_id,
             mask,
             art,
-        } => mask::set_drawn_mask(draft, segment_id, material_id, mask.as_ref(), art.as_ref()),
+        } => mask::set_mask(draft, segment_id, material_id, mask.as_ref(), art.as_ref()),
         Request::AddMask {
             segment_id,
             material_id,

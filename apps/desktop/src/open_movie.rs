@@ -965,6 +965,7 @@ fn the_gpu_compositor_matches_the_cpu_frame() {
                 draft,
                 &movie,
                 vec![cutlass_session::Request::SetMask {
+                    art: None,
                     segment_id: movie.clone(),
                     material_id: "mask".into(),
                     mask: Some(cutlass_effects::Mask {

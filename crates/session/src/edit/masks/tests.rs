@@ -591,3 +591,32 @@ fn a_title_takes_a_mask_and_a_colour_mask_stays_refused() {
     assert!(ids(&draft).is_empty());
     assert!(draft.materials.common_mask.is_empty());
 }
+
+#[test]
+fn set_mask_draws_a_pen_mask_from_its_art() {
+    let mut draft = one_clip();
+    let point = |x: f64, y: f64| serde_json::json!({"at": [x, y], "handle_in": [0, 0], "handle_out": [0, 0], "round": 0});
+    let pen = serde_json::json!({"shape": "pen", "x": 0, "y": 0, "width": 1, "height": 1, "rotation": 0, "feather": 0, "round": 0, "invert": false});
+    let art = serde_json::json!({"kind": "pen", "points": [point(0.0, 0.5), point(0.5, -0.5), point(-0.5, -0.5)]});
+    let request: Request = serde_json::from_value(
+        serde_json::json!({"op": "set_mask", "segment_id": "a", "material_id": "p", "mask": pen, "art": art}),
+    )
+    .unwrap();
+    apply_request(&mut draft, &request).unwrap();
+    let listed = segment_masks(&draft, &draft.tracks[0].segments[0]);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].mask.shape, MaskShape::Pen);
+    assert!(
+        matches!(listed[0].art, Some(cutlass_effects::MaskArt::Pen { ref points }) if points.len() == 3)
+    );
+    // Set again with a new box and no art, the drawing stays.
+    let mut moved = pen.clone();
+    moved["x"] = 0.25.into();
+    let request: Request = serde_json::from_value(
+        serde_json::json!({"op": "set_mask", "segment_id": "a", "material_id": "p2", "mask": moved}),
+    )
+    .unwrap();
+    apply_request(&mut draft, &request).unwrap();
+    let listed = segment_masks(&draft, &draft.tracks[0].segments[0]);
+    assert!(listed[0].art.is_some());
+}

@@ -1476,6 +1476,7 @@ mod tests {
                 0,
                 &[
                     Request::SetMask {
+                        art: None,
                         segment_id: clip.clone(),
                         material_id: "mask".into(),
                         mask: Some(mask),
@@ -1863,6 +1864,7 @@ mod tests {
             .apply(
                 0,
                 &[cutlass_session::Request::SetMask {
+                    art: None,
                     segment_id: cutlass_model::SegmentId::new("segment"),
                     material_id: "mask".into(),
                     mask: Some(cutlass_effects::Mask::new(
@@ -2026,6 +2028,7 @@ mod tests {
             .apply(
                 0,
                 &[cutlass_session::Request::SetMask {
+                    art: None,
                     segment_id: cutlass_model::SegmentId::new("segment"),
                     material_id: "mask".into(),
                     mask: Some(circle),
@@ -2102,6 +2105,7 @@ mod tests {
                 0,
                 &[
                     cutlass_session::Request::SetMask {
+                        art: None,
                         segment_id: cutlass_model::SegmentId::new("segment"),
                         material_id: "mask".into(),
                         mask: Some(small),

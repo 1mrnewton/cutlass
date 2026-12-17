@@ -244,6 +244,7 @@ fn a_clips_mask_and_selection_match() {
     let masked = apply(
         scene(),
         &[Request::SetMask {
+            art: None,
             segment_id: clip(),
             material_id: "mask".into(),
             mask: Some(Mask {
@@ -594,6 +595,7 @@ fn effect_packages_over_the_clips_below_match() {
     let edged = apply(
         scene(),
         &[Request::SetMask {
+            art: None,
             segment_id: clip(),
             material_id: "mask".into(),
             mask: Some(Mask {
@@ -633,6 +635,7 @@ fn a_clips_own_package_runs_after_its_colour_and_mask() {
         &[
             adjust("exposure", 0.4, "a"),
             Request::SetMask {
+                art: None,
                 segment_id: clip(),
                 material_id: "mask".into(),
                 mask: Some(Mask {
@@ -750,6 +753,7 @@ fn focused(z: f64) -> Draft {
         scene(),
         &[
             Request::SetMask {
+                art: None,
                 segment_id: clip(),
                 material_id: "mask".into(),
                 mask: Some(Mask::new(MaskShape::Rectangle)),

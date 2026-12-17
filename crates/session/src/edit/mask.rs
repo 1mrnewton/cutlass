@@ -1,6 +1,6 @@
 //! A clip's mask (see `cutlass_effects::mask`).
 
-use cutlass_effects::{MATTING, Mask, Matting, REMOVAL, Removal, SELECTION, Selection};
+use cutlass_effects::{MATTING, Mask, MaskArt, Matting, REMOVAL, Removal, SELECTION, Selection};
 use cutlass_model::{Draft, MaterialId, MaterialRef, RawMaterial, SegmentId, TrackType};
 use serde_json::{Map, Value};
 
@@ -16,7 +16,19 @@ pub fn set_mask(
     material_id: &MaterialId,
     mask: Option<&Mask>,
 ) -> Result<(), EditError> {
-    set_first(draft, segment_id, material_id, mask, false)
+    set_first(draft, segment_id, material_id, mask, None, false)
+}
+
+/// Set the clip's first mask as [`set_mask`] does, a pen or brush mask
+/// drawn from `art` (left out, a mask already drawn keeps its own).
+pub fn set_drawn_mask(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    material_id: &MaterialId,
+    mask: Option<&Mask>,
+    art: Option<&MaskArt>,
+) -> Result<(), EditError> {
+    set_first(draft, segment_id, material_id, mask, art, false)
 }
 
 /// Limit `segment_id`'s colour work to `mask`, or take that limit off with
@@ -29,7 +41,7 @@ pub fn set_color_mask(
     material_id: &MaterialId,
     mask: Option<&Mask>,
 ) -> Result<(), EditError> {
-    set_first(draft, segment_id, material_id, mask, true)
+    set_first(draft, segment_id, material_id, mask, None, true)
 }
 
 /// Set, change or take off the clip's first mask of its kind, by the list
@@ -39,14 +51,13 @@ fn set_first(
     segment_id: &SegmentId,
     material_id: &MaterialId,
     mask: Option<&Mask>,
+    art: Option<&MaskArt>,
     color: bool,
 ) -> Result<(), EditError> {
     let count = masks::count(draft, segment_id, color)?;
     match (mask, count > 0) {
-        (Some(mask), true) => {
-            masks::edit_mask(draft, segment_id, 0, material_id, mask, None, color)
-        }
-        (Some(mask), false) => masks::add_mask(draft, segment_id, material_id, mask, None, color),
+        (Some(mask), true) => masks::edit_mask(draft, segment_id, 0, material_id, mask, art, color),
+        (Some(mask), false) => masks::add_mask(draft, segment_id, material_id, mask, art, color),
         (None, true) => masks::remove_mask(draft, segment_id, 0, color),
         (None, false) => Ok(()),
     }

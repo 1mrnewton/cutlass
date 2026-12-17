@@ -1138,13 +1138,18 @@ pub enum Request {
         clean_up: f64,
     },
     /// Mask the clip with `mask`, in the clip's own frame, or take its mask
-    /// off with `None`.
+    /// off with `None`. A pen or brush mask is drawn from `art`, as in
+    /// [`Request::AddMask`].
     SetMask {
         segment_id: SegmentId,
         /// Left out, the host names a new record `<segment>-<kind>`.
         #[serde(default)]
         material_id: MaterialId,
         mask: Option<cutlass_effects::Mask>,
+        /// What a pen or brush mask is drawn from; a mask already drawn
+        /// keeps its own when this is left out.
+        #[serde(default)]
+        art: Option<cutlass_effects::MaskArt>,
     },
     /// Put `mask` at the end of the clip's masks, as record `material_id`;
     /// with `color`, at the end of the masks on its colour work. A clip

@@ -994,6 +994,7 @@ mod tests {
             .apply(
                 0,
                 &[cutlass_session::Request::SetMask {
+                    art: None,
                     segment_id: cutlass_model::SegmentId::new("line"),
                     material_id: "round".into(),
                     mask: Some(cutlass_effects::Mask::new(

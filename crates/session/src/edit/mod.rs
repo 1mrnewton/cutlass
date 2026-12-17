@@ -741,7 +741,8 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             if draft.materials.get(segment.material_id.as_str()).is_none() {
                 return Err(EditError::MissingMaterial);
             }
-            place(draft, track_id, (**segment).clone())
+            let segment = extract::sound_alone(draft, track_id, (**segment).clone())?;
+            place(draft, track_id, segment)
         }
         Request::Move {
             segment_id,

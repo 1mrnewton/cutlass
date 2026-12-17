@@ -5,6 +5,60 @@ use cutlass_model::{
 
 use super::EditError;
 
+/// `segment` as a bare `place` puts it on `track_id`: a video file placed
+/// on an audio lane is its sound alone, so it takes an `extract_music`
+/// material of that file in place of the video, named `<video>-sound`
+/// and shared by every clip of that file's sound placed so. Anything else
+/// is placed as it is. A video with no sound is refused.
+pub fn sound_alone(
+    draft: &mut Draft,
+    track_id: &TrackId,
+    mut segment: Segment,
+) -> Result<Segment, EditError> {
+    let audio_lane = draft
+        .tracks
+        .iter()
+        .any(|track| &track.id == track_id && track.kind == TrackType::Audio);
+    let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
+        return Ok(segment);
+    };
+    if !audio_lane {
+        return Ok(segment);
+    }
+    if !video.has_audio || video.path.is_empty() {
+        return Err(EditError::NoSound);
+    }
+    let (path, duration) = (video.path.clone(), video.duration);
+    let mut id = MaterialId::new(format!("{}-sound", video.id));
+    let mut count = 2;
+    loop {
+        match draft.materials.get(id.as_str()) {
+            None => {
+                draft.materials.audios.push(MaterialAudio {
+                    id: id.clone(),
+                    kind: "extract_music".to_owned(),
+                    path,
+                    duration,
+                    video_id: MaterialId::default(),
+                    rest: Default::default(),
+                });
+                break;
+            }
+            Some(MaterialRef::Audio(audio))
+                if audio.kind == "extract_music" && audio.path == path =>
+            {
+                break;
+            }
+            Some(_) => {
+                id = MaterialId::new(format!("{}-sound-{count}", segment.material_id));
+                count += 1;
+            }
+        }
+    }
+    segment.material_id = id;
+    Ok(segment)
+}
+
 /// Place the picture's sound on its own clip and link that clip to the picture.
 ///
 /// The sound keeps the picture's range, speed, gain, and reverse. The
@@ -536,6 +590,61 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error, EditError::LockedTrack);
+        assert_eq!(session.draft(), &before);
+    }
+
+    #[test]
+    fn a_video_placed_on_a_sound_lane_is_its_sound_alone() {
+        let mut draft = Draft::empty("D");
+        draft.tracks[0].id = TrackId::new("main");
+        let mut song = MaterialVideo::new("song");
+        song.path = "song.mov".to_owned();
+        song.duration = Micros(3_000_000);
+        song.has_audio = true;
+        draft.materials.videos.push(song);
+        let mut silent = MaterialVideo::new("silent");
+        silent.path = "silent.mov".to_owned();
+        draft.materials.videos.push(silent);
+        let mut music = Track::main("music");
+        music.kind = TrackType::Audio;
+        draft.tracks.push(music);
+        let mut session = Session::open(draft);
+        let place = |id: &str, material: &str, start: i64| Request::Place {
+            track_id: "music".into(),
+            segment: Box::new(Segment::new(id, material, TimeRange::new(start, 1_000_000))),
+        };
+        session
+            .apply(
+                0,
+                &[place("one", "song", 0), place("two", "song", 1_000_000)],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let lane = draft
+            .tracks
+            .iter()
+            .find(|track| track.id.as_str() == "music")
+            .unwrap();
+        // Both clips play one sound of the file; no picture is placed.
+        assert_eq!(lane.segments.len(), 2);
+        assert!(
+            lane.segments
+                .iter()
+                .all(|clip| clip.material_id.as_str() == "song-sound")
+        );
+        assert_eq!(draft.materials.audios.len(), 1);
+        let sound = &draft.materials.audios[0];
+        assert_eq!(
+            (sound.kind.as_str(), sound.path.as_str(), sound.duration),
+            ("extract_music", "song.mov", Micros(3_000_000))
+        );
+        assert!(draft.tracks[0].segments.is_empty());
+        // A video with no sound is refused and changes nothing.
+        let before = session.draft().clone();
+        assert_eq!(
+            session.apply(1, &[place("three", "silent", 2_000_000)]),
+            Err(EditError::NoSound)
+        );
         assert_eq!(session.draft(), &before);
     }
 

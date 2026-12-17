@@ -831,6 +831,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetWheel { .. } => "set_wheel",
         Request::SetLut { .. } => "set_lut",
         Request::SetChroma { .. } => "set_chroma",
+        Request::Lift { .. } => "lift",
         Request::SetMask { .. } => "set_mask",
         Request::AddMask { .. } => "add_mask",
         Request::EditMask { .. } => "edit_mask",

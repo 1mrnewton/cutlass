@@ -62,6 +62,9 @@ remove_transition: Take the transition off the cut after segment_id; refused whe
 split: Cut a clip in two at a timeline time in microseconds strictly inside it; right_id names the new right piece; refused inside a transition's window.
 {"op":"split","segment_id":"a","at":1000000,"right_id":"a-2"}
 
+lift: Lift a copy of the picture clip segment_id onto its own video lane track_id (opened just above the clip's row when missing, or a named lane with room) as clip lift_id, from start to end in microseconds on the timeline: the same footage at the same times, framed, sized, placed and keyed as the clip, so where they overlap it lies exactly on the clip, and it may start before the clip and run past it over the footage around it (a photo reaches anywhere; a video must have that footage). It leaves the clip's masks, transition, animations, markers and beats behind; mask (fields as in set_mask) and art (a pen or brush drawing as in add_mask) cut the object out of it. To carry an object over a cut: lift it out of the next shot from before the cut, key it to slide in and end on its own pose at the cut, and the shot comes in under it with the object in place.
+{"op":"lift","segment_id":"b","lift_id":"b-carry","track_id":"carry","start":5000000,"end":9000000,"mask":{"shape":"rectangle","x":0.0,"y":0.0,"width":0.3,"height":0.5,"rotation":0.0,"feather":0.0,"round":0.0,"invert":false}}
+
 link: Link dependent to owner, so the dependent follows the owner when it moves, is cut or is removed (e.g. a caption or extracted sound to its clip); a dependent has one owner, and an owner cannot itself be a dependent.
 {"op":"link","owner":"b","dependent":"title-1"}
 

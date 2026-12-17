@@ -1137,6 +1137,24 @@ pub enum Request {
         #[serde(default)]
         clean_up: f64,
     },
+    /// Lift a copy of the picture clip `segment_id` onto its own lane
+    /// `track_id` (opened just above the clip's when missing) as clip
+    /// `lift_id` from `start` to `end`: the same footage at the same times,
+    /// framed and posed as the clip, so it lies exactly on the clip where
+    /// they overlap and may run before and after it. It leaves the clip's
+    /// masks, transition, animations, markers and beats; `mask` (and `art`
+    /// for a pen or brush) cuts the object out.
+    Lift {
+        segment_id: SegmentId,
+        lift_id: SegmentId,
+        track_id: TrackId,
+        start: Micros,
+        end: Micros,
+        #[serde(default)]
+        mask: Option<cutlass_effects::Mask>,
+        #[serde(default)]
+        art: Option<cutlass_effects::MaskArt>,
+    },
     /// Mask the clip with `mask`, in the clip's own frame, or take its mask
     /// off with `None`. A pen or brush mask is drawn from `art`, as in
     /// [`Request::AddMask`].

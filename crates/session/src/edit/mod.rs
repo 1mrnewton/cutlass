@@ -24,6 +24,7 @@ mod import;
 mod keyframe;
 mod lane;
 mod layer;
+mod lift;
 mod linkage;
 mod lock;
 mod lut;
@@ -1504,6 +1505,26 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             material_id,
             color,
             [*strength, *shadow, *feather, *clean_up],
+        ),
+        Request::Lift {
+            segment_id,
+            lift_id,
+            track_id,
+            start,
+            end,
+            mask,
+            art,
+        } => lift::lift(
+            draft,
+            &lift::Lift {
+                segment_id,
+                lift_id,
+                track_id,
+                start: *start,
+                end: *end,
+                mask: mask.as_ref(),
+                art: art.as_ref(),
+            },
         ),
         Request::SetMask {
             segment_id,

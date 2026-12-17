@@ -491,7 +491,8 @@ fn a_mask_keeps_its_place_size_and_turn_against_the_box() {
         feather: 0.3,
         ..Mask::new(MaskShape::Circle)
     };
-    crate::edit::mask::set_mask(&mut draft, &"v".into(), &"mask".into(), Some(&mask), None).unwrap();
+    crate::edit::mask::set_mask(&mut draft, &"v".into(), &"mask".into(), Some(&mask), None)
+        .unwrap();
     // The box sits at the middle, half 0.1 by 0.1, and turns 90 degrees
     // while it grows to twice its size.
     let canvas = path(31, |t| ((0.0, 0.0), 0.1, 3.0 * t));

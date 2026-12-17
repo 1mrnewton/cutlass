@@ -1137,6 +1137,16 @@ pub enum Request {
         #[serde(default)]
         clean_up: f64,
     },
+    /// Key the outline of the clip's pen mask at `index` (0 the first) at
+    /// `offset` from the clip's start: `points` is each anchor there, in
+    /// the drawing's order and its box's units.
+    KeyMaskPoints {
+        segment_id: SegmentId,
+        #[serde(default)]
+        index: usize,
+        offset: Micros,
+        points: Vec<[f64; 2]>,
+    },
     /// Lift a copy of the picture clip `segment_id` onto its own lane
     /// `track_id` (opened just above the clip's when missing) as clip
     /// `lift_id` from `start` to `end`: the same footage at the same times,

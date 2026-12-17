@@ -1269,9 +1269,8 @@ pub(crate) fn drawn_masks(
         .map(|listed| {
             let mask = listed.at(segment, &draft.keyframe_graph_list, time);
             let art = listed
-                .art
-                .as_ref()
-                .and_then(|art| crate::mask_art::art_picture(art, &mask, canvas));
+                .art_at(segment, &draft.keyframe_graph_list, time)
+                .and_then(|art| crate::mask_art::art_picture(&art, &mask, canvas));
             cutlass_effects::DrawnMask { mask, art }
         })
         .collect()

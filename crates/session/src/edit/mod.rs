@@ -1506,6 +1506,12 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             color,
             [*strength, *shadow, *feather, *clean_up],
         ),
+        Request::KeyMaskPoints {
+            segment_id,
+            index,
+            offset,
+            points,
+        } => keyframe::key_mask_points(draft, segment_id, *index, *offset, points),
         Request::Lift {
             segment_id,
             lift_id,

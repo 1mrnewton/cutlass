@@ -416,3 +416,78 @@ fn select_timing_on_the_gpu() {
 fn select_timing_on_the_cpu() {
     time_select(Compute::Cpu);
 }
+
+#[test]
+fn a_box_alone_selects_and_a_flat_box_or_no_prompt_is_refused() {
+    let mut sam = MobileSam::from(&MadeUp::new(), Compute::Cpu).unwrap();
+    let rgb = frame(30, 50);
+    sam.encode(&Image {
+        width: 30,
+        height: 50,
+        rgb: &rgb,
+    })
+    .unwrap();
+    let mask = sam.select_in(&[], Some([4.0, 6.0, 20.0, 40.0])).unwrap();
+    assert_eq!((mask.width, mask.height), (30, 50));
+    assert!(matches!(
+        sam.select_in(&[], Some([4.0, 6.0, 4.0, 40.0])),
+        Err(VisionError::Clicks { .. })
+    ));
+    assert!(matches!(
+        sam.select_in(&[], None),
+        Err(VisionError::Clicks { .. })
+    ));
+}
+
+/// With the real weights, a box around a bright square on grey takes the
+/// square and little else.
+#[test]
+fn a_box_around_a_square_takes_the_square() {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let installed = home.join("Library/Application Support/Cutlass/Models/mobile-sam");
+    let dir = [local_models(), installed]
+        .into_iter()
+        .find(|dir| dir.join(MOBILE_SAM_WEIGHTS).is_file());
+    let Some(dir) = dir else {
+        assert!(
+            std::env::var_os(REQUIRE).is_none(),
+            "MobileSAM weights missing"
+        );
+        eprintln!("skipped: no MobileSAM weights");
+        return;
+    };
+    let mut sam = MobileSam::load(&dir, Compute::Cpu).unwrap();
+    let (w, h) = (200_u32, 160_u32);
+    let mut rgb = vec![90_u8; (w * h * 3) as usize];
+    for y in 50..110 {
+        for x in 60..140 {
+            let at = ((y * w + x) * 3) as usize;
+            rgb[at..at + 3].copy_from_slice(&[240, 60, 30]);
+        }
+    }
+    sam.encode(&Image {
+        width: w,
+        height: h,
+        rgb: &rgb,
+    })
+    .unwrap();
+    let mask = sam
+        .select_in(&[], Some([55.0, 45.0, 145.0, 115.0]))
+        .unwrap();
+    let (mut inside, mut outside) = (0_u32, 0_u32);
+    for y in 0..h {
+        for x in 0..w {
+            if mask.alpha[(y * w + x) as usize] > 127 {
+                if (60..140).contains(&x) && (50..110).contains(&y) {
+                    inside += 1;
+                } else {
+                    outside += 1;
+                }
+            }
+        }
+    }
+    assert!(inside > 80 * 60 * 9 / 10, "{inside} of the square");
+    assert!(outside < 80 * 60 / 10, "{outside} outside it");
+}

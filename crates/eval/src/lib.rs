@@ -217,4 +217,30 @@ mod tests {
         assert_eq!(at(&segment, 1440.0, 540.0), (0.0, 0.0));
         assert!(at(&segment, 100.0, 540.0).0 < -1.0);
     }
+
+    #[test]
+    fn a_filled_clip_measures_its_masks_over_what_shows() {
+        // A wide photo filling a tall canvas: its sides are cut away, so
+        // the canvas edges are the edges of what is drawn and a mask of
+        // height 2 covers the whole frame, not a strip of it.
+        let mut draft = Draft::empty("D");
+        draft.canvas_config.width = 720;
+        draft.canvas_config.height = 1280;
+        let mut video = cutlass_model::MaterialVideo::new("v");
+        video.width = 640;
+        video.height = 429;
+        video.crop = cutlass_model::Crop::window((720.0, 1280.0), (640.0, 429.0), (0.5, 0.5))
+            .expect("window");
+        draft.materials.videos.push(video);
+        let segment = Segment::new("a", "v", TimeRange::new(0, 1_000_000));
+        let at = |x: f64, y: f64| {
+            // The cropped picture is whole pixels (241.3 wide becomes 241),
+            // so the frame is true to a hundredth.
+            let (u, v) = clip_point(&draft, &segment, Micros(0), (720, 1280), x, y).unwrap();
+            ((u * 100.0).round() / 100.0, (v * 100.0).round() / 100.0)
+        };
+        assert_eq!(at(360.0, 640.0), (0.0, 0.0));
+        assert_eq!(at(0.0, 0.0), (-1.0, 1.0));
+        assert_eq!(at(720.0, 1280.0), (1.0, -1.0));
+    }
 }

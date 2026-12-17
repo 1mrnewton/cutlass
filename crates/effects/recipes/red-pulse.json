@@ -6,7 +6,8 @@
   "preview": "city",
   "poster": 0.5,
   "controls": [
-    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
+    {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2.85, "unit": "percent", "scale": [[0, "amount"]]}
   ],
   "passes": [
     {

@@ -33,6 +33,7 @@ mod picks;
 mod place;
 mod retouch;
 mod slip;
+mod snap;
 mod sound;
 mod speech_models;
 mod speed;

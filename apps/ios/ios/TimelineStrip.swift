@@ -9,7 +9,9 @@ import SwiftUI
 /// clears it. A selected clip shows its length and a grip at each end to
 /// trim it. A long press on a main clip folds the main row into squares to
 /// reorder; on any other row it moves the clip in time or to another row.
-/// Rust places, snaps and packs when the finger lifts.
+/// While a clip or edge is dragged it sits where Rust would snap it, with a
+/// line on the time it lines up with and a tap as it catches; Rust places,
+/// snaps and packs when the finger lifts.
 struct TimelineStrip: View {
     @Bindable var model: EditorModel
     /// A tap on the add button over the main row.
@@ -47,6 +49,11 @@ struct TimelineStrip: View {
     /// The playhead when a clip move or trim began; time slid under the
     /// finger since then counts toward the drag.
     @State private var heldAt: Int64?
+    /// The held clip's or edge's snapping, asked on every move; how far it
+    /// pulls the clip from the finger, in points; and where its line goes.
+    @State private var snapper: DragSnap?
+    @State private var snapShift: CGFloat = 0
+    @State private var snapLine: Int64?
     @State private var stripWidth: CGFloat = 0
 
     private let rulerHeight: CGFloat = 26
@@ -134,11 +141,22 @@ struct TimelineStrip: View {
                     .frame(width: 2)
                     .offset(x: middle - 1)
                     .allowsHitTesting(false)
+                if let snapLine {
+                    Rectangle()
+                        .fill(Palette.accent)
+                        .frame(width: 1.5)
+                        .padding(.top, rulerHeight)
+                        .offset(x: middle + x(snapLine - model.playheadUs) - 0.75)
+                        .allowsHitTesting(false)
+                }
                 addButton
                     .offset(x: geometry.size.width - 52, y: rulerHeight + mainTop + 6)
             }
             .coordinateSpace(.named("strip"))
             .clipped()
+            .sensoryFeedback(.impact(weight: .light), trigger: snapLine) { old, new in
+                new != nil && new != old
+            }
             .gesture(scrub(shown: shown))
             .simultaneousGesture(zoom(width: geometry.size.width))
             .onTapGesture {
@@ -151,7 +169,10 @@ struct TimelineStrip: View {
             }
             .onChange(of: model.pixelSize) { model.refreshStrip(halfWidth: middle) }
             // Time sliding under a held edge moves the edge too.
-            .onChange(of: model.playheadUs) { if trimming != nil { askTrimFilm() } }
+            .onChange(of: model.playheadUs) {
+                updateSnap()
+                if trimming != nil { askTrimFilm() }
+            }
             .onChange(of: model.rows) {
                 model.refreshStrip(halfWidth: middle)
                 scrollY = clamped(scrollY, shown: shown)
@@ -210,6 +231,47 @@ struct TimelineStrip: View {
         heldAt.map { x(model.playheadUs - $0) } ?? 0
     }
 
+    private func heldClip(_ id: String) -> Clip? {
+        model.lanes.lazy.flatMap(\.clips).first { $0.id == id }
+    }
+
+    /// Ask for snapping as a clip move (`edge` nil) or an edge trim begins.
+    private func startSnap(_ clip: String, edge: Bool?) {
+        snapper = nil
+        snapShift = 0
+        snapLine = nil
+        model.dragSnap(clip, edge: edge, snapUs: snapUs) { snap in
+            // Only for the drag still going on.
+            guard trimming?.id == clip || moving?.id == clip else { return }
+            snapper = snap
+            updateSnap()
+        }
+    }
+
+    /// Where Rust would put the held clip or edge with the finger where it
+    /// is: shift it there and show the line it lines up with.
+    private func updateSnap() {
+        guard let snapper else { return }
+        let raw: Int64
+        if let trim = trimming, let clip = heldClip(trim.id) {
+            raw = (trim.startEdge ? clip.startUs : clip.endUs) + micros(trim.dx + slid)
+        } else if let move = moving, let clip = heldClip(move.id) {
+            raw = clip.startUs + micros(move.offset.width + slid)
+        } else {
+            return
+        }
+        let look = snapper.at(timeUs: raw, playheadUs: model.playheadUs)
+        snapShift = x(look.timeUs - raw)
+        snapLine = look.lineUs
+    }
+
+    /// The finger lifted: stop asking and hide the line. The shift stays
+    /// until the clip is read back where it landed.
+    private func liftSnap() {
+        snapper = nil
+        snapLine = nil
+    }
+
     /// Slide time while a held clip or edge is within `edgeReach` points
     /// of a side of the strip, faster the nearer the side.
     ///
@@ -249,7 +311,7 @@ struct TimelineStrip: View {
         guard lane.main, let trim = trimming, trim.startEdge,
             trim.id == lane.clips.first?.id
         else { return 0 }
-        return min(trim.dx + slid, 0)
+        return min(trim.dx + slid + snapShift, 0)
     }
 
     /// While the end of a main clip is dragged, how far what sits at `time`
@@ -260,7 +322,7 @@ struct TimelineStrip: View {
               let held = lane.clips.first(where: { $0.id == trim.id }),
               time >= held.endUs
         else { return 0 }
-        return max(trim.dx + slid, 4 - x(held.durationUs))
+        return max(trim.dx + slid + snapShift, 4 - x(held.durationUs))
     }
 
     /// Whether `cut` sits on an edge of the selected main clip. Its button
@@ -278,7 +340,8 @@ struct TimelineStrip: View {
               let clip = model.lanes.lazy.flatMap(\.clips).first(where: { $0.id == trim.id })
         else { return }
         let edge = trim.startEdge ? clip.startUs : clip.endUs
-        model.trimPreview(trim.id, startEdge: trim.startEdge, timeUs: edge + micros(trim.dx + slid))
+        model.trimPreview(
+            trim.id, startEdge: trim.startEdge, timeUs: edge + micros(trim.dx + slid + snapShift))
     }
 
     private func movingIn(_ lane: Lane) -> Bool {
@@ -376,16 +439,16 @@ struct TimelineStrip: View {
         var shown = clip.durationUs
         if let trim = trimming, trim.id == clip.id {
             if trim.startEdge {
-                let dx = min(trim.dx + slid, width - 4)
+                let dx = min(trim.dx + slid + snapShift, width - 4)
                 left += dx
                 width -= dx
             } else {
-                width = max(width + trim.dx + slid, 4)
+                width = max(width + trim.dx + slid + snapShift, 4)
             }
             shown = micros(width)
         }
         var moved = moving?.id == clip.id ? moving?.offset ?? .zero : .zero
-        if moving?.id == clip.id { moved.width += slid }
+        if moving?.id == clip.id { moved.width += slid + snapShift }
         let cutLeft = left - x(clip.startUs)
         // While an edge is dragged, the frames the trim would show; until
         // they come, the clip's own, slid along. They are read from the
@@ -644,16 +707,20 @@ struct TimelineStrip: View {
         .highPriorityGesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .named("strip"))
                 .onChanged { drag in
-                    if trimming == nil {
+                    let starting = trimming == nil
+                    if starting {
                         model.pause()
                         heldAt = model.playheadUs
                     }
                     trimming = (clip.id, startEdge, drag.translation.width)
+                    if starting { startSnap(clip.id, edge: startEdge) }
+                    updateSnap()
                     slideNear(drag.location.x, from: drag.startLocation.x)
                     askTrimFilm()
                 }
                 .onEnded { drag in
                     model.edgeSlide(0)
+                    liftSnap()
                     let edge = startEdge ? clip.startUs : clip.endUs
                     let ended = trimming
                     // The edge stays where the finger left it until the
@@ -665,6 +732,7 @@ struct TimelineStrip: View {
                         if let now = trimming, let ended, now == ended {
                             trimming = nil
                             heldAt = nil
+                            snapShift = 0
                             model.endTrimPreview()
                         }
                     }
@@ -697,7 +765,8 @@ struct TimelineStrip: View {
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("strip")))
             .onChanged { value in
                 guard case .second(true, let drag) = value else { return }
-                if moving == nil {
+                let starting = moving == nil
+                if starting {
                     takeTouch()
                     model.pause()
                     model.holdingRows = true
@@ -707,6 +776,8 @@ struct TimelineStrip: View {
                     landingAsked = nil
                 }
                 moving = (clip.id, drag?.translation ?? .zero)
+                if starting { startSnap(clip.id, edge: nil) }
+                updateSnap()
                 if let drag {
                     slideNear(drag.location.x, from: drag.startLocation.x)
                     askLanding(clip, row: row, drag: drag.translation)
@@ -714,11 +785,13 @@ struct TimelineStrip: View {
             }
             .onEnded { value in
                 model.edgeSlide(0)
+                liftSnap()
                 landing = nil
                 landingAsked = nil
                 guard case .second(true, let drag?) = value else {
                     moving = nil
                     heldAt = nil
+                    snapShift = 0
                     model.holdingRows = false
                     return
                 }
@@ -735,6 +808,7 @@ struct TimelineStrip: View {
                     if let now = moving, let ended, now == ended {
                         moving = nil
                         heldAt = nil
+                        snapShift = 0
                     }
                     model.holdingRows = false
                 }

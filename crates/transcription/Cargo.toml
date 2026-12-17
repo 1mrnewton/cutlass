@@ -7,13 +7,13 @@ license.workspace = true
 description = "The recognizer and the job that writes words."
 
 [dependencies]
-cutlass-model = { path = "../model", version = "0.8.0" }
-cutlass-session = { path = "../session", version = "0.8.0" }
-cutlass-container = { path = "../container", version = "0.8.0" }
-cutlass-decode = { path = "../decode", version = "0.8.0" }
-cutlass-ml = { path = "../ml", version = "0.8.0" }
-cutlass-ml-gpu = { path = "../ml-gpu", version = "0.8.0" }
-cutlass-logger = { path = "../logger", version = "0.8.0" }
+cutlass-model = { path = "../model", version = "0.9.0" }
+cutlass-session = { path = "../session", version = "0.9.0" }
+cutlass-container = { path = "../container", version = "0.9.0" }
+cutlass-decode = { path = "../decode", version = "0.9.0" }
+cutlass-ml = { path = "../ml", version = "0.9.0" }
+cutlass-ml-gpu = { path = "../ml-gpu", version = "0.9.0" }
+cutlass-logger = { path = "../logger", version = "0.9.0" }
 rayon = "1.12.0"
 rustfft = "6.4.1"
 safetensors = "0.8.0"

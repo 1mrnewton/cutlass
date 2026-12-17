@@ -1711,12 +1711,22 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             height,
             duration,
         } => replace::link_media(draft, material_id, path, (*width, *height), *duration),
-        Request::InsertTrack { track_id, kind } => track::insert_track(draft, track_id, kind),
+        // A lane added on purpose may stay empty, so the project keeps
+        // its empty lanes when it is opened again.
+        Request::InsertTrack { track_id, kind } => {
+            track::insert_track(draft, track_id, kind)?;
+            draft.config.lanes_kept = true;
+            Ok(())
+        }
         Request::InsertTrackAt {
             track_id,
             kind,
             index,
-        } => track::insert_track_at(draft, track_id, kind, *index),
+        } => {
+            track::insert_track_at(draft, track_id, kind, *index)?;
+            draft.config.lanes_kept = true;
+            Ok(())
+        }
         Request::RemoveTrack { track_id } => track::remove_track(draft, track_id),
         Request::RenameTrack { track_id, name } => track::rename_track(draft, track_id, name),
         Request::AddTimeMark {

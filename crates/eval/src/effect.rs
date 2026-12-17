@@ -28,7 +28,7 @@ use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample, rgba_len};
 use crate::EvalError;
 use crate::canvas::project_canvas;
 use crate::gpu::{GpuLayer, GpuSource, SelectionCut};
-use crate::media::clip_frame;
+use crate::media::{clip_frame, selection_frame};
 
 /// Where a layer keyed `(layer, track_index, segment_index)` is drawn, its
 /// layer from [`cutlass_model::PaintLayers`]: the order
@@ -653,9 +653,14 @@ pub(crate) fn clip_passes(
             height,
         ));
     }
+    // A selection is measured on the media's whole frame, which a fill or
+    // a crop shows only part of.
     if let Some(selection) = cutlass_effects::segment_selection(draft, segment)
         && let Some(alpha) = selection.alpha()
+        && let Some(whole) = selection_frame(draft, segment, time, (width, height))
     {
+        #[allow(clippy::cast_possible_truncation)]
+        let frame = whole.0.map(|value| value as f32);
         passes.push(GpuLayer::cut(
             GpuSource::Select(SelectionCut {
                 width: selection.width,
@@ -907,12 +912,24 @@ pub(crate) fn recipe_marks(
     stack: &[StackLayer<'_>],
 ) -> Vec<RecipeMark> {
     let painted = crate::media::painted(draft, time, (extent.width, extent.height));
+    let main_video = main_video_key(draft, time, &painted);
     let mut marks: Vec<RecipeMark> = effect_segments(draft, time, stack)
         .filter_map(|(track_index, segment_index, segment, id)| {
             let recipe = find_recipe(id)?;
             let bound = match segment.bound_clip() {
                 Some(clip) => Some(find_segment(draft, &clip)?),
                 None => None,
+            };
+            // Over the main row alone: drawn just after its clip, before
+            // any overlay. With no main clip here it has nothing to run on.
+            let key = if segment.on_main_video() {
+                main_video?
+            } else {
+                (
+                    painted.at(track_index, segment_index),
+                    track_index,
+                    segment_index,
+                )
             };
             let offset = Micros(time.0.saturating_sub(segment.target.start.0));
             let (stored, fit) = match draft.materials.get(segment.material_id.as_str()) {
@@ -937,11 +954,7 @@ pub(crate) fn recipe_marks(
                 keep_clip_alpha(&mut steps);
             }
             Some(RecipeMark {
-                key: (
-                    painted.at(track_index, segment_index),
-                    track_index,
-                    segment_index,
-                ),
+                key,
                 steps,
                 bound,
                 mask: effect_mask(draft, segment, time, extent),
@@ -955,6 +968,35 @@ pub(crate) fn recipe_marks(
     marks.extend(frost_marks(draft, time, extent, &painted));
     marks.sort_by_key(|mark| drawn_at(mark.key));
     marks
+}
+
+/// Where an effect that runs over the main row alone is drawn at `time`:
+/// just after the last of the main row's clips drawn there, so the
+/// overlays, titles and stickers drawn after it are left as they are.
+/// `None` when no main clip is drawn at `time`.
+fn main_video_key(
+    draft: &Draft,
+    time: Micros,
+    painted: &cutlass_model::PaintLayers,
+) -> Option<(i32, usize, usize)> {
+    let (track_index, track) = draft
+        .tracks
+        .iter()
+        .enumerate()
+        .find(|(_, track)| track.is_main())?;
+    if track.attribute.contains(TrackAttribute::HIDE) {
+        return None;
+    }
+    track
+        .segments
+        .iter()
+        .enumerate()
+        .filter(|(_, segment)| {
+            segment.visible && covers(segment.target.start.0, segment.target.duration.0, time.0)
+        })
+        .map(|(index, _)| painted.at(track_index, index))
+        .max()
+        .map(|place| (place, track_index, usize::MAX))
 }
 
 /// The place of a flash's `cover` among its values.
@@ -1232,9 +1274,8 @@ pub(crate) fn drawn_masks(
         .map(|listed| {
             let mask = listed.at(segment, &draft.keyframe_graph_list, time);
             let art = listed
-                .art
-                .as_ref()
-                .and_then(|art| crate::mask_art::art_picture(art, &mask, canvas));
+                .art_at(segment, &draft.keyframe_graph_list, time)
+                .and_then(|art| crate::mask_art::art_picture(&art, &mask, canvas));
             cutlass_effects::DrawnMask { mask, art }
         })
         .collect()
@@ -1417,7 +1458,7 @@ fn selected(
     time: Micros,
 ) -> CpuBytes {
     let (width, height) = (input.width(), input.height());
-    let Some(frame) = clip_frame(draft, segment, time, (width, height)) else {
+    let Some(frame) = selection_frame(draft, segment, time, (width, height)) else {
         return input;
     };
     let mut rgba = input.rgba().to_vec();

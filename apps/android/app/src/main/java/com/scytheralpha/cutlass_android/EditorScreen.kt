@@ -145,6 +145,7 @@ sealed interface Panel {
     data object IsolateVoice : Panel
     data object ClipEffects : Panel
     data object EffectSettings : Panel
+    data object EffectTarget : Panel
     data object Transitions : Panel
 
     /** Add text, or change the text clip with this id. */
@@ -662,6 +663,9 @@ private fun Bottom(
             panel == Panel.EffectSettings && selection != null -> key(selection.id) {
                 EffectSettingsPanel(model, selection.id, done)
             }
+            panel == Panel.EffectTarget && selection != null -> key(selection.id) {
+                EffectTargetPanel(model, selection.id, done)
+            }
             panel == Panel.Transitions && model.selectedCut != null -> TransitionsPanel(model, done)
             model.picked != null -> ToolBarView(
                 tools = toolBar(ToolBar.PICKED).map { tool ->
@@ -812,6 +816,7 @@ private fun useTool(
         ToolKind.TEMPLATE_MARK -> setPanel(Panel.TemplateMark)
         ToolKind.EFFECTS -> setPanel(Panel.ClipEffects)
         ToolKind.EFFECT_SETTINGS -> setPanel(Panel.EffectSettings)
+        ToolKind.EFFECT_TARGET -> setPanel(Panel.EffectTarget)
         else -> model.say("${tool.label} is coming soon")
     }
 }
@@ -952,6 +957,7 @@ val ToolKind.icon: String
         ToolKind.MULTI_SELECT -> "multiSelect"
         ToolKind.DESELECT_ALL -> "deselectAll"
         ToolKind.EFFECT_SETTINGS -> "settings"
+        ToolKind.EFFECT_TARGET -> "overlay"
         ToolKind.CHROMA_KEY -> "chromaKey"
         ToolKind.STABILIZE -> "stabilize"
         ToolKind.REMOVE_BG -> "removeBg"

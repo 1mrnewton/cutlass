@@ -1,4 +1,3 @@
-import PhotosUI
 import QuartzCore
 import SwiftUI
 
@@ -10,10 +9,13 @@ import SwiftUI
 /// clears it. A selected clip shows its length and a grip at each end to
 /// trim it. A long press on a main clip folds the main row into squares to
 /// reorder; on any other row it moves the clip in time or to another row.
-/// Rust places, snaps and packs when the finger lifts.
+/// While a clip or edge is dragged it sits where Rust would snap it, with a
+/// line on the time it lines up with and a tap as it catches; Rust places,
+/// snaps and packs when the finger lifts.
 struct TimelineStrip: View {
     @Bindable var model: EditorModel
-    @Binding var picked: [PhotosPickerItem]
+    /// A tap on the add button over the main row.
+    var addMedia: () -> Void = {}
     /// A tap on the button between two main clips, with the clip before it.
     var openCut: (String) -> Void = { _ in }
     /// A tap on Cover, left of the main row.
@@ -26,6 +28,10 @@ struct TimelineStrip: View {
     @State private var pinchStart: Double?
     /// A clip off main being moved, and how far the finger has gone.
     @State private var moving: (id: String, offset: CGSize)?
+    /// Where the moved clip would land as Rust last read it, and the spot
+    /// and start it was asked about. A new row it would open shows as a line.
+    @State private var landing: MoveLanding?
+    @State private var landingAsked: (row: Int, between: Bool, startUs: Int64)?
     /// The edge being trimmed and how far it has gone, in points.
     @State private var trimming: (id: String, startEdge: Bool, dx: CGFloat)?
     /// The clip whose media a slip is sliding, and how far the finger has gone.
@@ -43,6 +49,11 @@ struct TimelineStrip: View {
     /// The playhead when a clip move or trim began; time slid under the
     /// finger since then counts toward the drag.
     @State private var heldAt: Int64?
+    /// The held clip's or edge's snapping, asked on every move; how far it
+    /// pulls the clip from the finger, in points; and where its line goes.
+    @State private var snapper: DragSnap?
+    @State private var snapShift: CGFloat = 0
+    @State private var snapLine: Int64?
     @State private var stripWidth: CGFloat = 0
 
     private let rulerHeight: CGFloat = 26
@@ -107,6 +118,16 @@ struct TimelineStrip: View {
                         .offset(y: scrollY)
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    // Where a held clip would open a row of its own.
+                    if moving != nil, let landing, landing.opens {
+                        Capsule()
+                            .fill(.white)
+                            .frame(height: 3)
+                            .offset(y: gapY(Int(landing.row)) - 1.5)
+                            .allowsHitTesting(false)
+                    }
+                }
                 // One kind's rows come and go together.
                 .animation(.easeInOut(duration: 0.2), value: model.rowFocus)
                 // Inside the clip, so the lines above main show.
@@ -120,11 +141,22 @@ struct TimelineStrip: View {
                     .frame(width: 2)
                     .offset(x: middle - 1)
                     .allowsHitTesting(false)
+                if let snapLine {
+                    Rectangle()
+                        .fill(Palette.accent)
+                        .frame(width: 1.5)
+                        .padding(.top, rulerHeight)
+                        .offset(x: middle + x(snapLine - model.playheadUs) - 0.75)
+                        .allowsHitTesting(false)
+                }
                 addButton
                     .offset(x: geometry.size.width - 52, y: rulerHeight + mainTop + 6)
             }
             .coordinateSpace(.named("strip"))
             .clipped()
+            .sensoryFeedback(.impact(weight: .light), trigger: snapLine) { old, new in
+                new != nil && new != old
+            }
             .gesture(scrub(shown: shown))
             .simultaneousGesture(zoom(width: geometry.size.width))
             .onTapGesture {
@@ -137,7 +169,10 @@ struct TimelineStrip: View {
             }
             .onChange(of: model.pixelSize) { model.refreshStrip(halfWidth: middle) }
             // Time sliding under a held edge moves the edge too.
-            .onChange(of: model.playheadUs) { if trimming != nil { askTrimFilm() } }
+            .onChange(of: model.playheadUs) {
+                updateSnap()
+                if trimming != nil { askTrimFilm() }
+            }
             .onChange(of: model.rows) {
                 model.refreshStrip(halfWidth: middle)
                 scrollY = clamped(scrollY, shown: shown)
@@ -196,26 +231,77 @@ struct TimelineStrip: View {
         heldAt.map { x(model.playheadUs - $0) } ?? 0
     }
 
+    private func heldClip(_ id: String) -> Clip? {
+        model.lanes.lazy.flatMap(\.clips).first { $0.id == id }
+    }
+
+    /// Ask for snapping as a clip move (`edge` nil) or an edge trim begins.
+    private func startSnap(_ clip: String, edge: Bool?) {
+        snapper = nil
+        snapShift = 0
+        snapLine = nil
+        model.dragSnap(clip, edge: edge, snapUs: snapUs) { snap in
+            // Only for the drag still going on.
+            guard trimming?.id == clip || moving?.id == clip else { return }
+            snapper = snap
+            updateSnap()
+        }
+    }
+
+    /// Where Rust would put the held clip or edge with the finger where it
+    /// is: shift it there and show the line it lines up with.
+    private func updateSnap() {
+        guard let snapper else { return }
+        let raw: Int64
+        if let trim = trimming, let clip = heldClip(trim.id) {
+            raw = (trim.startEdge ? clip.startUs : clip.endUs) + micros(trim.dx + slid)
+        } else if let move = moving, let clip = heldClip(move.id) {
+            raw = clip.startUs + micros(move.offset.width + slid)
+        } else {
+            return
+        }
+        let look = snapper.at(timeUs: raw, playheadUs: model.playheadUs)
+        snapShift = x(look.timeUs - raw)
+        snapLine = look.lineUs
+    }
+
+    /// The finger lifted: stop asking and hide the line. The shift stays
+    /// until the clip is read back where it landed.
+    private func liftSnap() {
+        snapper = nil
+        snapLine = nil
+    }
+
     /// Slide time while a held clip or edge is within `edgeReach` points
     /// of a side of the strip, faster the nearer the side.
-    private func slideNear(_ fingerX: CGFloat) {
+    ///
+    /// Only once the finger has gone toward that side since it took the
+    /// clip or edge: a clip held where it already sits near a side, as an
+    /// overlay running off the right often does, stays still under the
+    /// finger rather than sliding off while it is only held.
+    private func slideNear(_ fingerX: CGFloat, from startX: CGFloat) {
         let right = stripWidth - fingerX
-        if right < edgeReach {
+        if right < edgeReach, fingerX > startX + edgeLead {
             model.edgeSlide(edgePace(right))
-        } else if fingerX < edgeReach {
+        } else if fingerX < edgeReach, fingerX < startX - edgeLead {
             model.edgeSlide(-edgePace(fingerX))
         } else {
             model.edgeSlide(0)
         }
     }
 
-    private let edgeReach: CGFloat = 50
+    /// How far a finger goes toward a side before time slides there.
+    private let edgeLead: CGFloat = 12
 
-    /// 240 points a second at the reach's inner end, rising to 1200 at the
-    /// side: 4 to 20 points a frame at 60 frames a second.
+    /// Narrow, so a clip dragged a little toward a side on a phone does not
+    /// set time sliding.
+    private let edgeReach: CGFloat = 32
+
+    /// 120 points a second at the reach's inner end, rising to 720 at the
+    /// side: 2 to 12 points a frame at 60 frames a second.
     private func edgePace(_ distance: CGFloat) -> Double {
         let inside = Double(edgeReach - min(max(distance, 0), edgeReach)) / Double(edgeReach)
-        return 240 + 960 * inside
+        return 120 + 600 * inside
     }
 
     /// While the start of the first main clip is dragged out past the row's
@@ -225,7 +311,7 @@ struct TimelineStrip: View {
         guard lane.main, let trim = trimming, trim.startEdge,
             trim.id == lane.clips.first?.id
         else { return 0 }
-        return min(trim.dx + slid, 0)
+        return min(trim.dx + slid + snapShift, 0)
     }
 
     /// While the end of a main clip is dragged, how far what sits at `time`
@@ -236,7 +322,7 @@ struct TimelineStrip: View {
               let held = lane.clips.first(where: { $0.id == trim.id }),
               time >= held.endUs
         else { return 0 }
-        return max(trim.dx + slid, 4 - x(held.durationUs))
+        return max(trim.dx + slid + snapShift, 4 - x(held.durationUs))
     }
 
     /// Whether `cut` sits on an edge of the selected main clip. Its button
@@ -254,7 +340,8 @@ struct TimelineStrip: View {
               let clip = model.lanes.lazy.flatMap(\.clips).first(where: { $0.id == trim.id })
         else { return }
         let edge = trim.startEdge ? clip.startUs : clip.endUs
-        model.trimPreview(trim.id, startEdge: trim.startEdge, timeUs: edge + micros(trim.dx + slid))
+        model.trimPreview(
+            trim.id, startEdge: trim.startEdge, timeUs: edge + micros(trim.dx + slid + snapShift))
     }
 
     private func movingIn(_ lane: Lane) -> Bool {
@@ -352,16 +439,16 @@ struct TimelineStrip: View {
         var shown = clip.durationUs
         if let trim = trimming, trim.id == clip.id {
             if trim.startEdge {
-                let dx = min(trim.dx + slid, width - 4)
+                let dx = min(trim.dx + slid + snapShift, width - 4)
                 left += dx
                 width -= dx
             } else {
-                width = max(width + trim.dx + slid, 4)
+                width = max(width + trim.dx + slid + snapShift, 4)
             }
             shown = micros(width)
         }
         var moved = moving?.id == clip.id ? moving?.offset ?? .zero : .zero
-        if moving?.id == clip.id { moved.width += slid }
+        if moving?.id == clip.id { moved.width += slid + snapShift }
         let cutLeft = left - x(clip.startUs)
         // While an edge is dragged, the frames the trim would show; until
         // they come, the clip's own, slid along. They are read from the
@@ -470,7 +557,9 @@ struct TimelineStrip: View {
                 .allowsHitTesting(false)
             }
         }
-        .scaleEffect(moving?.id == clip.id ? 1.04 : 1)
+        // Lifted in height only: grown along time, a long clip's edges
+        // would leave their times and the finger.
+        .scaleEffect(x: 1, y: moving?.id == clip.id ? 1.04 : 1)
         .shadow(radius: moving?.id == clip.id ? 6 : 0)
         .offset(x: left + 1 + moved.width + (trimming?.id == clip.id ? 0 : pushed(at: clip.startUs, in: lane)), y: moved.height)
         .onTapGesture {
@@ -618,16 +707,20 @@ struct TimelineStrip: View {
         .highPriorityGesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .named("strip"))
                 .onChanged { drag in
-                    if trimming == nil {
+                    let starting = trimming == nil
+                    if starting {
                         model.pause()
                         heldAt = model.playheadUs
                     }
                     trimming = (clip.id, startEdge, drag.translation.width)
-                    slideNear(drag.location.x)
+                    if starting { startSnap(clip.id, edge: startEdge) }
+                    updateSnap()
+                    slideNear(drag.location.x, from: drag.startLocation.x)
                     askTrimFilm()
                 }
                 .onEnded { drag in
                     model.edgeSlide(0)
+                    liftSnap()
                     let edge = startEdge ? clip.startUs : clip.endUs
                     let ended = trimming
                     // The edge stays where the finger left it until the
@@ -639,6 +732,7 @@ struct TimelineStrip: View {
                         if let now = trimming, let ended, now == ended {
                             trimming = nil
                             heldAt = nil
+                            snapShift = 0
                             model.endTrimPreview()
                         }
                     }
@@ -649,10 +743,7 @@ struct TimelineStrip: View {
 
     /// The pinned add button over the main row.
     private var addButton: some View {
-        PhotosPicker(
-            selection: $picked, matching: .any(of: [.images, .videos]),
-            preferredItemEncoding: .current
-        ) {
+        Button(action: addMedia) {
             HugeIcon("plus", size: 22)
                 .foregroundStyle(.black)
                 .frame(width: 40, height: 40)
@@ -665,70 +756,143 @@ struct TimelineStrip: View {
 
     // MARK: Move off main
 
-    /// Hold, then drag a clip to another time or row. Held near a side of
-    /// the strip, time slides under it.
+    /// Hold, then drag a clip to another time or row, or into the gap
+    /// between two rows, where it opens a row of its own. A line shows where
+    /// such a row would open. Held near a side of the strip, time slides
+    /// under it.
     private func move(_ clip: Clip, row: Int) -> some Gesture {
         LongPressGesture(minimumDuration: 0.3)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("strip")))
             .onChanged { value in
                 guard case .second(true, let drag) = value else { return }
-                if moving == nil {
+                let starting = moving == nil
+                if starting {
+                    takeTouch()
                     model.pause()
                     model.holdingRows = true
                     model.selectedClip = clip.id
                     heldAt = model.playheadUs
+                    landing = nil
+                    landingAsked = nil
                 }
                 moving = (clip.id, drag?.translation ?? .zero)
-                if let drag { slideNear(drag.location.x) }
+                if starting { startSnap(clip.id, edge: nil) }
+                updateSnap()
+                if let drag {
+                    slideNear(drag.location.x, from: drag.startLocation.x)
+                    askLanding(clip, row: row, drag: drag.translation)
+                }
             }
             .onEnded { value in
                 model.edgeSlide(0)
+                liftSnap()
+                landing = nil
+                landingAsked = nil
                 guard case .second(true, let drag?) = value else {
                     moving = nil
                     heldAt = nil
+                    snapShift = 0
                     model.holdingRows = false
                     return
                 }
                 let ended = moving
-                let lane = model.laneRow(
-                    dropped: targetRow(from: row, dy: drag.translation.height), from: row, clip: clip.id
+                let spot = model.laneSpot(
+                    dropped: drawnSpot(from: row, dy: drag.translation.height), from: row, clip: clip.id
                 )
                 // The clip stays where the finger left it until it is read
                 // back in its new place, so it does not jump back.
                 model.moveClip(
-                    clip.id, row: lane,
+                    clip.id, row: spot.row, between: spot.between,
                     startUs: clip.startUs + micros(drag.translation.width + slid), snapUs: snapUs
                 ) {
                     if let now = moving, let ended, now == ended {
                         moving = nil
                         heldAt = nil
+                        snapShift = 0
                     }
                     model.holdingRows = false
                 }
             }
     }
 
-    /// The drawn row a vertical drag of `dy` points from drawn row `row`
-    /// lands on, as the rows show: main where it is pinned, the others
-    /// scrolled by `scrollY`; one past the last below them.
-    private func targetRow(from row: Int, dy: CGFloat) -> Int {
-        let lanes = model.rows.map(\.lane)
-        guard lanes.indices.contains(row) else { return row }
+    /// Ask Rust where the held clip would land, when the spot under it or
+    /// its start has moved by a few points since the last ask.
+    private func askLanding(_ clip: Clip, row: Int, drag: CGSize) {
+        let spot = model.laneSpot(dropped: drawnSpot(from: row, dy: drag.height), from: row, clip: clip.id)
+        let startUs = clip.startUs + micros(drag.width + slid)
+        if let asked = landingAsked, asked.row == spot.row, asked.between == spot.between,
+           abs(x(asked.startUs) - x(startUs)) < 4
+        {
+            return
+        }
+        landingAsked = (spot.row, spot.between, startUs)
+        model.moveLanding(
+            clip.id, row: spot.row, between: spot.between, startUs: startUs, snapUs: snapUs
+        ) { answer in
+            // A later ask, or a lifted finger, wins over this answer.
+            guard moving?.id == clip.id, let asked = landingAsked, asked.row == spot.row,
+                  asked.between == spot.between, asked.startUs == startUs
+            else { return }
+            landing = answer
+        }
+    }
+
+    /// How far into a row, from its top or bottom, a held clip is between
+    /// rows. With the gap itself, about half of a 40-point row's pitch.
+    private let rowEdge: CGFloat = 8
+
+    /// The tops of the drawn rows, as they show: main where it is pinned,
+    /// the others scrolled by `scrollY`.
+    private func drawnTops() -> [CGFloat] {
         var tops: [CGFloat] = []
         var top: CGFloat = 0
-        for lane in lanes {
-            tops.append(top + (lane.main ? 0 : scrollY))
-            top += rowHeight(lane) + laneGap
+        for shown in model.rows {
+            tops.append(top + (shown.lane.main ? 0 : scrollY))
+            top += rowHeight(shown.lane) + laneGap
         }
-        let finger = tops[row] + rowHeight(lanes[row]) / 2 + dy
-        // Main covers the rows scrolled behind it.
-        if let main = lanes.firstIndex(where: \.main), finger < tops[main] + rowHeight(lanes[main]) + laneGap {
-            return main
+        return tops
+    }
+
+    /// What the middle of a clip on drawn row `row`, dragged down by `dy`,
+    /// is over: a drawn row, or the gap above drawn row `row` (the row
+    /// count is under the last). Main covers the rows scrolled behind it,
+    /// and the gap under it is the gap above the row after it.
+    private func drawnSpot(from row: Int, dy: CGFloat) -> (row: Int, between: Bool) {
+        let rows = model.rows
+        guard rows.indices.contains(row) else { return (row, false) }
+        let tops = drawnTops()
+        let finger = tops[row] + rowHeight(rows[row].lane) / 2 + dy
+        var below: CGFloat = -.infinity
+        if let main = rows.firstIndex(where: \.lane.main) {
+            let bottom = tops[main] + rowHeight(rows[main].lane)
+            if finger <= bottom - rowEdge { return (main, false) }
+            if finger <= bottom + laneGap { return (main + 1, true) }
+            below = bottom + laneGap
         }
-        for (index, lane) in lanes.enumerated() where !lane.main {
-            if finger < tops[index] + rowHeight(lane) + laneGap { return index }
+        for (index, shown) in rows.enumerated() where !shown.lane.main {
+            let top = tops[index]
+            let bottom = top + rowHeight(shown.lane)
+            // Hidden behind main.
+            if bottom <= below { continue }
+            if finger < top + rowEdge { return (index, true) }
+            if finger <= bottom - rowEdge { return (index, false) }
+            if finger <= bottom + laneGap { return (index + 1, true) }
         }
-        return lanes.count
+        return (rows.count, true)
+    }
+
+    /// The middle of the drawn gap where a new lane at `lane` for the held
+    /// clip shows, as the rows show.
+    private func gapY(_ lane: Int) -> CGFloat {
+        let rows = model.rows
+        let kind = moving.flatMap { held in
+            model.lanes.first { $0.clips.contains { $0.id == held.id } }
+        }?.group
+        let drawn = model.drawnGap(lane: lane, kind: kind)
+        guard drawn > 0, !rows.isEmpty else { return 0 }
+        let tops = drawnTops()
+        let above = drawn - 1
+        return tops[above] + rowHeight(rows[above].lane) + laneGap / 2
     }
 
     // MARK: Reorder main
@@ -744,6 +908,7 @@ struct TimelineStrip: View {
                     // The hold ends before the finger moves, so there is no
                     // drag location yet: the squares gather on the middle of
                     // the held clip's part on screen.
+                    takeTouch()
                     model.pause()
                     model.selectedClip = clip.id
                     #if DEBUG
@@ -908,7 +1073,8 @@ struct TimelineStrip: View {
     private func scrub(shown: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { drag in
-                guard reordering == nil else { return }
+                // A held clip has the touch.
+                guard reordering == nil, moving == nil else { return }
                 if dragStart == nil, scrollStart == nil {
                     let upright = abs(drag.translation.height) > abs(drag.translation.width)
                     if upright, rowsHeight > shown {
@@ -936,6 +1102,23 @@ struct TimelineStrip: View {
                 dragStart = nil
                 model.coast(from: drag.velocity.width)
             }
+    }
+
+    /// A clip held long enough takes the touch from the strip. A finger
+    /// never holds still, so the strip's drag may have begun sliding time
+    /// or scrolling the rows during the hold: that is put back, with any
+    /// fling, so the clip lifts where it was pressed and time stays still
+    /// under it. The strip's drag then sits out the rest of the touch.
+    private func takeTouch() {
+        model.stopCoast()
+        if let start = dragStart {
+            model.seek(start)
+            dragStart = nil
+        }
+        if let start = scrollStart {
+            scrollY = start
+            scrollStart = nil
+        }
     }
 
     private func zoom(width: CGFloat) -> some Gesture {

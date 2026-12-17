@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 extension EditorModel {
@@ -33,7 +32,6 @@ struct CoverSheet: View {
     private enum Page: String, CaseIterable { case frame = "Frame", picture = "Picture" }
 
     @State private var page = Page.frame
-    @State private var picked: [PhotosPickerItem] = []
     @State private var choosing = false
 
     var body: some View {
@@ -69,10 +67,7 @@ struct CoverSheet: View {
         // The Frame page shows the still at the playhead.
         .onAppear { model.holdStill() }
         .onDisappear { model.releaseStill() }
-        .photosPicker(
-            isPresented: $choosing, selection: $picked, maxSelectionCount: 1, matching: .images,
-            preferredItemEncoding: .current)
-        .onChange(of: picked) { _, items in usePicked(items) }
+        .mediaBrowser(isPresented: $choosing, most: 1, kinds: .photos) { usePicked($0) }
     }
 
     /// The preview at the playhead, a bar to slide it, and Save.
@@ -140,12 +135,11 @@ struct CoverSheet: View {
         }
     }
 
-    private func usePicked(_ items: [PhotosPickerItem]) {
+    private func usePicked(_ items: [PickedMedia]) {
         guard let item = items.first else { return }
-        picked = []
         Task {
             do {
-                let file = try await PickedFile.load(item)
+                let file = try await item.load()
                 model.setCoverImage(file)
                 model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
             } catch {

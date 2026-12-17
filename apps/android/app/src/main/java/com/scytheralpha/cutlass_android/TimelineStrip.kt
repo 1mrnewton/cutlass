@@ -37,6 +37,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -100,9 +102,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uniffi.cutlass_ffi_bindings.Clip
 import uniffi.cutlass_ffi_bindings.Cut
+import uniffi.cutlass_ffi_bindings.DragSnap
 import uniffi.cutlass_ffi_bindings.Lane
 import uniffi.cutlass_ffi_bindings.RowGroup
 import uniffi.cutlass_ffi_bindings.LaneKind
+import uniffi.cutlass_ffi_bindings.MoveLanding
 import uniffi.cutlass_ffi_bindings.Tile
 import uniffi.cutlass_ffi_bindings.TimelineLine
 import uniffi.cutlass_ffi_bindings.Wave
@@ -138,9 +142,10 @@ private const val ADD_ROW = 34f
 
 /**
  * How near a side of the strip a held clip or edge slides time, in dp.
- * 240 dp a second at the inner end, rising to 1200 at the side.
+ * Narrow, so a clip dragged a little toward a side does not set time
+ * sliding; 120 dp a second at the inner end, rising to 720 at the side.
  */
-private const val EDGE_REACH = 50f
+private const val EDGE_REACH = 32f
 
 /**
  * How far past each side of the strip a clip is still drawn. A long clip
@@ -174,6 +179,12 @@ private class Placed {
 /** What the fingers are doing to the clips, and how the rows sit. */
 private class StripState(val scope: CoroutineScope) {
     var moving by mutableStateOf<StripMove?>(null)
+
+    /** Where the moved clip would land as Rust last read it; a new row it would open shows as a line. */
+    var landing by mutableStateOf<MoveLanding?>(null)
+
+    /** The spot and start the landing was last asked about. */
+    var landingAsked: Pair<Spot, Long>? = null
     var trimming by mutableStateOf<StripTrim?>(null)
 
     /** The clip whose media a slip is sliding, and how far the finger has gone, in dp. */
@@ -198,6 +209,15 @@ private class StripState(val scope: CoroutineScope) {
 
     /** The playhead when a clip move or trim began; time slid under the finger since counts toward the drag. */
     var heldAt by mutableStateOf<Long?>(null)
+
+    /** The held clip's or edge's snapping, asked on every move. */
+    var snapper: DragSnap? = null
+
+    /** How far snapping pulls the held clip or edge from the finger, in dp. */
+    var snapShift by mutableFloatStateOf(0f)
+
+    /** Where the snap line goes, while the held clip or edge lines up with something. */
+    var snapLine by mutableStateOf<Long?>(null)
 
     /** A grip has the finger, so the clip under it does not lift. */
     var gripHeld = false
@@ -274,7 +294,8 @@ fun TimelineStrip(
                 snapshotFlow { Triple(model.playheadUs, model.pixelSize, model.lanes) }.collect { (playhead, _, _) ->
                     if (abs(model.stripX(playhead - state.anchorUs)) > middle) state.anchorUs = playhead
                     model.refreshStrip(middle.toDouble())
-                    // Time sliding under a held edge moves the edge too.
+                    // Time sliding under a held clip or edge moves it too.
+                    updateSnap(model, state)
                     if (state.trimming != null) askTrimFilm(model, state)
                 }
             }
@@ -340,6 +361,18 @@ fun TimelineStrip(
                         Box(scrolled) { AddRow("Add text", "text", origin, addText) }
                     }
                 }
+                val opens = state.landing?.takeIf { it.opens && state.moving != null }
+                if (opens != null) {
+                    Box(
+                        Modifier
+                            // The rows start under the space above main.
+                            .offset { IntOffset(0, (MAIN_TOP + gapY(model, state, opens.row.toInt()) - 1.5f).dp.roundToPx()) }
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(1.5.dp))
+                            .background(Color.White),
+                    )
+                }
             }
             Box(
                 Modifier
@@ -348,6 +381,7 @@ fun TimelineStrip(
                     .fillMaxHeight()
                     .background(Color.White),
             )
+            SnapLine(model, state, middle)
             AddButton(
                 enabled = !model.isOpening && !model.isImporting,
                 onAdd = onAdd,
@@ -426,24 +460,99 @@ private fun rowsHeight(model: EditorModel): Float =
 private fun clamped(offset: Float, state: StripState): Float =
     min(0f, max(offset, min(0f, state.shown - state.rowsHeight)))
 
+/** The line on the time the held clip or edge lines up with, and a tick as it catches. */
+@Composable
+private fun SnapLine(model: EditorModel, state: StripState, middle: Float) {
+    val haptics = LocalHapticFeedback.current
+    val line = state.snapLine
+    LaunchedEffect(line) {
+        if (line != null) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+    }
+    if (line == null) return
+    Box(
+        Modifier
+            .padding(top = RULER_HEIGHT.dp)
+            .offset { IntOffset((middle + model.stripX(line - model.playheadUs) - 0.75f).dp.roundToPx(), 0) }
+            .width(1.5.dp)
+            .fillMaxHeight()
+            .background(Palette.accent),
+    )
+}
+
+/** Ask for snapping as a clip move (`edge` null) or an edge trim begins. */
+private fun startSnap(model: EditorModel, state: StripState, clip: String, edge: Boolean?) {
+    state.snapper?.close()
+    state.snapper = null
+    state.snapShift = 0f
+    state.snapLine = null
+    model.dragSnap(clip, edge, model.micros(SNAP)) { snap ->
+        // Only for the drag still going on.
+        if (state.trimming?.id == clip || state.moving?.id == clip) {
+            state.snapper?.close()
+            state.snapper = snap
+            updateSnap(model, state)
+        } else {
+            snap.close()
+        }
+    }
+}
+
+/** Where Rust would put the held clip or edge with the finger where it is: shift it there and show the line it lines up with. */
+private fun updateSnap(model: EditorModel, state: StripState) {
+    val snapper = state.snapper ?: return
+    val clips = model.lanes.asSequence().flatMap { it.clips }
+    val trim = state.trimming
+    val move = state.moving
+    val raw = when {
+        trim != null -> {
+            val clip = clips.firstOrNull { it.id == trim.id } ?: return
+            (if (trim.startEdge) clip.startUs else clip.endUs) + model.micros(trim.dx + slid(model, state))
+        }
+        move != null -> {
+            val clip = clips.firstOrNull { it.id == move.id } ?: return
+            clip.startUs + model.micros(move.offset.x + slid(model, state))
+        }
+        else -> return
+    }
+    val look = snapper.at(raw, model.playheadUs)
+    state.snapShift = model.stripX(look.timeUs - raw)
+    state.snapLine = look.lineUs
+}
+
+/** The finger lifted: stop asking and hide the line. The shift stays until the clip is read back where it landed. */
+private fun liftSnap(state: StripState) {
+    state.snapper?.close()
+    state.snapper = null
+    state.snapLine = null
+}
+
 /** Dp time has slid under a held clip or edge since it was taken. */
 private fun slid(model: EditorModel, state: StripState): Float =
     state.heldAt?.let { model.stripX(model.playheadUs - it) } ?: 0f
 
-/** Slide time while a held clip or edge is within reach of a side of the strip, faster the nearer the side. */
-private fun slideNear(model: EditorModel, state: StripState, fingerX: Float) {
+/**
+ * Slide time while a held clip or edge is within reach of a side of the
+ * strip, faster the nearer the side. Only once the finger has gone toward
+ * that side since it took the clip or edge at `startX`: a clip held where it
+ * already sits near a side, as an overlay running off the right often does,
+ * stays still under the finger rather than sliding off while it is only held.
+ */
+private fun slideNear(model: EditorModel, state: StripState, fingerX: Float, startX: Float) {
     val right = state.stripWidth - fingerX
     when {
-        right < EDGE_REACH -> model.edgeSlide(edgePace(right))
-        fingerX < EDGE_REACH -> model.edgeSlide(-edgePace(fingerX))
+        right < EDGE_REACH && fingerX > startX + EDGE_LEAD -> model.edgeSlide(edgePace(right))
+        fingerX < EDGE_REACH && fingerX < startX - EDGE_LEAD -> model.edgeSlide(-edgePace(fingerX))
         else -> model.edgeSlide(0.0)
     }
 }
 
-/** 240 dp a second at the reach's inner end, rising to 1200 at the side: 4 to 20 dp a frame at 60 a second. */
+/** How far, in dp, a finger goes toward a side before time slides there. */
+private const val EDGE_LEAD = 12f
+
+/** 120 dp a second at the reach's inner end, rising to 720 at the side: 2 to 12 dp a frame at 60 a second. */
 private fun edgePace(distance: Float): Double {
     val inside = (EDGE_REACH - distance.coerceIn(0f, EDGE_REACH)) / EDGE_REACH
-    return 240.0 + 960.0 * inside
+    return 120.0 + 600.0 * inside
 }
 
 /**
@@ -454,7 +563,7 @@ private fun edgePace(distance: Float): Double {
 private fun leadingPull(model: EditorModel, state: StripState, lane: Lane): Float {
     val trim = state.trimming ?: return 0f
     if (!lane.main || !trim.startEdge || trim.id != lane.clips.firstOrNull()?.id) return 0f
-    return min(trim.dx + slid(model, state), 0f)
+    return min(trim.dx + slid(model, state) + state.snapShift, 0f)
 }
 
 /**
@@ -467,7 +576,7 @@ private fun pushed(model: EditorModel, state: StripState, time: Long, lane: Lane
     if (!lane.main || trim.startEdge) return 0f
     val held = lane.clips.firstOrNull { it.id == trim.id } ?: return 0f
     if (time < held.endUs) return 0f
-    return max(trim.dx + slid(model, state), 4 - model.stripX(held.durationUs))
+    return max(trim.dx + slid(model, state) + state.snapShift, 4 - model.stripX(held.durationUs))
 }
 
 /** Whether `cut` sits on an edge of the selected main clip. Its button would cover that edge's grip, so it hides. */
@@ -482,7 +591,7 @@ private fun askTrimFilm(model: EditorModel, state: StripState) {
     val trim = state.trimming ?: return
     val clip = model.lanes.asSequence().flatMap { it.clips }.firstOrNull { it.id == trim.id } ?: return
     val edge = if (trim.startEdge) clip.startUs else clip.endUs
-    model.trimPreview(trim.id, trim.startEdge, edge + model.micros(trim.dx + slid(model, state)))
+    model.trimPreview(trim.id, trim.startEdge, edge + model.micros(trim.dx + slid(model, state) + state.snapShift))
 }
 
 // Ruler
@@ -830,7 +939,7 @@ private fun ClipView(
 ) {
     val height = rowHeight(lane)
     val selected = model.selectedClip == clip.id
-    val slid = slid(model, state)
+    val slid = slid(model, state) + state.snapShift
     var left = origin + model.stripX(clip.startUs)
     var width = model.stripX(clip.durationUs)
     var shownUs = clip.durationUs
@@ -912,7 +1021,8 @@ private fun ClipView(
                 // A row turned off from its icon is faded along its length.
                 if (lane.off) alpha = 0.4f
                 if (moving != null) {
-                    scaleX = 1.04f
+                    // Lifted in height only: grown along time, a long clip's
+                    // edges would leave their times and the finger.
                     scaleY = 1.04f
                     shadowElevation = 6.dp.toPx()
                     shape = RoundedCornerShape(6.dp)
@@ -1101,14 +1211,17 @@ private suspend fun PointerInputScope.trimEdge(
                     dragged = true
                     model.pause()
                     state.heldAt = model.playheadUs
+                    startSnap(model, state, clip.id, startEdge)
                 }
                 dx = at.x - start.x
                 state.trimming = StripTrim(clip.id, startEdge, dx)
-                slideNear(model, state, at.x)
+                updateSnap(model, state)
+                slideNear(model, state, at.x, start.x)
                 askTrimFilm(model, state)
             }
             if (dragged) {
                 model.edgeSlide(0.0)
+                liftSnap(state)
                 val edge = if (startEdge) clip.startUs else clip.endUs
                 val ended = state.trimming
                 // The edge stays where the finger left it until the trimmed
@@ -1117,6 +1230,7 @@ private suspend fun PointerInputScope.trimEdge(
                     if (state.trimming == ended) {
                         state.trimming = null
                         state.heldAt = null
+                        state.snapShift = 0f
                         model.endTrimPreview()
                     }
                 }
@@ -1127,6 +1241,8 @@ private suspend fun PointerInputScope.trimEdge(
             if (dragged && !sent) {
                 // A cancelled drag records nothing and shows the clip as it is.
                 model.edgeSlide(0.0)
+                liftSnap(state)
+                state.snapShift = 0f
                 state.trimming = null
                 state.heldAt = null
                 model.endTrimPreview()
@@ -1192,7 +1308,10 @@ private suspend fun PointerInputScope.slipDrag(
 
 // Move off main
 
-/** Hold, then drag a clip to another time or row. Held near a side of the strip, time slides under it. */
+/**
+ * Hold, then drag a clip to another time or row, or into the gap between two rows, where it opens a row of its
+ * own. A line shows where such a row would open. Held near a side of the strip, time slides under it.
+ */
 private suspend fun PointerInputScope.move(
     model: EditorModel,
     state: StripState,
@@ -1211,6 +1330,9 @@ private suspend fun PointerInputScope.move(
         model.selectedClip = clip.id
         state.heldAt = model.playheadUs
         state.moving = StripMove(clip.id, Offset.Zero)
+        state.landing = null
+        state.landingAsked = null
+        startSnap(model, state, clip.id, null)
         var landed = false
         var sent = false
         try {
@@ -1223,23 +1345,30 @@ private suspend fun PointerInputScope.move(
                 }
                 val at = state.inStrip(placed, change.position, density) ?: continue
                 state.moving = StripMove(clip.id, at - start)
-                slideNear(model, state, at.x)
+                updateSnap(model, state)
+                slideNear(model, state, at.x, start.x)
+                askLanding(model, state, clip, row, at - start)
             }
             model.edgeSlide(0.0)
+            liftSnap(state)
             val offset = state.moving?.takeIf { it.id == clip.id }?.offset
             if (landed && offset != null) {
+                val drawn = drawnSpot(model.rows, row, offset.y, state.scrollY)
+                val spot = model.laneSpot(drawn.row, drawn.between, row, clip.id)
                 // The clip stays where the finger left it until the rows
                 // are read back with it in its new place.
                 val ended = state.moving
                 model.moveClip(
                     clip.id,
-                    row = model.laneRow(targetRow(model.rows.map { it.lane }, row, offset.y, state.scrollY), row, clip.id),
+                    row = spot.first,
+                    between = spot.second,
                     startUs = clip.startUs + model.micros(offset.x + slid(model, state)),
                     snapUs = model.micros(SNAP),
                 ) {
                     if (state.moving == ended) {
                         state.moving = null
                         state.heldAt = null
+                        state.snapShift = 0f
                     }
                 }
                 sent = true
@@ -1247,34 +1376,89 @@ private suspend fun PointerInputScope.move(
         } finally {
             model.edgeSlide(0.0)
             if (!sent) {
+                liftSnap(state)
+                state.snapShift = 0f
                 if (state.moving?.id == clip.id) state.moving = null
                 state.heldAt = null
             }
+            state.landing = null
+            state.landingAsked = null
             model.holdingRows = false
         }
     }
 }
 
-/**
- * The drawn row a vertical drag of `dy` dp from drawn row `row` lands on, as the rows show: main
- * where it is pinned, the others scrolled by `scrollY`; one past the last below them.
- */
-private fun targetRow(lanes: List<Lane>, row: Int, dy: Float, scrollY: Float): Int {
-    if (row !in lanes.indices) return row
-    val tops = ArrayList<Float>(lanes.size)
+/** Ask Rust where the held clip would land, when the spot under it or its start has moved a few dp since the last ask. */
+private fun askLanding(model: EditorModel, state: StripState, clip: Clip, row: Int, offset: Offset) {
+    val drawn = drawnSpot(model.rows, row, offset.y, state.scrollY)
+    val spot = model.laneSpot(drawn.row, drawn.between, row, clip.id).let { Spot(it.first, it.second) }
+    val startUs = clip.startUs + model.micros(offset.x + slid(model, state))
+    val asked = state.landingAsked
+    if (asked != null && asked.first == spot && abs(model.stripX(asked.second) - model.stripX(startUs)) < 4f) return
+    val now = spot to startUs
+    state.landingAsked = now
+    model.moveLanding(clip.id, spot.row, spot.between, startUs, model.micros(SNAP)) { answer ->
+        // A later ask, or a lifted finger, wins over this answer.
+        if (state.moving?.id == clip.id && state.landingAsked == now) state.landing = answer
+    }
+}
+
+/** A row, or the gap above row `row` (the row count is under the last). */
+private data class Spot(val row: Int, val between: Boolean)
+
+/** How far into a row, from its top or bottom, a held clip is between rows, in dp. */
+private const val ROW_EDGE = 8f
+
+/** The tops of the drawn rows, as they show: main where it is pinned, the others scrolled by `scrollY`. */
+private fun drawnTops(rows: List<ShownRow>, scrollY: Float): List<Float> {
+    val tops = ArrayList<Float>(rows.size)
     var top = 0f
-    for (lane in lanes) {
-        tops.add(top + if (lane.main) 0f else scrollY)
-        top += rowHeight(lane) + LANE_GAP
+    for (shown in rows) {
+        tops.add(top + if (shown.lane.main) 0f else scrollY)
+        top += rowHeight(shown.lane) + LANE_GAP
     }
-    val finger = tops[row] + rowHeight(lanes[row]) / 2 + dy
-    // Main covers the rows scrolled behind it.
-    val main = lanes.indexOfFirst { it.main }
-    if (main >= 0 && finger < tops[main] + rowHeight(lanes[main]) + LANE_GAP) return main
-    for ((index, lane) in lanes.withIndex()) {
-        if (!lane.main && finger < tops[index] + rowHeight(lane) + LANE_GAP) return index
+    return tops
+}
+
+/**
+ * What the middle of a clip on drawn row `row`, dragged down by `dy` dp, is over: a drawn row, or the gap above
+ * drawn row `row` (the row count is under the last). Main covers the rows scrolled behind it, and the gap under it
+ * is the gap above the row after it.
+ */
+private fun drawnSpot(rows: List<ShownRow>, row: Int, dy: Float, scrollY: Float): Spot {
+    if (row !in rows.indices) return Spot(row, false)
+    val tops = drawnTops(rows, scrollY)
+    val finger = tops[row] + rowHeight(rows[row].lane) / 2 + dy
+    var below = Float.NEGATIVE_INFINITY
+    val main = rows.indexOfFirst { it.lane.main }
+    if (main >= 0) {
+        val bottom = tops[main] + rowHeight(rows[main].lane)
+        if (finger <= bottom - ROW_EDGE) return Spot(main, false)
+        if (finger <= bottom + LANE_GAP) return Spot(main + 1, true)
+        below = bottom + LANE_GAP
     }
-    return lanes.size
+    for ((index, shown) in rows.withIndex()) {
+        if (shown.lane.main) continue
+        val top = tops[index]
+        val bottom = top + rowHeight(shown.lane)
+        // Hidden behind main.
+        if (bottom <= below) continue
+        if (finger < top + ROW_EDGE) return Spot(index, true)
+        if (finger <= bottom - ROW_EDGE) return Spot(index, false)
+        if (finger <= bottom + LANE_GAP) return Spot(index + 1, true)
+    }
+    return Spot(rows.size, true)
+}
+
+/** The middle of the drawn gap where a new lane at `lane` for the held clip shows, in dp from the top of the rows. */
+private fun gapY(model: EditorModel, state: StripState, lane: Int): Float {
+    val rows = model.rows
+    val held = state.moving?.id
+    val kind = model.lanes.firstOrNull { it.clips.any { clip -> clip.id == held } }?.group
+    val drawn = model.drawnGap(lane, kind)
+    if (drawn <= 0 || rows.isEmpty()) return 0f
+    val above = drawn - 1
+    return drawnTops(rows, state.scrollY)[above] + rowHeight(rows[above].lane) + LANE_GAP / 2
 }
 
 // Reorder main

@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
 use std::time::UNIX_EPOCH;
 
-use cutlass_ffi::{Drag, FfiError, Home, PhoneHost};
+use cutlass_ffi::{Drag, FfiError, Home, PhoneHost, Spot};
 use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
@@ -27,11 +27,13 @@ mod compound;
 mod cover;
 mod effect;
 mod grade;
+mod library_pick;
 mod mastering;
 mod picks;
 mod place;
 mod retouch;
 mod slip;
+mod snap;
 mod sound;
 mod speech_models;
 mod speed;
@@ -73,6 +75,18 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// Where a held clip would land: on row `row` (top is 0), or, when `opens`
+/// is set, in a new row opened in the gap above row `row`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MoveLanding {
+    pub row: u32,
+    pub opens: bool,
+}
+
+fn spot(between: bool) -> Spot {
+    if between { Spot::Between } else { Spot::On }
 }
 
 /// A filmstrip tile's picture with the name [`Editor::film`] gave it.
@@ -1647,6 +1661,9 @@ pub enum ToolKind {
     MultiSelect,
     /// An effect clip's own sliders and Save as preset.
     EffectSettings,
+    /// What an effect clip runs over: every video, the main video or one
+    /// overlay.
+    EffectTarget,
     ChromaKey,
     Stabilize,
     RemoveBg,
@@ -1796,6 +1813,7 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::Layers => ToolKind::Layers,
         T::MultiSelect => ToolKind::MultiSelect,
         T::EffectSettings => ToolKind::EffectSettings,
+        T::EffectTarget => ToolKind::EffectTarget,
         T::ChromaKey => ToolKind::ChromaKey,
         T::Stabilize => ToolKind::Stabilize,
         T::RemoveBg => ToolKind::RemoveBg,
@@ -2312,6 +2330,55 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// [`Self::import`] for an item of the phone's photo library: the
+    /// material keeps `library_id`, the library's own id for the item, so
+    /// the media browser can mark it as used.
+    pub fn import_from_library(
+        &self,
+        path: String,
+        library_id: String,
+    ) -> Result<String, EditorError> {
+        self.run(move |host| host.import_from_library(&PathBuf::from(path), &library_id))?
+            .map_err(EditorError::from)
+    }
+
+    /// Where to write a photo library item called `name` straight into
+    /// the project, for `import_in_place`; nothing is written.
+    pub fn library_destination(&self, name: String) -> Result<String, EditorError> {
+        let path = self
+            .run(move |host| host.library_destination(&name))?
+            .map_err(EditorError::from)?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// Import the library item the phone wrote at `path`, a path from
+    /// `library_destination`, without copying it, keeping `library_id`.
+    /// A refused file there is removed. Returns the material id.
+    pub fn import_in_place(&self, path: String, library_id: String) -> Result<String, EditorError> {
+        self.run(move |host| host.import_in_place(&PathBuf::from(path), &library_id))?
+            .map_err(EditorError::from)
+    }
+
+    /// [`Self::replace_file`] with an item of the phone's photo library,
+    /// keeping its `library_id`.
+    pub fn replace_file_from_library(
+        &self,
+        clip_id: String,
+        path: String,
+        library_id: String,
+    ) -> Result<(), EditorError> {
+        self.run(move |host| {
+            host.replace_file_from(&SegmentId::new(clip_id), &PathBuf::from(path), &library_id)
+        })?
+        .map_err(EditorError::from)
+    }
+
+    /// The phone library ids of the photos and videos the project's clips
+    /// play now, for the media browser's "in project" marks.
+    pub fn library_ids_in_use(&self) -> Result<Vec<String>, EditorError> {
+        self.run(|host| host.library_ids_in_use())
+    }
+
     /// Play the picked file at `path` in `clip_id` in place of its media,
     /// keeping the clip's place and edits: one undo step. A picture takes
     /// a photo or video, a sound a sound.
@@ -2330,6 +2397,18 @@ impl Editor {
     /// Add a library item at the end of its lane. Returns the clip id.
     pub fn append(&self, material_id: String) -> Result<String, EditorError> {
         self.run(move |host| host.append(&material_id))?
+            .map(|id| id.as_str().to_owned())
+            .map_err(EditorError::from)
+    }
+
+    /// Add `part` of a library item, or all of it for none, at the end of
+    /// its lane. Returns the clip id.
+    pub fn append_part(
+        &self,
+        material_id: String,
+        part: Option<library_pick::ClipPart>,
+    ) -> Result<String, EditorError> {
+        self.run(move |host| host.append_part(&material_id, part.map(Into::into)))?
             .map(|id| id.as_str().to_owned())
             .map_err(EditorError::from)
     }
@@ -2862,6 +2941,21 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// Put `part` of a library picture, or all of it for none, at `at_us`
+    /// on a row above main. Returns the clip.
+    pub fn add_overlay_part(
+        &self,
+        material_id: String,
+        at_us: i64,
+        part: Option<library_pick::ClipPart>,
+    ) -> Result<String, EditorError> {
+        self.run(move |host| {
+            host.add_overlay_part(&material_id, Micros(at_us), part.map(Into::into))
+        })?
+        .map(|id| id.as_str().to_owned())
+        .map_err(EditorError::from)
+    }
+
     /// Whether clips on other rows go with the main clip they sit on.
     pub fn linkage_enabled(&self) -> Result<bool, EditorError> {
         self.run(|host| host.linkage_enabled())
@@ -3063,12 +3157,16 @@ impl Editor {
     }
 
     /// Move a clip to `row` (top is 0) starting near `start_us`, as one undo
-    /// step. It snaps to a cut or the playhead within `snap_us`. Returns the
-    /// start it landed on.
+    /// step. With `between` set, `row` is the gap above that row (the row
+    /// count is under the last) and the clip opens a new row there when its
+    /// kind may sit there. A clip with no room on the row under the finger or
+    /// the one above of its kind opens a row of its own. It snaps to a cut or
+    /// the playhead within `snap_us`. Returns the start it landed on.
     pub fn move_clip(
         &self,
         clip_id: String,
         row: u32,
+        between: bool,
         start_us: i64,
         snap_us: i64,
         playhead_us: i64,
@@ -3079,8 +3177,36 @@ impl Editor {
             snap: Micros(snap_us),
             playhead: Micros(playhead_us),
         };
-        self.run(move |host| host.move_clip(&SegmentId::new(clip_id), drag))?
+        self.run(move |host| host.move_clip(&SegmentId::new(clip_id), drag, spot(between)))?
             .map(|start| start.0)
+            .map_err(EditorError::from)
+    }
+
+    /// Where a clip held at `row` (or the gap above it, with `between`) and
+    /// `start_us` would land if let go, as `move_clip` reads it. `None` when
+    /// it would miss the rows. Nothing changes.
+    pub fn move_landing(
+        &self,
+        clip_id: String,
+        row: u32,
+        between: bool,
+        start_us: i64,
+        snap_us: i64,
+        playhead_us: i64,
+    ) -> Result<Option<MoveLanding>, EditorError> {
+        let drag = Drag {
+            row,
+            time: Micros(start_us),
+            snap: Micros(snap_us),
+            playhead: Micros(playhead_us),
+        };
+        self.run(move |host| host.move_landing(&SegmentId::new(clip_id), drag, spot(between)))?
+            .map(|landing| {
+                landing.map(|landing| MoveLanding {
+                    row: landing.row,
+                    opens: landing.opens,
+                })
+            })
             .map_err(EditorError::from)
     }
 
@@ -3961,7 +4087,7 @@ mod tests {
         assert_eq!(edge, length + length / 2);
         assert_eq!(editor.duration_us().unwrap(), length + length / 2);
         let start = editor
-            .move_clip(first.clone(), 0, 10 * length, 0, 0)
+            .move_clip(first.clone(), 0, false, 10 * length, 0, 0)
             .unwrap();
         let clips = &editor.lanes().unwrap()[0].clips;
         assert_eq!(
@@ -3969,7 +4095,7 @@ mod tests {
             start
         );
         let super::EditorError::Failed { message } =
-            editor.move_clip(first, 9, 0, 0, 0).unwrap_err();
+            editor.move_clip(first, 9, false, 0, 0, 0).unwrap_err();
         assert!(!message.is_empty());
     }
 

@@ -953,6 +953,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_media_length(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_limiter_ceilings(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_loudness_targets(
@@ -1061,6 +1063,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay_part(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_add_own_sticker(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_add_shape(
@@ -1074,6 +1078,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_animations(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_append(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_append_part(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_attach_preview(
     ): Int
@@ -1121,6 +1127,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_import(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_import_from_library(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_import_own_sticker(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_import_sound_of(
@@ -1132,6 +1142,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_keyframes(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_lanes(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_library_destination(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_library_ids_in_use(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_linkage_enabled(
     ): Int
@@ -1146,6 +1160,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_masks(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_move_landing(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_move_mask(
     ): Int
@@ -1186,6 +1202,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_reorder(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file_from_library(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_resize_preview(
     ): Int
@@ -1387,6 +1405,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_cover_image(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_aim_effect(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_aims(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_controls(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_preset_size(
@@ -1476,6 +1498,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_slip(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_drag_snap(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clean_voice(
     ): Int
@@ -1569,6 +1593,22 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_librarypick_clear(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_librarypick_ids(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_librarypick_is_full(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_librarypick_number(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_librarypick_part(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_librarypick_set_part(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_librarypick_tap(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stage(
@@ -1578,6 +1618,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stopped(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_constructor_librarypick_new(
     ): Int
     external fun ffi_cutlass_ffi_bindings_uniffi_contract_version(
     ): Int
@@ -1622,6 +1664,8 @@ internal object UniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_add_overlay(`ptr`: Long,`materialId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_add_overlay_part(`ptr`: Long,`materialId`: RustBuffer.ByValue,`atUs`: Long,`part`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_add_own_sticker(`ptr`: Long,`fileName`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_add_shape(`ptr`: Long,`shapeId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1635,6 +1679,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_animations(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_append(`ptr`: Long,`materialId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_append_part(`ptr`: Long,`materialId`: RustBuffer.ByValue,`part`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_attach_preview(`ptr`: Long,`layer`: Long,`width`: Int,`height`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1682,6 +1728,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_import(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_import_from_library(`ptr`: Long,`path`: RustBuffer.ByValue,`libraryId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_import_in_place(`ptr`: Long,`path`: RustBuffer.ByValue,`libraryId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_import_own_sticker(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_import_sound_of(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1693,6 +1743,10 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_keyframes(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_lanes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_library_destination(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_library_ids_in_use(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_linkage_enabled(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
@@ -1706,8 +1760,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_masks(`ptr`: Long,`clipId`: RustBuffer.ByValue,`color`: Byte,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(`ptr`: Long,`clipId`: RustBuffer.ByValue,`row`: Int,`startUs`: Long,`snapUs`: Long,`playheadUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(`ptr`: Long,`clipId`: RustBuffer.ByValue,`row`: Int,`between`: Byte,`startUs`: Long,`snapUs`: Long,`playheadUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_move_landing(`ptr`: Long,`clipId`: RustBuffer.ByValue,`row`: Int,`between`: Byte,`startUs`: Long,`snapUs`: Long,`playheadUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_move_mask(`ptr`: Long,`clipId`: RustBuffer.ByValue,`color`: Byte,`from`: Int,`to`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_own_sticker_poster(`ptr`: Long,`fileName`: RustBuffer.ByValue,`side`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -1747,6 +1803,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_reorder(`ptr`: Long,`clipId`: RustBuffer.ByValue,`place`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_replace_file(`ptr`: Long,`clipId`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_replace_file_from_library(`ptr`: Long,`clipId`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`libraryId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_resize_preview(`ptr`: Long,`width`: Int,`height`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1948,6 +2006,10 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_cover_image(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_aim_effect(`ptr`: Long,`effectId`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_effect_aims(`ptr`: Long,`effectId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_effect_controls(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_effect_preset_size(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2038,6 +2100,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_slip_look(`ptr`: Long,`clipId`: RustBuffer.ByValue,`movedUs`: Long,`fromUs`: Long,`toUs`: Long,`pixelSize`: Double,`height`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_drag_snap(`ptr`: Long,`clipId`: RustBuffer.ByValue,`edge`: RustBuffer.ByValue,`snapUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clean_voice(`ptr`: Long,`clipId`: RustBuffer.ByValue,`reduceNoise`: Byte,`enhance`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clear_normalize(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2148,6 +2212,32 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_aiprogress_fraction(`ptr`: Long,`done`: Float,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_clone_librarypick(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_free_librarypick(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_constructor_librarypick_new(`most`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_method_librarypick_clear(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_librarypick_ids(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_librarypick_is_full(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_method_librarypick_number(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_librarypick_part(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_librarypick_set_part(`ptr`: Long,`id`: RustBuffer.ByValue,`startUs`: Long,`endUs`: Long,`lengthUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_librarypick_tap(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_clone_dragsnap(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_free_dragsnap(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(`ptr`: Long,`timeUs`: Long,`playheadUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_clone_jobprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_free_jobprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2311,6 +2401,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_func_grade_remove_point(`points`: RustBuffer.ByValue,`index`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_media_length(`lengthUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_limiter_ceilings(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2743,6 +2835,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() and 0xFFFF) != 4597) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_media_length() and 0xFFFF) != 1690) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_limiter_ceilings() and 0xFFFF) != 29192) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2905,6 +3000,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay() and 0xFFFF) != 34969) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay_part() and 0xFFFF) != 44532) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_add_own_sticker() and 0xFFFF) != 208) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2924,6 +3022,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_append() and 0xFFFF) != 14214) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_append_part() and 0xFFFF) != 51401) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_attach_preview() and 0xFFFF) != 50312) {
@@ -2995,6 +3096,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import() and 0xFFFF) != 38694) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_from_library() and 0xFFFF) != 11513) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place() and 0xFFFF) != 39136) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_own_sticker() and 0xFFFF) != 47172) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3011,6 +3118,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_lanes() and 0xFFFF) != 20121) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_library_destination() and 0xFFFF) != 28588) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_library_ids_in_use() and 0xFFFF) != 35833) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_linkage_enabled() and 0xFFFF) != 52789) {
@@ -3031,7 +3144,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_masks() and 0xFFFF) != 3880) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip() and 0xFFFF) != 64054) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip() and 0xFFFF) != 46451) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_move_landing() and 0xFFFF) != 28958) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_move_mask() and 0xFFFF) != 57008) {
@@ -3092,6 +3208,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file() and 0xFFFF) != 25348) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file_from_library() and 0xFFFF) != 6319) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_resize_preview() and 0xFFFF) != 21703) {
@@ -3394,6 +3513,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_cover_image() and 0xFFFF) != 18017) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_aim_effect() and 0xFFFF) != 20496) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_aims() and 0xFFFF) != 32644) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_controls() and 0xFFFF) != 21257) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3527,6 +3652,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look() and 0xFFFF) != 64310) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_drag_snap() and 0xFFFF) != 25951) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_clean_voice() and 0xFFFF) != 40947) {
@@ -3667,6 +3795,30 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction() and 0xFFFF) != 8011) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_librarypick_clear() and 0xFFFF) != 42155) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_librarypick_ids() and 0xFFFF) != 16685) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_librarypick_is_full() and 0xFFFF) != 24863) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_librarypick_number() and 0xFFFF) != 19125) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_librarypick_part() and 0xFFFF) != 10023) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_librarypick_set_part() and 0xFFFF) != 16143) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_librarypick_tap() and 0xFFFF) != 34435) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at() and 0xFFFF) != 798) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() and 0xFFFF) != 50612) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3680,6 +3832,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open() and 0xFFFF) != 960) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_constructor_librarypick_new() and 0xFFFF) != 59632) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -4581,6 +4736,279 @@ public object FfiConverterTypeAiProgress: FfiConverter<AiProgress, Long> {
 
 
 /**
+ * One drag's snapping, taken when the drag starts. Asking it does not wait
+ * on the editor, so a phone asks on every finger move.
+ */
+public interface DragSnapInterface {
+    
+    /**
+     * Where the clip starts, or the edge sits, with the finger at
+     * `time_us` and the playhead at `playhead_us`.
+     */
+    fun `at`(`timeUs`: kotlin.Long, `playheadUs`: kotlin.Long): SnapLook
+    
+    companion object
+}
+
+/**
+ * One drag's snapping, taken when the drag starts. Asking it does not wait
+ * on the editor, so a phone asks on every finger move.
+ */
+open class DragSnap: Disposable, AutoCloseable, DragSnapInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_cutlass_ffi_bindings_fn_free_dragsnap(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_cutlass_ffi_bindings_fn_clone_dragsnap(handle, status)
+        }
+    }
+
+    
+    /**
+     * Where the clip starts, or the edge sits, with the finger at
+     * `time_us` and the playhead at `playhead_us`.
+     */override fun `at`(`timeUs`: kotlin.Long, `playheadUs`: kotlin.Long): SnapLook {
+            return FfiConverterTypeSnapLook.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(
+        it,
+        
+        FfiConverterLong.lower(`timeUs`),
+        FfiConverterLong.lower(`playheadUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDragSnap: FfiConverter<DragSnap, Long> {
+    override fun lower(value: DragSnap): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): DragSnap {
+        return DragSnap(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): DragSnap {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: DragSnap) = 8UL
+
+    override fun write(value: DragSnap, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
  * One open project.
  *
  * Its host lives on a thread of its own. Dropping the editor ends that
@@ -4627,6 +5055,12 @@ public interface EditorInterface {
     fun `addOverlay`(`materialId`: kotlin.String, `atUs`: kotlin.Long): kotlin.String
     
     /**
+     * Put `part` of a library picture, or all of it for none, at `at_us`
+     * on a row above main. Returns the clip.
+     */
+    fun `addOverlayPart`(`materialId`: kotlin.String, `atUs`: kotlin.Long, `part`: ClipPart?): kotlin.String
+    
+    /**
      * Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
      * shipped one. One undo step. Returns the clip's id.
      */
@@ -4666,6 +5100,12 @@ public interface EditorInterface {
      * Add a library item at the end of its lane. Returns the clip id.
      */
     fun `append`(`materialId`: kotlin.String): kotlin.String
+    
+    /**
+     * Add `part` of a library item, or all of it for none, at the end of
+     * its lane. Returns the clip id.
+     */
+    fun `appendPart`(`materialId`: kotlin.String, `part`: ClipPart?): kotlin.String
     
     /**
      * Show the live picture on the `CAMetalLayer` at the address `layer`,
@@ -4808,6 +5248,20 @@ public interface EditorInterface {
     fun `import`(`path`: kotlin.String): kotlin.String
     
     /**
+     * [`Self::import`] for an item of the phone's photo library: the
+     * material keeps `library_id`, the library's own id for the item, so
+     * the media browser can mark it as used.
+     */
+    fun `importFromLibrary`(`path`: kotlin.String, `libraryId`: kotlin.String): kotlin.String
+    
+    /**
+     * Import the library item the phone wrote at `path`, a path from
+     * `library_destination`, without copying it, keeping `library_id`.
+     * A refused file there is removed. Returns the material id.
+     */
+    fun `importInPlace`(`path`: kotlin.String, `libraryId`: kotlin.String): kotlin.String
+    
+    /**
      * Keep the file at `path` as your own sticker. Returns its name.
      */
     fun `importOwnSticker`(`path`: kotlin.String): kotlin.String
@@ -4840,6 +5294,18 @@ public interface EditorInterface {
      * The rows to draw, top first.
      */
     fun `lanes`(): List<Lane>
+    
+    /**
+     * Where to write a photo library item called `name` straight into
+     * the project, for `import_in_place`; nothing is written.
+     */
+    fun `libraryDestination`(`name`: kotlin.String): kotlin.String
+    
+    /**
+     * The phone library ids of the photos and videos the project's clips
+     * play now, for the media browser's "in project" marks.
+     */
+    fun `libraryIdsInUse`(): List<kotlin.String>
     
     /**
      * Whether clips on other rows go with the main clip they sit on.
@@ -4877,10 +5343,20 @@ public interface EditorInterface {
     
     /**
      * Move a clip to `row` (top is 0) starting near `start_us`, as one undo
-     * step. It snaps to a cut or the playhead within `snap_us`. Returns the
-     * start it landed on.
+     * step. With `between` set, `row` is the gap above that row (the row
+     * count is under the last) and the clip opens a new row there when its
+     * kind may sit there. A clip with no room on the row under the finger or
+     * the one above of its kind opens a row of its own. It snaps to a cut or
+     * the playhead within `snap_us`. Returns the start it landed on.
      */
-    fun `moveClip`(`clipId`: kotlin.String, `row`: kotlin.UInt, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): kotlin.Long
+    fun `moveClip`(`clipId`: kotlin.String, `row`: kotlin.UInt, `between`: kotlin.Boolean, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): kotlin.Long
+    
+    /**
+     * Where a clip held at `row` (or the gap above it, with `between`) and
+     * `start_us` would land if let go, as `move_clip` reads it. `None` when
+     * it would miss the rows. Nothing changes.
+     */
+    fun `moveLanding`(`clipId`: kotlin.String, `row`: kotlin.UInt, `between`: kotlin.Boolean, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): MoveLanding?
     
     /**
      * Move the mask at `from` to `to` in the list. One undo step.
@@ -4985,6 +5461,12 @@ public interface EditorInterface {
      * a photo or video, a sound a sound.
      */
     fun `replaceFile`(`clipId`: kotlin.String, `path`: kotlin.String)
+    
+    /**
+     * [`Self::replace_file`] with an item of the phone's photo library,
+     * keeping its `library_id`.
+     */
+    fun `replaceFileFromLibrary`(`clipId`: kotlin.String, `path`: kotlin.String, `libraryId`: kotlin.String)
     
     /**
      * The attached view was laid out at `width` by `height` pixels. Does
@@ -5574,6 +6056,17 @@ public interface EditorInterface {
     fun `setCoverImage`(`path`: kotlin.String)
     
     /**
+     * Run effect clip `effect_id` over `target`, as one undo step.
+     */
+    fun `aimEffect`(`effectId`: kotlin.String, `target`: EffectTarget)
+    
+    /**
+     * What effect clip `effect_id` runs over, and the overlay clips drawn
+     * at `at_us` (and the one it runs over now) it could run over instead.
+     */
+    fun `effectAims`(`effectId`: kotlin.String, `atUs`: kotlin.Long): EffectAims
+    
+    /**
      * The effect clip's own controls with their values at `at_us`; nil
      * for a clip that is not an effect.
      */
@@ -5842,6 +6335,13 @@ public interface EditorInterface {
      * then. Nothing is recorded.
      */
     fun `slipLook`(`clipId`: kotlin.String, `movedUs`: kotlin.Long, `fromUs`: kotlin.Long, `toUs`: kotlin.Long, `pixelSize`: kotlin.Double, `height`: kotlin.Double): SlipLook
+    
+    /**
+     * Snapping for a drag of a clip that starts now: moving the whole clip
+     * when `edge` is `None`, else trimming its start (`true`) or end edge.
+     * A target within `snap_us` pulls it.
+     */
+    fun `dragSnap`(`clipId`: kotlin.String, `edge`: kotlin.Boolean?, `snapUs`: kotlin.Long): DragSnap
     
     /**
      * Turn Reduce noise on or off for the clip, and Enhance voice on at
@@ -6330,6 +6830,27 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Put `part` of a library picture, or all of it for none, at `at_us`
+     * on a row above main. Returns the clip.
+     */
+    @Throws(EditorException::class)override fun `addOverlayPart`(`materialId`: kotlin.String, `atUs`: kotlin.Long, `part`: ClipPart?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_add_overlay_part(
+        it,
+        
+        FfiConverterString.lower(`materialId`),
+        FfiConverterLong.lower(`atUs`),
+        FfiConverterOptionalTypeClipPart.lower(`part`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
      * shipped one. One undo step. Returns the clip's id.
      */
@@ -6459,6 +6980,26 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         it,
         
         FfiConverterString.lower(`materialId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Add `part` of a library item, or all of it for none, at the end of
+     * its lane. Returns the clip id.
+     */
+    @Throws(EditorException::class)override fun `appendPart`(`materialId`: kotlin.String, `part`: ClipPart?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_append_part(
+        it,
+        
+        FfiConverterString.lower(`materialId`),
+        FfiConverterOptionalTypeClipPart.lower(`part`),_status)
 }
     }
     )
@@ -6920,6 +7461,48 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * [`Self::import`] for an item of the phone's photo library: the
+     * material keeps `library_id`, the library's own id for the item, so
+     * the media browser can mark it as used.
+     */
+    @Throws(EditorException::class)override fun `importFromLibrary`(`path`: kotlin.String, `libraryId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_import_from_library(
+        it,
+        
+        FfiConverterString.lower(`path`),
+        FfiConverterString.lower(`libraryId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Import the library item the phone wrote at `path`, a path from
+     * `library_destination`, without copying it, keeping `library_id`.
+     * A refused file there is removed. Returns the material id.
+     */
+    @Throws(EditorException::class)override fun `importInPlace`(`path`: kotlin.String, `libraryId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_import_in_place(
+        it,
+        
+        FfiConverterString.lower(`path`),
+        FfiConverterString.lower(`libraryId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Keep the file at `path` as your own sticker. Returns its name.
      */
     @Throws(EditorException::class)override fun `importOwnSticker`(`path`: kotlin.String): kotlin.String {
@@ -7021,6 +7604,43 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     callWithHandle {
     uniffiRustCallWithError(EditorException) { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_lanes(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Where to write a photo library item called `name` straight into
+     * the project, for `import_in_place`; nothing is written.
+     */
+    @Throws(EditorException::class)override fun `libraryDestination`(`name`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_library_destination(
+        it,
+        
+        FfiConverterString.lower(`name`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The phone library ids of the photos and videos the project's clips
+     * play now, for the media browser's "in project" marks.
+     */
+    @Throws(EditorException::class)override fun `libraryIdsInUse`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_library_ids_in_use(
         it,
         _status)
 }
@@ -7152,10 +7772,13 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     
     /**
      * Move a clip to `row` (top is 0) starting near `start_us`, as one undo
-     * step. It snaps to a cut or the playhead within `snap_us`. Returns the
-     * start it landed on.
+     * step. With `between` set, `row` is the gap above that row (the row
+     * count is under the last) and the clip opens a new row there when its
+     * kind may sit there. A clip with no room on the row under the finger or
+     * the one above of its kind opens a row of its own. It snaps to a cut or
+     * the playhead within `snap_us`. Returns the start it landed on.
      */
-    @Throws(EditorException::class)override fun `moveClip`(`clipId`: kotlin.String, `row`: kotlin.UInt, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): kotlin.Long {
+    @Throws(EditorException::class)override fun `moveClip`(`clipId`: kotlin.String, `row`: kotlin.UInt, `between`: kotlin.Boolean, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): kotlin.Long {
             return FfiConverterLong.lift(
     callWithHandle {
     uniffiRustCallWithError(EditorException) { _status ->
@@ -7164,6 +7787,32 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         
         FfiConverterString.lower(`clipId`),
         FfiConverterUInt.lower(`row`),
+        FfiConverterBoolean.lower(`between`),
+        FfiConverterLong.lower(`startUs`),
+        FfiConverterLong.lower(`snapUs`),
+        FfiConverterLong.lower(`playheadUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Where a clip held at `row` (or the gap above it, with `between`) and
+     * `start_us` would land if let go, as `move_clip` reads it. `None` when
+     * it would miss the rows. Nothing changes.
+     */
+    @Throws(EditorException::class)override fun `moveLanding`(`clipId`: kotlin.String, `row`: kotlin.UInt, `between`: kotlin.Boolean, `startUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): MoveLanding? {
+            return FfiConverterOptionalTypeMoveLanding.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_move_landing(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterUInt.lower(`row`),
+        FfiConverterBoolean.lower(`between`),
         FfiConverterLong.lower(`startUs`),
         FfiConverterLong.lower(`snapUs`),
         FfiConverterLong.lower(`playheadUs`),_status)
@@ -7524,6 +8173,26 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         
         FfiConverterString.lower(`clipId`),
         FfiConverterString.lower(`path`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * [`Self::replace_file`] with an item of the phone's photo library,
+     * keeping its `library_id`.
+     */
+    @Throws(EditorException::class)override fun `replaceFileFromLibrary`(`clipId`: kotlin.String, `path`: kotlin.String, `libraryId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_replace_file_from_library(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterString.lower(`path`),
+        FfiConverterString.lower(`libraryId`),_status)
 }
     }
     
@@ -9443,6 +10112,44 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Run effect clip `effect_id` over `target`, as one undo step.
+     */
+    @Throws(EditorException::class)override fun `aimEffect`(`effectId`: kotlin.String, `target`: EffectTarget)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_aim_effect(
+        it,
+        
+        FfiConverterString.lower(`effectId`),
+        FfiConverterTypeEffectTarget.lower(`target`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * What effect clip `effect_id` runs over, and the overlay clips drawn
+     * at `at_us` (and the one it runs over now) it could run over instead.
+     */
+    @Throws(EditorException::class)override fun `effectAims`(`effectId`: kotlin.String, `atUs`: kotlin.Long): EffectAims {
+            return FfiConverterTypeEffectAims.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_effect_aims(
+        it,
+        
+        FfiConverterString.lower(`effectId`),
+        FfiConverterLong.lower(`atUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The effect clip's own controls with their values at `at_us`; nil
      * for a clip that is not an effect.
      */
@@ -10326,6 +11033,28 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         FfiConverterLong.lower(`toUs`),
         FfiConverterDouble.lower(`pixelSize`),
         FfiConverterDouble.lower(`height`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Snapping for a drag of a clip that starts now: moving the whole clip
+     * when `edge` is `None`, else trimming its start (`true`) or end edge.
+     * A target within `snap_us` pulls it.
+     */
+    @Throws(EditorException::class)override fun `dragSnap`(`clipId`: kotlin.String, `edge`: kotlin.Boolean?, `snapUs`: kotlin.Long): DragSnap {
+            return FfiConverterTypeDragSnap.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_drag_snap(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterOptionalBoolean.lower(`edge`),
+        FfiConverterLong.lower(`snapUs`),_status)
 }
     }
     )
@@ -11927,6 +12656,423 @@ public object FfiConverterTypeJobProgress: FfiConverter<JobProgress, Long> {
 
 
 /**
+ * The browser's picks in tap order, named by the phone library's ids.
+ */
+public interface LibraryPickInterface {
+    
+    /**
+     * Drop every pick and every part.
+     */
+    fun `clear`()
+    
+    /**
+     * The picks in tap order.
+     */
+    fun `ids`(): List<kotlin.String>
+    
+    /**
+     * Whether no more items can be added.
+     */
+    fun `isFull`(): kotlin.Boolean
+    
+    /**
+     * The number on `id`'s tile, from 1, or `None` when it is not picked.
+     */
+    fun `number`(`id`: kotlin.String): kotlin.UInt?
+    
+    /**
+     * The part of `id` to use, or `None` for the whole file.
+     */
+    fun `part`(`id`: kotlin.String): ClipPart?
+    
+    /**
+     * Use only `start_us..end_us` of the video `id`, whose file is
+     * `length_us` long; kept inside the file and at least a tenth of a
+     * second. Returns the part kept, which is the whole file when it
+     * covers all of it.
+     */
+    fun `setPart`(`id`: kotlin.String, `startUs`: kotlin.Long, `endUs`: kotlin.Long, `lengthUs`: kotlin.Long): ClipPart
+    
+    /**
+     * Add `id` at the end, or take it out when it is picked already.
+     */
+    fun `tap`(`id`: kotlin.String): LibraryTap
+    
+    companion object
+}
+
+/**
+ * The browser's picks in tap order, named by the phone library's ids.
+ */
+open class LibraryPick: Disposable, AutoCloseable, LibraryPickInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+    /**
+     * An empty list holding at most `most` items, or any number for 0.
+     */
+    constructor(`most`: kotlin.UInt) :
+        this(UniffiWithHandle, 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_constructor_librarypick_new(
+    
+        
+        FfiConverterUInt.lower(`most`),_status)
+}
+    )
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_cutlass_ffi_bindings_fn_free_librarypick(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_cutlass_ffi_bindings_fn_clone_librarypick(handle, status)
+        }
+    }
+
+    
+    /**
+     * Drop every pick and every part.
+     */override fun `clear`()
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_librarypick_clear(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The picks in tap order.
+     */override fun `ids`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_librarypick_ids(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether no more items can be added.
+     */override fun `isFull`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_librarypick_is_full(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The number on `id`'s tile, from 1, or `None` when it is not picked.
+     */override fun `number`(`id`: kotlin.String): kotlin.UInt? {
+            return FfiConverterOptionalUInt.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_librarypick_number(
+        it,
+        
+        FfiConverterString.lower(`id`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The part of `id` to use, or `None` for the whole file.
+     */override fun `part`(`id`: kotlin.String): ClipPart? {
+            return FfiConverterOptionalTypeClipPart.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_librarypick_part(
+        it,
+        
+        FfiConverterString.lower(`id`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Use only `start_us..end_us` of the video `id`, whose file is
+     * `length_us` long; kept inside the file and at least a tenth of a
+     * second. Returns the part kept, which is the whole file when it
+     * covers all of it.
+     */override fun `setPart`(`id`: kotlin.String, `startUs`: kotlin.Long, `endUs`: kotlin.Long, `lengthUs`: kotlin.Long): ClipPart {
+            return FfiConverterTypeClipPart.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_librarypick_set_part(
+        it,
+        
+        FfiConverterString.lower(`id`),
+        FfiConverterLong.lower(`startUs`),
+        FfiConverterLong.lower(`endUs`),
+        FfiConverterLong.lower(`lengthUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Add `id` at the end, or take it out when it is picked already.
+     */override fun `tap`(`id`: kotlin.String): LibraryTap {
+            return FfiConverterTypeLibraryTap.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_librarypick_tap(
+        it,
+        
+        FfiConverterString.lower(`id`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLibraryPick: FfiConverter<LibraryPick, Long> {
+    override fun lower(value: LibraryPick): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): LibraryPick {
+        return LibraryPick(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): LibraryPick {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: LibraryPick) = 8UL
+
+    override fun write(value: LibraryPick, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
  * Hears the speech model's download or a transcript. `fraction` is how
  * much of the download is in, 0 to 1; returning false stops it, and the
  * next download goes on from what came in.
@@ -12667,6 +13813,47 @@ public object FfiConverterTypeAiRemoveState: FfiConverterRustBuffer<AiRemoveStat
             FfiConverterDouble.write(value.`grow`, buf)
             FfiConverterSequenceTypePickRowInfo.write(value.`picks`, buf)
             FfiConverterBoolean.write(value.`made`, buf)
+    }
+}
+
+
+
+/**
+ * An overlay clip an effect can run over alone.
+ */
+data class AimClip (
+    var `clipId`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAimClip: FfiConverterRustBuffer<AimClip> {
+    override fun read(buf: ByteBuffer): AimClip {
+        return AimClip(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AimClip) = (
+            FfiConverterString.allocationSize(value.`clipId`) +
+            FfiConverterString.allocationSize(value.`name`)
+    )
+
+    override fun write(value: AimClip, buf: ByteBuffer) {
+            FfiConverterString.write(value.`clipId`, buf)
+            FfiConverterString.write(value.`name`, buf)
     }
 }
 
@@ -13545,6 +14732,47 @@ public object FfiConverterTypeClipMask: FfiConverterRustBuffer<ClipMask> {
 
 
 /**
+ * The stretch of a video the browser adds, in the file's own microseconds.
+ */
+data class ClipPart (
+    var `startUs`: kotlin.Long
+    , 
+    var `endUs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeClipPart: FfiConverterRustBuffer<ClipPart> {
+    override fun read(buf: ByteBuffer): ClipPart {
+        return ClipPart(
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ClipPart) = (
+            FfiConverterLong.allocationSize(value.`startUs`) +
+            FfiConverterLong.allocationSize(value.`endUs`)
+    )
+
+    override fun write(value: ClipPart, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`startUs`, buf)
+            FfiConverterLong.write(value.`endUs`, buf)
+    }
+}
+
+
+
+/**
  * A clip's placement: canvas pixels from the middle, right and down; its
  * size, 1 fitted; and its turn, degrees counter-clockwise.
  */
@@ -14268,6 +15496,48 @@ public object FfiConverterTypeCut: FfiConverterRustBuffer<Cut> {
             FfiConverterLong.write(value.`durationUs`, buf)
             FfiConverterLong.write(value.`shortestUs`, buf)
             FfiConverterLong.write(value.`longestUs`, buf)
+    }
+}
+
+
+
+/**
+ * What the Applies to sheet shows: what the effect runs over now, and the
+ * overlay clips it could run over instead.
+ */
+data class EffectAims (
+    var `current`: EffectTarget
+    , 
+    var `clips`: List<AimClip>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeEffectAims: FfiConverterRustBuffer<EffectAims> {
+    override fun read(buf: ByteBuffer): EffectAims {
+        return EffectAims(
+            FfiConverterTypeEffectTarget.read(buf),
+            FfiConverterSequenceTypeAimClip.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: EffectAims) = (
+            FfiConverterTypeEffectTarget.allocationSize(value.`current`) +
+            FfiConverterSequenceTypeAimClip.allocationSize(value.`clips`)
+    )
+
+    override fun write(value: EffectAims, buf: ByteBuffer) {
+            FfiConverterTypeEffectTarget.write(value.`current`, buf)
+            FfiConverterSequenceTypeAimClip.write(value.`clips`, buf)
     }
 }
 
@@ -15520,6 +16790,48 @@ public object FfiConverterTypeMixLevels: FfiConverterRustBuffer<MixLevels> {
 
 
 /**
+ * Where a held clip would land: on row `row` (top is 0), or, when `opens`
+ * is set, in a new row opened in the gap above row `row`.
+ */
+data class MoveLanding (
+    var `row`: kotlin.UInt
+    , 
+    var `opens`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMoveLanding: FfiConverterRustBuffer<MoveLanding> {
+    override fun read(buf: ByteBuffer): MoveLanding {
+        return MoveLanding(
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MoveLanding) = (
+            FfiConverterUInt.allocationSize(value.`row`) +
+            FfiConverterBoolean.allocationSize(value.`opens`)
+    )
+
+    override fun write(value: MoveLanding, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`row`, buf)
+            FfiConverterBoolean.write(value.`opens`, buf)
+    }
+}
+
+
+
+/**
  * A filmstrip tile's picture with the name [`Editor::film`] gave it.
  */
 data class NamedFrame (
@@ -16456,6 +17768,53 @@ public object FfiConverterTypeSlipLook: FfiConverterRustBuffer<SlipLook> {
             FfiConverterLong.write(value.`lengthUs`, buf)
             FfiConverterLong.write(value.`mediaUs`, buf)
             FfiConverterSequenceTypeTile.write(value.`tiles`, buf)
+    }
+}
+
+
+
+/**
+ * Where a dragged clip or edge sits, and the snap line it is pulled to.
+ */
+data class SnapLook (
+    /**
+     * A moved clip's start, or a trimmed edge's time.
+     */
+    var `timeUs`: kotlin.Long
+    , 
+    /**
+     * Where to draw the snap line; `None` when nothing is near.
+     */
+    var `lineUs`: kotlin.Long?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSnapLook: FfiConverterRustBuffer<SnapLook> {
+    override fun read(buf: ByteBuffer): SnapLook {
+        return SnapLook(
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SnapLook) = (
+            FfiConverterLong.allocationSize(value.`timeUs`) +
+            FfiConverterOptionalLong.allocationSize(value.`lineUs`)
+    )
+
+    override fun write(value: SnapLook, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`timeUs`, buf)
+            FfiConverterOptionalLong.write(value.`lineUs`, buf)
     }
 }
 
@@ -18716,6 +20075,105 @@ public object FfiConverterTypeEditorError : FfiConverterRustBuffer<EditorExcepti
 
 
 /**
+ * What an effect clip runs over.
+ */
+sealed class EffectTarget {
+    
+    /**
+     * Every video under it: the main video and the overlays.
+     */
+    object AllVideos : EffectTarget()
+    
+    
+    /**
+     * The main video alone, so overlays stay over it.
+     */
+    object MainVideo : EffectTarget()
+    
+    
+    /**
+     * One overlay clip alone.
+     */
+    data class Clip(
+        val `clipId`: kotlin.String) : EffectTarget()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeEffectTarget : FfiConverterRustBuffer<EffectTarget>{
+    override fun read(buf: ByteBuffer): EffectTarget {
+        return when(buf.getInt()) {
+            1 -> EffectTarget.AllVideos
+            2 -> EffectTarget.MainVideo
+            3 -> EffectTarget.Clip(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: EffectTarget): ULong = when(value) {
+        is EffectTarget.AllVideos -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is EffectTarget.MainVideo -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is EffectTarget.Clip -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`clipId`)
+            )
+        }
+    }
+
+    override fun write(value: EffectTarget, buf: ByteBuffer) {
+        when(value) {
+            is EffectTarget.AllVideos -> {
+                buf.putInt(1)
+                Unit
+            }
+            is EffectTarget.MainVideo -> {
+                buf.putInt(2)
+                Unit
+            }
+            is EffectTarget.Clip -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`clipId`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
  * How many bits a second an export's picture gets.
  */
 
@@ -18924,6 +20382,57 @@ public object FfiConverterTypeLayerStep: FfiConverterRustBuffer<LayerStep> {
     override fun allocationSize(value: LayerStep) = 4UL
 
     override fun write(value: LayerStep, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * What tapping a tile did.
+ */
+
+enum class LibraryTap {
+    
+    /**
+     * It was added at the end.
+     */
+    ADDED,
+    /**
+     * It was taken out; the ones after it moved up a number.
+     */
+    REMOVED,
+    /**
+     * It took the place of the one pick a single-item screen holds.
+     */
+    REPLACED,
+    /**
+     * The list is full, so nothing changed.
+     */
+    FULL;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLibraryTap: FfiConverterRustBuffer<LibraryTap> {
+    override fun read(buf: ByteBuffer) = try {
+        LibraryTap.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: LibraryTap) = 4UL
+
+    override fun write(value: LibraryTap, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -20282,6 +21791,11 @@ enum class ToolKind {
      * An effect clip's own sliders and Save as preset.
      */
     EFFECT_SETTINGS,
+    /**
+     * What an effect clip runs over: every video, the main video or one
+     * overlay.
+     */
+    EFFECT_TARGET,
     CHROMA_KEY,
     STABILIZE,
     REMOVE_BG,
@@ -20831,6 +22345,38 @@ public object FfiConverterOptionalTypeClipGrade: FfiConverterRustBuffer<ClipGrad
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeClipPart: FfiConverterRustBuffer<ClipPart?> {
+    override fun read(buf: ByteBuffer): ClipPart? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeClipPart.read(buf)
+    }
+
+    override fun allocationSize(value: ClipPart?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeClipPart.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ClipPart?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeClipPart.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeClipPlace: FfiConverterRustBuffer<ClipPlace?> {
     override fun read(buf: ByteBuffer): ClipPlace? {
         if (buf.get().toInt() == 0) {
@@ -21205,6 +22751,38 @@ public object FfiConverterOptionalTypeMaskHandles: FfiConverterRustBuffer<MaskHa
         } else {
             buf.put(1)
             FfiConverterTypeMaskHandles.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeMoveLanding: FfiConverterRustBuffer<MoveLanding?> {
+    override fun read(buf: ByteBuffer): MoveLanding? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeMoveLanding.read(buf)
+    }
+
+    override fun allocationSize(value: MoveLanding?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeMoveLanding.allocationSize(value)
+        }
+    }
+
+    override fun write(value: MoveLanding?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeMoveLanding.write(value, buf)
         }
     }
 }
@@ -21849,6 +23427,34 @@ public object FfiConverterSequenceTypeAdjustSlider: FfiConverterRustBuffer<List<
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAdjustSlider.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAimClip: FfiConverterRustBuffer<List<AimClip>> {
+    override fun read(buf: ByteBuffer): List<AimClip> {
+        val len = buf.getInt()
+        return List<AimClip>(len) {
+            FfiConverterTypeAimClip.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AimClip>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAimClip.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AimClip>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAimClip.write(it, buf)
         }
     }
 }
@@ -24414,6 +26020,20 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * A video's length on its browser tile, such as `0:07` or `1:02:03`.
+         */ fun `mediaLength`(`lengthUs`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_media_length(
+    
+        
+        FfiConverterLong.lower(`lengthUs`),_status)
 }
     )
     }

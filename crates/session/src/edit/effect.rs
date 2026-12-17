@@ -11,7 +11,10 @@ use super::{EditError, ensure_unlocked};
 
 /// Put the bundled effect `effect_id` (such as `recipe/shake`) over
 /// `target` on `track_id`, an effect row made when it is missing. The
-/// effect runs over every clip drawn below it.
+/// effect runs over every clip drawn below it. When another effect already
+/// holds part of that time on `track_id`, the clip goes on the first lane
+/// `<track_id>-2`, `-3` and on that has room, opened just above when it is
+/// missing, so stacked hits need no lane of their own named first.
 pub fn add_effect(
     draft: &mut Draft,
     track_id: &TrackId,
@@ -34,6 +37,7 @@ pub fn add_effect(
     } else {
         super::track::insert_track(draft, track_id, &TrackType::Effect)?;
     }
+    let track_id = &lane_with_room(draft, track_id, &target)?;
     let mut segment = Segment::new(segment_id.clone(), material_id.clone(), target);
     segment.render_index = TrackType::Effect.render_floor().unwrap_or(0);
     super::place::place(draft, track_id, segment)?;
@@ -49,6 +53,53 @@ pub fn add_effect(
         cutlass_effects::carry_recipe(effect);
     }
     Ok(())
+}
+
+/// The effect lane `add_effect` puts a clip over `target` on: `track_id`
+/// when that time is free there, else the first of `<track_id>-2`, `-3`
+/// and on that is an effect lane with room, a missing one opened just
+/// above the lane before it. A lane of that name of another kind, or
+/// locked, is skipped.
+fn lane_with_room(
+    draft: &mut Draft,
+    track_id: &TrackId,
+    target: &TimeRange,
+) -> Result<TrackId, EditError> {
+    let free = |draft: &Draft, id: &TrackId| {
+        draft
+            .tracks
+            .iter()
+            .find(|track| &track.id == id)
+            .map(|track| {
+                matches!(track.kind, TrackType::Effect)
+                    && ensure_unlocked(track.attribute).is_ok()
+                    && !track
+                        .segments
+                        .iter()
+                        .any(|held| held.target.overlaps(target).unwrap_or(false))
+            })
+    };
+    if free(draft, track_id) != Some(false) {
+        return Ok(track_id.clone());
+    }
+    let mut below = track_id.clone();
+    for count in 2.. {
+        let id = TrackId::new(format!("{track_id}-{count}"));
+        match free(draft, &id) {
+            Some(true) => return Ok(id),
+            Some(false) => below = id,
+            None => {
+                let index = draft
+                    .tracks
+                    .iter()
+                    .position(|track| track.id == below)
+                    .unwrap_or(0);
+                super::track::insert_track_at(draft, &id, &TrackType::Effect, index)?;
+                return Ok(id);
+            }
+        }
+    }
+    unreachable!("a lane name is always found")
 }
 
 /// Run the effect clip `segment_id` over the picture clip `clip` alone, or
@@ -78,6 +129,19 @@ pub fn bind_effect(
         }
     }
     draft.tracks[track_index].segments[segment_index].bind_to(clip);
+    Ok(())
+}
+
+/// Run the effect clip `segment_id` over the main row's clips alone. It
+/// is no longer bound to a clip, and no longer follows one.
+pub fn effect_on_main_video(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError> {
+    let (track_index, segment_index) = super::locate(draft, segment_id)?;
+    let track = &draft.tracks[track_index];
+    if !matches!(track.kind, TrackType::Effect) {
+        return Err(EditError::EffectTarget);
+    }
+    ensure_unlocked(track.attribute)?;
+    draft.tracks[track_index].segments[segment_index].bind_to_main_video();
     Ok(())
 }
 
@@ -330,6 +394,52 @@ mod tests {
     }
 
     #[test]
+    fn an_effect_over_a_taken_time_opens_a_lane_just_above() {
+        let mut session = open();
+        // Three 2 s effects all named onto fx: the second and third overlap
+        // the first, the third also the second, so each opens a lane.
+        session
+            .apply(
+                0,
+                &[
+                    add("fx", "one", 0, "recipe/shake"),
+                    add("fx", "two", 1_000_000, "recipe/shake"),
+                    add("fx", "three", 1_500_000, "recipe/shake"),
+                    // Free again on fx from 2 s.
+                    add("fx", "four", 2_000_000, "recipe/shake"),
+                ],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let lane_of = |segment: &str| {
+            draft
+                .tracks
+                .iter()
+                .find(|track| {
+                    track
+                        .segments
+                        .iter()
+                        .any(|held| held.id.as_str() == segment)
+                })
+                .map(|track| track.id.as_str().to_owned())
+                .unwrap()
+        };
+        assert_eq!(lane_of("one"), "fx");
+        assert_eq!(lane_of("two"), "fx-2");
+        assert_eq!(lane_of("three"), "fx-3");
+        assert_eq!(lane_of("four"), "fx");
+        // Each new lane is just above the one it stacks on.
+        let at = |id: &str| {
+            draft
+                .tracks
+                .iter()
+                .position(|track| track.id.as_str() == id)
+        };
+        assert_eq!(at("fx-3").unwrap() + 1, at("fx-2").unwrap());
+        assert_eq!(at("fx-2").unwrap() + 1, at("fx").unwrap());
+    }
+
+    #[test]
     fn a_users_own_effect_is_added_only_once_known_and_is_carried_in_the_project() {
         let tunnel = cutlass_effects::bundled_recipe("recipe/tunnel").unwrap();
         let mine =
@@ -392,6 +502,52 @@ mod tests {
                 .all(|track| track.id.as_str() != "fx")
         );
         assert!(session.draft().materials.video_effects.is_empty());
+    }
+
+    #[test]
+    fn an_effect_runs_over_the_main_video_until_aimed_again() {
+        let mut session = open();
+        let target = |session: &Session| {
+            session
+                .draft()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| segment.id.as_str() == "shake")
+                .map(cutlass_model::Segment::effect_target)
+        };
+        let on_main = Request::EffectOnMainVideo {
+            segment_id: SegmentId::new("shake"),
+        };
+        session
+            .apply(0, &[add("fx", "shake", 0, "recipe/shake"), on_main])
+            .unwrap();
+        assert_eq!(
+            target(&session),
+            Some(cutlass_model::EffectTarget::MainVideo)
+        );
+        let everything = Request::BindEffect {
+            segment_id: SegmentId::new("shake"),
+            clip: None,
+        };
+        session.apply(1, &[everything]).unwrap();
+        assert_eq!(
+            target(&session),
+            Some(cutlass_model::EffectTarget::AllVideos)
+        );
+        session.undo().unwrap();
+        assert_eq!(
+            target(&session),
+            Some(cutlass_model::EffectTarget::MainVideo)
+        );
+        let wrong = Request::EffectOnMainVideo {
+            segment_id: SegmentId::new("a"),
+        };
+        let revision = session.revision();
+        assert_eq!(
+            session.apply(revision, &[wrong]),
+            Err(EditError::EffectTarget)
+        );
     }
 
     #[test]
@@ -507,14 +663,17 @@ mod tests {
         session
             .apply(0, &[add("fx", "x", 0, "recipe/vhs")])
             .unwrap();
-        let after = session.draft().clone();
-        assert!(matches!(
+        // An overlap is no longer refused: it stacks on a lane above.
+        session
+            .apply(1, &[add("fx", "y", 1_000_000, "recipe/vhs")])
+            .unwrap();
+        assert!(
             session
-                .apply(1, &[add("fx", "y", 1_000_000, "recipe/vhs")])
-                .unwrap_err(),
-            EditError::Overlap { clip, .. } if clip.as_str() == "x"
-        ));
-        assert_eq!(session.draft(), &after);
+                .draft()
+                .tracks
+                .iter()
+                .any(|track| track.id.as_str() == "fx-2" && track.segments.len() == 1)
+        );
     }
 
     #[test]
@@ -664,12 +823,9 @@ mod tests {
             .unwrap();
         row.segments.push(twin);
         let mut session = Session::open(draft);
-        assert_eq!(
-            session.apply(0, &[fit("twin", "", true)]),
-            Err(EditError::MissingMaterial)
-        );
-        session.apply(0, &[fit("twin", "m-twin", true)]).unwrap();
-        assert!(fitted(&session, "m-twin"));
+        // Left out, the copy's id is named by the host.
+        session.apply(0, &[fit("twin", "", true)]).unwrap();
+        assert!(fitted(&session, "twin-effect"));
         assert!(!fitted(&session, "m-in"), "the other clip keeps its clock");
     }
 
@@ -928,7 +1084,6 @@ mod tests {
             (strength("left", "x", f64::NAN), EditError::EffectStrength),
             (strength("bloom", "x", 0.5), EditError::NotEffect),
             (strength("nowhere", "x", 0.5), EditError::MissingSegment),
-            (strength("left", "", 0.5), EditError::MissingMaterial),
             (
                 strength("left", "glow", 0.5),
                 EditError::duplicate_material("glow"),

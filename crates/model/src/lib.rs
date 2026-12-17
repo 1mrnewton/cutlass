@@ -69,15 +69,15 @@ pub use keyframe::{
     ADJUST_KEYS, ALPHA_KEY, BEND_KEY, BEND_KEYS, CANVAS_COLOR_KEYS, CHROMA_SHADOW_KEYS,
     CHROMA_STRENGTH_KEYS, CommonKeyframe, CommonKeyframeGroup, EFFECT_CONTROL_PREFIX,
     FILTER_STRENGTH_KEYS, GraphPoint, HSL_KEYS, KeyframeGraph, LUT_STRENGTH_KEYS,
-    MASK_FEATHER_KEYS, MASK_KEY_MARK, MASK_KEYS, MASK_POSITION_KEYS, MASK_ROTATION_KEYS,
-    MASK_ROUND_KEYS, MASK_SIZE_KEYS, MOTION_BLUR_BLEND_KEYS, MOTION_BLUR_LENGTH_KEYS, OPACITY_KEYS,
-    POSE_KEYS, POSITION_KEYS, POSITION_Z_KEY, RELIGHT_ANGLE_KEYS, RELIGHT_COLOR_KEYS,
-    RELIGHT_STRENGTH_KEYS, ROTATION_KEYS, ROTATION_X_KEY, ROTATION_Y_KEY, SCALE_KEYS, SKIN_KEYS,
-    SPACE_KEYS, TEXT_COLOR_KEYS, VOLUME_KEY, WAVE_KEY, WAVE_PHASE_KEY, WHEEL_KEYS, add_keys,
-    add_keys_where, clip_at, effect_control_id, effect_control_key, has_keys, hex_color_at,
-    is_keyable, is_pose_key, is_unit_colour_key, key_offsets, key_offsets_where, mask_key,
-    mask_key_parts, motion_blur_at, put_key, relight_at, remove_keys, remove_keys_where, sample,
-    shift_keys, text_color_at,
+    MASK_FEATHER_KEYS, MASK_KEY_MARK, MASK_KEYS, MASK_PEN_KEY, MASK_POSITION_KEYS,
+    MASK_ROTATION_KEYS, MASK_ROUND_KEYS, MASK_SIZE_KEYS, MOTION_BLUR_BLEND_KEYS,
+    MOTION_BLUR_LENGTH_KEYS, OPACITY_KEYS, POSE_KEYS, POSITION_KEYS, POSITION_Z_KEY,
+    RELIGHT_ANGLE_KEYS, RELIGHT_COLOR_KEYS, RELIGHT_STRENGTH_KEYS, ROTATION_KEYS, ROTATION_X_KEY,
+    ROTATION_Y_KEY, SCALE_KEYS, SKIN_KEYS, SPACE_KEYS, TEXT_COLOR_KEYS, VOLUME_KEY, WAVE_KEY,
+    WAVE_PHASE_KEY, WHEEL_KEYS, add_keys, add_keys_where, clip_at, effect_control_id,
+    effect_control_key, has_keys, hex_color_at, is_keyable, is_pose_key, is_unit_colour_key,
+    key_offsets, key_offsets_where, mask_key, mask_key_parts, motion_blur_at, put_key, put_values,
+    relight_at, remove_keys, remove_keys_where, sample, sample_nth, shift_keys, text_color_at,
 };
 pub use linkage::{KindSwitches, LinkageSettings, linkage_from_biz};
 pub use materials::{
@@ -109,7 +109,9 @@ pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, m
 pub use meta::MetaType;
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
-pub use segment::{APPLY_ONE_CLIP, HdrSettings, MAX_MOVE_BLUR, ResponsiveLayout, Segment};
+pub use segment::{
+    APPLY_ONE_CLIP, EffectTarget, HdrSettings, MAX_MOVE_BLUR, ResponsiveLayout, Segment,
+};
 pub use shape_keys::{
     MAX_SHAPE_FROST, MAX_SHAPE_SHADOW_DISTANCE, MAX_SHAPE_SIZE, MAX_SHAPE_SOFTNESS,
     MAX_SHAPE_STROKE, SHAPE_STYLE_KEYS, ShapeStyleKey, shape_style_at,

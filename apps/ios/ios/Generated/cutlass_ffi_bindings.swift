@@ -916,6 +916,141 @@ nonisolated public func FfiConverterTypeAiProgress_lower(_ value: AiProgress) ->
 
 
 /**
+ * One drag's snapping, taken when the drag starts. Asking it does not wait
+ * on the editor, so a phone asks on every finger move.
+ */
+nonisolated public protocol DragSnapProtocol: AnyObject, Sendable {
+    
+    /**
+     * Where the clip starts, or the edge sits, with the finger at
+     * `time_us` and the playhead at `playhead_us`.
+     */
+    func at(timeUs: Int64, playheadUs: Int64)  -> SnapLook
+    
+}
+/**
+ * One drag's snapping, taken when the drag starts. Asking it does not wait
+ * on the editor, so a phone asks on every finger move.
+ */
+nonisolated open class DragSnap: DragSnapProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_cutlass_ffi_bindings_fn_clone_dragsnap(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_cutlass_ffi_bindings_fn_free_dragsnap(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Where the clip starts, or the edge sits, with the finger at
+     * `time_us` and the playhead at `playhead_us`.
+     */
+nonisolated open func at(timeUs: Int64, playheadUs: Int64) -> SnapLook  {
+    return try!  FfiConverterTypeSnapLook_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeDragSnap: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = DragSnap
+
+    public static func lift(_ handle: UInt64) throws -> DragSnap {
+        return DragSnap(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: DragSnap) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DragSnap {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: DragSnap, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeDragSnap_lift(_ handle: UInt64) throws -> DragSnap {
+    return try FfiConverterTypeDragSnap.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeDragSnap_lower(_ value: DragSnap) -> UInt64 {
+    return FfiConverterTypeDragSnap.lower(value)
+}
+
+
+
+
+
+
+/**
  * One open project.
  *
  * Its host lives on a thread of its own. Dropping the editor ends that
@@ -962,6 +1097,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func addOverlay(materialId: String, atUs: Int64) throws  -> String
     
     /**
+     * Put `part` of a library picture, or all of it for none, at `at_us`
+     * on a row above main. Returns the clip.
+     */
+    func addOverlayPart(materialId: String, atUs: Int64, part: ClipPart?) throws  -> String
+    
+    /**
      * Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
      * shipped one. One undo step. Returns the clip's id.
      */
@@ -1001,6 +1142,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Add a library item at the end of its lane. Returns the clip id.
      */
     func append(materialId: String) throws  -> String
+    
+    /**
+     * Add `part` of a library item, or all of it for none, at the end of
+     * its lane. Returns the clip id.
+     */
+    func appendPart(materialId: String, part: ClipPart?) throws  -> String
     
     /**
      * Show the live picture on the `CAMetalLayer` at the address `layer`,
@@ -1143,6 +1290,20 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func `import`(path: String) throws  -> String
     
     /**
+     * [`Self::import`] for an item of the phone's photo library: the
+     * material keeps `library_id`, the library's own id for the item, so
+     * the media browser can mark it as used.
+     */
+    func importFromLibrary(path: String, libraryId: String) throws  -> String
+    
+    /**
+     * Import the library item the phone wrote at `path`, a path from
+     * `library_destination`, without copying it, keeping `library_id`.
+     * A refused file there is removed. Returns the material id.
+     */
+    func importInPlace(path: String, libraryId: String) throws  -> String
+    
+    /**
      * Keep the file at `path` as your own sticker. Returns its name.
      */
     func importOwnSticker(path: String) throws  -> String
@@ -1175,6 +1336,18 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * The rows to draw, top first.
      */
     func lanes() throws  -> [Lane]
+    
+    /**
+     * Where to write a photo library item called `name` straight into
+     * the project, for `import_in_place`; nothing is written.
+     */
+    func libraryDestination(name: String) throws  -> String
+    
+    /**
+     * The phone library ids of the photos and videos the project's clips
+     * play now, for the media browser's "in project" marks.
+     */
+    func libraryIdsInUse() throws  -> [String]
     
     /**
      * Whether clips on other rows go with the main clip they sit on.
@@ -1212,10 +1385,20 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     
     /**
      * Move a clip to `row` (top is 0) starting near `start_us`, as one undo
-     * step. It snaps to a cut or the playhead within `snap_us`. Returns the
-     * start it landed on.
+     * step. With `between` set, `row` is the gap above that row (the row
+     * count is under the last) and the clip opens a new row there when its
+     * kind may sit there. A clip with no room on the row under the finger or
+     * the one above of its kind opens a row of its own. It snaps to a cut or
+     * the playhead within `snap_us`. Returns the start it landed on.
      */
-    func moveClip(clipId: String, row: UInt32, startUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> Int64
+    func moveClip(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> Int64
+    
+    /**
+     * Where a clip held at `row` (or the gap above it, with `between`) and
+     * `start_us` would land if let go, as `move_clip` reads it. `None` when
+     * it would miss the rows. Nothing changes.
+     */
+    func moveLanding(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> MoveLanding?
     
     /**
      * Move the mask at `from` to `to` in the list. One undo step.
@@ -1320,6 +1503,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * a photo or video, a sound a sound.
      */
     func replaceFile(clipId: String, path: String) throws 
+    
+    /**
+     * [`Self::replace_file`] with an item of the phone's photo library,
+     * keeping its `library_id`.
+     */
+    func replaceFileFromLibrary(clipId: String, path: String, libraryId: String) throws 
     
     /**
      * The attached view was laid out at `width` by `height` pixels. Does
@@ -1909,6 +2098,17 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func setCoverImage(path: String) throws 
     
     /**
+     * Run effect clip `effect_id` over `target`, as one undo step.
+     */
+    func aimEffect(effectId: String, target: EffectTarget) throws 
+    
+    /**
+     * What effect clip `effect_id` runs over, and the overlay clips drawn
+     * at `at_us` (and the one it runs over now) it could run over instead.
+     */
+    func effectAims(effectId: String, atUs: Int64) throws  -> EffectAims
+    
+    /**
      * The effect clip's own controls with their values at `at_us`; nil
      * for a clip that is not an effect.
      */
@@ -2177,6 +2377,13 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * then. Nothing is recorded.
      */
     func slipLook(clipId: String, movedUs: Int64, fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double) throws  -> SlipLook
+    
+    /**
+     * Snapping for a drag of a clip that starts now: moving the whole clip
+     * when `edge` is `None`, else trimming its start (`true`) or end edge.
+     * A target within `snap_us` pulls it.
+     */
+    func dragSnap(clipId: String, edge: Bool?, snapUs: Int64) throws  -> DragSnap
     
     /**
      * Turn Reduce noise on or off for the clip, and Enhance voice on at
@@ -2600,6 +2807,22 @@ nonisolated open func addOverlay(materialId: String, atUs: Int64)throws  -> Stri
 }
     
     /**
+     * Put `part` of a library picture, or all of it for none, at `at_us`
+     * on a row above main. Returns the clip.
+     */
+nonisolated open func addOverlayPart(materialId: String, atUs: Int64, part: ClipPart?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_add_overlay_part(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(materialId),
+        FfiConverterInt64.lower(atUs),
+        FfiConverterOptionTypeClipPart.lower(part),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
      * shipped one. One undo step. Returns the clip's id.
      */
@@ -2697,6 +2920,21 @@ nonisolated open func append(materialId: String)throws  -> String  {
     uniffi_cutlass_ffi_bindings_fn_method_editor_append(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(materialId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Add `part` of a library item, or all of it for none, at the end of
+     * its lane. Returns the clip id.
+     */
+nonisolated open func appendPart(materialId: String, part: ClipPart?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_append_part(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(materialId),
+        FfiConverterOptionTypeClipPart.lower(part),uniffiCallStatus
     )
 })
 }
@@ -3040,6 +3278,38 @@ nonisolated open func `import`(path: String)throws  -> String  {
 }
     
     /**
+     * [`Self::import`] for an item of the phone's photo library: the
+     * material keeps `library_id`, the library's own id for the item, so
+     * the media browser can mark it as used.
+     */
+nonisolated open func importFromLibrary(path: String, libraryId: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_import_from_library(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(libraryId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Import the library item the phone wrote at `path`, a path from
+     * `library_destination`, without copying it, keeping `library_id`.
+     * A refused file there is removed. Returns the material id.
+     */
+nonisolated open func importInPlace(path: String, libraryId: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_import_in_place(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(libraryId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Keep the file at `path` as your own sticker. Returns its name.
      */
 nonisolated open func importOwnSticker(path: String)throws  -> String  {
@@ -3115,6 +3385,33 @@ nonisolated open func lanes()throws  -> [Lane]  {
     return try  FfiConverterSequenceTypeLane.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_lanes(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Where to write a photo library item called `name` straight into
+     * the project, for `import_in_place`; nothing is written.
+     */
+nonisolated open func libraryDestination(name: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_library_destination(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The phone library ids of the photos and videos the project's clips
+     * play now, for the media browser's "in project" marks.
+     */
+nonisolated open func libraryIdsInUse()throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_library_ids_in_use(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -3212,16 +3509,40 @@ nonisolated open func masks(clipId: String, color: Bool, atUs: Int64)throws  -> 
     
     /**
      * Move a clip to `row` (top is 0) starting near `start_us`, as one undo
-     * step. It snaps to a cut or the playhead within `snap_us`. Returns the
-     * start it landed on.
+     * step. With `between` set, `row` is the gap above that row (the row
+     * count is under the last) and the clip opens a new row there when its
+     * kind may sit there. A clip with no room on the row under the finger or
+     * the one above of its kind opens a row of its own. It snaps to a cut or
+     * the playhead within `snap_us`. Returns the start it landed on.
      */
-nonisolated open func moveClip(clipId: String, row: UInt32, startUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> Int64  {
+nonisolated open func moveClip(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> Int64  {
     return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterUInt32.lower(row),
+        FfiConverterBool.lower(between),
+        FfiConverterInt64.lower(startUs),
+        FfiConverterInt64.lower(snapUs),
+        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Where a clip held at `row` (or the gap above it, with `between`) and
+     * `start_us` would land if let go, as `move_clip` reads it. `None` when
+     * it would miss the rows. Nothing changes.
+     */
+nonisolated open func moveLanding(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> MoveLanding?  {
+    return try  FfiConverterOptionTypeMoveLanding.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_move_landing(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterUInt32.lower(row),
+        FfiConverterBool.lower(between),
         FfiConverterInt64.lower(startUs),
         FfiConverterInt64.lower(snapUs),
         FfiConverterInt64.lower(playheadUs),uniffiCallStatus
@@ -3483,6 +3804,21 @@ nonisolated open func replaceFile(clipId: String, path: String)throws   {try rus
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * [`Self::replace_file`] with an item of the phone's photo library,
+     * keeping its `library_id`.
+     */
+nonisolated open func replaceFileFromLibrary(clipId: String, path: String, libraryId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_replace_file_from_library(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(libraryId),uniffiCallStatus
     )
 }
 }
@@ -4900,6 +5236,34 @@ nonisolated open func setCoverImage(path: String)throws   {try rustCallWithError
 }
     
     /**
+     * Run effect clip `effect_id` over `target`, as one undo step.
+     */
+nonisolated open func aimEffect(effectId: String, target: EffectTarget)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_aim_effect(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(effectId),
+        FfiConverterTypeEffectTarget_lower(target),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * What effect clip `effect_id` runs over, and the overlay clips drawn
+     * at `at_us` (and the one it runs over now) it could run over instead.
+     */
+nonisolated open func effectAims(effectId: String, atUs: Int64)throws  -> EffectAims  {
+    return try  FfiConverterTypeEffectAims_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_effect_aims(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(effectId),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The effect clip's own controls with their values at `at_us`; nil
      * for a clip that is not an effect.
      */
@@ -5561,6 +5925,23 @@ nonisolated open func slipLook(clipId: String, movedUs: Int64, fromUs: Int64, to
         FfiConverterInt64.lower(toUs),
         FfiConverterDouble.lower(pixelSize),
         FfiConverterDouble.lower(height),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Snapping for a drag of a clip that starts now: moving the whole clip
+     * when `edge` is `None`, else trimming its start (`true`) or end edge.
+     * A target within `snap_us` pulls it.
+     */
+nonisolated open func dragSnap(clipId: String, edge: Bool?, snapUs: Int64)throws  -> DragSnap  {
+    return try  FfiConverterTypeDragSnap_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_drag_snap(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterOptionBool.lower(edge),
+        FfiConverterInt64.lower(snapUs),uniffiCallStatus
     )
 })
 }
@@ -6628,6 +7009,261 @@ nonisolated public func FfiConverterTypeJobProgress_lower(_ value: JobProgress) 
 
 
 /**
+ * The browser's picks in tap order, named by the phone library's ids.
+ */
+nonisolated public protocol LibraryPickProtocol: AnyObject, Sendable {
+    
+    /**
+     * Drop every pick and every part.
+     */
+    func clear() 
+    
+    /**
+     * The picks in tap order.
+     */
+    func ids()  -> [String]
+    
+    /**
+     * Whether no more items can be added.
+     */
+    func isFull()  -> Bool
+    
+    /**
+     * The number on `id`'s tile, from 1, or `None` when it is not picked.
+     */
+    func number(id: String)  -> UInt32?
+    
+    /**
+     * The part of `id` to use, or `None` for the whole file.
+     */
+    func part(id: String)  -> ClipPart?
+    
+    /**
+     * Use only `start_us..end_us` of the video `id`, whose file is
+     * `length_us` long; kept inside the file and at least a tenth of a
+     * second. Returns the part kept, which is the whole file when it
+     * covers all of it.
+     */
+    func setPart(id: String, startUs: Int64, endUs: Int64, lengthUs: Int64)  -> ClipPart
+    
+    /**
+     * Add `id` at the end, or take it out when it is picked already.
+     */
+    func tap(id: String)  -> LibraryTap
+    
+}
+/**
+ * The browser's picks in tap order, named by the phone library's ids.
+ */
+nonisolated open class LibraryPick: LibraryPickProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_cutlass_ffi_bindings_fn_clone_librarypick(self.handle, $0) }
+    }
+    /**
+     * An empty list holding at most `most` items, or any number for 0.
+     */
+public convenience init(most: UInt32) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_constructor_librarypick_new(
+        FfiConverterUInt32.lower(most),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_cutlass_ffi_bindings_fn_free_librarypick(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Drop every pick and every part.
+     */
+nonisolated open func clear()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_clear(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The picks in tap order.
+     */
+nonisolated open func ids() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_ids(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether no more items can be added.
+     */
+nonisolated open func isFull() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_is_full(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The number on `id`'s tile, from 1, or `None` when it is not picked.
+     */
+nonisolated open func number(id: String) -> UInt32?  {
+    return try!  FfiConverterOptionUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_number(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The part of `id` to use, or `None` for the whole file.
+     */
+nonisolated open func part(id: String) -> ClipPart?  {
+    return try!  FfiConverterOptionTypeClipPart.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_part(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Use only `start_us..end_us` of the video `id`, whose file is
+     * `length_us` long; kept inside the file and at least a tenth of a
+     * second. Returns the part kept, which is the whole file when it
+     * covers all of it.
+     */
+nonisolated open func setPart(id: String, startUs: Int64, endUs: Int64, lengthUs: Int64) -> ClipPart  {
+    return try!  FfiConverterTypeClipPart_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_set_part(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterInt64.lower(startUs),
+        FfiConverterInt64.lower(endUs),
+        FfiConverterInt64.lower(lengthUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Add `id` at the end, or take it out when it is picked already.
+     */
+nonisolated open func tap(id: String) -> LibraryTap  {
+    return try!  FfiConverterTypeLibraryTap_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_librarypick_tap(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeLibraryPick: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LibraryPick
+
+    public static func lift(_ handle: UInt64) throws -> LibraryPick {
+        return LibraryPick(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LibraryPick) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibraryPick {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LibraryPick, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLibraryPick_lift(_ handle: UInt64) throws -> LibraryPick {
+    return try FfiConverterTypeLibraryPick.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLibraryPick_lower(_ value: LibraryPick) -> UInt64 {
+    return FfiConverterTypeLibraryPick.lower(value)
+}
+
+
+
+
+
+
+/**
  * Hears the speech model's download or a transcript. `fraction` is how
  * much of the download is in, 0 to 1; returning false stops it, and the
  * next download goes on from what came in.
@@ -7289,6 +7925,63 @@ nonisolated public func FfiConverterTypeAiRemoveState_lift(_ buf: RustBuffer) th
 #endif
 nonisolated public func FfiConverterTypeAiRemoveState_lower(_ value: AiRemoveState) -> RustBuffer {
     return FfiConverterTypeAiRemoveState.lower(value)
+}
+
+
+/**
+ * An overlay clip an effect can run over alone.
+ */
+nonisolated public struct AimClip: Equatable, Hashable {
+    public var clipId: String
+    public var name: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(clipId: String, name: String) {
+        self.clipId = clipId
+        self.name = name
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension AimClip: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeAimClip: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AimClip {
+        return
+            try AimClip(
+                clipId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AimClip, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.clipId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAimClip_lift(_ buf: RustBuffer) throws -> AimClip {
+    return try FfiConverterTypeAimClip.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAimClip_lower(_ value: AimClip) -> RustBuffer {
+    return FfiConverterTypeAimClip.lower(value)
 }
 
 
@@ -8414,6 +9107,63 @@ nonisolated public func FfiConverterTypeClipMask_lower(_ value: ClipMask) -> Rus
 
 
 /**
+ * The stretch of a video the browser adds, in the file's own microseconds.
+ */
+nonisolated public struct ClipPart: Equatable, Hashable {
+    public var startUs: Int64
+    public var endUs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(startUs: Int64, endUs: Int64) {
+        self.startUs = startUs
+        self.endUs = endUs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ClipPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeClipPart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipPart {
+        return
+            try ClipPart(
+                startUs: FfiConverterInt64.read(from: &buf), 
+                endUs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipPart, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.startUs, into: &buf)
+        FfiConverterInt64.write(value.endUs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipPart_lift(_ buf: RustBuffer) throws -> ClipPart {
+    return try FfiConverterTypeClipPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipPart_lower(_ value: ClipPart) -> RustBuffer {
+    return FfiConverterTypeClipPart.lower(value)
+}
+
+
+/**
  * A clip's placement: canvas pixels from the middle, right and down; its
  * size, 1 fitted; and its turn, degrees counter-clockwise.
  */
@@ -9375,6 +10125,64 @@ nonisolated public func FfiConverterTypeCut_lift(_ buf: RustBuffer) throws -> Cu
 #endif
 nonisolated public func FfiConverterTypeCut_lower(_ value: Cut) -> RustBuffer {
     return FfiConverterTypeCut.lower(value)
+}
+
+
+/**
+ * What the Applies to sheet shows: what the effect runs over now, and the
+ * overlay clips it could run over instead.
+ */
+nonisolated public struct EffectAims: Equatable, Hashable {
+    public var current: EffectTarget
+    public var clips: [AimClip]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(current: EffectTarget, clips: [AimClip]) {
+        self.current = current
+        self.clips = clips
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension EffectAims: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeEffectAims: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EffectAims {
+        return
+            try EffectAims(
+                current: FfiConverterTypeEffectTarget.read(from: &buf), 
+                clips: FfiConverterSequenceTypeAimClip.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EffectAims, into buf: inout [UInt8]) {
+        FfiConverterTypeEffectTarget.write(value.current, into: &buf)
+        FfiConverterSequenceTypeAimClip.write(value.clips, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeEffectAims_lift(_ buf: RustBuffer) throws -> EffectAims {
+    return try FfiConverterTypeEffectAims.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeEffectAims_lower(_ value: EffectAims) -> RustBuffer {
+    return FfiConverterTypeEffectAims.lower(value)
 }
 
 
@@ -11019,6 +11827,64 @@ nonisolated public func FfiConverterTypeMixLevels_lower(_ value: MixLevels) -> R
 
 
 /**
+ * Where a held clip would land: on row `row` (top is 0), or, when `opens`
+ * is set, in a new row opened in the gap above row `row`.
+ */
+nonisolated public struct MoveLanding: Equatable, Hashable {
+    public var row: UInt32
+    public var opens: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(row: UInt32, opens: Bool) {
+        self.row = row
+        self.opens = opens
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension MoveLanding: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeMoveLanding: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MoveLanding {
+        return
+            try MoveLanding(
+                row: FfiConverterUInt32.read(from: &buf), 
+                opens: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MoveLanding, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.row, into: &buf)
+        FfiConverterBool.write(value.opens, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMoveLanding_lift(_ buf: RustBuffer) throws -> MoveLanding {
+    return try FfiConverterTypeMoveLanding.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMoveLanding_lower(_ value: MoveLanding) -> RustBuffer {
+    return FfiConverterTypeMoveLanding.lower(value)
+}
+
+
+/**
  * A filmstrip tile's picture with the name [`Editor::film`] gave it.
  */
 nonisolated public struct NamedFrame: Equatable, Hashable {
@@ -12249,6 +13115,75 @@ nonisolated public func FfiConverterTypeSlipLook_lift(_ buf: RustBuffer) throws 
 #endif
 nonisolated public func FfiConverterTypeSlipLook_lower(_ value: SlipLook) -> RustBuffer {
     return FfiConverterTypeSlipLook.lower(value)
+}
+
+
+/**
+ * Where a dragged clip or edge sits, and the snap line it is pulled to.
+ */
+nonisolated public struct SnapLook: Equatable, Hashable {
+    /**
+     * A moved clip's start, or a trimmed edge's time.
+     */
+    public var timeUs: Int64
+    /**
+     * Where to draw the snap line; `None` when nothing is near.
+     */
+    public var lineUs: Int64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * A moved clip's start, or a trimmed edge's time.
+         */timeUs: Int64, 
+        /**
+         * Where to draw the snap line; `None` when nothing is near.
+         */lineUs: Int64?) {
+        self.timeUs = timeUs
+        self.lineUs = lineUs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension SnapLook: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeSnapLook: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SnapLook {
+        return
+            try SnapLook(
+                timeUs: FfiConverterInt64.read(from: &buf), 
+                lineUs: FfiConverterOptionInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SnapLook, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.timeUs, into: &buf)
+        FfiConverterOptionInt64.write(value.lineUs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSnapLook_lift(_ buf: RustBuffer) throws -> SnapLook {
+    return try FfiConverterTypeSnapLook.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSnapLook_lower(_ value: SnapLook) -> RustBuffer {
+    return FfiConverterTypeSnapLook.lower(value)
 }
 
 
@@ -15215,6 +16150,94 @@ nonisolated public func FfiConverterTypeEditorError_lower(_ value: EditorError) 
 
 
 /**
+ * What an effect clip runs over.
+ */
+
+nonisolated public enum EffectTarget: Equatable, Hashable {
+    
+    /**
+     * Every video under it: the main video and the overlays.
+     */
+    case allVideos
+    /**
+     * The main video alone, so overlays stay over it.
+     */
+    case mainVideo
+    /**
+     * One overlay clip alone.
+     */
+    case clip(clipId: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension EffectTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeEffectTarget: FfiConverterRustBuffer {
+    typealias SwiftType = EffectTarget
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EffectTarget {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .allVideos
+        
+        case 2: return .mainVideo
+        
+        case 3: return .clip(clipId: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EffectTarget, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .allVideos:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .mainVideo:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .clip(clipId):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(clipId, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeEffectTarget_lift(_ buf: RustBuffer) throws -> EffectTarget {
+    return try FfiConverterTypeEffectTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeEffectTarget_lower(_ value: EffectTarget) -> RustBuffer {
+    return FfiConverterTypeEffectTarget.lower(value)
+}
+
+
+
+/**
  * How many bits a second an export's picture gets.
  */
 
@@ -15653,6 +16676,101 @@ nonisolated public func FfiConverterTypeLayerStep_lift(_ buf: RustBuffer) throws
 #endif
 nonisolated public func FfiConverterTypeLayerStep_lower(_ value: LayerStep) -> RustBuffer {
     return FfiConverterTypeLayerStep.lower(value)
+}
+
+
+
+/**
+ * What tapping a tile did.
+ */
+
+nonisolated public enum LibraryTap: Equatable, Hashable {
+    
+    /**
+     * It was added at the end.
+     */
+    case added
+    /**
+     * It was taken out; the ones after it moved up a number.
+     */
+    case removed
+    /**
+     * It took the place of the one pick a single-item screen holds.
+     */
+    case replaced
+    /**
+     * The list is full, so nothing changed.
+     */
+    case full
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension LibraryTap: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeLibraryTap: FfiConverterRustBuffer {
+    typealias SwiftType = LibraryTap
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibraryTap {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .added
+        
+        case 2: return .removed
+        
+        case 3: return .replaced
+        
+        case 4: return .full
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LibraryTap, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .added:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .removed:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .replaced:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .full:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLibraryTap_lift(_ buf: RustBuffer) throws -> LibraryTap {
+    return try FfiConverterTypeLibraryTap.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeLibraryTap_lower(_ value: LibraryTap) -> RustBuffer {
+    return FfiConverterTypeLibraryTap.lower(value)
 }
 
 
@@ -17180,6 +18298,11 @@ nonisolated public enum ToolKind: Equatable, Hashable {
      * An effect clip's own sliders and Save as preset.
      */
     case effectSettings
+    /**
+     * What an effect clip runs over: every video, the main video or one
+     * overlay.
+     */
+    case effectTarget
     case chromaKey
     case stabilize
     case removeBg
@@ -17312,59 +18435,61 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case 42: return .effectSettings
         
-        case 43: return .chromaKey
+        case 43: return .effectTarget
         
-        case 44: return .stabilize
+        case 44: return .chromaKey
         
-        case 45: return .removeBg
+        case 45: return .stabilize
         
-        case 46: return .aiRemove
+        case 46: return .removeBg
         
-        case 47: return .retouch
+        case 47: return .aiRemove
         
-        case 48: return .tracking
+        case 48: return .retouch
         
-        case 49: return .deflicker
+        case 49: return .tracking
         
-        case 50: return .autoReframe
+        case 50: return .deflicker
         
-        case 51: return .autoBeats
+        case 51: return .autoReframe
         
-        case 52: return .template
+        case 52: return .autoBeats
         
-        case 53: return .templateMark
+        case 53: return .template
         
-        case 54: return .compound
+        case 54: return .templateMark
         
-        case 55: return .openCompound
+        case 55: return .compound
         
-        case 56: return .ungroup
+        case 56: return .openCompound
         
-        case 57: return .captionList
+        case 57: return .ungroup
         
-        case 58: return .captionPresets
+        case 58: return .captionList
         
-        case 59: return .textToSpeech
+        case 59: return .captionPresets
         
-        case 60: return .deselectAll
+        case 60: return .textToSpeech
         
-        case 61: return .slip
+        case 61: return .deselectAll
         
-        case 62: return .frameless
+        case 62: return .slip
         
-        case 63: return .sound
+        case 63: return .frameless
         
-        case 64: return .normalize
+        case 64: return .sound
         
-        case 65: return .fillChannel
+        case 65: return .normalize
         
-        case 66: return .voiceChanger
+        case 66: return .fillChannel
         
-        case 67: return .reduceNoise
+        case 67: return .voiceChanger
         
-        case 68: return .enhanceVoice
+        case 68: return .reduceNoise
         
-        case 69: return .isolateVoice
+        case 69: return .enhanceVoice
+        
+        case 70: return .isolateVoice
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -17542,112 +18667,116 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(42))
         
         
-        case .chromaKey:
+        case .effectTarget:
             writeInt(&buf, Int32(43))
         
         
-        case .stabilize:
+        case .chromaKey:
             writeInt(&buf, Int32(44))
         
         
-        case .removeBg:
+        case .stabilize:
             writeInt(&buf, Int32(45))
         
         
-        case .aiRemove:
+        case .removeBg:
             writeInt(&buf, Int32(46))
         
         
-        case .retouch:
+        case .aiRemove:
             writeInt(&buf, Int32(47))
         
         
-        case .tracking:
+        case .retouch:
             writeInt(&buf, Int32(48))
         
         
-        case .deflicker:
+        case .tracking:
             writeInt(&buf, Int32(49))
         
         
-        case .autoReframe:
+        case .deflicker:
             writeInt(&buf, Int32(50))
         
         
-        case .autoBeats:
+        case .autoReframe:
             writeInt(&buf, Int32(51))
         
         
-        case .template:
+        case .autoBeats:
             writeInt(&buf, Int32(52))
         
         
-        case .templateMark:
+        case .template:
             writeInt(&buf, Int32(53))
         
         
-        case .compound:
+        case .templateMark:
             writeInt(&buf, Int32(54))
         
         
-        case .openCompound:
+        case .compound:
             writeInt(&buf, Int32(55))
         
         
-        case .ungroup:
+        case .openCompound:
             writeInt(&buf, Int32(56))
         
         
-        case .captionList:
+        case .ungroup:
             writeInt(&buf, Int32(57))
         
         
-        case .captionPresets:
+        case .captionList:
             writeInt(&buf, Int32(58))
         
         
-        case .textToSpeech:
+        case .captionPresets:
             writeInt(&buf, Int32(59))
         
         
-        case .deselectAll:
+        case .textToSpeech:
             writeInt(&buf, Int32(60))
         
         
-        case .slip:
+        case .deselectAll:
             writeInt(&buf, Int32(61))
         
         
-        case .frameless:
+        case .slip:
             writeInt(&buf, Int32(62))
         
         
-        case .sound:
+        case .frameless:
             writeInt(&buf, Int32(63))
         
         
-        case .normalize:
+        case .sound:
             writeInt(&buf, Int32(64))
         
         
-        case .fillChannel:
+        case .normalize:
             writeInt(&buf, Int32(65))
         
         
-        case .voiceChanger:
+        case .fillChannel:
             writeInt(&buf, Int32(66))
         
         
-        case .reduceNoise:
+        case .voiceChanger:
             writeInt(&buf, Int32(67))
         
         
-        case .enhanceVoice:
+        case .reduceNoise:
             writeInt(&buf, Int32(68))
         
         
-        case .isolateVoice:
+        case .enhanceVoice:
             writeInt(&buf, Int32(69))
+        
+        
+        case .isolateVoice:
+            writeInt(&buf, Int32(70))
         
         }
     }
@@ -18087,6 +19216,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeClipGrade: FfiConverterRust
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeClipPart: FfiConverterRustBuffer {
+    typealias SwiftType = ClipPart?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipPart.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipPart.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeClipPlace: FfiConverterRustBuffer {
     typealias SwiftType = ClipPlace?
 
@@ -18367,6 +19520,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeMaskHandles: FfiConverterRu
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeMaskHandles.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeMoveLanding: FfiConverterRustBuffer {
+    typealias SwiftType = MoveLanding?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMoveLanding.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMoveLanding.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -18878,6 +20055,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeAdjustSlider: FfiConverte
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeAdjustSlider.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeAimClip: FfiConverterRustBuffer {
+    typealias SwiftType = [AimClip]
+
+    public static func write(_ value: [AimClip], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAimClip.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AimClip] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AimClip]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAimClip.read(from: &buf))
         }
         return seq
     }
@@ -21063,6 +22265,17 @@ nonisolated public func hslColorNames() -> [String]  {
 })
 }
 /**
+ * A video's length on its browser tile, such as `0:07` or `1:02:03`.
+ */
+nonisolated public func mediaLength(lengthUs: Int64) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_media_length(
+        FfiConverterInt64.lower(lengthUs),uniffiCallStatus
+    )
+})
+}
+/**
  * The limiter ceilings offered, in dBTP.
  */
 nonisolated public func limiterCeilings() -> [Float]  {
@@ -21875,6 +23088,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() != 4597) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_media_length() != 1690) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_limiter_ceilings() != 29192) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22037,6 +23253,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay() != 34969) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay_part() != 44532) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_own_sticker() != 208) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22056,6 +23275,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_append() != 14214) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_append_part() != 51401) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_attach_preview() != 50312) {
@@ -22127,6 +23349,12 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import() != 38694) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_from_library() != 11513) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place() != 39136) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_own_sticker() != 47172) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22143,6 +23371,12 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_lanes() != 20121) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_destination() != 28588) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_ids_in_use() != 35833) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_linkage_enabled() != 52789) {
@@ -22163,7 +23397,10 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_masks() != 3880) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip() != 64054) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip() != 46451) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_landing() != 28958) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_mask() != 57008) {
@@ -22224,6 +23461,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file() != 25348) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file_from_library() != 6319) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_resize_preview() != 21703) {
@@ -22526,6 +23766,12 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_cover_image() != 18017) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_aim_effect() != 20496) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_aims() != 32644) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_controls() != 21257) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22659,6 +23905,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look() != 64310) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_drag_snap() != 25951) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clean_voice() != 40947) {
@@ -22799,6 +24048,30 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction() != 8011) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_clear() != 42155) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_ids() != 16685) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_is_full() != 24863) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_number() != 19125) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_part() != 10023) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_set_part() != 16143) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_tap() != 34435) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at() != 798) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() != 50612) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22812,6 +24085,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open() != 960) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_constructor_librarypick_new() != 59632) {
         return InitializationResult.apiChecksumMismatch
     }
 

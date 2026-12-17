@@ -145,13 +145,26 @@ pub fn sample(
     names: &[&str],
     offset: i64,
 ) -> Option<Option<f64>> {
+    sample_nth(groups, graphs, names, offset, 0)
+}
+
+/// [`sample`] on value `index` of keys that hold several (a pen mask's
+/// points); a key with fewer is not read.
+#[must_use]
+pub fn sample_nth(
+    groups: &[CommonKeyframeGroup],
+    graphs: &[KeyframeGraph],
+    names: &[&str],
+    offset: i64,
+    index: usize,
+) -> Option<Option<f64>> {
     let mut keys = Vec::new();
     for group in groups {
         if !names.contains(&group.property_type.as_str()) {
             continue;
         }
         for key in &group.keyframe_list {
-            let Some(value) = key.values.first().copied() else {
+            let Some(value) = key.values.get(index).copied() else {
                 continue;
             };
             if !value.is_finite() {
@@ -504,6 +517,12 @@ pub const MASK_KEYS: [&str; 7] = [
     "KFTypeCommonMaskRoundCorner",
 ];
 
+/// A pen mask's outline: each key holds every anchor's x then y, in the
+/// drawing's order, in its box's -1 to 1 units, and the outline passes
+/// from one key's to the next point by point. The handles stay with their
+/// anchors. Named for its record as [`mask_key`] names the others.
+pub const MASK_PEN_KEY: &str = "KFTypeCommonMaskPenPoints";
+
 /// What joins a [`MASK_KEYS`] name to the mask record it keys, for every
 /// mask on a clip but the first: `KFTypeCommonMaskFeather@mask-2`. The
 /// first mask's keys keep the plain names, as a clip with one mask has
@@ -530,7 +549,10 @@ pub fn mask_key_parts(property: &str) -> Option<(&'static str, Option<&str>)> {
         Some(_) => return None,
         None => (property, None),
     };
-    let base = MASK_KEYS.iter().find(|name| **name == base)?;
+    let base = MASK_KEYS
+        .iter()
+        .chain(&[MASK_PEN_KEY])
+        .find(|name| **name == base)?;
     Some((base, mask))
 }
 
@@ -866,6 +888,11 @@ pub fn key_offsets_where(segment: &Segment, keep: impl Fn(&str) -> bool) -> Vec<
 /// Set `property` to `value` at `offset`: a key there takes it, else a
 /// straight key is added in time order. A missing group is added.
 pub fn put_key(segment: &mut Segment, property: &str, offset: Micros, value: f64) {
+    put_values(segment, property, offset, vec![value]);
+}
+
+/// [`put_key`] with several values in one key, such as a pen mask's points.
+pub fn put_values(segment: &mut Segment, property: &str, offset: Micros, values: Vec<f64>) {
     let id = format!("{}-{property}-{}", segment.id, offset.0);
     let at = match segment
         .common_keyframes
@@ -884,7 +911,7 @@ pub fn put_key(segment: &mut Segment, property: &str, offset: Micros, value: f64
     };
     let keys = &mut segment.common_keyframes[at].keyframe_list;
     if let Some(key) = keys.iter_mut().find(|key| key.time_offset == offset) {
-        key.values = vec![value];
+        key.values = values;
         return;
     }
     let place = keys
@@ -897,7 +924,7 @@ pub fn put_key(segment: &mut Segment, property: &str, offset: Micros, value: f64
             id,
             curve_type: "Line".to_owned(),
             time_offset: offset,
-            values: vec![value],
+            values,
             ..CommonKeyframe::default()
         },
     );

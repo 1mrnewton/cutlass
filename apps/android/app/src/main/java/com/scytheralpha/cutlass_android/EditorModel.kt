@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.AnimationPreset
 import uniffi.cutlass_ffi_bindings.Background
+import uniffi.cutlass_ffi_bindings.DragSnap
 import uniffi.cutlass_ffi_bindings.AdjustSlider
 import uniffi.cutlass_ffi_bindings.CanvasRatio
 import uniffi.cutlass_ffi_bindings.Clip
@@ -49,6 +50,7 @@ import uniffi.cutlass_ffi_bindings.Keyframes
 import uniffi.cutlass_ffi_bindings.Lane
 import uniffi.cutlass_ffi_bindings.LaneKind
 import uniffi.cutlass_ffi_bindings.MaskHandles
+import uniffi.cutlass_ffi_bindings.MoveLanding
 import uniffi.cutlass_ffi_bindings.PresentStep
 import uniffi.cutlass_ffi_bindings.ShapeStyle
 import uniffi.cutlass_ffi_bindings.Snapshot
@@ -778,15 +780,35 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     }
 
     /**
-     * Drop `clip` on `row` near `startUs`. It may snap within `snapUs` and packs in on a magnetic row.
+     * Drop `clip` on `row` near `startUs`, or, with `between`, in the gap above `row`, where it opens a row of
+     * its own when its kind may sit there. It may snap within `snapUs` and packs in on a magnetic row.
      * `landed` runs as the rows are read back, refused or not.
      */
-    fun moveClip(clip: String, row: Int, startUs: Long, snapUs: Long, landed: () -> Unit = {}) {
+    fun moveClip(clip: String, row: Int, between: Boolean, startUs: Long, snapUs: Long, landed: () -> Unit = {}) {
         val at = playheadUs
-        edit(read = landed) { it.moveClip(clip, row.coerceAtLeast(0).toUInt(), startUs.coerceAtLeast(0), snapUs, at) }
+        edit(read = landed) {
+            it.moveClip(clip, row.coerceAtLeast(0).toUInt(), between, startUs.coerceAtLeast(0), snapUs, at)
+        }
+    }
+
+    /** Where `clip` would land if let go there, as [moveClip] reads it: null when it would miss the rows or Rust refused. */
+    fun moveLanding(clip: String, row: Int, between: Boolean, startUs: Long, snapUs: Long, then: (MoveLanding?) -> Unit) {
+        val at = playheadUs
+        ask({ it.moveLanding(clip, row.coerceAtLeast(0).toUInt(), between, startUs.coerceAtLeast(0), snapUs, at) }) {
+            then(it.getOrNull())
+        }
     }
 
     /** Drag the start or end edge of `clip` to `timeUs`. `landed` runs as the rows are read back, refused or not. */
+    /**
+     * Snapping for a timeline drag starting now: of the whole clip when `edge` is null, else of its
+     * start (`true`) or end edge. `got` hears it on the main thread; a refusal shows nothing, and the
+     * drag goes on without live snapping.
+     */
+    fun dragSnap(clip: String, edge: Boolean?, snapUs: Long, got: (DragSnap) -> Unit) {
+        ask({ it.dragSnap(clip, edge, snapUs) }) { result -> result.onSuccess(got) }
+    }
+
     fun trim(clip: String, startEdge: Boolean, timeUs: Long, snapUs: Long, landed: () -> Unit = {}) {
         val at = playheadUs
         edit(read = landed) { it.trim(clip, startEdge, timeUs, snapUs, at) }
@@ -1540,6 +1562,39 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         // Main is pinned: a clip let go over it stays on its own row.
         if (lanes.getOrNull(lane)?.main == true && lanes.getOrNull(own)?.main != true) return own
         return lane
+    }
+
+    /**
+     * What Rust is told for a clip dropped on drawn row [row], or, with [between], the gap above it: a lane as
+     * [laneRow] reads it, or a gap between lanes (the lanes above it).
+     *
+     * Rows are drawn main first and then by kind, while lanes keep the desktop's order, so a gap is read by the
+     * held clip's kind: under a row of its kind it is after that row's last lane, else above a row of its kind it
+     * is before that row's first lane. A gap by no row of its kind is a drop on the row above it. A clip taken
+     * from a row of several moves in time only.
+     */
+    fun laneSpot(row: Int, between: Boolean, start: Int, clip: String): Pair<Int, Boolean> {
+        if (!between) return laneRow(row, start, clip) to false
+        if (start in rows.indices && rows[start].summary) return laneRow(start, start, clip) to false
+        val own = lanes.indexOfFirst { lane -> lane.clips.any { it.id == clip } }
+        if (own < 0) return laneRow(row, start, clip) to false
+        val kind = lanes[own].group
+        fun ofKind(drawn: Int) = drawn in rows.indices && !rows[drawn].lane.main && rows[drawn].group == kind
+        if (ofKind(row - 1)) rows[row - 1].lanes.maxOrNull()?.let { return it + 1 to true }
+        if (ofKind(row)) rows[row].lanes.minOrNull()?.let { return it to true }
+        return laneRow((row - 1).coerceAtLeast(0), start, clip) to false
+    }
+
+    /**
+     * The drawn gap, as [laneSpot] reads gaps, where a new lane at [lane] (the lanes above it) for a clip of [kind]
+     * shows: under the drawn row of that kind whose last lane is just above it, else above the drawn row that holds
+     * it, else under the rows.
+     */
+    fun drawnGap(lane: Int, kind: RowGroup?): Int {
+        val above = rows.indexOfFirst { !it.lane.main && it.group == kind && it.lanes.maxOrNull() == lane - 1 }
+        if (above >= 0) return above + 1
+        val holds = rows.indexOfFirst { lane in it.lanes }
+        return if (holds >= 0) holds else rows.size
     }
 
     /**

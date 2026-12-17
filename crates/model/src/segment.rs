@@ -346,6 +346,24 @@ impl Segment {
 /// `apply_segment_id`. 0 is the main track and 2 every picture below.
 pub const APPLY_ONE_CLIP: i64 = 1;
 
+/// Cutlass's own mark for an effect clip that runs over the main row
+/// alone. `apply_type` 0 already means every picture below in the drafts
+/// Cutlass has written, so the main row gets a key of its own.
+const MAIN_VIDEO_ONLY: &str = "cutlass_main_video_only";
+
+/// What an effect clip runs over.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectTarget {
+    /// Every picture below it: the main row, overlays, and anything else
+    /// drawn under its row.
+    AllVideos,
+    /// The main row's clips alone, so overlays stay over it.
+    MainVideo,
+    /// One clip alone.
+    Clip(SegmentId),
+}
+
 impl Segment {
     /// The clip an effect clip runs over alone, when it is bound to one.
     #[must_use]
@@ -357,9 +375,36 @@ impl Segment {
         (!id.is_empty()).then(|| SegmentId::new(id))
     }
 
+    /// The effect clip runs over the main row's clips alone, drawn just
+    /// over them and under every overlay, title and sticker.
+    #[must_use]
+    pub fn on_main_video(&self) -> bool {
+        self.bound_clip().is_none()
+            && self.rest.get(MAIN_VIDEO_ONLY).and_then(Value::as_bool) == Some(true)
+    }
+
+    /// What the effect clip runs over: every picture below it, the main
+    /// row alone, or one clip.
+    #[must_use]
+    pub fn effect_target(&self) -> EffectTarget {
+        match self.bound_clip() {
+            Some(clip) => EffectTarget::Clip(clip),
+            None if self.on_main_video() => EffectTarget::MainVideo,
+            None => EffectTarget::AllVideos,
+        }
+    }
+
+    /// Run an effect clip over the main row's clips alone.
+    pub fn bind_to_main_video(&mut self) {
+        self.bind_to(None);
+        self.rest
+            .insert(MAIN_VIDEO_ONLY.to_owned(), Value::from(true));
+    }
+
     /// Bind an effect clip to `clip`, or with `None` let it run over every
     /// picture below it again.
     pub fn bind_to(&mut self, clip: Option<&SegmentId>) {
+        self.rest.remove(MAIN_VIDEO_ONLY);
         match clip {
             Some(clip) => {
                 self.rest
@@ -443,6 +488,24 @@ mod tests {
     fn responsive_layout_keeps_unnamed_keys() {
         let layout: ResponsiveLayout = serde_json::from_str(r#"{"future_layout":1}"#).unwrap();
         assert_eq!(serde_json::to_value(layout).unwrap()["future_layout"], 1);
+    }
+
+    #[test]
+    fn an_effect_runs_over_the_main_video_until_bound_again() {
+        let mut effect = Segment::new("fx", "m", TimeRange::new(0, 1));
+        assert_eq!(effect.effect_target(), EffectTarget::AllVideos);
+        effect.bind_to_main_video();
+        assert!(effect.on_main_video());
+        assert_eq!(effect.effect_target(), EffectTarget::MainVideo);
+        effect.bind_to(Some(&SegmentId::new("clip")));
+        assert_eq!(
+            effect.effect_target(),
+            EffectTarget::Clip(SegmentId::new("clip"))
+        );
+        effect.bind_to_main_video();
+        assert_eq!(effect.bound_clip(), None);
+        effect.bind_to(None);
+        assert_eq!(effect.effect_target(), EffectTarget::AllVideos);
     }
 
     #[test]

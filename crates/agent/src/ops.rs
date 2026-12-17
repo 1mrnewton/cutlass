@@ -81,6 +81,25 @@ fn summary(about: &str) -> &str {
     about
 }
 
+/// The top-level fields of `example` a request cannot do without: those
+/// whose removal makes the example no longer read as a request.
+fn required(example: &str) -> Vec<String> {
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(example) else {
+        return Vec::new();
+    };
+    fields
+        .keys()
+        .filter(|name| name.as_str() != "op")
+        .filter(|name| {
+            let mut without = fields.clone();
+            without.remove(name.as_str());
+            serde_json::from_value::<cutlass_session::Request>(serde_json::Value::Object(without))
+                .is_err()
+        })
+        .cloned()
+        .collect()
+}
+
 /// `draft.query ops`: every kind with what it does in a clause, one to a
 /// line. `draft.query ops split add_text`: those kinds in full, with an
 /// example each.
@@ -88,12 +107,18 @@ pub fn describe(names: &[&str]) -> Result<String, String> {
     let all = ops();
     if names.is_empty() {
         let mut out = String::from(
-            "Request kinds for draft.apply, each in a clause. draft.query \"ops <name> ...\" gives a kind's fields, their ranges, what it refuses and its JSON: read it before you send one.\n",
+            "Request kinds for draft.apply, each in a clause, then the fields it must have in brackets (op aside). draft.query \"ops <name> ...\" gives every field, their ranges, what it refuses and its JSON: read it before you send one. A request on a clip's look (a blend, a slider, a mask, a curve, a LUT, Remove BG, an effect's strength, control or fit) may leave out material_id: the host names the record <segment>-<kind>.\n",
         );
         for op in &all {
             out.push_str(op.name);
             out.push_str(": ");
             out.push_str(summary(op.about));
+            let needed = required(op.example);
+            if !needed.is_empty() {
+                out.push_str(" [");
+                out.push_str(&needed.join(", "));
+                out.push(']');
+            }
             out.push('\n');
         }
         return Ok(out);
@@ -304,6 +329,7 @@ mod tests {
         ("set_camera_blades", &["add_camera"]),
         ("set_camera_preset", &["add_camera"]),
         ("set_effect_fit", &["add_effect"]),
+        ("key_mask_points", &["add_mask"]),
     ];
 
     fn requests(json: &str) -> Vec<Request> {
@@ -536,6 +562,16 @@ mod tests {
                 .find(|line| line.starts_with(&format!("{}: ", op.name)))
                 .unwrap_or_else(|| panic!("{} is not listed", op.name));
             let clause = &line[op.name.len() + 2..];
+            // The fields it must have close the line, in brackets.
+            let needed = super::required(op.example);
+            let clause = if needed.is_empty() {
+                clause
+            } else {
+                let fields = format!(" [{}]", needed.join(", "));
+                clause
+                    .strip_suffix(fields.as_str())
+                    .unwrap_or_else(|| panic!("{line} lacks{fields}"))
+            };
             assert!(clause.len() >= 8, "{line}");
             assert!(op.about.starts_with(clause), "{line}");
             // Brackets opened in the clause are closed in it.
@@ -543,6 +579,22 @@ mod tests {
             let close = clause.matches([')', ']']).count();
             assert_eq!(open, close, "{line}");
         }
+        // The fields a kind cannot do without are named, and only those.
+        assert!(all.contains("\nset_mirror: "), "{all}");
+        let mirror = all
+            .lines()
+            .find(|line| line.starts_with("set_mirror: "))
+            .unwrap();
+        assert!(
+            mirror.ends_with(" [horizontal, segment_id]")
+                || mirror.ends_with(" [segment_id, horizontal]"),
+            "{mirror}"
+        );
+        let blend = all
+            .lines()
+            .find(|line| line.starts_with("set_blend: "))
+            .unwrap();
+        assert!(!blend.contains("material_id"), "{blend}");
         // Asked for by name, a kind is told in full.
         let one = describe(&["remove"]).unwrap();
         let remove = ops().into_iter().find(|op| op.name == "remove").unwrap();

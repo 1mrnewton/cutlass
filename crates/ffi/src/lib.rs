@@ -32,6 +32,7 @@ mod grade;
 mod host;
 mod keys;
 mod layer;
+mod library_pick;
 mod link;
 mod look;
 mod mask;
@@ -114,8 +115,8 @@ pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
 pub use cutlass_logger::InitError as LogError;
 pub use cutlass_model::Reframe;
-pub use cutlass_model::TrackType;
 pub use cutlass_model::{CleanVoice, FillChannel, Normalize, VoiceChange};
+pub use cutlass_model::{EffectTarget, TrackType};
 pub use cutlass_model::{PatternChange, SlotTakes};
 pub use cutlass_picks::bench::{Bench as PickBench, profile_auto, time_pick_model};
 pub use cutlass_picks::select::SelectModel;
@@ -132,8 +133,8 @@ pub use cutlass_store::{
 };
 pub use cutlass_vision::{Compute, Part};
 pub use effect::{
-    NEW_EFFECT_LENGTH, PhoneEffect, PhoneEffectControl, phone_effect_categories, phone_effects,
-    phone_effects_in,
+    AimClip, EffectAims, NEW_EFFECT_LENGTH, PhoneEffect, PhoneEffectControl,
+    phone_effect_categories, phone_effects, phone_effects_in,
 };
 pub use error::FfiError;
 pub use export::{
@@ -151,6 +152,7 @@ pub use layer::{
     phone_own_stickers, phone_shapes, phone_stickers, phone_stickers_in, remove_own_sticker,
     sticker_poster, sticker_sets,
 };
+pub use library_pick::{ClipPart, LibraryPick, LibraryTap, media_length};
 pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
@@ -197,7 +199,7 @@ pub use text_catalog::{
     text_presets,
 };
 pub use tile::{TILE_SIDE, draw_tiles, warm_tiles};
-pub use timeline::{Drag, PhoneClip, PhoneLane, phone_lanes};
+pub use timeline::{Drag, DragSnap, Landing, PhoneClip, PhoneLane, SnapLook, Spot, phone_lanes};
 pub use track::{PhoneFinding, PhoneFollowing, PhoneTrackStart, PhoneTracking, load_detector};
 pub use transition::{
     PhoneCut, PhoneTransition, phone_cuts, phone_transition_categories, phone_transitions,
@@ -535,12 +537,77 @@ impl PhoneHost {
         self.import_probed(source, probed)
     }
 
+    /// [`Self::import`] for an item of the phone's photo library: the
+    /// material remembers `library_id`, the library's own id for it, so
+    /// the media browser can mark it as used.
+    pub fn import_from_library(
+        &mut self,
+        source: &Path,
+        library_id: &str,
+    ) -> Result<String, FfiError> {
+        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
+            reason: error.to_string(),
+        })?;
+        self.import_probed_from(source, probed, library_id)
+    }
+
+    /// Where the phone may write a library item called `name` straight
+    /// into the project, for [`Self::import_in_place`]: a free path in the
+    /// project's `Resources` folder. Nothing is written.
+    pub fn library_destination(&self, name: &str) -> Result<PathBuf, FfiError> {
+        media::reserve_in(self.root(), name).map(|(_, path)| path)
+    }
+
+    /// Import a library item the phone wrote at `file`, a path from
+    /// [`Self::library_destination`], without copying it: a large video is
+    /// then written once, not twice. The material keeps `library_id`. A
+    /// file anywhere but directly in the project's `Resources` folder is
+    /// refused and left alone; a refused file in that folder is removed, as
+    /// an import leaves no copy behind.
+    pub fn import_in_place(&mut self, file: &Path, library_id: &str) -> Result<String, FfiError> {
+        let stored = media::stored_in(self.root(), file).ok_or_else(|| FfiError::Refused {
+            reason: "the file is not in the project's Resources folder".to_owned(),
+        })?;
+        let result = self.import_placed(file, stored, library_id);
+        if result.is_err() {
+            let _ = std::fs::remove_file(file);
+        }
+        result
+    }
+
+    fn import_placed(
+        &mut self,
+        file: &Path,
+        stored: String,
+        library_id: &str,
+    ) -> Result<String, FfiError> {
+        let probed = cutlass_probe::probe(file).map_err(|error| FfiError::Refused {
+            reason: error.to_string(),
+        })?;
+        media::check(&probed)?;
+        let id = media::fresh(&media::ids(self.draft()), "mat");
+        let request = Request::Import {
+            medium: media::from_library(media::imported(&id, stored, probed), library_id),
+        };
+        self.apply(self.revision(), &[request])?;
+        Ok(id)
+    }
+
     fn import_probed(&mut self, source: &Path, probed: Probed) -> Result<String, FfiError> {
+        self.import_probed_from(source, probed, "")
+    }
+
+    pub(crate) fn import_probed_from(
+        &mut self,
+        source: &Path,
+        probed: Probed,
+        library_id: &str,
+    ) -> Result<String, FfiError> {
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
         let (stored, copy) = media::copy_in(self.root(), source)?;
         let request = Request::Import {
-            medium: media::imported(&id, stored, probed),
+            medium: media::from_library(media::imported(&id, stored, probed), library_id),
         };
         if let Err(error) = self.apply(self.revision(), &[request]) {
             let _ = std::fs::remove_file(copy);
@@ -554,6 +621,17 @@ impl PhoneHost {
     /// takes a photo or video and a sound a sound; the file must be as
     /// long as the part the clip plays. A refusal leaves no copy behind.
     pub fn replace_file(&mut self, segment_id: &SegmentId, source: &Path) -> Result<(), FfiError> {
+        self.replace_file_from(segment_id, source, "")
+    }
+
+    /// [`Self::replace_file`] with an item of the phone's photo library,
+    /// remembering its `library_id` as [`Self::import_from_library`] does.
+    pub fn replace_file_from(
+        &mut self,
+        segment_id: &SegmentId,
+        source: &Path,
+        library_id: &str,
+    ) -> Result<(), FfiError> {
         let (_, track) = clip::unlocked(self.draft(), segment_id)?;
         let wants_picture = matches!(track.kind, TrackType::Video);
         if !wants_picture && track.kind != TrackType::Audio {
@@ -578,7 +656,7 @@ impl PhoneHost {
         let (stored, copy) = media::copy_in(self.root(), source)?;
         let requests = [
             Request::Import {
-                medium: media::imported(&id, stored, probed),
+                medium: media::from_library(media::imported(&id, stored, probed), library_id),
             },
             Request::ReplaceMedia {
                 segment_id: segment_id.clone(),
@@ -637,7 +715,17 @@ impl PhoneHost {
     /// Add the whole of `material_id` at the end of its lane, as one undo step.
     /// A picture goes on main; a sound opens an audio lane when there is none.
     pub fn append(&mut self, material_id: &str) -> Result<SegmentId, FfiError> {
-        let (requests, segment_id) = media::append_requests(self.draft(), material_id)?;
+        self.append_part(material_id, None)
+    }
+
+    /// Add `part` of a library item, or all of it for `None`, at the end of
+    /// its lane, as one undo step. A part reaching past the file is cut to it.
+    pub fn append_part(
+        &mut self,
+        material_id: &str,
+        part: Option<ClipPart>,
+    ) -> Result<SegmentId, FfiError> {
+        let (requests, segment_id) = media::append_requests(self.draft(), material_id, part)?;
         self.apply(self.revision(), &requests)?;
         Ok(segment_id)
     }
@@ -1190,11 +1278,12 @@ impl PhoneHost {
         Ok(Some(segment_id.clone()))
     }
 
-    /// Add the bundled effect `effect_id` at `at` over everything below it,
-    /// as one undo step. Returns the new clip's id.
+    /// Add the bundled effect `effect_id` at `at` over the main video
+    /// alone, so overlays stay over it, as one undo step. Returns the new
+    /// clip's id.
     pub fn add_effect(&mut self, effect_id: &str, at: Micros) -> Result<SegmentId, FfiError> {
-        let (request, segment_id) = effect::add_request(self.draft(), effect_id, at);
-        self.apply(self.revision(), &[request])?;
+        let (requests, segment_id) = effect::add_requests(self.draft(), effect_id, at);
+        self.apply(self.revision(), &requests)?;
         Ok(segment_id)
     }
 
@@ -1534,12 +1623,21 @@ impl PhoneHost {
         Ok(right_id)
     }
 
-    /// Move `segment_id` to the row and start in `drag`, as one undo step.
-    /// Returns where it starts once the session placed it: snapped, and
-    /// packed when the row is magnetic.
-    pub fn move_clip(&mut self, segment_id: &SegmentId, drag: Drag) -> Result<Micros, FfiError> {
-        let (request, asked) = timeline::move_request(self.draft(), segment_id, drag)?;
-        self.apply(self.revision(), &[request])?;
+    /// Move `segment_id` to the row, or the gap, and the start in `drag`, as
+    /// one undo step. A row the move opens is part of that step. Returns
+    /// where it starts once the session placed it: snapped, and packed when
+    /// the row is magnetic.
+    pub fn move_clip(
+        &mut self,
+        segment_id: &SegmentId,
+        drag: Drag,
+        spot: Spot,
+    ) -> Result<Micros, FfiError> {
+        let (requests, asked) = timeline::move_requests(self.draft(), segment_id, drag, spot)?;
+        if requests.is_empty() {
+            return Ok(asked);
+        }
+        self.apply(self.revision(), &requests)?;
         Ok(self
             .draft()
             .tracks
@@ -1547,6 +1645,29 @@ impl PhoneHost {
             .flat_map(|track| &track.segments)
             .find(|segment| &segment.id == segment_id)
             .map_or(asked, |segment| segment.target.start))
+    }
+
+    /// Where `segment_id` would land if let go at `drag`: a row, or a new
+    /// row opened in a gap. `None` when it would miss the rows. Nothing is
+    /// written.
+    pub fn move_landing(
+        &self,
+        segment_id: &SegmentId,
+        drag: Drag,
+        spot: Spot,
+    ) -> Result<Option<Landing>, FfiError> {
+        timeline::landing(self.draft(), segment_id, drag, spot)
+    }
+
+    /// Snapping for a drag of `segment_id` that starts now: the whole clip
+    /// when `edge` is `None`, else its start or end edge. Nothing is recorded.
+    pub fn drag_snap(
+        &self,
+        segment_id: &SegmentId,
+        edge: Option<bool>,
+        snap: Micros,
+    ) -> Result<DragSnap, FfiError> {
+        DragSnap::new(self.draft(), segment_id, edge, snap)
     }
 
     /// Drag the start or end edge of `segment_id` to `drag.time`, as one undo
@@ -2115,10 +2236,25 @@ impl PhoneHost {
     /// main, a new one when none is clear, as one undo step. Returns the
     /// new clip.
     pub fn add_overlay(&mut self, material_id: &str, at: Micros) -> Result<SegmentId, FfiError> {
-        let (kind, duration) = cutlass_editor::material_span(self.draft(), material_id)
-            .ok_or_else(|| FfiError::Refused {
-                reason: "the media is not in the library".to_owned(),
+        self.add_overlay_part(material_id, at, None)
+    }
+
+    /// Put `part` of a library picture, or all of it for `None`, at `at` on
+    /// a row above main, as one undo step.
+    pub fn add_overlay_part(
+        &mut self,
+        material_id: &str,
+        at: Micros,
+        part: Option<ClipPart>,
+    ) -> Result<SegmentId, FfiError> {
+        let (kind, whole) =
+            cutlass_editor::material_span(self.draft(), material_id).ok_or_else(|| {
+                FfiError::Refused {
+                    reason: "the media is not in the library".to_owned(),
+                }
             })?;
+        let part = media::part_within(part, whole);
+        let duration = part.length();
         if kind != TrackType::Video {
             return Err(FfiError::Refused {
                 reason: "an overlay is a photo or a video".to_owned(),
@@ -2138,7 +2274,9 @@ impl PhoneHost {
             duration,
             new_lane,
         };
-        let requests = cutlass_editor::media_requests(self.draft(), &place, self.linkage().enabled);
+        let mut requests =
+            cutlass_editor::media_requests(self.draft(), &place, self.linkage().enabled);
+        media::play_from(&mut requests, &place.segment_id, part.start);
         self.apply(self.revision(), &requests)?;
         Ok(place.segment_id)
     }
@@ -4095,6 +4233,95 @@ mod tests {
         assert!(host.film(Micros(0), Micros(1), 0.0, 40.0).is_empty());
     }
 
+    fn span(host: &PhoneHost, id: &cutlass_session::SegmentId) -> (i64, i64) {
+        host.draft()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == id)
+            .map(|segment| (segment.target.start.0, segment.target.end().0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_trim_snap_shows_the_line_and_lands_where_the_trim_does() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (first, _) = two_stills(&mut host);
+        let (start, end) = span(&host, &first);
+        let playhead = Micros(end - 1_000_000);
+        let snap = Micros(100_000);
+        let looks = host.drag_snap(&first, Some(false), snap).unwrap();
+        let revision = host.revision();
+        // Near the playhead the edge sits on it, and the line shows there.
+        let near = looks.at(Micros(playhead.0 + 60_000), playhead);
+        assert_eq!(
+            near,
+            crate::timeline::SnapLook {
+                time: playhead,
+                line: Some(playhead)
+            }
+        );
+        // Out of reach of everything it follows the finger with no line.
+        let free = Micros(start + (end - start) / 3);
+        assert_eq!(
+            looks.at(free, playhead),
+            crate::timeline::SnapLook {
+                time: free,
+                line: None
+            }
+        );
+        assert_eq!(host.revision(), revision, "a look records nothing");
+        let drag = crate::timeline::Drag {
+            row: 0,
+            time: Micros(playhead.0 + 60_000),
+            snap,
+            playhead,
+        };
+        assert_eq!(host.trim(&first, false, drag).unwrap(), near.time);
+    }
+
+    #[test]
+    fn a_move_snap_pulls_the_nearer_edge_to_the_playhead() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (first, _) = two_stills(&mut host);
+        let (start, end) = span(&host, &first);
+        let length = end - start;
+        let looks = host.drag_snap(&first, None, Micros(100_000)).unwrap();
+        let playhead = Micros(50_000_000);
+        // The start lines up with the playhead.
+        let look = looks.at(Micros(playhead.0 - 40_000), playhead);
+        assert_eq!(
+            look,
+            crate::timeline::SnapLook {
+                time: playhead,
+                line: Some(playhead)
+            }
+        );
+        // The end lines up with it: the start sits a length before.
+        let look = looks.at(Micros(playhead.0 - length + 30_000), playhead);
+        assert_eq!(
+            look,
+            crate::timeline::SnapLook {
+                time: Micros(playhead.0 - length),
+                line: Some(playhead)
+            }
+        );
+        // A drag before zero starts at zero, which is a target too.
+        assert_eq!(looks.at(Micros(-5_000_000), playhead).time, Micros(0));
+        assert!(
+            host.drag_snap(
+                &cutlass_session::SegmentId::new("none".to_owned()),
+                None,
+                Micros(0)
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn a_trim_film_shows_the_dragged_length_and_records_nothing() {
         let temp = Temp::new();
@@ -4210,16 +4437,24 @@ mod tests {
         let (first, second) = two_stills(&mut host);
         let before = host.draft().clone();
         let revision = host.revision();
-        let error = host.move_clip(&second, drag(7, 0)).unwrap_err();
+        let error = host
+            .move_clip(&second, drag(7, 0), crate::Spot::On)
+            .unwrap_err();
         assert!(matches!(error, FfiError::Refused { .. }), "{error:?}");
         let error = host
-            .move_clip(&cutlass_session::SegmentId::new("nope"), drag(0, 0))
+            .move_clip(
+                &cutlass_session::SegmentId::new("nope"),
+                drag(0, 0),
+                crate::Spot::On,
+            )
             .unwrap_err();
         assert!(matches!(error, FfiError::Refused { .. }), "{error:?}");
         assert_eq!(host.draft(), &before);
         assert_eq!(host.revision(), revision);
 
-        let start = host.move_clip(&first, drag(0, 4_000_000)).unwrap();
+        let start = host
+            .move_clip(&first, drag(0, 4_000_000), crate::Spot::On)
+            .unwrap();
         let main = &host.draft().tracks[0];
         let moved = main
             .segments
@@ -4228,6 +4463,131 @@ mod tests {
             .unwrap();
         assert_eq!(moved.target.start, start);
         assert!(host.revision() > revision);
+    }
+
+    /// Rows top first: text, the later overlay, the first overlay, main.
+    fn text_over_two_overlays(
+        host: &mut PhoneHost,
+    ) -> (
+        cutlass_session::SegmentId,
+        cutlass_session::SegmentId,
+        cutlass_session::SegmentId,
+    ) {
+        let source = fixture("pattern.png");
+        let main = host.import_probed(&source, still(4_000_000)).unwrap();
+        host.append(&main).unwrap();
+        let picture = host.import_probed(&source, still(1_000_000)).unwrap();
+        let low = host.add_overlay(&picture, Micros(0)).unwrap();
+        let high = host.add_overlay(&picture, Micros(0)).unwrap();
+        let text = host.add_text("Hi", "", Micros(0)).unwrap();
+        (text, high, low)
+    }
+
+    fn rows(host: &PhoneHost) -> Vec<Vec<cutlass_session::SegmentId>> {
+        host.lanes()
+            .into_iter()
+            .map(|lane| lane.clips.into_iter().map(|clip| clip.id).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_text_dropped_between_two_overlays_opens_its_row_there_in_one_step() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (text, high, low) = text_over_two_overlays(&mut host);
+        let before = rows(&host);
+        assert_eq!(before.len(), 4);
+        assert_eq!(before[0], vec![text.clone()]);
+        assert_eq!(before[1], vec![high.clone()]);
+        assert_eq!(before[2], vec![low.clone()]);
+        let revision = host.revision();
+
+        let between = drag(2, 1_000_000);
+        let landing = host
+            .move_landing(&text, between, crate::Spot::Between)
+            .unwrap();
+        assert_eq!(
+            landing,
+            Some(crate::Landing {
+                row: 2,
+                opens: true
+            })
+        );
+        assert_eq!(host.revision(), revision, "a landing writes nothing");
+
+        let start = host
+            .move_clip(&text, between, crate::Spot::Between)
+            .unwrap();
+        assert_eq!(start, Micros(1_000_000));
+        let after = rows(&host);
+        assert_eq!(after.len(), 4, "the text's old row goes: {after:?}");
+        assert_eq!(after[0], vec![high]);
+        assert_eq!(after[1], vec![text]);
+        assert_eq!(after[2], vec![low]);
+
+        host.undo().unwrap();
+        assert_eq!(rows(&host), before);
+    }
+
+    #[test]
+    fn a_text_dropped_on_a_taken_row_of_its_kind_opens_a_row_of_its_own() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (text, _, _) = text_over_two_overlays(&mut host);
+        let other = host.add_text("Yo", "", Micros(3_000_000)).unwrap();
+        // Both texts share the top row; the first one is dropped on that row
+        // over the second, which leaves no room there or above.
+        let before = rows(&host);
+        assert_eq!(before[0], vec![text.clone(), other.clone()]);
+
+        let over = drag(0, 3_000_000);
+        let landing = host.move_landing(&text, over, crate::Spot::On).unwrap();
+        assert_eq!(
+            landing,
+            Some(crate::Landing {
+                row: 0,
+                opens: true
+            })
+        );
+        host.move_clip(&text, over, crate::Spot::On).unwrap();
+        let after = rows(&host);
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(after[0], vec![text]);
+        assert_eq!(after[1], vec![other]);
+    }
+
+    #[test]
+    fn a_text_dropped_on_an_overlay_row_stays_with_the_texts_and_a_miss_says_so() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (text, _, _) = text_over_two_overlays(&mut host);
+        let landing = host
+            .move_landing(&text, drag(2, 0), crate::Spot::On)
+            .unwrap();
+        assert_eq!(
+            landing,
+            Some(crate::Landing {
+                row: 0,
+                opens: false
+            })
+        );
+        assert_eq!(
+            host.move_landing(&text, drag(9, 0), crate::Spot::On)
+                .unwrap(),
+            None
+        );
+        // A text may not sit under main, so one held in the gap under main
+        // lands on the nearest row instead.
+        let landing = host
+            .move_landing(&text, drag(4, 0), crate::Spot::Between)
+            .unwrap();
+        assert!(
+            matches!(landing, Some(crate::Landing { opens: false, .. })),
+            "{landing:?}"
+        );
     }
 
     #[test]

@@ -104,7 +104,7 @@ pub fn effect_control_request(
 
 /// Whether the recipe effect `segment_id` runs over its whole clip (Fit
 /// to clip), when its recipe has a keyed run that can fit. `None` when the
-/// clip is not a recipe effect, or its recipe only holds, waves or drifts.
+/// clip is not a recipe effect, or its recipe only holds, jitters or drifts.
 #[must_use]
 pub fn effect_fit(draft: &Draft, segment_id: &SegmentId) -> Option<bool> {
     let (recipe, effect) = recipe_of(draft, segment(draft, segment_id)?)?;

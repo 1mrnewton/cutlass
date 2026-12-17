@@ -24,6 +24,7 @@ mod import;
 mod keyframe;
 mod lane;
 mod layer;
+mod lift;
 mod linkage;
 mod lock;
 mod lut;
@@ -707,7 +708,7 @@ impl std::fmt::Display for EditError {
                 );
             }
             Self::EffectFit => {
-                "that effect has no keyed run to fit to its clip: it holds, waves or drifts \
+                "that effect has no keyed run or wave to fit to its clip: it holds, jitters or drifts \
                  without end; set its speed instead"
             }
             Self::RecipeStrength => {
@@ -741,7 +742,8 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             if draft.materials.get(segment.material_id.as_str()).is_none() {
                 return Err(EditError::MissingMaterial);
             }
-            place(draft, track_id, (**segment).clone())
+            let segment = extract::sound_alone(draft, track_id, (**segment).clone())?;
+            place(draft, track_id, segment)
         }
         Request::Move {
             segment_id,
@@ -1324,6 +1326,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::BindEffect { segment_id, clip } => {
             effect::bind_effect(draft, segment_id, clip.as_ref())
         }
+        Request::EffectOnMainVideo { segment_id } => {
+            effect::effect_on_main_video(draft, segment_id)
+        }
         Request::SetBlend {
             segment_id,
             material_id,
@@ -1501,11 +1506,38 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             color,
             [*strength, *shadow, *feather, *clean_up],
         ),
+        Request::KeyMaskPoints {
+            segment_id,
+            index,
+            offset,
+            points,
+        } => keyframe::key_mask_points(draft, segment_id, *index, *offset, points),
+        Request::Lift {
+            segment_id,
+            lift_id,
+            track_id,
+            start,
+            end,
+            mask,
+            art,
+        } => lift::lift(
+            draft,
+            &lift::Lift {
+                segment_id,
+                lift_id,
+                track_id,
+                start: *start,
+                end: *end,
+                mask: mask.as_ref(),
+                art: art.as_ref(),
+            },
+        ),
         Request::SetMask {
             segment_id,
             material_id,
             mask,
-        } => mask::set_mask(draft, segment_id, material_id, mask.as_ref()),
+            art,
+        } => mask::set_mask(draft, segment_id, material_id, mask.as_ref(), art.as_ref()),
         Request::AddMask {
             segment_id,
             material_id,
@@ -1706,12 +1738,22 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             height,
             duration,
         } => replace::link_media(draft, material_id, path, (*width, *height), *duration),
-        Request::InsertTrack { track_id, kind } => track::insert_track(draft, track_id, kind),
+        // A lane added on purpose may stay empty, so the project keeps
+        // its empty lanes when it is opened again.
+        Request::InsertTrack { track_id, kind } => {
+            track::insert_track(draft, track_id, kind)?;
+            draft.config.lanes_kept = true;
+            Ok(())
+        }
         Request::InsertTrackAt {
             track_id,
             kind,
             index,
-        } => track::insert_track_at(draft, track_id, kind, *index),
+        } => {
+            track::insert_track_at(draft, track_id, kind, *index)?;
+            draft.config.lanes_kept = true;
+            Ok(())
+        }
         Request::RemoveTrack { track_id } => track::remove_track(draft, track_id),
         Request::RenameTrack { track_id, name } => track::rename_track(draft, track_id, name),
         Request::AddTimeMark {
@@ -1803,7 +1845,8 @@ pub fn apply_all(
     let blended = transition::on_cuts(draft);
     for request in requests {
         let before = linkage::segments_of(draft);
-        apply_request(draft, request)?;
+        let named = name_record(draft, request);
+        apply_request(draft, named.as_ref().unwrap_or(request))?;
         linkage::after_request(draft, &before, linkage)?;
         magnet::pack(draft, linkage)?;
     }
@@ -1814,6 +1857,112 @@ pub fn apply_all(
     check_lengths(draft)?;
     sync_duration(draft);
     Ok(())
+}
+
+/// `request` with its new record named, when it is a request on a clip's
+/// look (a blend, a slider, a mask, an effect's strength and the like) sent
+/// without a `material_id`: `<segment>-<kind>`, or `<segment>-<kind>-2` and
+/// on when that is taken. `None` when the request names its own or has none.
+fn name_record(draft: &Draft, request: &Request) -> Option<Request> {
+    let mut named = request.clone();
+    let (segment_id, slot, kind) = match &mut named {
+        Request::SetHsl {
+            segment_id,
+            material_id,
+            ..
+        } => (segment_id, material_id, "hsl".to_owned()),
+        Request::SetCurve {
+            segment_id,
+            material_id,
+            ..
+        } => (segment_id, material_id, "curve".to_owned()),
+        Request::SetWheel {
+            segment_id,
+            material_id,
+            ..
+        } => (segment_id, material_id, "wheel".to_owned()),
+        Request::SetLut {
+            segment_id,
+            material_id,
+            ..
+        } => (segment_id, material_id, "lut".to_owned()),
+        Request::SetMask {
+            segment_id,
+            material_id,
+            ..
+        }
+        | Request::AddMask {
+            segment_id,
+            material_id,
+            ..
+        }
+        | Request::EditMask {
+            segment_id,
+            material_id,
+            ..
+        } => (segment_id, material_id, "mask".to_owned()),
+        Request::SetMatting {
+            segment_id,
+            material_id,
+            ..
+        } => (segment_id, material_id, "matting".to_owned()),
+        Request::SetColorMask {
+            segment_id,
+            material_id,
+            ..
+        } => (segment_id, material_id, "color-mask".to_owned()),
+        Request::SetSkin {
+            segment_id,
+            material_id,
+            ..
+        } => (segment_id, material_id, "skin".to_owned()),
+        Request::SetAdjust {
+            segment_id,
+            material_id,
+            key,
+            ..
+        } => {
+            let kind = if key.is_empty() {
+                "adjust"
+            } else {
+                key.as_str()
+            };
+            (segment_id, material_id, kind.to_owned())
+        }
+        Request::SetBlend {
+            segment_id,
+            material_id,
+            ..
+        } => (segment_id, material_id, "blend".to_owned()),
+        Request::SetEffectStrength {
+            segment_id,
+            material_id,
+            ..
+        }
+        | Request::SetEffectControl {
+            segment_id,
+            material_id,
+            ..
+        }
+        | Request::SetEffectFit {
+            segment_id,
+            material_id,
+            ..
+        } => (segment_id, material_id, "effect".to_owned()),
+        _ => return None,
+    };
+    if !slot.is_empty() {
+        return None;
+    }
+    let base = format!("{}-{kind}", segment_id.as_str());
+    let mut id = base.clone();
+    let mut n = 2;
+    while draft.materials.get(&id).is_some() {
+        id = format!("{base}-{n}");
+        n += 1;
+    }
+    *slot = MaterialId::new(id);
+    Some(named)
 }
 
 /// Refuse a draft with a clip, at any depth, that ends past
@@ -1917,6 +2066,8 @@ pub(super) fn overlap(range: &TimeRange, other: &cutlass_model::Segment) -> Edit
 
 #[cfg(test)]
 mod refusal_tests;
+#[cfg(test)]
+mod shorthand_tests;
 
 #[cfg(test)]
 mod reason_tests {

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use cutlass_model::{Draft, MaterialId, TrackType};
+use cutlass_model::{Draft, EffectTarget, MaterialId, TrackType};
 use cutlass_session::{Micros, Request, SegmentId};
 
 use crate::media::{fresh, room};
@@ -198,6 +198,143 @@ fn refused(reason: &str) -> FfiError {
     }
 }
 
+/// What an effect clip can run over, for the phone's Applies to sheet:
+/// what it runs over now, and the overlay clips it can run over alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectAims {
+    pub current: EffectTarget,
+    /// Video clips off the main row: those drawn at the time asked for,
+    /// then the one it runs over now if that is not among them. Top row
+    /// first, as the timeline lists them.
+    pub clips: Vec<AimClip>,
+}
+
+/// An overlay clip an effect can run over alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AimClip {
+    pub segment_id: SegmentId,
+    pub name: String,
+}
+
+impl PhoneHost {
+    /// What effect clip `effect` runs over, and the overlay clips at `at`
+    /// it could run over instead.
+    pub fn effect_aims(&self, effect: &SegmentId, at: Micros) -> Result<EffectAims, FfiError> {
+        let draft = self.draft();
+        let current = effect_clip(draft, effect)?.effect_target();
+        let mut clips: Vec<AimClip> = Vec::new();
+        for track in draft.tracks.iter().filter(|track| track.is_sub_video()) {
+            for segment in &track.segments {
+                let start = segment.target.start.0;
+                let end = start.saturating_add(segment.target.duration.0);
+                let here = start <= at.0 && at.0 < end;
+                let aimed = current == EffectTarget::Clip(segment.id.clone());
+                if here || aimed {
+                    clips.push(AimClip {
+                        segment_id: segment.id.clone(),
+                        name: crate::timeline::clip_name(draft, segment),
+                    });
+                }
+            }
+        }
+        Ok(EffectAims { current, clips })
+    }
+
+    /// Run effect clip `effect` over `target`, as one undo step. Over one
+    /// clip it follows that clip, as an effect added on the clip does;
+    /// over every video or the main video alone it follows none.
+    pub fn aim_effect(
+        &mut self,
+        effect: &SegmentId,
+        target: &EffectTarget,
+    ) -> Result<(), FfiError> {
+        let draft = self.draft();
+        let segment = effect_clip(draft, effect)?;
+        if &segment.effect_target() == target {
+            return Ok(());
+        }
+        let mut requests = Vec::new();
+        if in_linkage(draft, effect) {
+            requests.push(Request::Unlink {
+                segment_id: effect.clone(),
+            });
+        }
+        match target {
+            EffectTarget::AllVideos => requests.push(Request::BindEffect {
+                segment_id: effect.clone(),
+                clip: None,
+            }),
+            EffectTarget::MainVideo => requests.push(Request::EffectOnMainVideo {
+                segment_id: effect.clone(),
+            }),
+            EffectTarget::Clip(clip) => {
+                let overlay = draft
+                    .tracks
+                    .iter()
+                    .filter(|track| track.is_sub_video())
+                    .any(|track| track.segments.iter().any(|segment| &segment.id == clip));
+                if !overlay {
+                    return Err(refused("an effect runs over one overlay clip"));
+                }
+                requests.push(Request::BindEffect {
+                    segment_id: effect.clone(),
+                    clip: Some(clip.clone()),
+                });
+                if !in_linkage(draft, clip) {
+                    requests.push(Request::Link {
+                        owner: clip.clone(),
+                        dependent: effect.clone(),
+                    });
+                }
+            }
+        }
+        self.apply(self.revision(), &requests)?;
+        Ok(())
+    }
+}
+
+/// The recipe effect clip `effect`, on an effect row.
+fn effect_clip<'a>(
+    draft: &'a Draft,
+    effect: &SegmentId,
+) -> Result<&'a cutlass_model::Segment, FfiError> {
+    draft
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackType::Effect)
+        .flat_map(|track| &track.segments)
+        .find(|segment| &segment.id == effect)
+        .ok_or_else(|| refused("that is not an effect clip"))
+}
+
+/// Whether `id` is in any linkage pair, as owner or dependent.
+fn in_linkage(draft: &Draft, id: &SegmentId) -> bool {
+    draft
+        .relationships
+        .iter()
+        .filter(|relationship| relationship.kind == "linkage")
+        .flat_map(|relationship| &relationship.id_to_id)
+        .any(|pair| &pair.dependent == id || &pair.owner == id)
+}
+
+/// The requests that add `effect_id` at `at` for [`NEW_EFFECT_LENGTH`] over
+/// the main video alone, so overlays stay over it, and the new clip's id.
+/// It goes on the first effect row with room, else on a new one.
+pub(crate) fn add_requests(
+    draft: &Draft,
+    effect_id: &str,
+    at: Micros,
+) -> (Vec<Request>, SegmentId) {
+    let (request, segment_id) = add_request(draft, effect_id, at);
+    let mut requests = vec![request];
+    if draft.main_track().is_some() {
+        requests.push(Request::EffectOnMainVideo {
+            segment_id: segment_id.clone(),
+        });
+    }
+    (requests, segment_id)
+}
+
 /// The request that adds `effect_id` at `at` for [`NEW_EFFECT_LENGTH`], and
 /// the new clip's id. It goes on the first effect row with room, else on a
 /// new one.
@@ -220,6 +357,51 @@ mod tests {
 
     use crate::tests::{Roots, Temp, fixture, still};
     use crate::{phone_effect_categories, phone_effects, phone_effects_in};
+
+    #[test]
+    fn a_new_effect_runs_over_the_main_video_and_can_be_aimed_elsewhere() {
+        use cutlass_model::EffectTarget;
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(4_000_000))
+            .unwrap();
+        host.append(&id).unwrap();
+        let overlay = host.add_overlay(&id, Micros(0)).unwrap();
+        let effect = host.add_effect("recipe/shake", Micros(0)).unwrap();
+        let aims = host.effect_aims(&effect, Micros(500_000)).unwrap();
+        assert_eq!(aims.current, EffectTarget::MainVideo);
+        assert_eq!(
+            aims.clips
+                .iter()
+                .map(|clip| &clip.segment_id)
+                .collect::<Vec<_>>(),
+            [&overlay]
+        );
+
+        host.aim_effect(&effect, &EffectTarget::Clip(overlay.clone()))
+            .unwrap();
+        let aims = host.effect_aims(&effect, Micros(0)).unwrap();
+        assert_eq!(aims.current, EffectTarget::Clip(overlay.clone()));
+        // It follows the overlay, as an effect added on it does.
+        assert!(super::in_linkage(host.draft(), &effect));
+
+        host.aim_effect(&effect, &EffectTarget::AllVideos).unwrap();
+        let aims = host.effect_aims(&effect, Micros(0)).unwrap();
+        assert_eq!(aims.current, EffectTarget::AllVideos);
+        assert!(!super::in_linkage(host.draft(), &effect));
+
+        host.undo().unwrap();
+        assert_eq!(
+            host.effect_aims(&effect, Micros(0)).unwrap().current,
+            EffectTarget::Clip(overlay.clone())
+        );
+        // The main clip is not an overlay, and an overlay is not an effect.
+        let main = host.draft().main_track().unwrap().segments[0].id.clone();
+        assert!(host.aim_effect(&effect, &EffectTarget::Clip(main)).is_err());
+        assert!(host.effect_aims(&overlay, Micros(0)).is_err());
+    }
 
     #[test]
     fn an_effect_is_set_saved_as_yours_and_taken_off_the_shelf() {

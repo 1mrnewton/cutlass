@@ -807,6 +807,8 @@ pub enum Request {
         color: String,
         width: f64,
         opacity: f64,
+        /// Left out, solid (0).
+        #[serde(default)]
         style: i32,
     },
     /// Draw the shape's stroke with `cap` ends (a line's two ends, a
@@ -820,6 +822,8 @@ pub enum Request {
     /// every corner, or one per corner. Zeros take the rounding off.
     SetShapeCorners {
         segment_id: SegmentId,
+        /// One number, or a list of one or four.
+        #[serde(deserialize_with = "one_or_many")]
         radius: Vec<f64>,
     },
     /// Cast a `color` shadow `distance` canvas pixels away at `angle`
@@ -893,11 +897,17 @@ pub enum Request {
         segment_id: SegmentId,
         clip: Option<SegmentId>,
     },
+    /// Run the effect clip `segment_id` over the main row's clips alone,
+    /// drawn just over them and under every overlay, title and sticker.
+    /// `BindEffect` aims it elsewhere again.
+    EffectOnMainVideo { segment_id: SegmentId },
     /// Blend the clip with the picture below by `mode`, a blend package id
     /// such as `blend-multiply`. Normal or empty takes the blend off.
     /// `material_id` names the new `mix_mode` material.
     SetBlend {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         mode: String,
     },
@@ -1033,6 +1043,8 @@ pub enum Request {
     /// `saturation` and `lightness` from -1 to 1. All zero takes it off.
     SetHsl {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         color: u8,
         hue: f64,
@@ -1044,6 +1056,8 @@ pub enum Request {
     /// straight line.
     SetCurve {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         channel: String,
         points: Vec<[f64; 2]>,
@@ -1052,6 +1066,8 @@ pub enum Request {
     /// puck at `x`, `y` inside the unit circle, the ring at `luma`.
     SetWheel {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         wheel: String,
         x: f64,
@@ -1099,6 +1115,8 @@ pub enum Request {
     /// `strength`, from 0 to 1; an empty text takes the LUT off.
     SetLut {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         name: String,
         cube: Option<String>,
@@ -1119,18 +1137,55 @@ pub enum Request {
         #[serde(default)]
         clean_up: f64,
     },
+    /// Key the outline of the clip's pen mask at `index` (0 the first) at
+    /// `offset` from the clip's start: `points` is each anchor there, in
+    /// the drawing's order and its box's units.
+    KeyMaskPoints {
+        segment_id: SegmentId,
+        #[serde(default)]
+        index: usize,
+        offset: Micros,
+        points: Vec<[f64; 2]>,
+    },
+    /// Lift a copy of the picture clip `segment_id` onto its own lane
+    /// `track_id` (opened just above the clip's when missing) as clip
+    /// `lift_id` from `start` to `end`: the same footage at the same times,
+    /// framed and posed as the clip, so it lies exactly on the clip where
+    /// they overlap and may run before and after it. It leaves the clip's
+    /// masks, transition, animations, markers and beats; `mask` (and `art`
+    /// for a pen or brush) cuts the object out.
+    Lift {
+        segment_id: SegmentId,
+        lift_id: SegmentId,
+        track_id: TrackId,
+        start: Micros,
+        end: Micros,
+        #[serde(default)]
+        mask: Option<cutlass_effects::Mask>,
+        #[serde(default)]
+        art: Option<cutlass_effects::MaskArt>,
+    },
     /// Mask the clip with `mask`, in the clip's own frame, or take its mask
-    /// off with `None`.
+    /// off with `None`. A pen or brush mask is drawn from `art`, as in
+    /// [`Request::AddMask`].
     SetMask {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         mask: Option<cutlass_effects::Mask>,
+        /// What a pen or brush mask is drawn from; a mask already drawn
+        /// keeps its own when this is left out.
+        #[serde(default)]
+        art: Option<cutlass_effects::MaskArt>,
     },
     /// Put `mask` at the end of the clip's masks, as record `material_id`;
     /// with `color`, at the end of the masks on its colour work. A clip
     /// lists eight of each at most.
     AddMask {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         mask: cutlass_effects::Mask,
         /// What a text, brush or pen mask is drawn from.
@@ -1145,6 +1200,8 @@ pub enum Request {
     EditMask {
         segment_id: SegmentId,
         index: usize,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         mask: cutlass_effects::Mask,
         /// A new drawing for a text, brush or pen mask; without one it
@@ -1182,6 +1239,8 @@ pub enum Request {
     /// with `None`. The matte itself is made by a job after.
     SetMatting {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         matting: Option<cutlass_effects::Matting>,
     },
@@ -1245,6 +1304,8 @@ pub enum Request {
     /// take that limit off with `None`.
     SetColorMask {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         mask: Option<cutlass_effects::Mask>,
     },
@@ -1253,6 +1314,8 @@ pub enum Request {
     /// grain. Zero takes it off. `material_id` names a new slider material.
     SetAdjust {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         key: String,
         value: f64,
@@ -1264,6 +1327,8 @@ pub enum Request {
     /// project; a clip whose faces are not found yet is drawn as it is.
     SetSkin {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         key: String,
         value: f64,
@@ -1273,6 +1338,8 @@ pub enum Request {
     /// a copy named `material_id` takes its place on this clip only.
     SetEffectStrength {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         value: f64,
     },
@@ -1282,6 +1349,8 @@ pub enum Request {
     /// this clip only.
     SetEffectControl {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         control: String,
         value: f64,
@@ -1293,6 +1362,8 @@ pub enum Request {
     /// on this clip only.
     SetEffectFit {
         segment_id: SegmentId,
+        /// Left out, the host names a new record `<segment>-<kind>`.
+        #[serde(default)]
         material_id: MaterialId,
         fit: bool,
     },
@@ -1643,4 +1714,21 @@ impl From<TrackedMaskForm> for TrackedMask {
 )]
 const fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// A list of numbers, or one number standing for a list of it alone.
+fn one_or_many<'de, D>(deserializer: D) -> Result<Vec<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(f64),
+        Many(Vec<f64>),
+    }
+    Ok(match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(value) => vec![value],
+        OneOrMany::Many(values) => values,
+    })
 }

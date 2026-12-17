@@ -30,12 +30,16 @@ impl Session {
 
     /// Open a project read from disk: `open`, after dropping every lane other
     /// than main that holds no clips. Edits already drop a lane they empty;
-    /// this clears the ones a project saved before that rule still holds. It
-    /// is a load repair, not an edit: the revision is 0 and there is nothing
-    /// to undo.
+    /// this clears the ones a project saved before that rule still holds. A
+    /// project marked [`DraftConfig::lanes_kept`](cutlass_model::DraftConfig)
+    /// had a lane added on purpose since, so its empty lanes are meant and
+    /// stay. It is a load repair, not an edit: the revision is 0 and there
+    /// is nothing to undo.
     #[must_use]
     pub fn open_project(mut draft: Draft) -> Self {
-        drop_empty_lanes(&mut draft);
+        if !draft.config.lanes_kept {
+            drop_empty_lanes(&mut draft);
+        }
         Self::open(draft)
     }
 
@@ -339,6 +343,29 @@ mod tests {
         assert!(session.draft().tracks[1].is_main());
         assert_eq!(session.revision(), 0);
         assert!(!session.can_undo());
+    }
+
+    #[test]
+    fn a_lane_added_on_purpose_stays_empty_across_a_reopen() {
+        let mut session = Session::open(crate::edit::test_draft("D"));
+        let added = Request::InsertTrackAt {
+            track_id: TrackId::new("later"),
+            kind: cutlass_model::TrackType::Video,
+            index: 0,
+        };
+        session.apply(session.revision(), &[added]).unwrap();
+        // Saved and read back, as a host does between processes.
+        let saved = serde_json::to_value(session.draft()).unwrap();
+        assert_eq!(saved["config"]["cutlass_lanes_kept"], true);
+        let read: Draft = serde_json::from_value(saved).unwrap();
+        let reopened = Session::open_project(read);
+        assert!(
+            reopened
+                .draft()
+                .tracks
+                .iter()
+                .any(|track| track.id.as_str() == "later" && track.segments.is_empty())
+        );
     }
 
     fn place(track_id: &TrackId, id: &str, start: i64, duration: i64) -> Request {

@@ -33,6 +33,43 @@ pub fn trim(
     Ok(())
 }
 
+/// A copy of `segment` reaching from `start` to `end` on the timeline over
+/// the same footage: each frame it shares with `segment` plays at the
+/// same time, and its keys stay on the moments they were set on. A still
+/// shows its one picture however far it reaches; other media must reach
+/// that far.
+pub(super) fn reach(
+    draft: &Draft,
+    segment: &Segment,
+    start: Micros,
+    end: Micros,
+) -> Result<Segment, EditError> {
+    let speed = super::speed::timeline_speed(draft, segment);
+    let backward = segment.plays_backward(&draft.materials);
+    let still = matches!(
+        draft.materials.get(segment.material_id.as_str()),
+        Some(MaterialRef::Video(video)) if video.is_still()
+    );
+    let mut next = segment.clone();
+    // The far edge first, so the near one never passes it.
+    if end.0 > next.target.start.0 {
+        apply_edge(&mut next, TrimEdge::End, end, speed, backward)?;
+        apply_edge(&mut next, TrimEdge::Start, start, speed, backward)?;
+    } else {
+        apply_edge(&mut next, TrimEdge::Start, start, speed, backward)?;
+        apply_edge(&mut next, TrimEdge::End, end, speed, backward)?;
+    }
+    if still {
+        if let Some(source) = next.source_range.as_mut() {
+            source.start = Micros(source.start.0.max(0));
+        }
+    } else {
+        within_media(draft, &next, TrimEdge::Start, backward)?;
+        within_media(draft, &next, TrimEdge::End, backward)?;
+    }
+    Ok(next)
+}
+
 /// Move one edge of the clip. The frames the clip keeps stay at their
 /// times: forward, the start edge is the first source frame and the end
 /// edge the last; a clip that plays `backward` has them the other way

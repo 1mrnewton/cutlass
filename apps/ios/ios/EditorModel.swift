@@ -527,11 +527,29 @@ final class EditorModel {
 
     // MARK: Edits
 
-    func importFile(at url: URL) {
+    /// Bring in a file at the end of the main row. `libraryId` is the
+    /// photo library's id for the item it was copied from, when it was.
+    func importFile(at url: URL, libraryId: String? = nil) {
         let path = url.path(percentEncoded: false)
         edit {
-            try $0.append(materialId: try $0.import(path: path))
+            try $0.append(materialId: try Self.imported($0, path, libraryId))
         } then: { self.selectedClip = $0 }
+    }
+
+    /// Copy the file at `path` into the project, keeping the photo library
+    /// id it came from, if any. Returns the material id.
+    nonisolated static func imported(_ editor: Editor, _ path: String, _ libraryId: String?) throws -> String {
+        if let libraryId {
+            try editor.importFromLibrary(path: path, libraryId: libraryId)
+        } else {
+            try editor.import(path: path)
+        }
+    }
+
+    /// The photo library ids of the items the project's clips play, for
+    /// the media browser's "in project" marks.
+    func libraryIdsInUse() -> Set<String> {
+        Set(reading("libraryIdsInUse", or: []) { try $0.libraryIdsInUse() })
     }
 
     func beginImport() { isImporting = true }
@@ -750,18 +768,44 @@ final class EditorModel {
         selectedClip = nil
     }
 
-    /// Drop `clip` on `row` near `startUs`. It may snap within `snapUs` and
-    /// packs in on a magnetic row.
+    /// Drop `clip` on `row` near `startUs`, or, with `between`, in the gap
+    /// above `row`, where it opens a row of its own when its kind may sit
+    /// there. It may snap within `snapUs` and packs in on a magnetic row.
     /// `landed` hears when the rows are read back after it, refused or not.
     func moveClip(
-        _ clip: String, row: Int, startUs: Int64, snapUs: Int64, landed: @escaping () -> Void = {}
+        _ clip: String, row: Int, between: Bool, startUs: Int64, snapUs: Int64,
+        landed: @escaping () -> Void = {}
     ) {
         let at = playheadUs
         edit {
             _ = try $0.moveClip(
-                clipId: clip, row: UInt32(max(row, 0)), startUs: max(startUs, 0),
-                snapUs: snapUs, playheadUs: at)
+                clipId: clip, row: UInt32(max(row, 0)), between: between,
+                startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
         } then: { _ in } read: { landed() }
+    }
+
+    /// Where `clip` would land if let go there, as `moveClip` reads it:
+    /// `nil` when it would miss the rows or Rust refused.
+    func moveLanding(
+        _ clip: String, row: Int, between: Bool, startUs: Int64, snapUs: Int64,
+        then: @escaping @MainActor (MoveLanding?) -> Void
+    ) {
+        let at = playheadUs
+        ask({
+            try $0.moveLanding(
+                clipId: clip, row: UInt32(max(row, 0)), between: between,
+                startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
+        }, then: { then((try? $0.get()) ?? nil) })
+    }
+
+    /// Snapping for a timeline drag starting now: of the whole clip when
+    /// `edge` is nil, else of its start (`true`) or end edge. `got` hears it
+    /// on the main actor; a refusal shows nothing, and the drag goes on
+    /// without live snapping.
+    func dragSnap(_ clip: String, edge: Bool?, snapUs: Int64, got: @escaping (DragSnap) -> Void) {
+        ask({ try $0.dragSnap(clipId: clip, edge: edge, snapUs: snapUs) }) { result in
+            if case let .success(snap) = result { got(snap) }
+        }
     }
 
     /// Drag the start or end edge of `clip` to `timeUs`. `landed` hears
@@ -889,11 +933,11 @@ final class EditorModel {
     }
 
     /// Bring in a picked photo or video as an overlay at the playhead.
-    func addOverlay(at url: URL) {
+    func addOverlay(at url: URL, libraryId: String? = nil) {
         let at = playheadUs
         let path = url.path(percentEncoded: false)
         edit {
-            try $0.addOverlay(materialId: try $0.import(path: path), atUs: at)
+            try $0.addOverlay(materialId: try Self.imported($0, path, libraryId), atUs: at)
         } then: { self.selectedClip = $0 }
     }
 
@@ -919,12 +963,18 @@ final class EditorModel {
     }
 
     /// Play the picked file in the selected clip in place of its media.
-    func replaceSelected(with url: URL) {
+    func replaceSelected(with url: URL, libraryId: String? = nil) {
         guard let clip = selectedClip else { return }
         let scoped = url.startAccessingSecurityScopedResource()
         let path = url.path(percentEncoded: false)
         // The file stays open to the app until Rust has read it.
-        edit { try $0.replaceFile(clipId: clip, path: path) } then: {
+        edit {
+            if let libraryId {
+                try $0.replaceFileFromLibrary(clipId: clip, path: path, libraryId: libraryId)
+            } else {
+                try $0.replaceFile(clipId: clip, path: path)
+            }
+        } then: {
             if scoped { url.stopAccessingSecurityScopedResource() }
         }
     }
@@ -1600,6 +1650,15 @@ final class EditorModel {
         rust?.send({ try read($0.editor) }, then: then)
     }
 
+    /// Ask Rust off the main thread and wait for the answer, after the
+    /// answers to every call sent before.
+    func answer<T>(_ read: @escaping @Sendable (Editor) throws -> T) async throws -> T {
+        guard let rust else { throw ImportFailure("The project is busy") }
+        return try await withCheckedThrowingContinuation { done in
+            rust.send({ try read($0.editor) }, then: { done.resume(with: $0) })
+        }
+    }
+
     /// Run `work` on the main actor once every call sent before it is done,
     /// as dropping a picked file Rust is reading.
     func afterSent(_ work: @escaping () -> Void) {
@@ -2225,6 +2284,48 @@ extension EditorModel {
             return own
         }
         return lane
+    }
+
+    /// What Rust is told for a clip dropped on drawn `spot`: a lane as
+    /// `laneRow` reads it, or, for the gap above drawn row `spot.row`, a gap
+    /// between lanes (the lanes above it).
+    ///
+    /// Rows are drawn main first and then by kind, while lanes keep the
+    /// desktop's order, so a gap is read by the held clip's kind: under a
+    /// row of its kind it is after that row's last lane, else above a row of
+    /// its kind it is before that row's first lane. A gap by no row of its
+    /// kind is a drop on the row above it. A clip taken from a row of
+    /// several moves in time only.
+    func laneSpot(dropped spot: (row: Int, between: Bool), from start: Int, clip: String) -> (row: Int, between: Bool) {
+        guard spot.between else { return (laneRow(dropped: spot.row, from: start, clip: clip), false) }
+        if rows.indices.contains(start), rows[start].summary {
+            return (laneRow(dropped: start, from: start, clip: clip), false)
+        }
+        guard let own = lanes.firstIndex(where: { $0.clips.contains { $0.id == clip } }) else {
+            return (laneRow(dropped: spot.row, from: start, clip: clip), false)
+        }
+        let kind = lanes[own].group
+        let ofKind = { (drawn: Int) -> Bool in
+            self.rows.indices.contains(drawn) && !self.rows[drawn].lane.main && self.rows[drawn].group == kind
+        }
+        if ofKind(spot.row - 1), let last = rows[spot.row - 1].lanes.max() {
+            return (last + 1, true)
+        }
+        if ofKind(spot.row), let first = rows[spot.row].lanes.min() {
+            return (first, true)
+        }
+        return (laneRow(dropped: max(spot.row - 1, 0), from: start, clip: clip), false)
+    }
+
+    /// The drawn gap, as `laneSpot` reads gaps, where a new lane at `lane`
+    /// (the lanes above it) for a clip of `kind` shows: under the drawn row
+    /// of that kind whose last lane is just above it, else above the drawn
+    /// row that holds it, else under the rows.
+    func drawnGap(lane: Int, kind: RowGroup?) -> Int {
+        if let above = rows.firstIndex(where: { !$0.lane.main && $0.group == kind && $0.lanes.max() == lane - 1 }) {
+            return above + 1
+        }
+        return rows.firstIndex { $0.lanes.contains(lane) } ?? rows.count
     }
 
     /// Turn drawn row `shown` off from its icon, or on again when it is off:

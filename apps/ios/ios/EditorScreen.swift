@@ -1,4 +1,4 @@
-import PhotosUI
+import Photos
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -7,16 +7,16 @@ struct EditorScreen: View {
     let name: String
     let home: () -> Void
     @State private var model: EditorModel
-    @State private var picked: [PhotosPickerItem] = []
+    /// The media browser is open for the main row.
+    @State private var pickingMain = false
     @State private var panel: Panel?
     /// The bar shown while nothing is selected.
     @State private var openBar: ToolBar = .root
     /// The bar a tool on the selected clip's bar opened, such as Sound.
     @State private var clipBar: ToolBar?
     @State private var exporting = false
-    /// The overlay picker is open, and what it picked.
+    /// The media browser is open for overlays.
     @State private var pickingOverlay = false
-    @State private var overlayPicked: [PhotosPickerItem] = []
     /// The Files picker for a sound is open.
     @State private var pickingSound = false
     /// The Files picker for captions is open.
@@ -26,11 +26,9 @@ struct EditorScreen: View {
     @State private var choosingSpeechModel = false
     /// The picker for what replaces the selected clip is open.
     @State private var pickingReplace = false
-    @State private var replacePicked: [PhotosPickerItem] = []
     @State private var pickingReplaceSound = false
     /// The picker for a video whose sound comes in is open.
     @State private var pickingExtract = false
-    @State private var extractPicked: [PhotosPickerItem] = []
     /// The preview fills the screen.
     @State private var fullScreen = false
     /// The Cover sheet is open.
@@ -58,7 +56,7 @@ struct EditorScreen: View {
         case crop, opacity, fade, mask
         case filters, adjust, clipEffects
         case stickers, draw, transitions, shapeStyle
-        case basic, layers, effectSettings, chromaKey, stabilize, template, templateMark
+        case basic, layers, effectSettings, effectTarget, chromaKey, stabilize, template, templateMark
         case deflicker, reframe
         case removeBg, aiRemove, tracking, retouch
         case captionList, captionPresets, textToSpeech
@@ -106,7 +104,7 @@ struct EditorScreen: View {
             CompoundStrip(model: model)
             grip
             TimelineStrip(
-                model: model, picked: $picked, openCut: { _ in panel = .transitions },
+                model: model, addMedia: { pickingMain = true }, openCut: { _ in panel = .transitions },
                 openCover: {
                     model.pause()
                     covering = true
@@ -159,19 +157,18 @@ struct EditorScreen: View {
         } message: {
             Text(model.speechQuestion)
         }
-        .onChange(of: picked) { _, items in importPicked(items) }
-        .onChange(of: overlayPicked) { _, items in importOverlays(items) }
-        .onChange(of: replacePicked) { _, items in importOne(items) { model.replaceSelected(with: $0) } }
-        .onChange(of: extractPicked) { _, items in importOne(items) { model.extractSound(at: $0) } }
-        .photosPicker(
-            isPresented: $pickingOverlay, selection: $overlayPicked,
-            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .photosPicker(
-            isPresented: $pickingReplace, selection: $replacePicked, maxSelectionCount: 1,
-            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .photosPicker(
-            isPresented: $pickingExtract, selection: $extractPicked, maxSelectionCount: 1,
-            matching: .videos, preferredItemEncoding: .current)
+        .mediaBrowser(isPresented: $pickingMain, inProject: model.libraryIdsInUse, trims: true) {
+            importEach($0, inPlace: .main) { model.importFile(at: $0, libraryId: $1) }
+        }
+        .mediaBrowser(isPresented: $pickingOverlay, inProject: model.libraryIdsInUse, trims: true) {
+            importEach($0, inPlace: .overlay) { model.addOverlay(at: $0, libraryId: $1) }
+        }
+        .mediaBrowser(isPresented: $pickingReplace, most: 1, inProject: model.libraryIdsInUse) {
+            importEach($0) { model.replaceSelected(with: $0, libraryId: $1) }
+        }
+        .mediaBrowser(isPresented: $pickingExtract, most: 1, kinds: .videos) {
+            importEach($0) { url, _ in model.extractSound(at: url) }
+        }
         .fileImporter(
             isPresented: $pickingSound, allowedContentTypes: [.audio],
             allowsMultipleSelection: false
@@ -530,6 +527,10 @@ struct EditorScreen: View {
             EffectSettingsPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .effectTarget, let clip = model.selectedClip {
+            EffectTargetPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .transitions, model.cut != nil {
             TransitionsPanel(model: model) { self.panel = nil }
                 .transition(.move(edge: .bottom))
@@ -547,7 +548,7 @@ struct EditorScreen: View {
                 case .fade: FadePanel(model: model, clip: clip) { self.panel = nil }
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
-                     .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
+                     .basic, .layers, .effectSettings, .effectTarget, .chromaKey, .stabilize, .template,
                      .templateMark, .captionList, .captionPresets, .textToSpeech, .deflicker,
                      .reframe, .removeBg, .aiRemove, .tracking, .retouch, .slip, .frameless,
                      .normalize, .fillChannel, .voiceChanger, .reduceNoise, .enhanceVoice,
@@ -672,6 +673,7 @@ struct EditorScreen: View {
         case .basic: panel = .basic
         case .layers: panel = .layers
         case .effectSettings: panel = .effectSettings
+        case .effectTarget: panel = .effectTarget
         case .chromaKey: panel = .chromaKey
         case .stabilize: panel = .stabilize
         case .deflicker: panel = .deflicker
@@ -732,53 +734,30 @@ struct EditorScreen: View {
         [UTType(filenameExtension: "srt"), UTType(filenameExtension: "lrc")].compactMap { $0 }
         + [.plainText]
 
-    /// Hand the one picked item to `use`, then drop the copy.
-    private func importOne(_ items: [PhotosPickerItem], use: @escaping (URL) -> Void) {
-        guard let item = items.first else { return }
-        replacePicked = []
-        extractPicked = []
-        model.beginImport()
-        Task {
-            do {
-                let file = try await PickedFile.load(item)
-                use(file)
-                // Rust reads the copy off the main thread: drop it after.
-                model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-            } catch {
-                model.show(error)
-            }
-            model.afterSent { model.endImport() }
-        }
-    }
-
-    /// Bring each picked item in as an overlay at the playhead.
-    private func importOverlays(_ items: [PhotosPickerItem]) {
+    /// Write each picked item to a file and hand it to `use`, in pick
+    /// order, then drop the copy once Rust has read it. With `inPlace`, a
+    /// library video is instead written straight into the project and
+    /// placed there, with no copy.
+    private func importEach(
+        _ items: [PickedMedia], inPlace: EditorModel.Placement? = nil,
+        use: @escaping (URL, String?) -> Void
+    ) {
         guard !items.isEmpty else { return }
-        overlayPicked = []
         model.beginImport()
         Task {
             for item in items {
-                do {
-                    let file = try await PickedFile.load(item)
-                    model.addOverlay(at: file)
-                    model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-                } catch {
-                    model.show(error)
+                if let inPlace, case let .library(asset, part) = item, asset.mediaType == .video {
+                    do {
+                        try await model.placeLibraryVideo(asset, inPlace, part: part)
+                    } catch {
+                        model.show(error)
+                    }
+                    continue
                 }
-            }
-            model.afterSent { model.endImport() }
-        }
-    }
-
-    private func importPicked(_ items: [PhotosPickerItem]) {
-        guard !items.isEmpty else { return }
-        picked = []
-        model.beginImport()
-        Task {
-            for item in items {
                 do {
-                    let file = try await PickedFile.load(item)
-                    model.importFile(at: file)
+                    let file = try await item.load()
+                    use(file, item.libraryId)
+                    // Rust reads the copy off the main thread: drop it after.
                     model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
                 } catch {
                     model.show(error)

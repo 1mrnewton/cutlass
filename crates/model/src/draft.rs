@@ -155,6 +155,16 @@ pub struct DraftConfig {
         skip_serializing_if = "is_false"
     )]
     pub free_layer: bool,
+    /// A lane was added on purpose since edits began dropping the lanes
+    /// they empty, so an empty lane here is meant and opening the project
+    /// keeps it. Without this mark, a project may be from before that
+    /// rule, and opening it clears its empty lanes. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_lanes_kept",
+        skip_serializing_if = "is_false"
+    )]
+    pub lanes_kept: bool,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }

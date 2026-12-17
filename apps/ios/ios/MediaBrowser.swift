@@ -1,0 +1,702 @@
+import Photos
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Cutlass's own media browser: the phone library in tabs, picked in order.
+///
+/// Each tap numbers the item, and that number is its place on the
+/// timeline. The picks are kept in Rust (`LibraryPick`), so Android numbers
+/// them the same way. When the library is closed to Cutlass, the screen
+/// that opened the browser uses the system picker instead.
+struct MediaBrowser: View {
+    /// The most items the screen takes, 0 for any number, and of what kind.
+    let most: UInt32
+    let kinds: MediaLibrary.Kinds
+    /// The library ids of the items the project's clips play now.
+    let inProject: () -> Set<String>
+    /// Whether the screen takes a part of a video, trimmed in the previewer.
+    let trims: Bool
+    /// The picked items, in pick order.
+    let add: ([PickedMedia]) -> Void
+    /// Close without picking.
+    let close: () -> Void
+    /// Access was refused: close, and pick with the system picker instead.
+    let useSystemPicker: () -> Void
+
+    @State private var library: MediaLibrary
+    @State private var pick: LibraryPick
+    /// The picks, mirrored so SwiftUI redraws the numbers when they change.
+    @State private var picks: [String] = []
+    @State private var notice: String?
+    /// The trimmed parts, mirrored from `pick` for the tiles.
+    @State private var parts: [String: ClipPart] = [:]
+    @State private var frames = TileFrames()
+    /// The item the previewer opened on.
+    @State private var previewing: PHAsset?
+    /// The item the previewer shows now; its tile is hidden meanwhile.
+    @State private var showing: String?
+    /// A tile to scroll the grid to, so the previewer can close onto it.
+    @State private var scrollTarget: String?
+    /// The Files picker is open.
+    @State private var importingFiles = false
+
+    /// The browser's coordinate space, which tiles report their frames in.
+    static let space = "mediaBrowser"
+
+    init(
+        most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
+        inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
+        add: @escaping ([PickedMedia]) -> Void, close: @escaping () -> Void,
+        useSystemPicker: @escaping () -> Void
+    ) {
+        self.most = most
+        self.kinds = kinds
+        self.inProject = inProject
+        self.trims = trims
+        self.add = add
+        self.close = close
+        self.useSystemPicker = useSystemPicker
+        _library = State(initialValue: MediaLibrary(kinds: kinds))
+        _pick = State(initialValue: LibraryPick(most: most))
+    }
+
+    var body: some View {
+        ZStack {
+            browser
+            if let previewing {
+                MediaPreview(
+                    items: library.items, first: previewing,
+                    tile: { frames.frames[$0] },
+                    number: { picks.isEmpty ? nil : pick.number(id: $0) },
+                    used: { inProject().contains($0) },
+                    trims: trims, part: { parts[$0] },
+                    toggle: { tap($0) },
+                    setPart: { asset, start, end in keep(asset.localIdentifier, start, end, asset) },
+                    moved: { asset in
+                        let id = asset.localIdentifier
+                        showing = id
+                        if !frames.shows(id) { scrollTarget = id }
+                    },
+                    close: {
+                        self.previewing = nil
+                        showing = nil
+                    })
+                .id(previewing.localIdentifier)
+            }
+        }
+        .coordinateSpace(.named(Self.space))
+        .overlay(alignment: .bottom) {
+            if let notice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(Palette.text)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Palette.bar, in: Capsule())
+                    .padding(.bottom, picks.isEmpty || previewing != nil ? 24 : 84)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: notice)
+        .fileImporter(
+            isPresented: $importingFiles, allowedContentTypes: fileTypes,
+            allowsMultipleSelection: most != 1
+        ) { result in
+            switch result {
+            case let .success(urls): addFiles(urls)
+            case let .failure(error): say(error.localizedDescription)
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    /// The kinds of file Files offers: the same kinds the library tabs show.
+    private var fileTypes: [UTType] {
+        switch kinds {
+        case .all: [.movie, .image]
+        case .videos: [.movie]
+        case .photos: [.image]
+        }
+    }
+
+    /// Add the files picked in Files after the library picks, keeping the
+    /// newest when the screen takes only so many.
+    private func addFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        var items = library.assets(picks).map { PickedMedia.library($0, parts[$0.localIdentifier]) }
+        items += urls.map(PickedMedia.file)
+        if most > 0 { items = Array(items.suffix(Int(most))) }
+        add(items)
+    }
+
+    private var browser: some View {
+        VStack(spacing: 0) {
+            header
+            switch library.access {
+            case .notAsked: askFirst
+            case .none: Color.clear.onAppear(perform: useSystemPicker)
+            case .all, .some:
+                if kinds.tabs.count > 1 { tabs }
+                if library.access == .some { someBanner }
+                if library.tab == .albums && library.album == nil {
+                    albumList
+                } else {
+                    grid
+                }
+                if !picks.isEmpty { addBar }
+            }
+        }
+        .background(Color(white: 0.06))
+        .animation(.easeOut(duration: 0.15), value: picks.isEmpty)
+    }
+
+    private var header: some View {
+        ZStack {
+            Text(library.album?.title ?? title)
+                .font(.headline)
+                .foregroundStyle(Palette.text)
+                .lineLimit(1)
+                .padding(.horizontal, 52)
+            HStack {
+                if library.album != nil {
+                    Button { library.album = nil } label: {
+                        HugeIcon("chevronLeft")
+                            .foregroundStyle(Palette.text)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Albums")
+                } else {
+                    Button(action: close) {
+                        HugeIcon("close")
+                            .foregroundStyle(Palette.text)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Close")
+                }
+                Spacer()
+                Button { importingFiles = true } label: {
+                    HugeIcon("folder")
+                        .foregroundStyle(Palette.text)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Files")
+                .accessibilityHint("Pick from the Files app")
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 48)
+    }
+
+    private var title: String {
+        switch kinds {
+        case .all: "Add media"
+        case .videos: "Choose a video"
+        case .photos: "Choose a photo"
+        }
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 22) {
+            ForEach(kinds.tabs) { tab in
+                let on = library.tab == tab
+                Button {
+                    library.tab = tab
+                } label: {
+                    VStack(spacing: 6) {
+                        Text(tab.rawValue)
+                            .font(.subheadline.weight(on ? .semibold : .regular))
+                            .foregroundStyle(on ? Palette.text : Palette.muted)
+                        Capsule()
+                            .fill(on ? Palette.text : .clear)
+                            .frame(width: 18, height: 2.5)
+                    }
+                }
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+
+    /// Limited access: say so, and offer to change the chosen items.
+    private var someBanner: some View {
+        HStack(spacing: 10) {
+            Text("Cutlass sees only the items you chose.")
+                .font(.footnote)
+                .foregroundStyle(Palette.muted)
+            Spacer()
+            Button("Manage") { library.manage() }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Palette.accent)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Palette.panel)
+    }
+
+    /// Before iOS asks, one line on what the access is for.
+    private var askFirst: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            HugeIcon("media", size: 40)
+                .foregroundStyle(Palette.text)
+            Text("Your photos and videos")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Palette.text)
+            Text("Cutlass shows your library here so you can pick clips in the order they play. You can allow all of it or only some items.")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Button {
+                Task { await library.ask() }
+            } label: {
+                Text("Continue")
+                    .font(.headline)
+                    .foregroundStyle(Palette.exportInk)
+                    .frame(maxWidth: 260)
+                    .padding(.vertical, 12)
+                    .background(Palette.accent, in: Capsule())
+            }
+            .padding(.top, 8)
+            Button("Use the system picker", action: useSystemPicker)
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+            Spacer()
+            Spacer()
+        }
+    }
+
+    private var grid: some View {
+        let items = library.items
+        let used = inProject()
+        return Group {
+            if items.count == 0 {
+                empty
+            } else {
+                ScrollViewReader { scroller in
+                ScrollView {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 4),
+                        spacing: 2
+                    ) {
+                        ForEach(0..<items.count, id: \.self) { index in
+                            let asset = items.object(at: index)
+                            let id = asset.localIdentifier
+                            LibraryTile(
+                                asset: asset, number: picks.isEmpty ? nil : pick.number(id: id),
+                                used: used.contains(id), part: parts[id],
+                                showsCircle: most != 1, thumbnails: library.thumbnails,
+                                tap: { tap(id) },
+                                preview: {
+                                    previewing = asset
+                                    showing = id
+                                }
+                            )
+                            .opacity(showing == id ? 0 : 1)
+                            .onGeometryChange(for: CGRect.self) { proxy in
+                                proxy.frame(in: .named(Self.space))
+                            } action: { frame in
+                                frames.frames[id] = frame
+                            }
+                            .onDisappear { frames.frames[id] = nil }
+                            .id(id)
+                        }
+                    }
+                    .padding(.bottom, picks.isEmpty ? 0 : 8)
+                }
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named(Self.space))
+                } action: { frame in
+                    frames.grid = frame
+                }
+                .onChange(of: scrollTarget) { _, target in
+                    guard let target else { return }
+                    scroller.scrollTo(target, anchor: .center)
+                    scrollTarget = nil
+                }
+                }
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    /// The albums, each with its newest picture, name and count.
+    private var albumList: some View {
+        Group {
+            if library.albums.isEmpty {
+                Text("No albums")
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.muted)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(library.albums) { album in
+                            Button { library.album = album } label: {
+                                HStack(spacing: 12) {
+                                    AssetThumbnail(asset: album.cover, side: 64, thumbnails: library.thumbnails)
+                                        .frame(width: 64, height: 64)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(album.title)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(Palette.text)
+                                            .lineLimit(1)
+                                        Text("\(album.count)")
+                                            .font(.footnote.monospacedDigit())
+                                            .foregroundStyle(Palette.muted)
+                                    }
+                                    Spacer()
+                                    HugeIcon("chevron", size: 16)
+                                        .foregroundStyle(Palette.faint)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(album.title), \(album.count) items")
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private var empty: some View {
+        VStack(spacing: 12) {
+            Text(emptyText)
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+            if library.access == .some {
+                Button("Choose items") { library.manage() }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Palette.accent)
+            }
+        }
+    }
+
+    private var emptyText: String {
+        switch library.tab {
+        case .recents: "No photos or videos"
+        case .videos: "No videos"
+        case .photos: "No photos"
+        case .albums: "Nothing in this album"
+        }
+    }
+
+    private var addBar: some View {
+        HStack {
+            Text(picks.count == 1 ? "1 selected" : "\(picks.count) selected")
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+            Spacer()
+            Button {
+                add(library.assets(picks).map { .library($0, parts[$0.localIdentifier]) })
+            } label: {
+                Text(most == 1 ? "Add" : "Add (\(picks.count))")
+                    .font(.headline)
+                    .foregroundStyle(Palette.exportInk)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 10)
+                    .background(Palette.accent, in: Capsule())
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Palette.panel)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func tap(_ id: String) {
+        if pick.tap(id: id) == .full {
+            say("You can add up to \(most) items")
+        }
+        picks = pick.ids()
+    }
+
+    /// Keep `start..end` of the video `id` and pick it, as trimming says
+    /// "this one". Returns the part kept.
+    private func keep(_ id: String, _ start: Int64, _ end: Int64, _ asset: PHAsset) -> ClipPart {
+        let length = Int64(asset.duration * 1_000_000)
+        let kept = pick.setPart(id: id, startUs: start, endUs: end, lengthUs: length)
+        parts[id] = pick.part(id: id)
+        if pick.number(id: id) == nil { tap(id) }
+        return kept
+    }
+
+    private func say(_ text: String) {
+        notice = text
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if notice == text { notice = nil }
+        }
+    }
+}
+
+/// One library item: its picture, its length when it is a video, and its
+/// pick number.
+private struct LibraryTile: View {
+    let asset: PHAsset
+    let number: UInt32?
+    /// A clip in the project plays this item already.
+    let used: Bool
+    /// The trimmed part of a video, when it has one.
+    let part: ClipPart?
+    let showsCircle: Bool
+    let thumbnails: PHCachingImageManager
+    let tap: () -> Void
+    /// Open the item in the previewer.
+    let preview: () -> Void
+
+    var body: some View {
+        Palette.lane
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { AssetThumbnail(asset: asset, side: 110, thumbnails: thumbnails) }
+                .clipped()
+                .overlay {
+                    if number != nil { Color.black.opacity(0.35) }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if asset.mediaType == .video {
+                        HStack(spacing: 3) {
+                            if part != nil { HugeIcon("scissors", size: 10) }
+                            Text(mediaLength(lengthUs: shownLength))
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                        }
+                        .foregroundStyle(part != nil ? Palette.accent : .white)
+                        .shadow(color: .black.opacity(0.6), radius: 2)
+                        .padding(5)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    Button(action: preview) {
+                        HugeIcon("fullScreen", size: 12)
+                            .foregroundStyle(.white)
+                            .frame(width: 22, height: 22)
+                            .background(.black.opacity(0.45), in: Circle())
+                            .padding(5)
+                            .frame(width: 40, height: 40, alignment: .topLeading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Preview")
+                }
+                .overlay(alignment: .topTrailing) { badge.padding(5) }
+                .overlay(alignment: .bottomLeading) {
+                    if used {
+                        Text("Added")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(.black.opacity(0.6), in: Capsule())
+                            .padding(5)
+                    }
+                }
+                .overlay {
+                    if number != nil {
+                        Rectangle().strokeBorder(Palette.accent, lineWidth: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture(perform: tap)
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction(named: "Preview", preview)
+                .accessibilityLabel(label)
+        .accessibilityValue(number.map { "Picked, number \($0)" } ?? "")
+        .accessibilityAddTraits(number != nil ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private var badge: some View {
+        if let number {
+            Text("\(number)")
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(Palette.exportInk)
+                .frame(width: 22, height: 22)
+                .background(Palette.accent, in: Circle())
+        } else if showsCircle {
+            Circle()
+                .strokeBorder(.white.opacity(0.9), lineWidth: 1.5)
+                .background(Circle().fill(.black.opacity(0.2)))
+                .frame(width: 22, height: 22)
+        }
+    }
+
+    /// The video's length, or its kept part's when trimmed.
+    private var shownLength: Int64 {
+        part.map { $0.endUs - $0.startUs } ?? Int64(asset.duration * 1_000_000)
+    }
+
+    private var label: String {
+        let kind = asset.mediaType == .video
+            ? "Video, \(mediaLength(lengthUs: shownLength))"
+            : "Photo"
+        return used ? kind + ", in this project" : kind
+    }
+}
+
+/// A library item's picture, filled to its frame; `side` is the frame's
+/// width in points. Nothing is drawn for no item.
+private struct AssetThumbnail: View {
+    let asset: PHAsset?
+    let side: CGFloat
+    let thumbnails: PHCachingImageManager
+
+    @Environment(\.displayScale) private var scale
+    @State private var image: UIImage?
+    @State private var request: PHImageRequestID?
+
+    var body: some View {
+        Palette.lane
+            .overlay {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                }
+            }
+            .clipped()
+            .onAppear(perform: load)
+            .onDisappear(perform: cancel)
+    }
+
+    private func load() {
+        guard request == nil, let asset else { return }
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        let pixels = side * scale
+        // Photos calls back on the main thread, first with a quick picture
+        // and then the sharp one.
+        request = thumbnails.requestImage(
+            for: asset, targetSize: CGSize(width: pixels, height: pixels),
+            contentMode: .aspectFill, options: options
+        ) { picture, _ in
+            if let picture { image = picture }
+        }
+    }
+
+    private func cancel() {
+        if let request { thumbnails.cancelImageRequest(request) }
+        request = nil
+    }
+}
+
+/// One item the user picked, from Cutlass's browser or, when the library
+/// is closed to Cutlass, from the system picker.
+enum PickedMedia {
+    /// A library item, and the part of a video trimmed in the previewer.
+    case library(PHAsset, ClipPart?)
+    case system(PhotosPickerItem)
+    /// A file picked in the Files app.
+    case file(URL)
+
+    /// The photo library's id for the item, when Cutlass may know it.
+    var libraryId: String? {
+        switch self {
+        case let .library(asset, _): asset.localIdentifier
+        case let .system(item): item.itemIdentifier
+        case .file: nil
+        }
+    }
+
+    /// Write the item to a temporary file of its own, for Rust to read.
+    /// The caller removes the file's folder once Rust has it.
+    func load() async throws -> URL {
+        switch self {
+        case let .library(asset, _): try await LibraryFile.load(asset)
+        case let .system(item): try await PickedFile.load(item)
+        case let .file(url): try await FilesFile.load(url)
+        }
+    }
+}
+
+extension View {
+    /// Open Cutlass's media browser while `isPresented` is set, or the
+    /// system picker when the library is closed to Cutlass. `picked` gets
+    /// the items in the order they were picked.
+    func mediaBrowser(
+        isPresented: Binding<Bool>, most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
+        inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
+        picked: @escaping ([PickedMedia]) -> Void
+    ) -> some View {
+        modifier(MediaBrowserPresenter(
+            isPresented: isPresented, most: most, kinds: kinds, inProject: inProject,
+            trims: trims, picked: picked))
+    }
+}
+
+private struct MediaBrowserPresenter: ViewModifier {
+    @Binding var isPresented: Bool
+    let most: UInt32
+    let kinds: MediaLibrary.Kinds
+    let inProject: () -> Set<String>
+    let trims: Bool
+    let picked: ([PickedMedia]) -> Void
+
+    @State private var browsing = false
+    @State private var system = false
+    /// The browser closed because access was refused: open the system
+    /// picker once it is gone.
+    @State private var systemAfterBrowser = false
+    @State private var systemPicked: [PhotosPickerItem] = []
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isPresented) { _, open in
+                guard open else { return }
+                isPresented = false
+                if MediaLibrary.currentAccess() == .none {
+                    system = true
+                } else {
+                    browsing = true
+                }
+            }
+            .photosPicker(
+                isPresented: $system, selection: $systemPicked,
+                maxSelectionCount: most == 0 ? nil : Int(most), matching: filter,
+                preferredItemEncoding: .current)
+            .onChange(of: systemPicked) { _, items in
+                guard !items.isEmpty else { return }
+                systemPicked = []
+                picked(items.map(PickedMedia.system))
+            }
+            .fullScreenCover(isPresented: $browsing, onDismiss: {
+                if systemAfterBrowser {
+                    systemAfterBrowser = false
+                    system = true
+                }
+            }) {
+                MediaBrowser(
+                    most: most, kinds: kinds, inProject: inProject, trims: trims,
+                    add: { items in
+                        browsing = false
+                        picked(items)
+                    },
+                    close: { browsing = false },
+                    useSystemPicker: {
+                        systemAfterBrowser = true
+                        browsing = false
+                    })
+            }
+    }
+
+    private var filter: PHPickerFilter {
+        switch kinds {
+        case .all: .any(of: [.images, .videos])
+        case .videos: .videos
+        case .photos: .images
+        }
+    }
+}

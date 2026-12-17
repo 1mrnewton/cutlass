@@ -749,8 +749,9 @@ impl<B: Backend> TwoWay<B> {
 struct Prompt {
     /// Random Fourier features, 2 by 128.
     gaussian: Vec<f32>,
-    /// The learned embedding of a removing and a keeping click.
-    points: [Vec<f32>; 2],
+    /// The learned embedding of a removing and a keeping click, then of a
+    /// box's top-left and bottom-right corners.
+    points: [Vec<f32>; 4],
     not_a_point: Vec<f32>,
 }
 
@@ -770,7 +771,7 @@ impl Prompt {
                     &[2, DIM / 2],
                 )?
                 .to_vec(),
-            points: [point(0)?, point(1)?],
+            points: [point(0)?, point(1)?, point(2)?, point(3)?],
             not_a_point: w
                 .get(&format!("{p}.not_a_point_embed.weight"), &[1, DIM])?
                 .to_vec(),
@@ -804,7 +805,8 @@ impl Prompt {
     }
 
     /// The tokens of points in the 1024 square, each `x`, `y` and 1 to
-    /// keep, 0 to remove or -1 for SAM's padding point.
+    /// keep, 0 to remove, 2 and 3 for a box's top-left and bottom-right
+    /// corners, or -1 for SAM's padding point.
     fn tokens(&self, points: &[[f32; 3]], out: &mut Vec<f32>) {
         let side = MODEL_SIDE as f32;
         for [x, y, label] in points {
@@ -814,7 +816,8 @@ impl Prompt {
                 continue;
             }
             self.encode((x + 0.5) / side, (y + 0.5) / side, out);
-            let own = &self.points[usize::from(*label > 0.5)];
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let own = &self.points[(label.round() as usize).min(3)];
             for (value, add) in out[start..].iter_mut().zip(own) {
                 *value += add;
             }
@@ -1026,7 +1029,9 @@ impl<B: Backend> Sam<B> {
     fn low_res(&self, b: &mut B, points: &[[f32; 3]]) -> Result<(Vec<f32>, Vec<f32>), MlError> {
         let frame = self.frame.as_ref().ok_or(MlError::Shape)?;
         // SAM's padding point closes a prompt that has no box.
-        let prompt: Vec<[f32; 3]> = points.iter().copied().chain([[0.0, 0.0, -1.0]]).collect();
+        let boxed = points.iter().any(|point| point[2] > 1.5);
+        let pad = (!boxed).then_some([0.0, 0.0, -1.0]);
+        let prompt: Vec<[f32; 3]> = points.iter().copied().chain(pad).collect();
         let out = self.decoder.forward(b, &frame.embeddings, &prompt)?;
         let mut values = b.read(&out)?;
         if values.len() != CANDIDATES * (1 + LOW_RES * LOW_RES) {
@@ -1130,17 +1135,55 @@ impl Selector for MobileSam {
     }
 
     fn select(&self, clicks: &[Click]) -> Result<Mask, VisionError> {
+        self.select_in(clicks, None)
+    }
+}
+
+impl MobileSam {
+    /// The mask for `clicks` and, when given, the box `area` (left, top,
+    /// right, bottom in the frame's pixels) around the object, in the last
+    /// encoded frame. A box alone is enough; with a box, SAM's single mask
+    /// is taken, as with several clicks.
+    ///
+    /// # Errors
+    ///
+    /// [`VisionError::Clicks`] when there is neither a click nor a box, or
+    /// a point is off the frame; [`VisionError::NoFrame`] before a frame.
+    pub fn select_in(&self, clicks: &[Click], area: Option<[f32; 4]>) -> Result<Mask, VisionError> {
         let (source, resized, scale) = self.frame_size().ok_or(VisionError::NoFrame)?;
-        check_clicks(clicks, source.0, source.1)?;
-        let points: Vec<[f32; 3]> = clicks
+        if area.is_none() || !clicks.is_empty() {
+            check_clicks(clicks, source.0, source.1)?;
+        }
+        let mut points: Vec<[f32; 3]> = clicks
             .iter()
             .map(|c| {
                 let label = if c.keep { 1.0 } else { 0.0 };
                 [c.x * scale, c.y * scale, label]
             })
             .collect();
+        if let Some([left, top, right, bottom]) = area {
+            #[allow(clippy::cast_precision_loss)]
+            let (w, h) = (source.0 as f32, source.1 as f32);
+            let corners = [
+                left.min(right),
+                top.min(bottom),
+                left.max(right),
+                top.max(bottom),
+            ];
+            if !corners.iter().all(|v| v.is_finite())
+                || corners[2] - corners[0] < 1.0
+                || corners[3] - corners[1] < 1.0
+            {
+                return Err(VisionError::Clicks {
+                    reason: "a box needs two corners apart",
+                });
+            }
+            let fit = |v: f32, side: f32| v.clamp(0.0, side) * scale;
+            points.push([fit(corners[0], w), fit(corners[1], h), 2.0]);
+            points.push([fit(corners[2], w), fit(corners[3], h), 3.0]);
+        }
         let (scores, logits) = self.low_res(&points)?;
-        let pick = pick(&scores, clicks.len());
+        let pick = pick(&scores, clicks.len() + if area.is_some() { 2 } else { 0 });
         let len = LOW_RES * LOW_RES;
         let (Some(score), Some(chosen)) =
             (scores.get(pick), logits.get(pick * len..(pick + 1) * len))

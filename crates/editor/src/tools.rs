@@ -98,6 +98,9 @@ pub enum ToolId {
     DeselectAll,
     /// An effect clip's own sliders and Save as preset.
     EffectSettings,
+    /// What an effect clip runs over: every video, the main video or one
+    /// overlay.
+    EffectTarget,
     /// Key a colour out of a picture.
     ChromaKey,
     /// Steady a shaky video.
@@ -256,6 +259,7 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Stabilize, "Stabilize"),
     ready(T::Deflicker, "Remove flicker"),
     ready(T::AutoReframe, "Auto reframe"),
+    ready(T::Freeze, "Freeze"),
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),
     ready(T::Replace, "Replace"),
@@ -329,6 +333,7 @@ const ADJUST_CLIP: &[Tool] = &[
 
 const OTHER_CLIP: &[Tool] = &[
     ready(T::EffectSettings, "Settings"),
+    ready(T::EffectTarget, "Applies to"),
     ready(T::Split, "Split"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
@@ -590,6 +595,22 @@ mod tests {
             Bar::TextClip,
         ] {
             assert!(has(bar, ToolId::Basic), "{bar:?} lacks Basic");
+        }
+    }
+
+    #[test]
+    fn a_video_on_main_or_over_it_freezes_a_frame() {
+        let has = |bar: Bar, id: ToolId| tools(bar).iter().any(|tool| tool.id == id && tool.ready);
+        for bar in [Bar::MainClip, Bar::OverlayClip] {
+            assert!(has(bar, ToolId::Freeze), "{bar:?} lacks Freeze");
+        }
+        for bar in [
+            Bar::AudioClip,
+            Bar::TextClip,
+            Bar::StickerClip,
+            Bar::AdjustClip,
+        ] {
+            assert!(!has(bar, ToolId::Freeze), "{bar:?} has no frame to hold");
         }
     }
 

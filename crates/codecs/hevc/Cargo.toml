@@ -7,16 +7,16 @@ license.workspace = true
 description = "The hevc codec."
 
 [dependencies]
-cutlass-decode = { path = "../../decode", version = "0.9.0" }
-cutlass-pool = { path = "../../pool", version = "0.9.0" }
-cutlass-simd = { path = "../../simd", version = "0.9.0" }
-cutlass-encode = { path = "../../encode", version = "0.9.0" }
+cutlass-decode = { path = "../../decode", version = "0.9.1" }
+cutlass-pool = { path = "../../pool", version = "0.9.1" }
+cutlass-simd = { path = "../../simd", version = "0.9.1" }
+cutlass-encode = { path = "../../encode", version = "0.9.1" }
 
 [dev-dependencies]
-cutlass-codec = { path = "../../codec", version = "0.9.0" }
-cutlass-container = { path = "../../container", version = "0.9.0" }
-cutlass-h264 = { path = "../h264", version = "0.9.0" }
-cutlass-isobmff = { path = "../../containers/isobmff", version = "0.9.0" }
+cutlass-codec = { path = "../../codec", version = "0.9.1" }
+cutlass-container = { path = "../../container", version = "0.9.1" }
+cutlass-h264 = { path = "../h264", version = "0.9.1" }
+cutlass-isobmff = { path = "../../containers/isobmff", version = "0.9.1" }
 
 [[bench]]
 name = "decode"

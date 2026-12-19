@@ -302,7 +302,8 @@ jobs:
     # library and its Kotlin bindings are built as apps/android/build-rust.sh
     # builds them (the committed bindings must match), and Gradle builds the
     # app and runs its unit tests. On main and on pull requests into main the
-    # device tests then run on an API 30 x86_64 emulator, which needs KVM.
+    # device tests then run on an API 35 x86_64 emulator, which needs KVM,
+    # and the export service's again on API 34, below the change it makes.
     # Full runs only.
     if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main' }}
     runs-on: ubuntu-latest
@@ -358,13 +359,27 @@ jobs:
           # The API 30 x86_64 image on emulator 37 offers the guest only
           # OpenGL ES 3.0 ("update the emulator to one that supports the
           # feature(s): Vulkan"), and the renderer refuses it.
-          api-level: 34
+          # Android 15 is also the first to refuse a foreground service
+          # whose type the app did not name, which ended every export once.
+          api-level: 35
           arch: x86_64
           target: google_apis
           emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
           disable-animations: true
           working-directory: apps/android
           script: ./gradlew --no-daemon connectedDebugAndroidTest
+      - name: The export service on Android 14
+        # Up to Android 14 it asks for another type than from Android 15 on.
+        if: github.event_name != 'pull_request' || github.base_ref == 'main'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
+          disable-animations: true
+          working-directory: apps/android
+          script: ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.scytheralpha.cutlass_android.ExportServiceTest
 
   packaging-changes:
     # Release packaging is the slowest part of a run: each package is a PGO

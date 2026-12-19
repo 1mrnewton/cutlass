@@ -31,6 +31,11 @@ android {
         versionName = workspaceVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Only the processors build-rust.sh builds for. JNA and Compose bring
+        // 32-bit libraries too, and with those in the bundle Play offers the
+        // app to 32-bit phones, where it has no Rust library to load.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     // The upload key, from the variables the release workflow sets from the

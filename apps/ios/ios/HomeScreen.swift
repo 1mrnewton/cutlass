@@ -522,7 +522,7 @@ struct HomeScreen: View {
     private func preview(_ first: PHAsset) -> some View {
         MediaPreview(
             items: library.items, first: first,
-            tile: { frames.frames[$0] }, space: .global,
+            tile: { frames.frames[$0] },
             number: { picks.number($0) },
             used: { _ in false },
             trims: true, part: { picks.parts[$0] },

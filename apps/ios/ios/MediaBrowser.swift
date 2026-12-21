@@ -43,9 +43,6 @@ struct MediaBrowser: View {
     /// The list of albums is open.
     @State private var showsSources = false
 
-    /// The browser's coordinate space, which tiles report their frames in.
-    static let space = "mediaBrowser"
-
     init(
         most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
         inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
@@ -87,7 +84,6 @@ struct MediaBrowser: View {
                 .id(previewing.localIdentifier)
             }
         }
-        .coordinateSpace(.named(Self.space))
         .overlay(alignment: .bottom) {
             if let notice {
                 Text(notice)
@@ -142,54 +138,47 @@ struct MediaBrowser: View {
     }
 
     private var browser: some View {
-        VStack(spacing: 0) {
-            header
-            switch library.access {
-            case .notAsked: askFirst
-            case .none: Color.clear.onAppear(perform: useSystemPicker)
-            case .all, .some:
-                if library.access == .some { someBanner }
-                grid
-                if !picks.isEmpty { addBar }
+        NavigationStack {
+            VStack(spacing: 0) {
+                switch library.access {
+                case .notAsked: askFirst
+                case .none: Color.clear.onAppear(perform: useSystemPicker)
+                case .all, .some:
+                    grid
+                    if !picks.isEmpty { addBar }
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(white: 0.06))
+            .animation(.easeOut(duration: 0.15), value: picks.isEmpty)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { header }
         }
-        .background(Color(white: 0.06))
-        .animation(.easeOut(duration: 0.15), value: picks.isEmpty)
     }
 
-    /// Close, what the grid shows, and Files, in one row.
-    private var header: some View {
-        HStack(spacing: 4) {
-            headerButton("close", "Close", action: close)
-            tabs
-                .frame(maxWidth: .infinity)
-                .opacity(library.access == .all || library.access == .some ? 1 : 0)
-            headerButton("folder", "Files") { importingFiles = true }
+    /// Close, what the grid shows, and Files, in the system's bar, which
+    /// draws the glass and the blur the grid scrolls into.
+    @ToolbarContentBuilder private var header: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button(action: close) { HugeIcon("close") }
+                .tint(.white)
+                .accessibilityLabel("Close")
+        }
+        ToolbarItem(placement: .principal) {
+            if library.access == .all || library.access == .some { tabs }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { importingFiles = true } label: { HugeIcon("folder") }
+                .tint(.white)
+                .accessibilityLabel("Files")
                 .accessibilityHint("Pick from the Files app")
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
-        .frame(height: 56)
-    }
-
-    private func headerButton(
-        _ icon: String, _ label: String, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HugeIcon(icon)
-                .foregroundStyle(Palette.text)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .modifier(GlassCircle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     /// The first kind also stands for the albums: its name is the open
     /// album's, and a tap while it shows opens the list of them.
     private var tabs: some View {
-        HStack(spacing: 24) {
+        HStack(spacing: 20) {
             ForEach(kinds.tabs) { tab in
                 let first = tab == kinds.tabs.first
                 let on = library.tab == tab || (first && library.tab == .albums)
@@ -197,15 +186,17 @@ struct MediaBrowser: View {
                     if first && on { showsSources = true } else { library.tab = tab }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(first ? library.album?.title ?? tab.rawValue : tab.rawValue)
-                            .font(.subheadline.weight(on ? .semibold : .regular))
-                            .lineLimit(1)
+                        AtMost(width: kinds.tabs.count > 1 ? 84 : 200) {
+                            Text(first ? library.album?.title ?? tab.rawValue : tab.rawValue)
+                                .font(.subheadline.weight(on ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
                         if first {
                             HugeIcon("chevron", size: 14)
                                 .rotationEffect(.degrees(90))
                         }
                     }
-                    .foregroundStyle(on ? Palette.text : Palette.muted)
+                    .foregroundStyle(on ? Palette.text : Palette.onGlow)
                     .frame(height: 44)
                     .overlay(alignment: .bottom) {
                         Capsule()
@@ -215,12 +206,12 @@ struct MediaBrowser: View {
                     }
                     .contentShape(Rectangle())
                 }
-                // A long album name gives way, not the kinds beside it.
-                .layoutPriority(first ? 0 : 1)
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityHint(first && on ? "Shows your albums" : "")
             }
         }
+        // The bar has one height at every text size.
+        .dynamicTypeSize(.large)
     }
 
     /// Limited access: say so, and offer to change the chosen items.
@@ -281,6 +272,7 @@ struct MediaBrowser: View {
             } else {
                 ScrollViewReader { scroller in
                 ScrollView {
+                    if library.access == .some { someBanner }
                     LazyVGrid(
                         columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 4),
                         spacing: 2
@@ -300,7 +292,7 @@ struct MediaBrowser: View {
                             )
                             .opacity(showing == id ? 0 : 1)
                             .onGeometryChange(for: CGRect.self) { proxy in
-                                proxy.frame(in: .named(Self.space))
+                                proxy.frame(in: .global)
                             } action: { frame in
                                 frames.frames[id] = frame
                             }
@@ -311,15 +303,18 @@ struct MediaBrowser: View {
                     .padding(.bottom, picks.isEmpty ? 0 : 8)
                 }
                 .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .named(Self.space))
+                    proxy.frame(in: .global)
                 } action: { frame in
                     frames.grid = frame
                 }
+                .softTitleEdge()
                 // Another kind or album starts at its newest item.
                 .id(library.album?.id ?? library.tab.rawValue)
                 .onChange(of: scrollTarget) { _, target in
                     guard let target else { return }
-                    scroller.scrollTo(target, anchor: .center)
+                    // Only as far as it takes: centering a tile near the top
+                    // leaves a gap under the bar on iOS 27.
+                    scroller.scrollTo(target)
                     scrollTarget = nil
                 }
                 }
@@ -399,15 +394,21 @@ struct MediaBrowser: View {
     }
 }
 
-/// The system's glass behind a round button, as its own bars draw it; a
-/// plain dark circle before iOS 26.
-private struct GlassCircle: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26, *) {
-            content.glassEffect(.regular.interactive(), in: .circle)
-        } else {
-            content.background(.white.opacity(0.1), in: Circle())
-        }
+/// Its content's own width up to a limit. The bar gives its middle all the
+/// width it asks for, so a long album name would run under the buttons.
+private struct AtMost: Layout {
+    let width: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let own = content.sizeThatFits(.unspecified)
+        return own.width <= width ? own : content.sizeThatFits(.init(width: width, height: nil))
+    }
+
+    func placeSubviews(
+        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+        subviews.first?.place(at: bounds.origin, proposal: .init(bounds.size))
     }
 }
 

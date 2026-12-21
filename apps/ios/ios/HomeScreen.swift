@@ -70,7 +70,6 @@ struct HomeScreen: View {
     @State private var wantsFiles = false
     /// Counts the choices of what to show; each takes the page to its top.
     @State private var toTop = 0
-    @State private var bar = TabBarScroll()
     @State private var importingFiles = false
     @State private var systemPicking = false
     @State private var systemPicked: [PhotosPickerItem] = []
@@ -123,8 +122,7 @@ struct HomeScreen: View {
             }
             // The chosen tab only: each page takes the tint off again.
             .tint(Palette.accent)
-            .modifier(ShrinkingTabBar(bar: bar))
-            .environment(bar)
+            .modifier(ShrinkingTabBar())
             .accessibilityHidden(previewing != nil)
             // Over the bar too, so the bar and the tiles stay where they are.
             // The two are measured on the screen: a named space does not
@@ -624,34 +622,23 @@ private struct TabMark: View {
     }
 }
 
-/// Which way the open tab's page last scrolled, for the tab bar.
-@Observable
-final class TabBarScroll {
-    /// Whether the bar is held whole, as a page scrolls back up.
-    var whole = false
-}
-
 /// Scrolling down shrinks the tab bar to the open tab's button, so more of
-/// the page shows; a short scroll up or a tap on it brings the bar back. The
-/// system says it does both, but on iOS 27 it waits for the page's top, so
-/// `reopensTabBar` turns the shrinking off on the way up. Before iOS 26 the
-/// bar stays whole.
+/// the page shows; a short scroll up (`reopensTabBar`) or a tap on it brings
+/// the bar back. Before iOS 26 the bar stays whole.
 private struct ShrinkingTabBar: ViewModifier {
-    let bar: TabBarScroll
-
     func body(content: Content) -> some View {
         if #available(iOS 26, *) {
-            content.tabBarMinimizeBehavior(bar.whole ? .never : .onScrollDown)
+            content.tabBarMinimizeBehavior(.onScrollDown)
         } else {
             content
         }
     }
 }
 
-/// Watches a page's scroll for `ShrinkingTabBar`. Only a finger on the page
-/// counts, since the bounce at the page's end moves up by itself.
+/// Opens the shrunk tab bar when a finger scrolls the page up a little. The
+/// system says it does so itself, but on iOS 27 it waits for the page's top.
+/// Only a finger counts, since the bounce at the page's end moves up alone.
 private struct TabBarReopening: ViewModifier {
-    @Environment(TabBarScroll.self) private var bar: TabBarScroll?
     @State private var touch = Touch()
 
     private final class Touch {
@@ -674,24 +661,14 @@ private struct TabBarReopening: ViewModifier {
                     reopen(past: Self.drag)
                 }
                 .onScrollPhaseChange { _, phase in
-                    switch phase {
-                    case .interacting:
-                        // The system decides to shrink as a scroll starts, so
-                        // it gets the bar back by then.
+                    if phase == .interacting {
                         touch.lowest = touch.y
-                        hold(false)
-                    case .idle:
-                        touch.lowest = nil
-                        hold(false)
-                    default:
+                    } else {
                         reopen(past: Self.flick)
                         touch.lowest = nil
                     }
                 }
-                .onDisappear {
-                    touch.lowest = nil
-                    hold(false)
-                }
+                .onDisappear { touch.lowest = nil }
         } else {
             content
         }
@@ -701,17 +678,39 @@ private struct TabBarReopening: ViewModifier {
         guard let lowest = touch.lowest, touch.y < lowest - distance else { return }
         // Once for each turn upward.
         touch.lowest = nil
-        hold(true)
-        // Just long enough to start the bar opening. Held until the page rests,
-        // a scroll down begun while it still glides would not shrink the bar.
-        Task {
-            try? await Task.sleep(for: .milliseconds(100))
-            hold(false)
+        ShrunkTabBar.open()
+    }
+}
+
+/// The system has no call to open a shrunk tab bar, and turning the shrinking
+/// off swaps the bars in one frame. Pressing its one button, as a finger
+/// would, plays the system's own morph.
+@MainActor
+private enum ShrunkTabBar {
+    static func open() {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+        for window in windows {
+            guard let bar = tabBar(in: window.rootViewController) else { continue }
+            // Whole, it shows a button for each tab, and pressing the open
+            // tab's would scroll the page to its top.
+            let shown = buttons(in: bar)
+            if shown.count == 1, (bar.items?.count ?? 0) > 1 {
+                shown[0].sendActions(for: .touchUpInside)
+            }
         }
     }
 
-    private func hold(_ whole: Bool) {
-        if let bar, bar.whole != whole { bar.whole = whole }
+    private static func tabBar(in controller: UIViewController?) -> UITabBar? {
+        guard let controller else { return nil }
+        if let tabs = controller as? UITabBarController { return tabs.tabBar }
+        return controller.children.lazy.compactMap { tabBar(in: $0) }.first
+    }
+
+    private static func buttons(in view: UIView) -> [UIControl] {
+        guard !view.isHidden else { return [] }
+        if let button = view as? UIControl { return [button] }
+        return view.subviews.flatMap { buttons(in: $0) }
     }
 }
 

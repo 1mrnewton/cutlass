@@ -52,13 +52,14 @@ struct AppScreen: View {
     }
 }
 
-/// Every project, opened from the home screen: a + for a new one, the
-/// saved templates, and the projects newest first, as on the desktop. A tap
-/// opens the project.
+/// The Projects tab: a + for a new one, and every project newest first, as
+/// on the desktop. A tap opens the project.
 struct ProjectsScreen: View {
     /// Changes when an editor closes over this page.
     let closed: Int
     let onOpen: (ProjectSummary) -> Void
+    /// A project was saved as a template, which shows on another tab.
+    let onTemplate: () -> Void
     @State private var projects: [ProjectSummary] = []
     @State private var failure: String?
     @State private var showsRatios = false
@@ -67,12 +68,9 @@ struct ProjectsScreen: View {
     @State private var newName = ""
     /// The project waiting for its delete to be confirmed.
     @State private var deleting: ProjectSummary?
-    @State private var templates: [TemplateSummary] = []
     /// The project being saved as a template, and the name typed so far.
     @State private var templating: ProjectSummary?
     @State private var templateName = ""
-    /// The template waiting for its delete to be confirmed.
-    @State private var deletingTemplate: TemplateSummary?
 
     private let columns = [GridItem(.adaptive(minimum: 160), spacing: 12)]
 
@@ -83,28 +81,6 @@ struct ProjectsScreen: View {
                     Text(failure)
                         .font(.footnote)
                         .foregroundStyle(.red)
-                }
-                if !templates.isEmpty {
-                    Text("Templates")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Palette.text)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 12) {
-                            ForEach(templates, id: \.path) { template in
-                                Button { use(template) } label: { TemplateCard(template: template) }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        Button(role: .destructive) { deletingTemplate = template } label: {
-                                            Label("Delete", image: HugeIcon.asset("delete"))
-                                        }
-                                    }
-                                    .accessibilityHint("Starts a new project from this template")
-                            }
-                        }
-                    }
-                    Text("Projects")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Palette.text)
                 }
                 if projects.isEmpty {
                     Text("No projects yet.")
@@ -134,7 +110,7 @@ struct ProjectsScreen: View {
         }
         .background(Palette.ink)
         .navigationTitle("Projects")
-        .toolbarTitleDisplayMode(.large)
+        .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { showsRatios = true } label: { HugeIcon("plus") }
@@ -178,20 +154,6 @@ struct ProjectsScreen: View {
             Button("Save") { saveTemplate(project) }
         } message: { _ in
             Text("Clips marked Replaceable become the places to fill.")
-        }
-        .confirmationDialog(
-            "Delete \(deletingTemplate?.name ?? "")?",
-            isPresented: Binding(
-                get: { deletingTemplate != nil }, set: { if !$0 { deletingTemplate = nil } }),
-            titleVisibility: .visible,
-            presenting: deletingTemplate
-        ) { template in
-            Button("Delete", role: .destructive) {
-                change { try deleteTemplate(root: Places.root, template: template.path) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Projects made from it keep their clips.")
         }
     }
 
@@ -240,7 +202,6 @@ struct ProjectsScreen: View {
 
     private func reload() {
         projects = listProjects(root: Places.root)
-        templates = listTemplates(root: Places.root)
     }
 
     private func saveTemplate(_ project: ProjectSummary) {
@@ -249,20 +210,7 @@ struct ProjectsScreen: View {
             _ = try saveAsTemplate(
                 root: Places.root, project: project.path, name: name, category: "Mine")
         }
-    }
-
-    /// Start a new project from the template and open it.
-    private func use(_ template: TemplateSummary) {
-        do {
-            let path = try useTemplate(root: Places.root, template: template.path)
-            failure = nil
-            reload()
-            if let made = projects.first(where: { $0.path == path }) { onOpen(made) }
-        } catch let EditorError.Failed(message) {
-            failure = message
-        } catch {
-            failure = error.localizedDescription
-        }
+        if failure == nil { onTemplate() }
     }
 
     private func newProject(ratio: String) {
@@ -372,28 +320,6 @@ nonisolated enum ProjectPictures {
                 done.resume(returning: file.flatMap { UIImage(contentsOfFile: $0)?.preparingForDisplay() })
             }
         }
-    }
-}
-
-/// One saved template: its name, how many places it has and its length.
-struct TemplateCard: View {
-    let template: TemplateSummary
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(template.name)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Palette.text)
-                .lineLimit(1)
-            Text("\(template.slots) \(template.slots == 1 ? "clip" : "clips")  \(ProjectCard.length(template.durationUs))")
-                .font(.caption)
-                .foregroundStyle(Palette.muted)
-        }
-        .frame(width: 150, alignment: .topLeading)
-        .padding(12)
-        .background(Palette.inkCard, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.accent.opacity(0.5), lineWidth: 1))
-        .contentShape(RoundedRectangle(cornerRadius: 12))
     }
 }
 

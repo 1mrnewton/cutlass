@@ -36,8 +36,12 @@ final class HomePicks {
     }
 }
 
-/// The launch screen: the last projects in one row, then the phone's own
-/// photos and videos. Tapping them in the order they play and pressing
+/// The pages of the launch screen's tab bar.
+enum HomeTab { case home, templates, projects }
+
+/// The launch screen: a tab bar with home, the templates and the projects.
+/// Home is the last projects in one row, then the phone's own photos and
+/// videos. Tapping them in the order they play and pressing
 /// Start editing makes a project of them.
 struct HomeScreen: View {
     let picks: HomePicks
@@ -56,7 +60,7 @@ struct HomeScreen: View {
     /// The item the previewer shows now; its tile is hidden meanwhile.
     @State private var showing: String?
     @State private var scrollTarget: String?
-    @State private var showsAll = false
+    @State private var tab = HomeTab.home
     @State private var showsAbout = false
     @State private var showsSources = false
     @State private var showsRatios = false
@@ -78,21 +82,41 @@ struct HomeScreen: View {
 
     var body: some View {
         ZStack {
-            NavigationStack {
-                page
-                    .navigationTitle("Cutlass")
-                    .toolbarTitleDisplayMode(.inlineLarge)
-                    .toolbar {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button { showsAbout = true } label: { HugeIcon("settings") }
-                                .tint(.white)
-                                .accessibilityLabel("About")
+            TabView(selection: $tab) {
+                NavigationStack {
+                    page
+                        .navigationTitle("Cutlass")
+                        .toolbarTitleDisplayMode(.inlineLarge)
+                        .toolbar {
+                            ToolbarItem(placement: .primaryAction) {
+                                Button { showsAbout = true } label: { HugeIcon("settings") }
+                                    .tint(.white)
+                                    .accessibilityLabel("About")
+                            }
                         }
-                    }
-                    .navigationDestination(isPresented: $showsAll) {
-                        ProjectsScreen(closed: closed) { open($0, []) }
-                    }
+                        // While clips are picked, the way on is Start editing.
+                        .toolbar(picks.ids.isEmpty ? .automatic : .hidden, for: .tabBar)
+                }
+                .tint(nil as Color?)
+                .tabItem { Label("Home", image: HugeIcon.asset("home")) }
+                .tag(HomeTab.home)
+                NavigationStack {
+                    TemplatesScreen(
+                        closed: closed, onOpen: { open($0, []) }, toProjects: { tab = .projects })
+                }
+                .tint(nil as Color?)
+                .tabItem { Label("Templates", image: HugeIcon.asset("templates")) }
+                .tag(HomeTab.templates)
+                NavigationStack {
+                    ProjectsScreen(
+                        closed: closed, onOpen: { open($0, []) }, onTemplate: { tab = .templates })
+                }
+                .tint(nil as Color?)
+                .tabItem { Label("Projects", image: HugeIcon.asset("folder")) }
+                .tag(HomeTab.projects)
             }
+            // The chosen tab only: each page takes the tint off again.
+            .tint(Palette.accent)
             .accessibilityHidden(previewing != nil)
             // Over the bar too, so the bar and the tiles stay where they are.
             // The two are measured on the screen: a named space does not
@@ -103,7 +127,7 @@ struct HomeScreen: View {
 
     private var page: some View {
         home
-        // Also when a page over this one goes back.
+        // Also when this tab comes back.
         .onAppear(perform: reload)
         .onChange(of: closed) { reload() }
         .task(id: projects.first.map { "\($0.path)\($0.modifiedMs)" }) {
@@ -212,8 +236,7 @@ struct HomeScreen: View {
                         .buttonStyle(.plain)
                         .accessibilityHint("Continues this project")
                     }
-                    // Also with few projects: renaming, deleting and the
-                    // templates are on that page.
+                    // Also with few projects: that page renames and deletes.
                     if !projects.isEmpty { seeAll }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -228,7 +251,7 @@ struct HomeScreen: View {
     }
 
     private var seeAll: some View {
-        Button { showsAll = true } label: {
+        Button { tab = .projects } label: {
             RoundedRectangle(cornerRadius: 10)
                 .fill(.white.opacity(0.1))
                 .frame(width: 84, height: HomeCard.height)
@@ -330,9 +353,9 @@ struct HomeScreen: View {
                 .onGeometryChange(for: CGRect.self) { proxy in
                     proxy.frame(in: .global)
                 } action: { frames.frames[id] = $0 }
-                // Scrolled away, not covered by the page of all projects: the
-                // place is not told again when that page goes back.
-                .onDisappear { if !showsAll { frames.frames[id] = nil } }
+                // Scrolled away, not covered by another tab: the place is not
+                // told again when this tab comes back.
+                .onDisappear { if tab == .home { frames.frames[id] = nil } }
                 .id(id)
             }
         }
@@ -480,6 +503,13 @@ struct HomeScreen: View {
     private var tray: some View {
         let assets = library.assets(picks.ids)
         return HStack(spacing: 12) {
+            Button { picks.clear() } label: {
+                HugeIcon("close", size: 20)
+                    .foregroundStyle(Palette.onGlow)
+                    .frame(width: 32, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Clear the picked clips")
             HStack(spacing: -10) {
                 ForEach(assets.suffix(3), id: \.localIdentifier) { asset in
                     AssetThumbnail(asset: asset, side: 40, thumbnails: library.thumbnails)
@@ -493,6 +523,7 @@ struct HomeScreen: View {
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(Palette.onGlow)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
             Spacer(minLength: 0)
             Button {
                 start(with: assets.map { .library($0, picks.parts[$0.localIdentifier]) })

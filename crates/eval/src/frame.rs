@@ -17,6 +17,7 @@ use crate::media::{OpenClips, Placed, video_layers};
 use crate::nest::{NestPass, NestedLayer, NestedPicture, nest_layers};
 use crate::sources::{SolidLayer, solid_layers};
 use crate::text::{TextLayer, text_layers};
+use crate::transition::Side;
 
 /// Font bytes for a text material's `font_path`.
 ///
@@ -606,12 +607,15 @@ fn drawn_layers(layer: &Ordered<'_>, time: Micros) -> Vec<GpuLayer> {
         Paint::Nest(nested) => nested.gpu(),
         Paint::Text(text) => text.gpu(),
         Paint::Lottie(lottie) => lottie.gpu(),
-        Paint::Mixed(mixed) => Some(vec![GpuLayer::transition(
-            mixed.moment.kind,
-            mixed.moment.t(),
-            mixed.outgoing.clone(),
-            mixed.incoming.clone(),
-        )]),
+        Paint::Mixed(mixed) => match &mixed.sides {
+            Sides::Gpu { outgoing, incoming } => Some(vec![GpuLayer::transition(
+                mixed.moment.kind,
+                mixed.moment.t(),
+                outgoing.clone(),
+                incoming.clone(),
+            )]),
+            Sides::Cpu { .. } => None,
+        },
     };
     match gpu {
         Some(gpu) => gpu,
@@ -818,14 +822,13 @@ fn with_layers<D: Device, T>(
         gpu,
     };
     let nests = nest_layers(draft, &mut pass)?;
-    let prepared = crate::transition::prepare(
-        draft,
-        snapshot.packages(),
-        pass.time,
-        extent.width,
-        extent.height,
-        &mut pass,
-    )?;
+    let unplaced: Vec<(usize, usize)> = nests
+        .iter()
+        .filter(|nest| gpu && nest.placed.gpu().is_none())
+        .map(|nest| (nest.track_index, nest.segment_index))
+        .collect();
+    let prepared =
+        crate::transition::prepare(draft, snapshot.packages(), pass.time, &unplaced, &mut pass)?;
     let mut lotties = lottie_layers(draft, extent.width, extent.height, pass.time, pass.clips);
     // Shapes are vector scenes too, drawn and placed the same way.
     lotties.extend(shape_layers(
@@ -870,9 +873,9 @@ fn with_layers<D: Device, T>(
         snapshot.packages(),
         &mut layers,
         &prepared,
-        extent.width,
-        extent.height,
+        extent,
         pass.time,
+        gpu,
     );
     // A clip some clip names as its track matte is drawn only as that
     // matte, never on its own.
@@ -908,20 +911,33 @@ enum Paint<'a> {
     Mixed(Mixed),
 }
 
-/// A clip in a transition: both pictures and the moment, mixed on the GPU
-/// when the frame is drawn there and on the CPU when it is composed.
+/// A clip in a transition: both sides and the moment, mixed on the GPU when
+/// the frame is drawn there and on the CPU when it is composed.
 struct Mixed {
     moment: crate::transition::Moment,
-    outgoing: CpuBytes,
-    incoming: CpuBytes,
+    sides: Sides,
+}
+
+enum Sides {
+    Cpu {
+        outgoing: CpuBytes,
+        incoming: CpuBytes,
+    },
+    Gpu {
+        outgoing: FrameLayers,
+        incoming: FrameLayers,
+    },
 }
 
 impl PictureSource for Mixed {
     fn sample(&self, _time: Micros) -> Sample {
-        let (width, height) = (self.outgoing.width(), self.outgoing.height());
+        let Sides::Cpu { outgoing, incoming } = &self.sides else {
+            return Sample::Miss;
+        };
+        let (width, height) = (outgoing.width(), outgoing.height());
         match self
             .moment
-            .mix(self.outgoing.rgba(), self.incoming.rgba(), width, height)
+            .mix(outgoing.rgba(), incoming.rgba(), width, height)
         {
             Some(mixed) => Sample::Ready(Picture::Cpu(mixed)),
             None => Sample::Miss,
@@ -964,9 +980,9 @@ fn apply_transitions(
     store: &dyn PackageStore,
     layers: &mut [Ordered<'_>],
     prepared: &crate::transition::Prepared,
-    width: u32,
-    height: u32,
+    extent: Extent,
     time: Micros,
+    gpu: bool,
 ) {
     for cut in prepared.cuts() {
         let (cover_track, cover_segment) = cut.cover();
@@ -976,73 +992,124 @@ fn apply_transitions(
         else {
             continue;
         };
-        // A compound left for the GPU has its pixels prepared.
-        let Some(covering) = cpu_at(layers[index].source(), time)
-            .or_else(|| prepared.picture(cover_track, cover_segment).cloned())
+        let Some(covering) = prepared
+            .side(cover_track, cover_segment)
+            .cloned()
+            .or_else(|| side_of(&layers[index], time, gpu))
         else {
             continue;
         };
         let (partner_track, partner_segment, partner_time) = cut.partner();
-        let Some(partner) = partner_picture(
+        let Some(partner) = partner_side(
             layers,
             prepared,
             partner_track,
             partner_segment,
             partner_time,
+            gpu,
         ) else {
             continue;
         };
         let Some(moment) = crate::transition::moment(store, draft, cut) else {
             continue;
         };
-        let size = (width, height);
-        if (covering.width(), covering.height()) != size
-            || (partner.width(), partner.height()) != size
-        {
-            continue;
-        }
         // Each side is cut by its own masks before the mix, each at its
         // own time, so a masked clip keeps its shape through the
         // transition and its mask does not cut the other side.
-        let side = |track: usize, segment: usize, picture: CpuBytes, at: Micros| match draft
-            .tracks
-            .get(track)
-            .and_then(|row| row.segments.get(segment))
-        {
-            Some(clip) => crate::effect::own_masked(draft, clip, picture, at),
-            None => picture,
-        };
-        let covering = side(cover_track, cover_segment, covering, time);
-        let partner = side(partner_track, partner_segment, partner, partner_time);
+        let clip = |track: usize, segment: usize| segment_at(draft, track, segment);
+        let covering = masked_side(
+            draft,
+            clip(cover_track, cover_segment),
+            covering,
+            time,
+            extent,
+        );
+        let partner = masked_side(
+            draft,
+            clip(partner_track, partner_segment),
+            partner,
+            partner_time,
+            extent,
+        );
         let (outgoing, incoming) = if cut.covers_outgoing() {
             (covering, partner)
         } else {
             (partner, covering)
         };
-        layers[index].paint = Paint::Mixed(Mixed {
-            moment,
-            outgoing,
-            incoming,
-        });
+        let Some(sides) = sides_of(outgoing, incoming, extent) else {
+            continue;
+        };
+        layers[index].paint = Paint::Mixed(Mixed { moment, sides });
     }
 }
 
-fn partner_picture(
+/// What a drawn clip shows at `time`, as one side of a transition: layers
+/// for the GPU, or its picture. `None` when it shows nothing.
+fn side_of(layer: &Ordered<'_>, time: Micros, gpu: bool) -> Option<Side> {
+    if gpu {
+        let drawn = drawn_layers(layer, time);
+        return (!drawn.is_empty()).then_some(Side::Gpu(drawn));
+    }
+    cpu_at(layer.source(), time).map(Side::Cpu)
+}
+
+/// `side` cut by `clip`'s own masks at `time`.
+fn masked_side(
+    draft: &Draft,
+    clip: Option<&cutlass_model::Segment>,
+    side: Side,
+    time: Micros,
+    extent: Extent,
+) -> Side {
+    let Some(clip) = clip else {
+        return side;
+    };
+    match side {
+        Side::Cpu(picture) => Side::Cpu(crate::effect::own_masked(draft, clip, picture, time)),
+        Side::Gpu(mut layers) => {
+            layers.extend(crate::effect::own_mask_pass(draft, clip, time, extent));
+            Side::Gpu(layers)
+        }
+    }
+}
+
+/// Both sides over the whole canvas. `None` when a picture is not the
+/// canvas's size, which leaves the hard cut.
+fn sides_of(outgoing: Side, incoming: Side, extent: Extent) -> Option<Sides> {
+    let canvas = |layers| FrameLayers {
+        width: extent.width,
+        height: extent.height,
+        layers,
+    };
+    match (outgoing, incoming) {
+        (Side::Cpu(outgoing), Side::Cpu(incoming)) => [&outgoing, &incoming]
+            .iter()
+            .all(|side| (side.width(), side.height()) == (extent.width, extent.height))
+            .then_some(Sides::Cpu { outgoing, incoming }),
+        (Side::Gpu(outgoing), Side::Gpu(incoming)) => Some(Sides::Gpu {
+            outgoing: canvas(outgoing),
+            incoming: canvas(incoming),
+        }),
+        _ => None,
+    }
+}
+
+fn partner_side(
     layers: &[Ordered<'_>],
     prepared: &crate::transition::Prepared,
     track: usize,
     segment: usize,
     time: Micros,
-) -> Option<CpuBytes> {
-    if let Some(bytes) = prepared.picture(track, segment) {
-        return Some(bytes.clone());
+    gpu: bool,
+) -> Option<Side> {
+    if let Some(side) = prepared.side(track, segment) {
+        return Some(side.clone());
     }
     let layer = layers
         .iter()
         .find(|layer| layer.key.1 == track && layer.key.2 == segment)?;
     match &layer.paint {
-        Paint::Solid(solid) => cpu_at(solid, time),
-        Paint::Lottie(lottie) => cpu_at(lottie, time),
+        Paint::Solid(_) | Paint::Lottie(_) => side_of(layer, time, gpu),
         Paint::Text(_) | Paint::Video(_) | Paint::Nest(_) | Paint::Mixed(_) => None,
     }
 }

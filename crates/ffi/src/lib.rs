@@ -996,7 +996,9 @@ impl PhoneHost {
         let session = self.commands.session();
         let root = self.project.root();
         if self.player.is_playing() {
-            self.preview.playing_frame(session, root, &self.faces, time)
+            let picture = self.preview.playing_frame(session, root, &self.faces, time);
+            self.preview.preroll(session, root, time);
+            picture
         } else {
             self.preview.frame(session, root, &self.faces, time)
         }
@@ -1009,9 +1011,15 @@ impl PhoneHost {
         let time = self.shown_time(time);
         let session = self.commands.session();
         let root = self.project.root();
-        let patient = !self.player.is_playing() && !self.moving;
-        self.preview
-            .present(session, root, &self.faces, time, patient)
+        let playing = self.player.is_playing();
+        let patient = !playing && !self.moving;
+        let size = self
+            .preview
+            .present(session, root, &self.faces, time, patient);
+        if playing {
+            self.preview.preroll(session, root, time);
+        }
+        size
     }
 
     /// Show the live picture on `screen` from now on, in place of any view
@@ -4697,6 +4705,52 @@ mod tests {
         assert_eq!(error.to_string(), "the media is not in the library");
         assert_eq!(host.draft(), &before);
         assert_eq!(host.revision(), 0);
+    }
+
+    /// Play opened each clip on the frame that first drew it, so the
+    /// picture froze where every transition began.
+    #[test]
+    fn play_opens_the_next_clip_a_second_before_it_is_drawn() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static OPENS: AtomicU32 = AtomicU32::new(0);
+        fn open(
+            path: &Path,
+        ) -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError> {
+            OPENS.fetch_add(1, Ordering::SeqCst);
+            let source = |error: std::io::Error| cutlass_container::OpenError::Source {
+                message: error.to_string(),
+            };
+            let file = fs::File::open(path).map_err(source)?;
+            let len = file.metadata().map_err(source)?.len();
+            Ok(Box::new(cutlass_still::StillDemux::open(
+                cutlass_container::Input::random(file, len, cutlass_still::still_limits()),
+            )?))
+        }
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let mut readers = cutlass_eval::ReaderFactory::new();
+        readers.register_container(cutlass_still::probe, open);
+        *readers.decoders_mut() = crate::codecs::decoders();
+        host.preview = crate::preview::Preview::with_readers(readers);
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(3_000_000))
+            .unwrap();
+        host.append(&id).unwrap();
+        host.append(&id).unwrap();
+
+        // The next clip starts at 3 s. Only the first is open while play is
+        // more than a second away.
+        host.frame(Micros(1_000_000)).unwrap();
+        host.play().unwrap();
+        host.frame(Micros(1_100_000)).unwrap();
+        let first = OPENS.load(Ordering::SeqCst);
+        assert!(first > 0);
+        host.frame(Micros(1_900_000)).unwrap();
+        assert_eq!(OPENS.load(Ordering::SeqCst), first);
+        host.frame(Micros(2_100_000)).unwrap();
+        assert!(OPENS.load(Ordering::SeqCst) > first, "opened ahead of 3 s");
     }
 
     #[test]

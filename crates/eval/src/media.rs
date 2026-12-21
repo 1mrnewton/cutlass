@@ -536,8 +536,8 @@ impl OpenClips {
         self.root = root.map(Path::to_path_buf);
     }
 
-    /// Open the video clips that start after `time` and within `horizon`,
-    /// and start decoding each one's first picture, so playback reaching a
+    /// Open the video clips that start after `time` and are first drawn
+    /// within `horizon`, by a transition or at their own start, and start decoding each one's first picture, so playback reaching a
     /// cut finds it ready instead of opening and seeking on that frame.
     pub fn preroll(
         &mut self,
@@ -549,16 +549,16 @@ impl OpenClips {
     ) {
         self.prepare(draft, revision);
         let until = time.0.saturating_add(horizon.0);
-        for track in &draft.tracks {
+        for (row, track) in draft.tracks.iter().enumerate() {
             if track.attribute.contains(TrackAttribute::HIDE) {
                 continue;
             }
-            for segment in &track.segments {
-                let start = segment.target.start.0;
+            for (place, segment) in track.segments.iter().enumerate() {
                 if !segment.visible
                     || segment.source_range.is_none()
-                    || start <= time.0
-                    || start > until
+                    || segment.target.start.0 <= time.0
+                    || crate::transition::first_drawn(draft, row, place)
+                        .is_none_or(|first| first.0 > until)
                     || !matches!(
                         draft.materials.get(segment.material_id.as_str()),
                         Some(MaterialRef::Video(video)) if !cutlass_lottie::is_lottie_path(&video.path)
@@ -1333,6 +1333,38 @@ pub(crate) fn video_picture(
     time: Micros,
     clips: &mut OpenClips,
 ) -> Option<CpuBytes> {
+    let placed = placed_alone(draft, segment, media, (width, height), time, clips)?;
+    match placed.sample(time) {
+        Sample::Ready(Picture::Cpu(bytes)) => Some(bytes),
+        Sample::Ready(Picture::Platform(_)) | Sample::Miss => None,
+    }
+}
+
+/// What [`video_picture`] draws, as layers for the GPU: the decoded picture
+/// and where it goes, with no pixel read here. A clip the GPU path does not
+/// cover is its CPU picture.
+pub(crate) fn video_side(
+    draft: &Draft,
+    segment: &Segment,
+    media: &ReaderFactory,
+    canvas: (u32, u32),
+    time: Micros,
+    clips: &mut OpenClips,
+) -> Option<Vec<GpuLayer>> {
+    let placed = placed_alone(draft, segment, media, canvas, time, clips)?;
+    placed.gpu(time).or_else(|| placed.on_cpu(time))
+}
+
+/// One video segment placed on the canvas at `time`, whether or not it
+/// covers the time being drawn. A failed open is not kept.
+fn placed_alone<'a>(
+    draft: &Draft,
+    segment: &Segment,
+    media: &ReaderFactory,
+    (width, height): (u32, u32),
+    time: Micros,
+    clips: &'a mut OpenClips,
+) -> Option<Placed<'a>> {
     if !segment.visible || segment.source_range.is_none() {
         return None;
     }
@@ -1360,7 +1392,7 @@ pub(crate) fn video_picture(
     let matte = clips.matte(&segment.id).map(MatteFrom::Made).zip(matting);
     // A picture drawn alone has no body effects run over it.
     let subject = None;
-    let placed = Placed {
+    Some(Placed {
         source,
         width,
         height,
@@ -1373,11 +1405,7 @@ pub(crate) fn video_picture(
         retouch,
         matte,
         subject,
-    };
-    match placed.sample(time) {
-        Sample::Ready(Picture::Cpu(bytes)) => Some(bytes),
-        Sample::Ready(Picture::Platform(_)) | Sample::Miss => None,
-    }
+    })
 }
 
 pub(crate) fn backdrop_for(
@@ -5205,6 +5233,49 @@ mod tests {
             clips.prepare(&draft, 5);
             assert!(clips.ensure_clip(&media, &draft, &id));
             assert!(opens() > 0, "a clip left out is opened again");
+        }
+
+        #[test]
+        fn a_clip_opens_ahead_of_the_transition_into_it_not_of_its_cut() {
+            use cutlass_model::{MaterialTransition, Micros};
+
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            let path =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+            let mut draft = Draft::empty("ahead");
+            let mut video = MaterialVideo::new("still");
+            video.path = path.display().to_string();
+            draft.materials.videos.push(video);
+            for (id, start) in [("first", 0), ("next", 10_000_000)] {
+                let mut segment = Segment::new(id, "still", TimeRange::new(start, 10_000_000));
+                segment.source_range = Some(TimeRange::new(0, 10_000_000));
+                draft.tracks[0].segments.push(segment);
+            }
+            let next = SegmentId::new("next");
+            let opened = |draft: &Draft, time: i64| {
+                let mut clips = OpenClips::new();
+                clips.preroll(&media, draft, 1, Micros(time), Micros(1_000_000));
+                clips.sources.contains_key(&next)
+            };
+            // A plain cut at 10 s: a second before it.
+            assert!(!opened(&draft, 8_900_000));
+            assert!(opened(&draft, 9_000_000));
+            // Four seconds of blend over the cut first show it at 8 s.
+            draft.materials.transitions.push(MaterialTransition {
+                id: "blend".into(),
+                effect_id: "cutlass-dissolve".to_owned(),
+                duration: Micros(4_000_000),
+                is_overlap: true,
+                ..MaterialTransition::default()
+            });
+            draft.tracks[0].segments[0]
+                .extra_material_refs
+                .push("blend".into());
+            assert!(!opened(&draft, 6_900_000));
+            assert!(opened(&draft, 7_000_000));
+            opens();
         }
 
         #[test]

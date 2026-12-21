@@ -633,25 +633,11 @@ pub(crate) fn clip_passes(
             height,
         ));
     }
-    let frame = clip_frame(draft, segment, time, (width, height)).map(|frame| {
-        #[allow(clippy::cast_possible_truncation)]
-        let frame = frame.0.map(|value| value as f32);
-        frame
-    });
-    let Some(frame) = frame else {
+    if clip_frame(draft, segment, time, (width, height)).is_none() {
         return passes;
-    };
-    let masks = if mixed {
-        Vec::new()
-    } else {
-        drawn_masks(draft, segment, cutlass_effects::MASK, time)
-    };
-    if !masks.is_empty() {
-        passes.push(GpuLayer::cut(
-            GpuSource::Cut(cutlass_effects::CanvasMasks { masks, frame }),
-            width,
-            height,
-        ));
+    }
+    if !mixed {
+        passes.extend(own_mask_pass(draft, segment, time, extent));
     }
     // A selection is measured on the media's whole frame, which a fill or
     // a crop shows only part of.
@@ -674,6 +660,29 @@ pub(crate) fn clip_passes(
         ));
     }
     passes
+}
+
+/// `segment`'s own masks at `time` as a pass over what is drawn of it alone,
+/// what [`own_masked`] cuts on the CPU. `None` without a mask, or for a clip
+/// with no frame on the canvas, which the CPU leaves whole.
+pub(crate) fn own_mask_pass(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    extent: Extent,
+) -> Option<GpuLayer> {
+    let masks = drawn_masks(draft, segment, cutlass_effects::MASK, time);
+    if masks.is_empty() {
+        return None;
+    }
+    let frame = clip_frame(draft, segment, time, (extent.width, extent.height))?;
+    #[allow(clippy::cast_possible_truncation)]
+    let frame = frame.0.map(|value| value as f32);
+    Some(GpuLayer::cut(
+        GpuSource::Cut(cutlass_effects::CanvasMasks { masks, frame }),
+        extent.width,
+        extent.height,
+    ))
 }
 
 /// The grain's seed at `time`: it moves once a frame at 30 frames a second.

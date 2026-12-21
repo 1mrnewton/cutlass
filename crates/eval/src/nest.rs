@@ -213,6 +213,24 @@ pub(crate) fn picture_at<D: Device>(
     }
 }
 
+/// The compound at `time` as GPU layers, its child left undrawn, or its
+/// picture when the GPU does not place it. Otherwise as [`picture_at`].
+pub(crate) fn side_at<D: Device>(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    pass: &mut NestPass<'_, D>,
+) -> Result<Option<Vec<GpuLayer>>, EvalError<D::Error>> {
+    let Some(placed) = place_child(draft, segment, time, pass, true)? else {
+        return Ok(None);
+    };
+    if let Some(layers) = placed.gpu() {
+        return Ok(Some(layers));
+    }
+    let picture = picture_at(draft, segment, time, pass)?;
+    Ok(picture.map(|picture| vec![GpuLayer::canvas(picture)]))
+}
+
 fn place_child<D: Device>(
     draft: &Draft,
     segment: &Segment,

@@ -162,22 +162,22 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 t,
                 outgoing,
                 incoming,
-            } => Layer::Transition {
-                kind: *kind,
-                t: *t,
-                outgoing: Rgba {
-                    width: outgoing.width(),
-                    height: outgoing.height(),
-                    bytes: outgoing.rgba(),
+            } => {
+                for side in [outgoing, incoming] {
+                    if (side.width, side.height) != (frame.width, frame.height) {
+                        return Err(RenderError::Size {
+                            width: side.width,
+                            height: side.height,
+                        });
+                    }
                 }
-                .into(),
-                incoming: Rgba {
-                    width: incoming.width(),
-                    height: incoming.height(),
-                    bytes: incoming.rgba(),
+                Layer::ClipTransition {
+                    kind: *kind,
+                    t: *t,
+                    outgoing: layers_of(outgoing)?,
+                    incoming: layers_of(incoming)?,
                 }
-                .into(),
-            },
+            }
         });
     }
     Ok(layers)

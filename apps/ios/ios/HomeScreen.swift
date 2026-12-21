@@ -71,6 +71,7 @@ struct HomeScreen: View {
     private static var lastGlow: UIImage?
     private static let glowHeight: CGFloat = 430
     private static let pageTop = "home.top"
+    private static let rowStart = "home.blank"
 
     var body: some View {
         ZStack {
@@ -143,8 +144,6 @@ struct HomeScreen: View {
                 } action: { scroll.y = $0 }
             }
             .scrollIndicators(.hidden)
-            // The last clips scroll clear of the floating button.
-            .contentMargins(.bottom, 84, for: .scrollContent)
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .named(MediaBrowser.space))
             } action: { frames.grid = $0 }
@@ -157,9 +156,6 @@ struct HomeScreen: View {
         }
         .background { HomeGlow(picture: glow, height: Self.glowHeight, scroll: scroll) }
         .overlay(alignment: .top) { StatusBarCover(scroll: scroll) }
-        .overlay(alignment: .bottomTrailing) {
-            if picks.ids.isEmpty { newProject }
-        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !picks.ids.isEmpty { tray }
         }
@@ -206,7 +202,7 @@ struct HomeScreen: View {
                     .accessibilityLabel("All \(projects.count) projects")
                 }
             }
-            if !projects.isEmpty { projectRow }
+            projectRow
             if let failure {
                 Text(failure)
                     .font(.footnote)
@@ -218,12 +214,13 @@ struct HomeScreen: View {
         .padding(.bottom, 14)
     }
 
-    /// Every project, the last edited first. The row runs to the screen's
-    /// edges.
+    /// Blank first, where it can always be reached, then every project,
+    /// the last edited next to it. The row runs to the screen's edges.
     private var projectRow: some View {
         ScrollViewReader { scroller in
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 10) {
+                    blank.id(Self.rowStart)
                     ForEach(projects, id: \.path) { project in
                         Button { open(project, []) } label: {
                             HomeCard(project: project, last: project.path == projects.first?.path)
@@ -238,28 +235,31 @@ struct HomeScreen: View {
             .contentMargins(.horizontal, 16, for: .scrollContent)
             .scrollIndicators(.hidden)
             // A project just edited moves to the front: show it there.
-            .onChange(of: projects.first?.path) { _, first in
-                if let first { scroller.scrollTo(first) }
-            }
+            .onChange(of: projects.first?.path) { scroller.scrollTo(Self.rowStart) }
         }
         .padding(.horizontal, -16)
     }
 
-    /// A new empty project, floating over the clips. It gives way to the
-    /// tray, whose button starts a project too.
-    private var newProject: some View {
+    private var blank: some View {
         Button { start(with: []) } label: {
-            HugeIcon("plus", size: 26)
-                .foregroundStyle(.white)
-                .frame(width: 60, height: 60)
-                .contentShape(Circle())
+            VStack(alignment: .leading, spacing: 6) {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(.white.opacity(0.1))
+                    .frame(width: HomeCard.textWidth, height: HomeCard.height)
+                    .overlay { HugeIcon("plus", size: 24).foregroundStyle(.white) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Blank")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                    // The lazy row is as tall as its first card, so this
+                    // one is as tall as a project's.
+                    Text(" ").font(.caption)
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(FloatingGlass())
-        .padding(.trailing, 20)
-        .padding(.bottom, 8)
-        .accessibilityLabel("New project")
-        .transition(.scale(scale: 0.6).combined(with: .opacity))
+        .accessibilityLabel("Blank project")
     }
 
     // MARK: The clips
@@ -571,21 +571,6 @@ struct HomeScreen: View {
                 showing = nil
             })
         .id(first.localIdentifier)
-    }
-}
-
-/// The system's own glass behind a round button, which bends what is under
-/// it and answers a touch; a frosted circle before iOS 26.
-private struct FloatingGlass: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26, *) {
-            content.glassEffect(.regular.interactive(), in: .circle)
-        } else {
-            content
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.18), lineWidth: 1))
-                .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
-        }
     }
 }
 

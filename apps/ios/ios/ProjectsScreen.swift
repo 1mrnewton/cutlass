@@ -111,8 +111,7 @@ struct ProjectsScreen: View {
         }
         .softTitleEdge()
         .background(Palette.ink)
-        .navigationTitle("Projects")
-        .toolbarTitleDisplayMode(.inlineLarge)
+        .modifier(FixedTitle(name: "Projects"))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { showsRatios = true } label: { HugeIcon("plus") }

@@ -89,8 +89,7 @@ struct ToolsScreen: View {
         .background { HomeGlow(picture: glow, height: 760, scroll: still) }
         // Behind the tab bar too, which the glow stops short of.
         .background(Palette.ink)
-        .navigationTitle("Tools")
-        .toolbarTitleDisplayMode(.inlineLarge)
+        .modifier(FixedTitle(name: "Tools"))
         .mediaBrowser(
             isPresented: $picking, most: 1, kinds: tool?.takes ?? .all, trims: true,
             afterClosing: true

@@ -41,8 +41,7 @@ struct TemplatesScreen: View {
         .softTitleEdge()
         .overlay { if templates.isEmpty { none } }
         .background(Palette.ink)
-        .navigationTitle("Templates")
-        .toolbarTitleDisplayMode(.inlineLarge)
+        .modifier(FixedTitle(name: "Templates"))
         .onAppear(perform: reload)
         .onChange(of: closed) { reload() }
         .confirmationDialog(

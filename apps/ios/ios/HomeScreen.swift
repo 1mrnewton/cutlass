@@ -87,8 +87,7 @@ struct HomeScreen: View {
             TabView(selection: $tab) {
                 NavigationStack {
                     page
-                        .navigationTitle("Cutlass")
-                        .toolbarTitleDisplayMode(.inlineLarge)
+                        .modifier(FixedTitle(name: "Cutlass"))
                         .toolbar {
                             ToolbarItem(placement: .primaryAction) {
                                 Button { showsAbout = true } label: { HugeIcon("settings") }
@@ -646,6 +645,39 @@ extension View {
             scrollEdgeEffectStyle(.soft, for: .top)
         } else {
             self
+        }
+    }
+}
+
+/// A page's name, large at the bar's leading edge, where it stays while the
+/// page scrolls. The system's own large title shrinks to the middle. Before
+/// iOS 26 a bar item cannot go without a button's look, so that one stays.
+struct FixedTitle: ViewModifier {
+    let name: String
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content
+                // Still the page's name for the system, only not drawn.
+                .navigationTitle(name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(removing: .title)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Text(name)
+                            .font(.largeTitle.bold())
+                            .foregroundStyle(.white)
+                            // The bar has one height at every text size.
+                            .dynamicTypeSize(.large)
+                            .fixedSize()
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+        } else {
+            content
+                .navigationTitle(name)
+                .toolbarTitleDisplayMode(.inlineLarge)
         }
     }
 }

@@ -69,7 +69,7 @@ struct HomeScreen: View {
 
     /// The glow shown last, so a new home screen does not flash.
     private static var lastGlow: UIImage?
-    private static let glowHeight: CGFloat = 430
+    private static let glowHeight: CGFloat = 390
     private static let pageTop = "home.top"
     private static let rowStart = "home.blank"
 
@@ -242,21 +242,12 @@ struct HomeScreen: View {
 
     private var blank: some View {
         Button { start(with: []) } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(.white.opacity(0.1))
-                    .frame(width: HomeCard.textWidth, height: HomeCard.height)
-                    .overlay { HugeIcon("plus", size: 24).foregroundStyle(.white) }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Blank")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white)
-                    // The lazy row is as tall as its first card, so this
-                    // one is as tall as a project's.
-                    Text(" ").font(.caption)
-                }
-            }
-            .contentShape(Rectangle())
+            RoundedRectangle(cornerRadius: 10)
+                .fill(.white.opacity(0.1))
+                .frame(width: 84, height: HomeCard.height)
+                .overlay { HugeIcon("plus", size: 24).foregroundStyle(.white) }
+                .overlay(alignment: .bottomLeading) { CardTitle(text: "Blank") }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Blank project")
@@ -593,16 +584,14 @@ private struct StatusBarCover: View {
     }
 }
 
-/// A project in the home row: its picture in the project's own shape, over
-/// its name and when it was edited. The last one has a play mark.
+/// A project in the home row: its picture in the project's own shape, with
+/// its name written over the bottom. The last one has a play mark.
 struct HomeCard: View {
     let project: ProjectSummary
     let last: Bool
     @State private var picture: UIImage?
 
     static let height: CGFloat = 124
-    /// The least width for the words under a tall, narrow picture.
-    static let textWidth: CGFloat = 84
 
     /// The picture's width at the row's height. The picture decides once it
     /// is here; until then the canvas does, so the card keeps its size. A
@@ -614,44 +603,58 @@ struct HomeCard: View {
         return (Self.height * min(2.4, max(0.45, size.width / size.height))).rounded()
     }
 
+    private var edited: String {
+        editedLabel(
+            modifiedMs: project.modifiedMs,
+            nowMs: Int64(Date.now.timeIntervalSince1970 * 1000))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Color.white.opacity(0.08)
-                .frame(width: width, height: Self.height)
-                .overlay {
-                    if let picture {
-                        Image(uiImage: picture).resizable().scaledToFill()
-                    } else {
-                        HugeIcon("media").foregroundStyle(Palette.faint)
-                    }
+        Color.white.opacity(0.08)
+            .frame(width: width, height: Self.height)
+            .overlay {
+                if let picture {
+                    Image(uiImage: picture).resizable().scaledToFill()
+                } else {
+                    HugeIcon("media").foregroundStyle(Palette.faint)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(alignment: .bottomLeading) {
-                    if last {
-                        HugeIcon("play", size: 14)
-                            .foregroundStyle(.white)
-                            .frame(width: 28, height: 28)
-                            .background(.black.opacity(0.55), in: Circle())
-                            .padding(6)
-                    }
-                }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(project.name)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
-                Text(editedLabel(
-                    modifiedMs: project.modifiedMs,
-                    nowMs: Int64(Date.now.timeIntervalSince1970 * 1000)))
-                    .font(.caption)
-                    .foregroundStyle(Palette.onGlow)
-                    .minimumScaleFactor(0.8)
             }
+            .overlay(alignment: .bottom) {
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 52)
+            }
+            .overlay(alignment: .bottomLeading) { CardTitle(text: project.name) }
+            .overlay(alignment: .topLeading) {
+                if last {
+                    HugeIcon("play", size: 14)
+                        .foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .background(.black.opacity(0.55), in: Circle())
+                        .padding(6)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(project.name), \(edited)")
+            .task(id: project.modifiedMs) {
+                picture = await ProjectPictures.picture(of: project.path)
+            }
+    }
+}
+
+/// The name on a card of the home row: one line, its end cut when long.
+private struct CardTitle: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.white)
             .lineLimit(1)
-        }
-        .frame(width: max(width, Self.textWidth), alignment: .leading)
-        .contentShape(Rectangle())
-        .task(id: project.modifiedMs) {
-            picture = await ProjectPictures.picture(of: project.path)
-        }
+            .truncationMode(.tail)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 7)
     }
 }

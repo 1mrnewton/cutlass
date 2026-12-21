@@ -17268,6 +17268,13 @@ data class ProjectSummary (
     var `durationUs`: kotlin.Long
     , 
     var `modifiedMs`: kotlin.Long
+    , 
+    /**
+     * The canvas in pixels, for the shape of the card's picture.
+     */
+    var `width`: kotlin.Int
+    , 
+    var `height`: kotlin.Int
     
 ){
     
@@ -17288,6 +17295,8 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterString.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterLong.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
         )
     }
 
@@ -17295,7 +17304,9 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterString.allocationSize(value.`path`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterLong.allocationSize(value.`durationUs`) +
-            FfiConverterLong.allocationSize(value.`modifiedMs`)
+            FfiConverterLong.allocationSize(value.`modifiedMs`) +
+            FfiConverterInt.allocationSize(value.`width`) +
+            FfiConverterInt.allocationSize(value.`height`)
     )
 
     override fun write(value: ProjectSummary, buf: ByteBuffer) {
@@ -17303,6 +17314,8 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterString.write(value.`name`, buf)
             FfiConverterLong.write(value.`durationUs`, buf)
             FfiConverterLong.write(value.`modifiedMs`, buf)
+            FfiConverterInt.write(value.`width`, buf)
+            FfiConverterInt.write(value.`height`, buf)
     }
 }
 

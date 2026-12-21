@@ -12449,14 +12449,24 @@ nonisolated public struct ProjectSummary: Equatable, Hashable {
     public var name: String
     public var durationUs: Int64
     public var modifiedMs: Int64
+    /**
+     * The canvas in pixels, for the shape of the card's picture.
+     */
+    public var width: Int32
+    public var height: Int32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(path: String, name: String, durationUs: Int64, modifiedMs: Int64) {
+    public init(path: String, name: String, durationUs: Int64, modifiedMs: Int64, 
+        /**
+         * The canvas in pixels, for the shape of the card's picture.
+         */width: Int32, height: Int32) {
         self.path = path
         self.name = name
         self.durationUs = durationUs
         self.modifiedMs = modifiedMs
+        self.width = width
+        self.height = height
     }
 
     
@@ -12478,7 +12488,9 @@ nonisolated public struct FfiConverterTypeProjectSummary: FfiConverterRustBuffer
                 path: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 durationUs: FfiConverterInt64.read(from: &buf), 
-                modifiedMs: FfiConverterInt64.read(from: &buf)
+                modifiedMs: FfiConverterInt64.read(from: &buf), 
+                width: FfiConverterInt32.read(from: &buf), 
+                height: FfiConverterInt32.read(from: &buf)
         )
     }
 
@@ -12487,6 +12499,8 @@ nonisolated public struct FfiConverterTypeProjectSummary: FfiConverterRustBuffer
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterInt64.write(value.durationUs, into: &buf)
         FfiConverterInt64.write(value.modifiedMs, into: &buf)
+        FfiConverterInt32.write(value.width, into: &buf)
+        FfiConverterInt32.write(value.height, into: &buf)
     }
 }
 

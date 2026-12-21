@@ -1853,6 +1853,9 @@ pub struct ProjectSummary {
     pub name: String,
     pub duration_us: i64,
     pub modified_ms: i64,
+    /// The canvas in pixels, for the shape of the card's picture.
+    pub width: i32,
+    pub height: i32,
 }
 
 /// Lay out the Cutlass folder under `root` and open the process log in it.
@@ -1994,6 +1997,8 @@ pub fn list_projects(root: String) -> Vec<ProjectSummary> {
                 .map_or(0, |since| {
                     i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
                 }),
+            width: project.width,
+            height: project.height,
         })
         .collect()
 }

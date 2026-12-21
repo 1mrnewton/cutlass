@@ -20,6 +20,9 @@ pub struct ListedProject {
     pub name: String,
     pub duration: Micros,
     pub modified: SystemTime,
+    /// The canvas in pixels, for the shape of the project's picture.
+    pub width: i32,
+    pub height: i32,
 }
 
 /// When the project at `path` was last saved: its draft file's time. Other
@@ -50,6 +53,8 @@ pub fn listed_project(path: &Path) -> Option<ListedProject> {
         name,
         duration: folder.draft.duration,
         modified,
+        width: folder.draft.canvas_config.width,
+        height: folder.draft.canvas_config.height,
     })
 }
 
@@ -377,5 +382,17 @@ mod tests {
         fs::create_dir(&notes).unwrap();
         assert!(delete_project(&notes).is_err());
         assert!(notes.exists());
+    }
+
+    #[test]
+    fn a_listed_project_has_the_shape_of_its_canvas() {
+        let root = Temp::new();
+        let path = create_project(&root.path).unwrap();
+        let mut folder = Folder::read(&path).unwrap();
+        folder.draft.canvas_config.width = 1080;
+        folder.draft.canvas_config.height = 1920;
+        folder.save(&path).unwrap();
+        let listed = listed_project(&path).unwrap();
+        assert_eq!((listed.width, listed.height), (1080, 1920));
     }
 }

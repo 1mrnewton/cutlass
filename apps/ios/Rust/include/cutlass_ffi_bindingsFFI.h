@@ -1924,6 +1924,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_clock(int64_t time_us, RustCallSt
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_create_project(RustBuffer root, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CREATE_PROJECT_IN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CREATE_PROJECT_IN
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_create_project_in(RustBuffer root, RustBuffer ratio, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CROP_RATIOS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CROP_RATIOS
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_crop_ratios(RustCallStatus *_Nonnull out_status
@@ -2029,6 +2034,12 @@ void uniffi_cutlass_ffi_bindings_fn_func_log_warning(RustBuffer message, RustCal
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_MASK_SHAPES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_MASK_SHAPES
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_NEW_PROJECT_RATIOS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_NEW_PROJECT_RATIOS
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_new_project_ratios(RustCallStatus *_Nonnull out_status
     
 );
 #endif
@@ -2847,6 +2858,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_create_project(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CREATE_PROJECT_IN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CREATE_PROJECT_IN
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_create_project_in(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CROP_RATIOS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CROP_RATIOS
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_crop_ratios(void
@@ -2964,6 +2981,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_log_warning(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_MASK_SHAPES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_MASK_SHAPES
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_NEW_PROJECT_RATIOS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_NEW_PROJECT_RATIOS
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_new_project_ratios(void
     
 );
 #endif

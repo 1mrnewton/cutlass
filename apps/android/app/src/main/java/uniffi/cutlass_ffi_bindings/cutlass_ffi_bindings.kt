@@ -823,6 +823,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_create_project(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_create_project_in(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_crop_ratios(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_cutlass_license(
@@ -862,6 +864,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_log_warning(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_new_project_ratios(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_notice_text(
     ): Int
@@ -2276,6 +2280,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_create_project(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_create_project_in(`root`: RustBuffer.ByValue,`ratio`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_crop_ratios(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_cutlass_license(uniffi_out_err: UniffiRustCallStatus, 
@@ -2315,6 +2321,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_func_log_warning(`message`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_new_project_ratios(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_notice_text(`index`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2648,6 +2656,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_create_project() and 0xFFFF) != 16508) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_create_project_in() and 0xFFFF) != 48959) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_crop_ratios() and 0xFFFF) != 30681) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2706,6 +2717,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes() and 0xFFFF) != 62227) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_new_project_ratios() and 0xFFFF) != 61154) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_notice_text() and 0xFFFF) != 58668) {
@@ -25072,6 +25086,23 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
+         * [`create_project`] with the canvas in `ratio`, one of
+         * [`new_project_ratios`].
+         */
+    @Throws(EditorException::class) fun `createProjectIn`(`root`: kotlin.String, `ratio`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_create_project_in(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`ratio`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The ratios the Crop panel offers after the whole frame, as `w:h`.
          */ fun `cropRatios`(): List<kotlin.String> {
             return FfiConverterSequenceString.lift(
@@ -25364,6 +25395,20 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterSequenceTypeMaskShapeChoice.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The ratios a new project can start in: the ones the editor offers,
+         * Original first, none chosen.
+         */ fun `newProjectRatios`(): List<CanvasRatio> {
+            return FfiConverterSequenceTypeCanvasRatio.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_new_project_ratios(
     
         _status)
 }

@@ -79,8 +79,8 @@ pub use animate::{
 pub use blend::{PhoneBlend, blend_modes};
 pub use cache::ResourceCache;
 pub use canvas::{
-    BACKGROUND_BLURS, BACKGROUND_COLORS, PhoneBackground, PhoneRatio, phone_background,
-    phone_ratios,
+    BACKGROUND_BLURS, BACKGROUND_COLORS, PhoneBackground, PhoneRatio, create_project_in,
+    new_project_ratios, phone_background, phone_ratios,
 };
 pub use card::project_card;
 pub use chroma::PhoneChroma;

@@ -21504,6 +21504,19 @@ nonisolated public func createProject(root: String)throws  -> String  {
 })
 }
 /**
+ * [`create_project`] with the canvas in `ratio`, one of
+ * [`new_project_ratios`].
+ */
+nonisolated public func createProjectIn(root: String, ratio: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_create_project_in(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(ratio),uniffiCallStatus
+    )
+})
+}
+/**
  * The ratios the Crop panel offers after the whole frame, as `w:h`.
  */
 nonisolated public func cropRatios() -> [String]  {
@@ -21736,6 +21749,17 @@ nonisolated public func maskShapes() -> [MaskShapeChoice]  {
     return try!  FfiConverterSequenceTypeMaskShapeChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(uniffiCallStatus
+    )
+})
+}
+/**
+ * The ratios a new project can start in: the ones the editor offers,
+ * Original first, none chosen.
+ */
+nonisolated public func newProjectRatios() -> [CanvasRatio]  {
+    return try!  FfiConverterSequenceTypeCanvasRatio.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_new_project_ratios(uniffiCallStatus
     )
 })
 }
@@ -22936,6 +22960,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_create_project() != 16508) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_create_project_in() != 48959) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_crop_ratios() != 30681) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22994,6 +23021,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes() != 62227) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_new_project_ratios() != 61154) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_notice_text() != 58668) {

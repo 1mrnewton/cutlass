@@ -2015,6 +2015,27 @@ pub fn project_card(project: String, font_folders: Vec<String>) -> Option<String
     cutlass_ffi::project_card(Path::new(&project), &folders).map(|file| file.display().to_string())
 }
 
+/// The ratios a new project can start in: the ones the editor offers,
+/// Original first, none chosen.
+#[uniffi::export]
+#[must_use]
+pub fn new_project_ratios() -> Vec<CanvasRatio> {
+    cutlass_ffi::new_project_ratios()
+        .into_iter()
+        .map(canvas_ratio)
+        .collect()
+}
+
+/// [`create_project`] with the canvas in `ratio`, one of
+/// [`new_project_ratios`].
+#[uniffi::export]
+pub fn create_project_in(root: String, ratio: String) -> Result<String, EditorError> {
+    let home = open_home(&root)?;
+    cutlass_ffi::create_project_in(&home.projects(), &ratio)
+        .map(|path| path.display().to_string())
+        .map_err(EditorError::from)
+}
+
 /// Write a new empty project in the Cutlass folder at `root`, named like the
 /// desktop's, and return its folder.
 #[uniffi::export]
@@ -3934,16 +3955,17 @@ fn cuts_of(host: &PhoneHost) -> Vec<Cut> {
 }
 
 fn ratios_of(host: &PhoneHost) -> Vec<CanvasRatio> {
-    host.ratios()
-        .into_iter()
-        .map(|ratio| CanvasRatio {
-            ratio: ratio.ratio,
-            label: ratio.label,
-            width: ratio.width,
-            height: ratio.height,
-            chosen: ratio.chosen,
-        })
-        .collect()
+    host.ratios().into_iter().map(canvas_ratio).collect()
+}
+
+fn canvas_ratio(ratio: cutlass_ffi::PhoneRatio) -> CanvasRatio {
+    CanvasRatio {
+        ratio: ratio.ratio,
+        label: ratio.label,
+        width: ratio.width,
+        height: ratio.height,
+        chosen: ratio.chosen,
+    }
 }
 
 fn lane_kind(kind: cutlass_ffi::TrackType) -> LaneKind {
@@ -4564,6 +4586,36 @@ mod tests {
         let editor = Editor::open(root, temp.bundle(), made).unwrap();
         assert_eq!(editor.duration_us().unwrap(), 0);
         assert!(temp.0.join("Cutlass/Cache/index.json").is_file());
+    }
+
+    #[test]
+    fn a_project_starts_in_each_ratio_the_editor_offers() {
+        let temp = Temp::new();
+        let root = temp.root();
+        let offered = super::new_project_ratios();
+        assert_eq!(offered[0].ratio, "original");
+        assert!(offered.iter().all(|ratio| !ratio.chosen));
+        for ratio in &offered {
+            let made = super::create_project_in(root.clone(), ratio.ratio.clone()).unwrap();
+            let editor = Editor::open(root.clone(), temp.bundle(), made).unwrap();
+            let shown = editor.ratios().unwrap();
+            let names = |ratios: &[super::CanvasRatio]| {
+                ratios
+                    .iter()
+                    .map(|ratio| (ratio.ratio.clone(), ratio.label.clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(names(&shown), names(&offered));
+            let chosen: Vec<_> = shown.iter().filter(|ratio| ratio.chosen).collect();
+            assert_eq!(chosen.len(), 1);
+            assert_eq!(
+                (&chosen[0].ratio, chosen[0].width, chosen[0].height),
+                (&ratio.ratio, ratio.width, ratio.height)
+            );
+        }
+        let count = list_projects(root.clone()).len();
+        assert!(super::create_project_in(root.clone(), "7:3".to_owned()).is_err());
+        assert_eq!(list_projects(root).len(), count);
     }
 
     #[test]

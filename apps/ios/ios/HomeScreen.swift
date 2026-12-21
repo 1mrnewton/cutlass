@@ -100,25 +100,25 @@ struct HomeScreen: View {
                         .toolbar(picks.ids.isEmpty ? .automatic : .hidden, for: .tabBar)
                 }
                 .tint(nil as Color?)
-                .tabItem { Label("Home", image: HugeIcon.asset("home")) }
+                .tabItem { TabMark(name: "Home", icon: "home") }
                 .tag(HomeTab.home)
                 NavigationStack {
                     TemplatesScreen(
                         closed: closed, onOpen: { open($0, [], nil) }, toProjects: { tab = .projects })
                 }
                 .tint(nil as Color?)
-                .tabItem { Label("Templates", image: HugeIcon.asset("templates")) }
+                .tabItem { TabMark(name: "Templates", icon: "templates") }
                 .tag(HomeTab.templates)
                 NavigationStack { ToolsScreen(glow: glow, open: open) }
                     .tint(nil as Color?)
-                    .tabItem { Label("Tools", image: HugeIcon.asset("tools")) }
+                    .tabItem { TabMark(name: "Tools", icon: "tools") }
                     .tag(HomeTab.tools)
                 NavigationStack {
                     ProjectsScreen(
                         closed: closed, onOpen: { open($0, [], nil) }, onTemplate: { tab = .templates })
                 }
                 .tint(nil as Color?)
-                .tabItem { Label("Projects", image: HugeIcon.asset("folder")) }
+                .tabItem { TabMark(name: "Projects", icon: "folder") }
                 .tag(HomeTab.projects)
             }
             // The chosen tab only: each page takes the tint off again.
@@ -611,6 +611,16 @@ struct HomeScreen: View {
                 showing = nil
             })
         .id(first.localIdentifier)
+    }
+}
+
+/// A tab's icon with no words under it; VoiceOver still reads the name.
+private struct TabMark: View {
+    let name: String
+    let icon: String
+
+    var body: some View {
+        Image(HugeIcon.asset(icon)).accessibilityLabel(name)
     }
 }
 

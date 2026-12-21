@@ -12,33 +12,39 @@ enum Places {
     nonisolated static let fontFolders = ["/System/Library/Fonts"]
 }
 
-/// The whole app: the home screen, or one open project in the editor.
-/// There is no stack to go back through; the editor's home button returns
-/// here, and the projects are read again.
+/// The whole app: the home screen, with one open project in the editor as a
+/// cover over it. Home stays as it was underneath, so closing the editor
+/// comes back to the same place; only the projects are read again.
 struct AppScreen: View {
-    @State private var open: ProjectSummary?
-    /// The clips picked at home for the project being opened.
-    @State private var bringing: [PickedMedia] = []
+    /// A project being opened, with the clips picked at home for it.
+    private struct Opened: Identifiable {
+        let project: ProjectSummary
+        var bringing: [PickedMedia] = []
+        var id: String { project.path }
+    }
+
+    @State private var open: Opened?
     @State private var picks = HomePicks()
+    /// Changes when an editor closes, for the lists under it to read the
+    /// projects again.
+    @State private var closed = 0
 
     var body: some View {
-        Group {
-            if let project = open {
-                EditorScreen(project: project, bringing: bringing) { open = nil }
-                    .id(project.path)
-                    .transition(.opacity)
-            } else {
-                HomeScreen(picks: picks) { project, items in
-                    bringing = items
-                    open = project
-                }
-                    .transition(.opacity)
-            }
+        HomeScreen(picks: picks, closed: closed) { project, items in
+            open = Opened(project: project, bringing: items)
         }
-        .animation(.easeOut(duration: 0.2), value: open?.path)
-        .onAppear { if open == nil { open = PicksBench.summary() } }
+        // Read once more after the editor is gone: letting go of the
+        // project can still write to it.
+        .fullScreenCover(item: $open, onDismiss: { closed += 1 }) { opened in
+            EditorScreen(project: opened.project, bringing: opened.bringing) {
+                closed += 1
+                open = nil
+            }
+            .preferredColorScheme(.dark)
+        }
+        .onAppear { if open == nil { open = PicksBench.summary().map { Opened(project: $0) } } }
         #if DEBUG
-        .onAppear { if open == nil { open = Bench.summary() } }
+        .onAppear { if open == nil { open = Bench.summary().map { Opened(project: $0) } } }
         .task { await GapsBenchB.run() }
         .task { await CoreMLBench.run() }
         .task { await PreviewBench.run() }
@@ -50,6 +56,8 @@ struct AppScreen: View {
 /// saved templates, and the projects newest first, as on the desktop. A tap
 /// opens the project.
 struct ProjectsScreen: View {
+    /// Changes when an editor closes over this page.
+    let closed: Int
     let back: () -> Void
     let onOpen: (ProjectSummary) -> Void
     @State private var projects: [ProjectSummary] = []
@@ -145,6 +153,7 @@ struct ProjectsScreen: View {
         }
         .background(Palette.ink)
         .onAppear(perform: reload)
+        .onChange(of: closed) { reload() }
         // The dialogs hand their project to the buttons: the binding is
         // cleared before a button's action runs.
         .alert(

@@ -41,6 +41,8 @@ final class HomePicks {
 /// Start editing makes a project of them.
 struct HomeScreen: View {
     let picks: HomePicks
+    /// Changes when an editor closes over this screen.
+    let closed: Int
     /// Open a project, bringing the picked items onto its main row.
     let open: (ProjectSummary, [PickedMedia]) -> Void
 
@@ -65,7 +67,7 @@ struct HomeScreen: View {
     @State private var systemPicking = false
     @State private var systemPicked: [PhotosPickerItem] = []
 
-    /// The glow shown last, so coming back from a project does not flash.
+    /// The glow shown last, so a new home screen does not flash.
     private static var lastGlow: UIImage?
     private static let glowHeight: CGFloat = 400
     private static let pageTop = "home.top"
@@ -73,7 +75,7 @@ struct HomeScreen: View {
     var body: some View {
         ZStack {
             if showsAll {
-                ProjectsScreen(back: { showsAll = false; reload() }) { open($0, []) }
+                ProjectsScreen(closed: closed, back: { showsAll = false; reload() }) { open($0, []) }
                     .transition(.move(edge: .trailing))
                     .zIndex(1)
             }
@@ -83,6 +85,7 @@ struct HomeScreen: View {
         .coordinateSpace(.named(MediaBrowser.space))
         .animation(.easeOut(duration: 0.2), value: showsAll)
         .onAppear(perform: reload)
+        .onChange(of: closed) { reload() }
         .task(id: projects.first.map { "\($0.path)\($0.modifiedMs)" }) {
             let made: UIImage? = if let last = projects.first {
                 await ProjectPictures.glow(of: last.path)

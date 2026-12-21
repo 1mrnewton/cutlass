@@ -38,6 +38,7 @@ struct TemplatesScreen: View {
             }
             .padding(16)
         }
+        .softTitleEdge()
         .overlay { if templates.isEmpty { none } }
         .background(Palette.ink)
         .navigationTitle("Templates")

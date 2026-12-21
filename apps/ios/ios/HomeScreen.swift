@@ -195,6 +195,7 @@ struct HomeScreen: View {
                 } action: { scroll.y = $0 }
             }
             .scrollIndicators(.hidden)
+            .modifier(HomeTitleEdge(scroll: scroll))
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { frames.grid = $0 }
@@ -637,22 +638,76 @@ private struct ShrinkingTabBar: ViewModifier {
     }
 }
 
-/// The base behind the clips' header once it stays at the top, so tiles
-/// pass under it.
-private struct PinnedBase: View {
-    let scroll: HomeScroll
-    var body: some View { Palette.ink.opacity(scroll.pinned) }
+extension View {
+    /// Content blurs away under the title bar instead of meeting a line, which
+    /// is what iOS 27 picks by itself.
+    @ViewBuilder func softTitleEdge() -> some View {
+        if #available(iOS 26, *) {
+            scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+    }
 }
 
-/// The same base behind the status bar and the title bar.
+/// The system's blur until the clips' header stays at the top: it reaches
+/// below the title bar and would dim the header's words. From there on
+/// `PinnedBase` blurs both.
+private struct HomeTitleEdge: ViewModifier {
+    let scroll: HomeScroll
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.softTitleEdge().scrollEdgeEffectHidden(scroll.pinned >= 1, for: .top)
+        } else {
+            content
+        }
+    }
+}
+
+/// The base behind the clips' header once it stays at the top, so tiles
+/// pass under it. One blur from the screen's top through the title bar and
+/// the header, gone just below: a base of the header's own size would show
+/// a step where the title bar ends.
+private struct PinnedBase: View {
+    let scroll: HomeScroll
+    /// More than any title bar with its status bar; the rest is off screen.
+    private static let above: CGFloat = 160
+    private static let fade: CGFloat = 30
+
+    var body: some View {
+        if #available(iOS 26, *) {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .overlay(Palette.ink.opacity(0.5))
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: Self.fade + 6)
+                    }
+                }
+                .padding(.top, -Self.above)
+                .padding(.bottom, -Self.fade)
+                .opacity(scroll.pinned)
+                .allowsHitTesting(false)
+        } else {
+            Palette.ink.opacity(scroll.pinned)
+        }
+    }
+}
+
+/// The same base behind the status bar and the title bar, where the system
+/// has no blur of its own.
 private struct StatusBarCover: View {
     let scroll: HomeScroll
     var body: some View {
-        Color.clear
-            .frame(maxWidth: .infinity)
-            .frame(height: 0)
-            .background(Palette.ink.opacity(scroll.pinned), ignoresSafeAreaEdges: .top)
-            .allowsHitTesting(false)
+        if #unavailable(iOS 26) {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: 0)
+                .background(Palette.ink.opacity(scroll.pinned), ignoresSafeAreaEdges: .top)
+                .allowsHitTesting(false)
+        }
     }
 }
 

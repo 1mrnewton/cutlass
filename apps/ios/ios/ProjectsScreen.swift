@@ -109,6 +109,7 @@ struct ProjectsScreen: View {
             }
             .padding(16)
         }
+        .softTitleEdge()
         .background(Palette.ink)
         .navigationTitle("Projects")
         .toolbarTitleDisplayMode(.inlineLarge)

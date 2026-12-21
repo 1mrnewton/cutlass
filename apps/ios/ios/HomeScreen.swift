@@ -106,7 +106,7 @@ struct HomeScreen: View {
                         closed: closed, onOpen: { open($0, [], nil) }, toProjects: { tab = .projects })
                 }
                 .tint(nil as Color?)
-                .tabItem { TabMark(name: "Templates", icon: "clapperboard") }
+                .tabItem { TabMark(name: "Templates", icon: "templates") }
                 .tag(HomeTab.templates)
                 NavigationStack { ToolsScreen(glow: glow, open: open) }
                     .tint(nil as Color?)

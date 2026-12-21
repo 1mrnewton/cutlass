@@ -156,8 +156,6 @@ leaveCompound  Logout03Icon
 
 captionPresets TextFontIcon
 textToSpeech   AiVoiceGeneratorIcon
-# The phones' tab bar has no words, so Templates needs a mark unlike Tools.
-clapperboard   ClapperboardIcon
 # The phones' Tools tab.
 tools          ShapeCollectionIcon
 # The mask shapes; star, text and draw above are the others.

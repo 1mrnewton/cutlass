@@ -166,6 +166,7 @@ final class EditorModel {
     let picks = PicksState()
     /// Filter tile pictures by filter id, drawn by Rust once each.
     private(set) var posters: [String: CGImage] = [:]
+    private(set) var designPosters: [String: CGImage] = [:]
 
     /// Points per microsecond on the timeline. Rust holds it inside what
     /// the cut allows.
@@ -642,6 +643,23 @@ final class EditorModel {
     }
 
     private var drawingPosters: Set<String> = []
+
+    /// The tile picture for the drawn background `name`, drawn off the main
+    /// thread once.
+    func designPoster(_ name: String) -> CGImage? {
+        if let image = designPosters[name] { return image }
+        if !drawingDesigns.contains(name) {
+            drawingDesigns.insert(name)
+            OffPool.run(on: OffPool.pictures, {
+                backgroundDesignPoster(name: name, width: 156, height: 156)?.image
+            }, then: { image in
+                if let image { self.designPosters[name] = image }
+            })
+        }
+        return nil
+    }
+
+    private var drawingDesigns: Set<String> = []
 
     // MARK: Text
 

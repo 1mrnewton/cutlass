@@ -627,7 +627,7 @@ private struct TabMark: View {
 /// Which way the open tab's page last scrolled, for the tab bar.
 @Observable
 final class TabBarScroll {
-    /// Whether the bar is held whole, while a page scrolls back up.
+    /// Whether the bar is held whole, as a page scrolls back up.
     var whole = false
 }
 
@@ -698,7 +698,16 @@ private struct TabBarReopening: ViewModifier {
     }
 
     private func reopen(past distance: CGFloat) {
-        if let lowest = touch.lowest, touch.y < lowest - distance { hold(true) }
+        guard let lowest = touch.lowest, touch.y < lowest - distance else { return }
+        // Once for each turn upward.
+        touch.lowest = nil
+        hold(true)
+        // Just long enough to start the bar opening. Held until the page rests,
+        // a scroll down begun while it still glides would not shrink the bar.
+        Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            hold(false)
+        }
     }
 
     private func hold(_ whole: Bool) {

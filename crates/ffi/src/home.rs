@@ -13,7 +13,7 @@ const LEAST_COLOR: f32 = 0.06;
 
 /// How bright the glow is on average, and at its brightest. White text reads
 /// at better than 6:1 on the brightest.
-const LIGHT: f32 = 0.24;
+const LIGHT: f32 = 0.27;
 const MOST_LIGHT: f32 = 0.38;
 
 /// How far a dark picture may be raised toward [`LIGHT`].
@@ -21,7 +21,7 @@ const MOST_RAISE: f32 = 2.5;
 
 /// How much stronger the glow's color is than the picture's; the blur mixes
 /// colors and leaves them grayer.
-const COLOR: f32 = 1.35;
+const COLOR: f32 = 2.0;
 
 /// The soft color behind the top of the home screen: a tiny picture the
 /// screen stretches over it.

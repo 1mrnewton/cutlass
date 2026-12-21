@@ -22,6 +22,7 @@ body:
         - transcription
         - shapes
         - effects
+        - transitions
         - compositor
         - renderer
         - engine

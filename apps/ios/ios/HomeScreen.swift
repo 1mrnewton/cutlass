@@ -37,9 +37,10 @@ final class HomePicks {
 }
 
 /// The pages of the launch screen's tab bar.
-enum HomeTab { case home, templates, projects }
+enum HomeTab { case home, templates, tools, projects }
 
-/// The launch screen: a tab bar with home, the templates and the projects.
+/// The launch screen: a tab bar with home, the templates, the tools
+/// and the projects.
 /// Home is the last projects in one row, then the phone's own photos and
 /// videos. Tapping them in the order they play and pressing
 /// Start editing makes a project of them.
@@ -47,8 +48,9 @@ struct HomeScreen: View {
     let picks: HomePicks
     /// Changes when an editor closes over this screen.
     let closed: Int
-    /// Open a project, bringing the picked items onto its main row.
-    let open: (ProjectSummary, [PickedMedia]) -> Void
+    /// Open a project, bringing the picked items onto its main row, with a
+    /// tool from the Tools tab ready when one was tapped.
+    let open: (ProjectSummary, [PickedMedia], QuickTool?) -> Void
 
     @State private var projects: [ProjectSummary] = []
     @State private var failure: String?
@@ -102,14 +104,18 @@ struct HomeScreen: View {
                 .tag(HomeTab.home)
                 NavigationStack {
                     TemplatesScreen(
-                        closed: closed, onOpen: { open($0, []) }, toProjects: { tab = .projects })
+                        closed: closed, onOpen: { open($0, [], nil) }, toProjects: { tab = .projects })
                 }
                 .tint(nil as Color?)
                 .tabItem { Label("Templates", image: HugeIcon.asset("templates")) }
                 .tag(HomeTab.templates)
+                NavigationStack { ToolsScreen(glow: glow, open: open) }
+                    .tint(nil as Color?)
+                    .tabItem { Label("Tools", image: HugeIcon.asset("tools")) }
+                    .tag(HomeTab.tools)
                 NavigationStack {
                     ProjectsScreen(
-                        closed: closed, onOpen: { open($0, []) }, onTemplate: { tab = .templates })
+                        closed: closed, onOpen: { open($0, [], nil) }, onTemplate: { tab = .templates })
                 }
                 .tint(nil as Color?)
                 .tabItem { Label("Projects", image: HugeIcon.asset("folder")) }
@@ -123,12 +129,8 @@ struct HomeScreen: View {
             // reach into the navigation.
             if let previewing { preview(previewing) }
         }
-    }
-
-    private var page: some View {
-        home
-        // Also when this tab comes back.
-        .onAppear(perform: reload)
+        // On the whole screen: a hidden tab hears of neither, and Tools has the
+        // glow too.
         .onChange(of: closed) { reload() }
         .task(id: projects.first.map { "\($0.path)\($0.modifiedMs)" }) {
             let made: UIImage? = if let last = projects.first {
@@ -138,6 +140,12 @@ struct HomeScreen: View {
             glow = made
             Self.lastGlow = made
         }
+    }
+
+    private var page: some View {
+        home
+        // Also when this tab comes back.
+        .onAppear(perform: reload)
         .sheet(isPresented: $showsAbout) { AboutSheet() }
         .sheet(isPresented: $showsSources) {
             if wantsFiles {
@@ -197,6 +205,7 @@ struct HomeScreen: View {
             }
         }
         .background { HomeGlow(picture: glow, height: Self.glowHeight, scroll: scroll) }
+        .background(Palette.ink)
         .overlay(alignment: .top) { StatusBarCover(scroll: scroll) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !picks.ids.isEmpty { tray }
@@ -230,7 +239,7 @@ struct HomeScreen: View {
                 LazyHStack(alignment: .top, spacing: 10) {
                     blank.id(Self.rowStart)
                     ForEach(projects.prefix(Self.recents), id: \.path) { project in
-                        Button { open(project, []) } label: {
+                        Button { open(project, [], nil) } label: {
                             HomeCard(project: project, last: project.path == projects.first?.path)
                         }
                         .buttonStyle(.plain)
@@ -574,7 +583,7 @@ struct HomeScreen: View {
                 return reload()
             }
             if !items.isEmpty { picks.clear() }
-            open(made, items)
+            open(made, items, nil)
         } catch let EditorError.Failed(message) {
             failure = message
         } catch {

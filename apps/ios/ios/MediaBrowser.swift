@@ -655,15 +655,16 @@ enum PickedMedia {
 extension View {
     /// Open Cutlass's media browser while `isPresented` is set, or the
     /// system picker when the library is closed to Cutlass. `picked` gets
-    /// the items in the order they were picked.
+    /// the items in the order they were picked; with `afterClosing`, once
+    /// the browser is gone, for a screen that then opens a cover of its own.
     func mediaBrowser(
         isPresented: Binding<Bool>, most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
         inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
-        picked: @escaping ([PickedMedia]) -> Void
+        afterClosing: Bool = false, picked: @escaping ([PickedMedia]) -> Void
     ) -> some View {
         modifier(MediaBrowserPresenter(
             isPresented: isPresented, most: most, kinds: kinds, inProject: inProject,
-            trims: trims, picked: picked))
+            trims: trims, afterClosing: afterClosing, picked: picked))
     }
 }
 
@@ -673,8 +674,11 @@ private struct MediaBrowserPresenter: ViewModifier {
     let kinds: MediaLibrary.Kinds
     let inProject: () -> Set<String>
     let trims: Bool
+    let afterClosing: Bool
     let picked: ([PickedMedia]) -> Void
 
+    /// The items picked, kept until the browser is gone.
+    @State private var waiting: [PickedMedia] = []
     @State private var browsing = false
     @State private var system = false
     /// The browser closed because access was refused: open the system
@@ -703,6 +707,11 @@ private struct MediaBrowserPresenter: ViewModifier {
                 picked(items.map(PickedMedia.system))
             }
             .fullScreenCover(isPresented: $browsing, onDismiss: {
+                if !waiting.isEmpty {
+                    let items = waiting
+                    waiting = []
+                    picked(items)
+                }
                 if systemAfterBrowser {
                     systemAfterBrowser = false
                     system = true
@@ -712,7 +721,7 @@ private struct MediaBrowserPresenter: ViewModifier {
                     most: most, kinds: kinds, inProject: inProject, trims: trims,
                     add: { items in
                         browsing = false
-                        picked(items)
+                        if afterClosing { waiting = items } else { picked(items) }
                     },
                     close: { browsing = false },
                     useSystemPicker: {

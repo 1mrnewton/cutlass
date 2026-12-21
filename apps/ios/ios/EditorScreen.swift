@@ -68,9 +68,15 @@ struct EditorScreen: View {
 
     /// Clips picked at home, waiting for the project to open.
     @State private var bringing: [PickedMedia]
+    /// The tool tapped on the Tools tab, waiting for its clip or its words.
+    @State private var starting: QuickTool?
 
-    init(project: ProjectSummary, bringing: [PickedMedia] = [], home: @escaping () -> Void) {
+    init(
+        project: ProjectSummary, bringing: [PickedMedia] = [], tool: QuickTool? = nil,
+        home: @escaping () -> Void
+    ) {
         name = project.name
+        _starting = State(initialValue: tool)
         _bringing = State(initialValue: bringing)
         self.home = home
         _model = State(initialValue: EditorModel(project: project.path))
@@ -79,11 +85,19 @@ struct EditorScreen: View {
     var body: some View {
         editor
             .onChange(of: model.isOpening, initial: true) { _, opening in
-                guard !opening, !bringing.isEmpty else { return }
+                guard !opening else { return }
+                if starting?.kind == .textToSpeech {
+                    model.say("Type the words to say, then tap the check")
+                    panel = .text(nil)
+                }
+                guard !bringing.isEmpty else { return }
                 let items = bringing
                 bringing = []
                 // A new cut starts at its beginning with nothing selected.
-                importEach(items, inPlace: .main, then: { model.selectedClip = nil }) {
+                importEach(items, inPlace: .main, then: {
+                    model.selectedClip = nil
+                    startTool()
+                }) {
                     model.importFile(at: $0, libraryId: $1)
                 }
             }
@@ -95,6 +109,27 @@ struct EditorScreen: View {
                 if GapsBench.steps != nil { await GapsBench.run(model) }
             }
         #endif
+    }
+
+    /// Open the tool picked on the Tools tab on the clip just brought in. A
+    /// clip that did not come in has said why already.
+    private func startTool() {
+        guard let tool = starting else { return }
+        starting = nil
+        guard let clip = model.lanes.first(where: \.main)?.clips.first else { return }
+        model.selectedClip = clip.id
+        if tool.kind == .captions {
+            model.autoCaptions()
+        } else {
+            use(ToolItem(kind: tool.kind, label: tool.name, ready: true, opens: nil))
+        }
+    }
+
+    /// The words are in: go on to the voice when that is what they are for.
+    private func closeText() {
+        let says = starting?.kind == .textToSpeech
+        starting = nil
+        panel = says && model.selectedClip != nil ? .textToSpeech : nil
     }
 
     /// The system's bar over the editor: Home, the project's name, Export.
@@ -554,7 +589,7 @@ struct EditorScreen: View {
             TransitionsPanel(model: model) { self.panel = nil }
                 .transition(.move(edge: .bottom))
         } else if case let .text(clip) = panel {
-            TextPanel(model: model, clip: clip) { self.panel = nil }
+            TextPanel(model: model, clip: clip, close: closeText)
                 .id(clip ?? "new")
                 .transition(.move(edge: .bottom))
         } else if let panel, let clip = model.selection {

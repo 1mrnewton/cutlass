@@ -156,6 +156,8 @@ leaveCompound  Logout03Icon
 
 captionPresets TextFontIcon
 textToSpeech   AiVoiceGeneratorIcon
+# The phones' Tools tab.
+tools          ToolsIcon
 # The phones' sound tools; Normalize, Enhance voice and Reduce noise use
 # the desktop's marks above. Sound opens them from a clip's bar.
 sound          SpeakerIcon

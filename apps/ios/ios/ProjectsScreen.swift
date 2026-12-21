@@ -20,6 +20,7 @@ struct AppScreen: View {
     private struct Opened: Identifiable {
         let project: ProjectSummary
         var bringing: [PickedMedia] = []
+        var tool: QuickTool?
         var id: String { project.path }
     }
 
@@ -30,13 +31,13 @@ struct AppScreen: View {
     @State private var closed = 0
 
     var body: some View {
-        HomeScreen(picks: picks, closed: closed) { project, items in
-            open = Opened(project: project, bringing: items)
+        HomeScreen(picks: picks, closed: closed) { project, items, tool in
+            open = Opened(project: project, bringing: items, tool: tool)
         }
         // Read once more after the editor is gone: letting go of the
         // project can still write to it.
         .fullScreenCover(item: $open, onDismiss: { closed += 1 }) { opened in
-            EditorScreen(project: opened.project, bringing: opened.bringing) {
+            EditorScreen(project: opened.project, bringing: opened.bringing, tool: opened.tool) {
                 closed += 1
                 open = nil
             }

@@ -25,8 +25,9 @@ use cutlass_model::{Draft, MaterialRef, MaterialTransition, Micros, Segment, Tra
 use cutlass_picture::CpuBytes;
 
 use crate::EvalError;
-use crate::media::video_picture;
-use crate::nest::{NestPass, picture_at};
+use crate::gpu::GpuLayer;
+use crate::media::{video_picture, video_side};
+use crate::nest::{NestPass, picture_at, side_at};
 
 pub(crate) struct Cut {
     outgoing_track: usize,
@@ -71,7 +72,18 @@ impl Cut {
 
 pub(crate) struct Prepared {
     cuts: Vec<Cut>,
-    pictures: HashMap<(usize, usize), CpuBytes>,
+    sides: HashMap<(usize, usize), Side>,
+}
+
+/// One clip of a transition over the whole canvas.
+#[derive(Clone)]
+pub(crate) enum Side {
+    /// Its picture, for a frame composed on the CPU.
+    Cpu(CpuBytes),
+    /// What draws it, for a frame drawn on the GPU. No pixel is read: a
+    /// decoded picture is converted and placed there, as it is outside a
+    /// transition.
+    Gpu(Vec<GpuLayer>),
 }
 
 impl Prepared {
@@ -79,25 +91,24 @@ impl Prepared {
         &self.cuts
     }
 
-    pub(crate) fn picture(&self, track: usize, segment: usize) -> Option<&CpuBytes> {
-        self.pictures.get(&(track, segment))
+    pub(crate) fn side(&self, track: usize, segment: usize) -> Option<&Side> {
+        self.sides.get(&(track, segment))
     }
 }
 
-/// Pictures for the side of each cut that does not cover `time`, and for
-/// a compound clip that covers it when compounds are left for the GPU:
-/// the mix is made on the CPU, so both sides need their pixels.
+/// The side of each cut that does not cover `time`, which no layer of the
+/// frame draws, and a compound clip that covers it when the GPU does not
+/// place that compound (`unplaced`, by track and segment).
 pub(crate) fn prepare<D: Device>(
     draft: &Draft,
     store: &dyn PackageStore,
     time: Micros,
-    width: u32,
-    height: u32,
+    unplaced: &[(usize, usize)],
     pass: &mut NestPass<'_, D>,
 ) -> Result<Prepared, EvalError<D::Error>> {
     let mut cuts = cuts_at(draft, time);
     cuts.retain(|cut| is_fade(store, draft, cut));
-    let mut pictures = HashMap::new();
+    let mut sides = HashMap::new();
     for cut in &cuts {
         let (track, segment, when) = cut.partner();
         let Some(partner) = draft
@@ -107,37 +118,36 @@ pub(crate) fn prepare<D: Device>(
         else {
             continue;
         };
-        match draft.materials.get(partner.material_id.as_str()) {
-            Some(MaterialRef::Video(_)) => {
-                if let Some(bytes) =
-                    video_picture(draft, partner, pass.media, width, height, when, pass.clips)
-                {
-                    pictures.insert((track, segment), bytes);
-                }
+        let canvas = (pass.width, pass.height);
+        let side = match draft.materials.get(partner.material_id.as_str()) {
+            Some(MaterialRef::Video(_)) if pass.gpu => {
+                video_side(draft, partner, pass.media, canvas, when, pass.clips).map(Side::Gpu)
             }
-            Some(MaterialRef::Draft(_)) => {
-                if let Some(bytes) = picture_at(draft, partner, when, pass)? {
-                    pictures.insert((track, segment), bytes);
-                }
+            Some(MaterialRef::Video(_)) => video_picture(
+                draft, partner, pass.media, canvas.0, canvas.1, when, pass.clips,
+            )
+            .map(Side::Cpu),
+            Some(MaterialRef::Draft(_)) if pass.gpu => {
+                side_at(draft, partner, when, pass)?.map(Side::Gpu)
             }
-            _ => {}
+            Some(MaterialRef::Draft(_)) => picture_at(draft, partner, when, pass)?.map(Side::Cpu),
+            _ => None,
+        };
+        if let Some(side) = side {
+            sides.insert((track, segment), side);
         }
-        let (track, segment) = cut.cover();
-        if pass.gpu
+        let cover = cut.cover();
+        if unplaced.contains(&cover)
             && let Some(covering) = draft
                 .tracks
-                .get(track)
-                .and_then(|item| item.segments.get(segment))
-            && matches!(
-                draft.materials.get(covering.material_id.as_str()),
-                Some(MaterialRef::Draft(_))
-            )
-            && let Some(bytes) = picture_at(draft, covering, time, pass)?
+                .get(cover.0)
+                .and_then(|item| item.segments.get(cover.1))
+            && let Some(layers) = side_at(draft, covering, time, pass)?
         {
-            pictures.insert((track, segment), bytes);
+            sides.insert(cover, Side::Gpu(layers));
         }
     }
-    Ok(Prepared { cuts, pictures })
+    Ok(Prepared { cuts, sides })
 }
 
 /// One moment of the transition on a cut: what it draws and how far along
@@ -559,41 +569,39 @@ mod tests {
                 None,
             )
             .expect("layers");
-            let flat = format!("{:?}", layers.layers);
-            assert!(!flat.contains("Cut("), "no mask over the mix at {time}");
-            let (outgoing, incoming) = layers
-                .layers
-                .iter()
-                .find_map(|layer| match &layer.source {
-                    crate::GpuSource::Transition {
-                        outgoing, incoming, ..
-                    } => Some((outgoing.rgba()[..4].to_vec(), incoming.rgba()[..4].to_vec())),
-                    _ => None,
-                })
-                .or_else(|| {
-                    layers.layers.iter().find_map(|layer| match &layer.source {
-                        crate::GpuSource::Nested(child) => {
-                            child.layers.iter().find_map(|inner| match &inner.source {
-                                crate::GpuSource::Transition {
-                                    outgoing, incoming, ..
-                                } => Some((
-                                    outgoing.rgba()[..4].to_vec(),
-                                    incoming.rgba()[..4].to_vec(),
-                                )),
-                                _ => None,
-                            })
-                        }
-                        _ => None,
-                    })
-                })
-                .expect("a transition layer");
-            assert_eq!(
-                outgoing,
-                [255, 0, 0, 255],
-                "the red corner, whole, at {time}"
-            );
-            assert_eq!(incoming[3], 0, "the blue corner, cut away, at {time}");
+            let cuts = |layers: &crate::FrameLayers| {
+                layers
+                    .layers
+                    .iter()
+                    .filter(|layer| matches!(layer.source, crate::GpuSource::Cut(_)))
+                    .count()
+            };
+            assert_eq!(cuts(&layers), 0, "no mask over the mix at {time}");
+            let [layer] = &layers.layers[..] else {
+                panic!("the mix alone at {time}: {:?}", layers.layers);
+            };
+            let crate::GpuSource::Transition {
+                outgoing, incoming, ..
+            } = &layer.source
+            else {
+                panic!("a transition at {time}: {layer:?}");
+            };
+            assert_eq!(cuts(outgoing), 0, "the red side is whole at {time}");
+            assert_eq!(cuts(incoming), 1, "the blue side is cut at {time}");
         }
+    }
+
+    /// The colour of a side drawn from one colour clip, in a compound or
+    /// not.
+    fn colour(side: &crate::FrameLayers) -> Vec<u8> {
+        side.layers
+            .iter()
+            .find_map(|layer| match &layer.source {
+                crate::GpuSource::Rgba(picture) => Some(picture.rgba()[..4].to_vec()),
+                crate::GpuSource::Nested(child) => Some(colour(child)),
+                _ => None,
+            })
+            .expect("a colour")
     }
 
     #[test]
@@ -725,7 +733,7 @@ mod tests {
                 .find_map(|layer| match &layer.source {
                     crate::GpuSource::Transition {
                         outgoing, incoming, ..
-                    } => Some((outgoing.rgba()[..4].to_vec(), incoming.rgba()[..4].to_vec())),
+                    } => Some((colour(outgoing), colour(incoming))),
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("no transition at {time}: {:?}", layers.layers));
@@ -814,12 +822,7 @@ mod tests {
                     t,
                     outgoing,
                     incoming,
-                } => Some((
-                    *kind,
-                    *t,
-                    outgoing.rgba()[..4].to_vec(),
-                    incoming.rgba()[..4].to_vec(),
-                )),
+                } => Some((*kind, *t, colour(outgoing), colour(incoming))),
                 _ => None,
             })
             .collect();

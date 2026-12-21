@@ -766,6 +766,9 @@ fn decodes_on_gpu(frame: &cutlass_eval::FrameLayers) -> bool {
         | cutlass_eval::GpuSource::Erase(child)
         | cutlass_eval::GpuSource::Matte { layers: child, .. } => decodes_on_gpu(child),
         cutlass_eval::GpuSource::BodyEffect { subject, .. } => decodes_on_gpu(subject),
+        cutlass_eval::GpuSource::Transition {
+            outgoing, incoming, ..
+        } => decodes_on_gpu(outgoing) && decodes_on_gpu(incoming),
         cutlass_eval::GpuSource::Rgba(_)
         | cutlass_eval::GpuSource::Effect(..)
         | cutlass_eval::GpuSource::Glass { .. }
@@ -777,8 +780,7 @@ fn decodes_on_gpu(frame: &cutlass_eval::FrameLayers) -> bool {
         | cutlass_eval::GpuSource::Relight { .. }
         | cutlass_eval::GpuSource::Retouch(_)
         | cutlass_eval::GpuSource::Package(_)
-        | cutlass_eval::GpuSource::Vector(_)
-        | cutlass_eval::GpuSource::Transition { .. } => false,
+        | cutlass_eval::GpuSource::Vector(_) => false,
     })
 }
 
@@ -794,6 +796,9 @@ fn decodes_in_place(frame: &cutlass_eval::FrameLayers) -> bool {
         | cutlass_eval::GpuSource::Erase(child)
         | cutlass_eval::GpuSource::Matte { layers: child, .. } => decodes_in_place(child),
         cutlass_eval::GpuSource::BodyEffect { subject, .. } => decodes_in_place(subject),
+        cutlass_eval::GpuSource::Transition {
+            outgoing, incoming, ..
+        } => decodes_in_place(outgoing) && decodes_in_place(incoming),
         cutlass_eval::GpuSource::Rgba(_)
         | cutlass_eval::GpuSource::Effect(..)
         | cutlass_eval::GpuSource::Glass { .. }
@@ -805,8 +810,7 @@ fn decodes_in_place(frame: &cutlass_eval::FrameLayers) -> bool {
         | cutlass_eval::GpuSource::Relight { .. }
         | cutlass_eval::GpuSource::Retouch(_)
         | cutlass_eval::GpuSource::Package(_)
-        | cutlass_eval::GpuSource::Vector(_)
-        | cutlass_eval::GpuSource::Transition { .. } => false,
+        | cutlass_eval::GpuSource::Vector(_) => false,
     })
 }
 
@@ -1395,6 +1399,69 @@ fn an_hdr_movie_converts_on_the_gpu_like_the_cpu() {
         })
         .collect();
     assert_eq!(tones, [cutlass_eval::ToneCurve::Hlg]);
+}
+
+/// The movie cut at 0.52 s, its second part turned and shrunk, with
+/// transition `KIND` over the cut: 0.5 s is just before its middle.
+fn joined_by<const KIND: usize>(draft: &mut Draft) {
+    let key = ["dissolve", "wipe-left", "blur", "slide-left"][KIND];
+    let row = &mut draft.tracks[0].segments;
+    row.retain(|segment| segment.id.as_str() == "movie");
+    let mut after = row[0].clone();
+    after.id = cutlass_model::SegmentId::new("after");
+    after.target = TimeRange::new(520_000, 480_000);
+    after.source_range = Some(TimeRange::new(100_000, 480_000));
+    after.clip.scale = cutlass_model::Point::new(0.7, 0.7);
+    after.clip.rotation = 15.0;
+    row[0].target = TimeRange::new(0, 520_000);
+    row[0].source_range = Some(TimeRange::new(0, 520_000));
+    row[0].extra_material_refs.push("join".into());
+    row.push(after);
+    draft
+        .materials
+        .transitions
+        .push(cutlass_model::MaterialTransition {
+            id: "join".into(),
+            effect_id: format!("cutlass-{key}"),
+            duration: Micros(400_000),
+            is_overlap: true,
+            ..cutlass_model::MaterialTransition::default()
+        });
+}
+
+/// Both sides of a transition between movies are converted and placed on
+/// the GPU, neither copied out of the decoder's surface, and the mix is the
+/// CPU's. Made on the CPU, each frame of a blend between two phone movies
+/// took most of a second, so the preview jumped over it.
+#[test]
+fn a_transition_between_movies_stays_on_the_gpu_and_matches_the_cpu() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+    let Some(renderer) = importing_renderer() else {
+        eprintln!("skipped: no GPU");
+        return;
+    };
+    let fonts = crate::face::installed();
+    let readers = crate::readers::installed_readers();
+    let cases: [(&str, Edit); 4] = [
+        ("joined by a dissolve", joined_by::<0>),
+        ("joined by a wipe", joined_by::<1>),
+        ("joined by a blur", joined_by::<2>),
+        ("joined by a slide", joined_by::<3>),
+    ];
+    for file in [
+        "16929689_1920_1080_30fps.mp4",
+        "15215997_3840_2160_60fps.mp4",
+        "IMG_9196.MOV",
+    ] {
+        let path = root.join(file);
+        if !path.is_file() {
+            eprintln!("skipped: ../local-files/{file} is missing");
+            continue;
+        }
+        for (name, edit) in cases {
+            gpu_matches_cpu(&renderer, &fonts, &readers, &path, name, (960, 540), edit);
+        }
+    }
 }
 
 /// The GPU layers for `path` under `edit` match the CPU frame at 0.5 s: at

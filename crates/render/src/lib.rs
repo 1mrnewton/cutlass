@@ -625,55 +625,33 @@ impl Renderer {
                     outgoing,
                     incoming,
                 } => {
-                    let (mut outgoing, mut incoming, size) =
-                        self.two_sides(outgoing, incoming, full)?;
-                    let canvas = Placement::canvas(size.0, size.1);
-                    if let Some(recipe) = kind.recipe() {
-                        let uploaded =
-                            self.crossed(encoder, &outgoing, &incoming, &recipe.at(*t), size);
-                        bound.push(self.layers.bind(
-                            &self.pool,
-                            device,
-                            queue,
-                            &uploaded,
-                            fit(canvas),
-                        ));
-                        continue;
-                    }
-                    let radius = cutlass_effects::transition_blur_radius(size.0, size.1, *t);
-                    if *kind == cutlass_effects::TransitionKind::Blur && radius > 0 {
-                        outgoing = self.blurred(encoder, &outgoing, canvas, radius, size);
-                        incoming = self.blurred(encoder, &incoming, canvas, radius, size);
-                    }
-                    let Some(transition) = self.transition.ready() else {
-                        // Turned off: a plain cut halfway through.
-                        let side = if *t < 0.5 { outgoing } else { incoming };
-                        bound.push(
-                            self.layers
-                                .bind(&self.pool, device, queue, &side, fit(canvas)),
-                        );
-                        continue;
-                    };
-                    let mixed = blur::scratch(&self.pool, device, size);
-                    transition.run(
-                        device,
-                        queue,
-                        encoder,
-                        &outgoing.views[0],
-                        &incoming.views[0],
-                        &mixed,
-                        (*kind, *t, size),
-                    );
-                    let uploaded = layer::Uploaded {
-                        views: [mixed.clone(), mixed.clone(), mixed],
-                        size,
-                        yuv: false,
-                        tone: cutlass_gpu::YuvTone::NONE,
-                        interleaved: false,
-                    };
+                    let (outgoing, incoming, size) = self.two_sides(outgoing, incoming, full)?;
+                    let mixed = self.blended(encoder, (*kind, *t), outgoing, incoming, size);
+                    let placement = fit(Placement::canvas(size.0, size.1));
                     bound.push(
                         self.layers
-                            .bind(&self.pool, device, queue, &uploaded, fit(canvas)),
+                            .bind(&self.pool, device, queue, &mixed, placement),
+                    );
+                }
+                Layer::ClipTransition {
+                    kind,
+                    t,
+                    outgoing,
+                    incoming,
+                } => {
+                    // Each side whole on its own canvas, as a compound is,
+                    // then the mix is shrunk.
+                    let mut side = |layers: &[Layer<'_>]| {
+                        let view = blur::scratch(&self.pool, device, full);
+                        self.draw_into(encoder, &view, full, layers, full)?;
+                        Ok::<_, RenderError>(canvas_picture(view, full))
+                    };
+                    let (outgoing, incoming) = (side(outgoing)?, side(incoming)?);
+                    let mixed = self.blended(encoder, (*kind, *t), outgoing, incoming, full);
+                    let placement = fit(Placement::canvas(full.0, full.1));
+                    bound.push(
+                        self.layers
+                            .bind(&self.pool, device, queue, &mixed, placement),
                     );
                 }
                 Layer::Crossing {
@@ -1057,6 +1035,43 @@ impl Renderer {
         let incoming =
             layer::Pipelines::upload_pixels(&self.pool, &self.device, &self.queue, incoming)?;
         Ok((outgoing, incoming, whole))
+    }
+
+    /// Moment `t` of a built-in transition as a picture the size of its two
+    /// sides.
+    fn blended(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        (kind, t): (cutlass_effects::TransitionKind, f32),
+        mut outgoing: layer::Uploaded,
+        mut incoming: layer::Uploaded,
+        size: (u32, u32),
+    ) -> layer::Uploaded {
+        let (device, queue) = (&self.device, &self.queue);
+        if let Some(recipe) = kind.recipe() {
+            return self.crossed(encoder, &outgoing, &incoming, &recipe.at(t), size);
+        }
+        let canvas = Placement::canvas(size.0, size.1);
+        let radius = cutlass_effects::transition_blur_radius(size.0, size.1, t);
+        if kind == cutlass_effects::TransitionKind::Blur && radius > 0 {
+            outgoing = self.blurred(encoder, &outgoing, canvas, radius, size);
+            incoming = self.blurred(encoder, &incoming, canvas, radius, size);
+        }
+        let Some(transition) = self.transition.ready() else {
+            // Turned off: a plain cut halfway through.
+            return if t < 0.5 { outgoing } else { incoming };
+        };
+        let mixed = blur::scratch(&self.pool, device, size);
+        transition.run(
+            device,
+            queue,
+            encoder,
+            &outgoing.views[0],
+            &incoming.views[0],
+            &mixed,
+            (kind, t, size),
+        );
+        canvas_picture(mixed, size)
     }
 
     /// One moment of a transition recipe as a picture: each side through

@@ -1333,6 +1333,38 @@ pub(crate) fn video_picture(
     time: Micros,
     clips: &mut OpenClips,
 ) -> Option<CpuBytes> {
+    let placed = placed_alone(draft, segment, media, (width, height), time, clips)?;
+    match placed.sample(time) {
+        Sample::Ready(Picture::Cpu(bytes)) => Some(bytes),
+        Sample::Ready(Picture::Platform(_)) | Sample::Miss => None,
+    }
+}
+
+/// What [`video_picture`] draws, as layers for the GPU: the decoded picture
+/// and where it goes, with no pixel read here. A clip the GPU path does not
+/// cover is its CPU picture.
+pub(crate) fn video_side(
+    draft: &Draft,
+    segment: &Segment,
+    media: &ReaderFactory,
+    canvas: (u32, u32),
+    time: Micros,
+    clips: &mut OpenClips,
+) -> Option<Vec<GpuLayer>> {
+    let placed = placed_alone(draft, segment, media, canvas, time, clips)?;
+    placed.gpu(time).or_else(|| placed.on_cpu(time))
+}
+
+/// One video segment placed on the canvas at `time`, whether or not it
+/// covers the time being drawn. A failed open is not kept.
+fn placed_alone<'a>(
+    draft: &Draft,
+    segment: &Segment,
+    media: &ReaderFactory,
+    (width, height): (u32, u32),
+    time: Micros,
+    clips: &'a mut OpenClips,
+) -> Option<Placed<'a>> {
     if !segment.visible || segment.source_range.is_none() {
         return None;
     }
@@ -1360,7 +1392,7 @@ pub(crate) fn video_picture(
     let matte = clips.matte(&segment.id).map(MatteFrom::Made).zip(matting);
     // A picture drawn alone has no body effects run over it.
     let subject = None;
-    let placed = Placed {
+    Some(Placed {
         source,
         width,
         height,
@@ -1373,11 +1405,7 @@ pub(crate) fn video_picture(
         retouch,
         matte,
         subject,
-    };
-    match placed.sample(time) {
-        Sample::Ready(Picture::Cpu(bytes)) => Some(bytes),
-        Sample::Ready(Picture::Platform(_)) | Sample::Miss => None,
-    }
+    })
 }
 
 pub(crate) fn backdrop_for(

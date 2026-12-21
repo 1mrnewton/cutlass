@@ -220,6 +220,14 @@ pub enum Layer<'a> {
         outgoing: crate::Pixels<'a>,
         incoming: crate::Pixels<'a>,
     },
+    /// [`Self::Transition`] between two clips still to be drawn: each side
+    /// is layers drawn on a canvas the size of this one.
+    ClipTransition {
+        kind: cutlass_effects::TransitionKind,
+        t: f32,
+        outgoing: Vec<Layer<'a>>,
+        incoming: Vec<Layer<'a>>,
+    },
     /// One moment of a transition recipe from `outgoing` to `incoming`,
     /// both the size of the canvas: each picture through its own steps,
     /// then the swap. A [`Self::Transition`] whose kind is a recipe draws

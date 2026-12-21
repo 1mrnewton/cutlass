@@ -102,13 +102,13 @@ pub enum GpuSource {
     /// A Lottie frame as geometry, drawn on a canvas of the scene's size
     /// by the renderer's vector pass, then placed like a picture.
     Vector(Arc<cutlass_lottie::Scene>),
-    /// Moment `t` of a built-in transition between two canvas-sized
-    /// premultiplied pictures.
+    /// Moment `t` of a built-in transition between two clips, each drawn
+    /// on a canvas the size of the frame.
     Transition {
         kind: TransitionKind,
         t: f32,
-        outgoing: CpuBytes,
-        incoming: CpuBytes,
+        outgoing: Box<FrameLayers>,
+        incoming: Box<FrameLayers>,
     },
 }
 
@@ -553,20 +553,21 @@ impl GpuLayer {
         }
     }
 
-    /// A transition between two canvas-sized pictures.
+    /// A transition between two clips, each on a canvas the size of the
+    /// frame.
     pub(crate) fn transition(
         kind: TransitionKind,
         t: f32,
-        outgoing: CpuBytes,
-        incoming: CpuBytes,
+        outgoing: FrameLayers,
+        incoming: FrameLayers,
     ) -> Self {
-        let placement = Placement::canvas(outgoing.width(), outgoing.height());
+        let placement = Placement::canvas(outgoing.width, outgoing.height);
         Self {
             source: GpuSource::Transition {
                 kind,
                 t,
-                outgoing,
-                incoming,
+                outgoing: Box::new(outgoing),
+                incoming: Box::new(incoming),
             },
             placement,
             backdrop: None,

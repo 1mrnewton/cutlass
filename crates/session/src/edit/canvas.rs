@@ -1,4 +1,6 @@
-use cutlass_model::{CanvasRatio, Draft, MaterialCanvas, MaterialId, MaterialRef, SegmentId};
+use cutlass_model::{
+    CanvasPattern, CanvasRatio, Draft, MaterialCanvas, MaterialId, MaterialRef, SegmentId,
+};
 
 use super::locate;
 use super::{EditError, ensure_unlocked};
@@ -276,6 +278,7 @@ pub fn set_letterbox_blur(
         };
         canvas.kind = "canvas_blur".to_owned();
         canvas.blur = blur;
+        canvas.pattern = None;
         return Ok(());
     }
     if canvas_id.is_empty() {
@@ -294,6 +297,83 @@ pub fn set_letterbox_blur(
         .extra_material_refs
         .push(canvas_id.clone());
     Ok(())
+}
+
+/// Cover the canvas behind a picture with a drawn background.
+///
+/// `Some` turns the segment's canvas into that pattern, or adds one named
+/// `canvas_id`. `None` removes the segment's canvas, and the material too
+/// once nothing else uses it, so the project color shows. A video or a
+/// composition can hold it.
+pub fn set_letterbox_pattern(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    pattern: Option<&CanvasPattern>,
+    canvas_id: &MaterialId,
+) -> Result<(), EditError> {
+    let Some(pattern) = pattern else {
+        return set_letterbox_blur(draft, segment_id, None, canvas_id);
+    };
+    if !pattern_ok(pattern) {
+        return Err(EditError::LetterboxPattern);
+    }
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    ensure_unlocked(draft.tracks[track_index].attribute)?;
+    let material_id = draft.tracks[track_index].segments[segment_index]
+        .material_id
+        .clone();
+    match draft.materials.get(material_id.as_str()) {
+        Some(MaterialRef::Video(_) | MaterialRef::Draft(_)) => {}
+        Some(_) => return Err(EditError::Letterbox),
+        None => return Err(EditError::MissingMaterial),
+    }
+    if let Some(existing_id) = segment_canvas(draft, track_index, segment_index) {
+        let existing_id = super::own::own(draft, track_index, segment_index, &existing_id)?;
+        let Some(canvas) = draft
+            .materials
+            .canvases
+            .iter_mut()
+            .find(|canvas| canvas.id == existing_id)
+        else {
+            return Err(EditError::MissingMaterial);
+        };
+        canvas.kind = "canvas_pattern".to_owned();
+        canvas.pattern = Some(pattern.clone());
+        return Ok(());
+    }
+    if canvas_id.is_empty() {
+        return Err(EditError::MissingMaterial);
+    }
+    if draft.materials.get(canvas_id.as_str()).is_some() {
+        return Err(EditError::duplicate_material(canvas_id.as_str()));
+    }
+    draft.materials.canvases.push(MaterialCanvas {
+        id: canvas_id.clone(),
+        kind: "canvas_pattern".to_owned(),
+        pattern: Some(pattern.clone()),
+        ..MaterialCanvas::default()
+    });
+    draft.tracks[track_index].segments[segment_index]
+        .extra_material_refs
+        .push(canvas_id.clone());
+    Ok(())
+}
+
+/// Up to six `#RRGGBB` colors and finite settings.
+fn pattern_ok(pattern: &CanvasPattern) -> bool {
+    let hex = |color: &String| {
+        color.len() == 7
+            && color.starts_with('#')
+            && color.bytes().skip(1).all(|byte| byte.is_ascii_hexdigit())
+    };
+    pattern.colors.len() <= 6
+        && pattern.colors.iter().all(hex)
+        && pattern
+            .a
+            .iter()
+            .chain(&pattern.b)
+            .chain([&pattern.grain, &pattern.seed])
+            .all(|value| value.is_finite())
 }
 
 /// The canvas material a segment refers to, if any.

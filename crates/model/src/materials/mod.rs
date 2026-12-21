@@ -31,7 +31,7 @@ pub use camera::{
     field_of_view, lens_for_view,
 };
 pub use caption::{CaptionTemplateInfo, Kept, SubtitleKeywords, TextRange, keywords_in_ranges};
-pub use color::{MaterialCanvas, MaterialColorConfig};
+pub use color::{CanvasPattern, MaterialCanvas, MaterialColorConfig};
 pub use draft::{COMBINATION_KIND, MaterialDraft};
 pub use effect::{
     BloomParams, MAX_GLOW_LEAN, MaterialAnimations, MaterialEffect, MaterialPluginEffect,

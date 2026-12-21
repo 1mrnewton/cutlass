@@ -6,6 +6,7 @@ members = [
     "crates/agent-cloud",
     "crates/ai",
     "crates/audio",
+    "crates/backgrounds",
     "crates/captions",
     "crates/codec",
     "crates/codecs/aac",

@@ -40,6 +40,8 @@ struct MediaBrowser: View {
     @State private var scrollTarget: String?
     /// The Files picker is open.
     @State private var importingFiles = false
+    /// The list of albums is open.
+    @State private var showsSources = false
 
     /// The browser's coordinate space, which tiles report their frames in.
     static let space = "mediaBrowser"
@@ -99,6 +101,15 @@ struct MediaBrowser: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: notice)
+        .sheet(isPresented: $showsSources) {
+            LibrarySourceSheet(
+                title: "Show from", library: library, kinds: Array(kinds.tabs.prefix(1))
+            ) { tab, album in
+                library.tab = tab
+                library.album = album
+                showsSources = false
+            }
+        }
         .fileImporter(
             isPresented: $importingFiles, allowedContentTypes: fileTypes,
             allowsMultipleSelection: most != 1
@@ -137,13 +148,8 @@ struct MediaBrowser: View {
             case .notAsked: askFirst
             case .none: Color.clear.onAppear(perform: useSystemPicker)
             case .all, .some:
-                if kinds.tabs.count > 1 { tabs }
                 if library.access == .some { someBanner }
-                if library.tab == .albums && library.album == nil {
-                    albumList
-                } else {
-                    grid
-                }
+                grid
                 if !picks.isEmpty { addBar }
             }
         }
@@ -151,76 +157,67 @@ struct MediaBrowser: View {
         .animation(.easeOut(duration: 0.15), value: picks.isEmpty)
     }
 
+    /// Close, what the grid shows, and Files, in one row.
     private var header: some View {
-        ZStack {
-            Text(library.album?.title ?? title)
-                .font(.headline)
-                .foregroundStyle(Palette.text)
-                .lineLimit(1)
-                .padding(.horizontal, 52)
-            HStack {
-                if library.album != nil {
-                    Button { library.album = nil } label: {
-                        HugeIcon("chevronLeft")
-                            .foregroundStyle(Palette.text)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Albums")
-                } else {
-                    Button(action: close) {
-                        HugeIcon("close")
-                            .foregroundStyle(Palette.text)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Close")
-                }
-                Spacer()
-                Button { importingFiles = true } label: {
-                    HugeIcon("folder")
-                        .foregroundStyle(Palette.text)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Files")
+        HStack(spacing: 4) {
+            headerButton("close", "Close", action: close)
+            tabs
+                .frame(maxWidth: .infinity)
+                .opacity(library.access == .all || library.access == .some ? 1 : 0)
+            headerButton("folder", "Files") { importingFiles = true }
                 .accessibilityHint("Pick from the Files app")
-            }
         }
         .padding(.horizontal, 6)
-        .frame(height: 48)
+        .frame(height: 52)
     }
 
-    private var title: String {
-        switch kinds {
-        case .all: "Add media"
-        case .videos: "Choose a video"
-        case .photos: "Choose a photo"
+    private func headerButton(
+        _ icon: String, _ label: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HugeIcon(icon)
+                .foregroundStyle(Palette.text)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
+        .accessibilityLabel(label)
     }
 
+    /// The first kind also stands for the albums: its name is the open
+    /// album's, and a tap while it shows opens the list of them.
     private var tabs: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 24) {
             ForEach(kinds.tabs) { tab in
-                let on = library.tab == tab
+                let first = tab == kinds.tabs.first
+                let on = library.tab == tab || (first && library.tab == .albums)
                 Button {
-                    library.tab = tab
+                    if first && on { showsSources = true } else { library.tab = tab }
                 } label: {
-                    VStack(spacing: 6) {
-                        Text(tab.rawValue)
+                    HStack(spacing: 4) {
+                        Text(first ? library.album?.title ?? tab.rawValue : tab.rawValue)
                             .font(.subheadline.weight(on ? .semibold : .regular))
-                            .foregroundStyle(on ? Palette.text : Palette.muted)
+                            .lineLimit(1)
+                        if first {
+                            HugeIcon("chevron", size: 14)
+                                .rotationEffect(.degrees(90))
+                        }
+                    }
+                    .foregroundStyle(on ? Palette.text : Palette.muted)
+                    .frame(height: 44)
+                    .overlay(alignment: .bottom) {
                         Capsule()
                             .fill(on ? Palette.text : .clear)
                             .frame(width: 18, height: 2.5)
+                            .padding(.bottom, 4)
                     }
+                    .contentShape(Rectangle())
                 }
+                // A long album name gives way, not the kinds beside it.
+                .layoutPriority(first ? 0 : 1)
                 .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityHint(first && on ? "Shows your albums" : "")
             }
-            Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
     }
 
     /// Limited access: say so, and offer to change the chosen items.
@@ -315,6 +312,8 @@ struct MediaBrowser: View {
                 } action: { frame in
                     frames.grid = frame
                 }
+                // Another kind or album starts at its newest item.
+                .id(library.album?.id ?? library.tab.rawValue)
                 .onChange(of: scrollTarget) { _, target in
                     guard let target else { return }
                     scroller.scrollTo(target, anchor: .center)
@@ -324,10 +323,6 @@ struct MediaBrowser: View {
             }
         }
         .frame(maxHeight: .infinity)
-    }
-
-    private var albumList: some View {
-        AlbumList(albums: library.albums, thumbnails: library.thumbnails) { library.album = $0 }
     }
 
     private var empty: some View {
@@ -401,38 +396,95 @@ struct MediaBrowser: View {
     }
 }
 
-/// The albums, each with its newest picture, name and count.
-struct AlbumList: View {
-    let albums: [MediaLibrary.Album]
-    let thumbnails: PHCachingImageManager
-    let choose: (MediaLibrary.Album) -> Void
+/// Which items a screen shows: a kind, the Files app, or an album. The
+/// system's own sheet, bar and list, so it looks and closes like every other
+/// sheet on the phone; it floats at half height and stays there.
+struct LibrarySourceSheet: View {
+    let title: String
+    let library: MediaLibrary
+    let kinds: [MediaLibrary.Tab]
+    /// Open the Files app; nil where the screen has its own button for it.
+    var files: (() -> Void)?
+    let choose: (MediaLibrary.Tab, MediaLibrary.Album?) -> Void
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        Group {
-            if albums.isEmpty {
-                Text("No albums")
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.muted)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(albums) { album in
-                            Button { choose(album) } label: {
-                                AlbumRow(album: album, thumbnails: thumbnails) {
-                                    HugeIcon("chevron", size: 16)
-                                        .foregroundStyle(Palette.faint)
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 6)
-                            }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("\(album.title), \(album.count) items")
-                        }
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(kinds) { kindRow($0) }
+                    if let files {
+                        Button(action: files) { label("Files", icon: "folder", chosen: false) }
+                    }
+                }
+                if !library.albums.isEmpty {
+                    Section("Albums") {
+                        ForEach(library.albums) { albumRow($0) }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if #available(iOS 26, *) {
+                        Button(role: .close) { dismiss() }
+                    } else {
+                        Button("Close") { dismiss() }
                     }
                 }
             }
         }
-        .frame(maxHeight: .infinity)
+        .preferredColorScheme(.dark)
+        .onAppear { library.readAlbums() }
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func kindRow(_ tab: MediaLibrary.Tab) -> some View {
+        let chosen = library.album == nil && library.tab == tab
+        let icon = switch tab {
+        case .recents: "clock"
+        case .videos: "video"
+        case .photos: "photo"
+        case .albums: "rectangle.stack"
+        }
+        return Button { choose(tab, nil) } label: {
+            label(tab.rawValue, icon: icon, chosen: chosen)
+        }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func albumRow(_ album: MediaLibrary.Album) -> some View {
+        let chosen = library.album?.id == album.id
+        return Button { choose(.albums, album) } label: {
+            AlbumRow(album: album, thumbnails: library.thumbnails) {
+                if chosen { chosenMark }
+            }
+        }
+        .accessibilityLabel("\(album.title), \(album.count) items")
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func label(_ title: String, icon: String, chosen: Bool) -> some View {
+        HStack {
+            Label {
+                Text(title).foregroundStyle(Palette.text)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(Palette.onGlow)
+            }
+            Spacer()
+            if chosen { chosenMark }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var chosenMark: some View {
+        Image(systemName: "checkmark")
+            .fontWeight(.semibold)
+            .foregroundStyle(Palette.accent)
+            .accessibilityHidden(true)
     }
 }
 

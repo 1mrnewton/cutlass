@@ -47,11 +47,12 @@ final class MediaLibrary {
     enum Kinds {
         case all, videos, photos
 
+        /// The kinds to switch between; albums are chosen from a sheet.
         var tabs: [Tab] {
             switch self {
-            case .all: [.recents, .videos, .photos, .albums]
-            case .videos: [.videos, .albums]
-            case .photos: [.photos, .albums]
+            case .all: [.recents, .videos, .photos]
+            case .videos: [.videos]
+            case .photos: [.photos]
             }
         }
     }

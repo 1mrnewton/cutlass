@@ -152,7 +152,15 @@ struct HomeScreen: View {
                 wantsFiles = false
                 importingFiles = true
             }
-        } content: { sourceSheet }
+        } content: {
+            LibrarySourceSheet(
+                title: "Show clips from", library: library, kinds: [.recents, .videos, .photos],
+                files: {
+                    wantsFiles = true
+                    showsSources = false
+                },
+                choose: show)
+        }
         .newProjectRatio(isPresented: $showsRatios) { start(with: [], ratio: $0) }
         .photosPicker(
             isPresented: $systemPicking, selection: $systemPicked,
@@ -416,85 +424,6 @@ struct HomeScreen: View {
         .background(Palette.inkCard, in: RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal, 16)
         .padding(.top, 6)
-    }
-
-    /// Which clips show: a kind, the Files app, or an album. The system's
-    /// own sheet, bar and list, so it looks and closes like every other
-    /// sheet on the phone; it floats at half height and stays there.
-    private var sourceSheet: some View {
-        NavigationStack {
-            List {
-                Section {
-                    kindRow(.recents, icon: "clock")
-                    kindRow(.videos, icon: "video")
-                    kindRow(.photos, icon: "photo")
-                    Button {
-                        wantsFiles = true
-                        showsSources = false
-                    } label: { sourceLabel("Files", icon: "folder", chosen: false) }
-                }
-                if !library.albums.isEmpty {
-                    Section("Albums") {
-                        ForEach(library.albums) { albumRow($0) }
-                    }
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .navigationTitle("Show clips from")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if #available(iOS 26, *) {
-                        Button(role: .close) { showsSources = false }
-                    } else {
-                        Button("Close") { showsSources = false }
-                    }
-                }
-            }
-        }
-        .preferredColorScheme(.dark)
-        .onAppear { library.readAlbums() }
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
-    }
-
-    private func kindRow(_ tab: MediaLibrary.Tab, icon: String) -> some View {
-        let chosen = library.album == nil && library.tab == tab
-        return Button { show(tab, nil) } label: {
-            sourceLabel(tab.rawValue, icon: icon, chosen: chosen)
-        }
-        .accessibilityAddTraits(chosen ? .isSelected : [])
-    }
-
-    private func albumRow(_ album: MediaLibrary.Album) -> some View {
-        let chosen = library.album?.id == album.id
-        return Button { show(.albums, album) } label: {
-            AlbumRow(album: album, thumbnails: library.thumbnails) {
-                if chosen { chosenMark }
-            }
-        }
-        .accessibilityLabel("\(album.title), \(album.count) items")
-        .accessibilityAddTraits(chosen ? .isSelected : [])
-    }
-
-    private func sourceLabel(_ title: String, icon: String, chosen: Bool) -> some View {
-        HStack {
-            Label {
-                Text(title).foregroundStyle(Palette.text)
-            } icon: {
-                Image(systemName: icon).foregroundStyle(Palette.onGlow)
-            }
-            Spacer()
-            if chosen { chosenMark }
-        }
-        .contentShape(Rectangle())
-    }
-
-    private var chosenMark: some View {
-        Image(systemName: "checkmark")
-            .fontWeight(.semibold)
-            .foregroundStyle(Palette.accent)
-            .accessibilityHidden(true)
     }
 
     /// Show a kind or an album from its newest item, the page at its top.

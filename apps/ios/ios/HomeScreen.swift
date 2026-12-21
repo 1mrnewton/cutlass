@@ -357,20 +357,46 @@ struct HomeScreen: View {
         .padding(.top, 6)
     }
 
+    /// The system's own sheet, bar and list, so it looks and closes like
+    /// every other sheet on the phone. The shown album has a check mark.
     private var albumSheet: some View {
-        VStack(spacing: 0) {
-            Text("Albums")
-                .font(.headline)
-                .foregroundStyle(Palette.text)
-                .frame(height: 56)
-            AlbumList(albums: library.albums, thumbnails: library.thumbnails) { album in
-                library.tab = .albums
-                library.album = album
-                showsAlbums = false
+        NavigationStack {
+            List(library.albums) { album in
+                Button {
+                    library.tab = .albums
+                    library.album = album
+                    showsAlbums = false
+                } label: {
+                    AlbumRow(album: album, thumbnails: library.thumbnails) {
+                        if library.album?.id == album.id {
+                            Image(systemName: "checkmark")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Palette.accent)
+                        }
+                    }
+                }
+                .accessibilityLabel("\(album.title), \(album.count) items")
+                .accessibilityAddTraits(library.album?.id == album.id ? .isSelected : [])
+            }
+            .scrollContentBackground(.hidden)
+            .overlay {
+                if library.albums.isEmpty {
+                    Text("No albums").foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Albums")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if #available(iOS 26, *) {
+                        Button(role: .close) { showsAlbums = false }
+                    } else {
+                        Button("Close") { showsAlbums = false }
+                    }
+                }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Palette.ink)
+        .preferredColorScheme(.dark)
         .onAppear { library.readAlbums() }
         .presentationDetents([.medium, .large])
     }

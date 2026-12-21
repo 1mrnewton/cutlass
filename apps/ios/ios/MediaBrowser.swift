@@ -417,7 +417,14 @@ struct AlbumList: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(albums) { album in
-                            Button { choose(album) } label: { row(album) }
+                            Button { choose(album) } label: {
+                                AlbumRow(album: album, thumbnails: thumbnails) {
+                                    HugeIcon("chevron", size: 16)
+                                        .foregroundStyle(Palette.faint)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 6)
+                            }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("\(album.title), \(album.count) items")
                         }
@@ -427,8 +434,15 @@ struct AlbumList: View {
         }
         .frame(maxHeight: .infinity)
     }
+}
 
-    private func row(_ album: MediaLibrary.Album) -> some View {
+/// An album's newest picture, name and count, and what follows them.
+struct AlbumRow<Trailing: View>: View {
+    let album: MediaLibrary.Album
+    let thumbnails: PHCachingImageManager
+    @ViewBuilder let trailing: Trailing
+
+    var body: some View {
         HStack(spacing: 12) {
             AssetThumbnail(asset: album.cover, side: 64, thumbnails: thumbnails)
                 .frame(width: 64, height: 64)
@@ -443,11 +457,8 @@ struct AlbumList: View {
                     .foregroundStyle(Palette.muted)
             }
             Spacer()
-            HugeIcon("chevron", size: 16)
-                .foregroundStyle(Palette.faint)
+            trailing
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
         .contentShape(Rectangle())
     }
 }

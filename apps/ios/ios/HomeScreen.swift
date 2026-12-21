@@ -69,8 +69,9 @@ struct HomeScreen: View {
 
     /// The glow shown last, so a new home screen does not flash.
     private static var lastGlow: UIImage?
-    private static let glowHeight: CGFloat = 400
+    private static let glowHeight: CGFloat = 430
     private static let pageTop = "home.top"
+    private static let rowStart = "home.blank"
 
     var body: some View {
         ZStack {
@@ -213,32 +214,52 @@ struct HomeScreen: View {
         .padding(.bottom, 14)
     }
 
+    /// Blank first, where it can always be reached, then every project,
+    /// the last edited next to it. The row runs to the screen's edges.
     private var projectRow: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if let last = projects.first {
-                Button { open(last, []) } label: { HomeCard(project: last, wide: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Continues this project")
+        ScrollViewReader { scroller in
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 10) {
+                    blank.id(Self.rowStart)
+                    ForEach(projects, id: \.path) { project in
+                        Button { open(project, []) } label: {
+                            HomeCard(project: project, last: project.path == projects.first?.path)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Continues this project")
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            if projects.count > 1 {
-                Button { open(projects[1], []) } label: { HomeCard(project: projects[1], wide: false) }
-                    .buttonStyle(.plain)
-            }
-            Button { start(with: []) } label: {
-                VStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(.white.opacity(0.1))
-                        .frame(height: HomeCard.height)
-                        .overlay { HugeIcon("plus", size: 24).foregroundStyle(.white) }
+            // A margin, not padding: scrolling to the first card keeps it.
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .scrollIndicators(.hidden)
+            // A project just edited moves to the front: show it there.
+            .onChange(of: projects.first?.path) { scroller.scrollTo(Self.rowStart) }
+        }
+        .padding(.horizontal, -16)
+    }
+
+    private var blank: some View {
+        Button { start(with: []) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(.white.opacity(0.1))
+                    .frame(width: HomeCard.textWidth, height: HomeCard.height)
+                    .overlay { HugeIcon("plus", size: 24).foregroundStyle(.white) }
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Blank")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white)
+                    // The lazy row is as tall as its first card, so this
+                    // one is as tall as a project's.
+                    Text(" ").font(.caption)
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Blank project")
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Blank project")
     }
 
     // MARK: The clips
@@ -572,19 +593,31 @@ private struct StatusBarCover: View {
     }
 }
 
-/// A project in the home row: its picture over its name. The wide one is
-/// the last project, with a play mark and when it was edited.
+/// A project in the home row: its picture in the project's own shape, over
+/// its name and when it was edited. The last one has a play mark.
 struct HomeCard: View {
     let project: ProjectSummary
-    let wide: Bool
+    let last: Bool
     @State private var picture: UIImage?
 
-    static let height: CGFloat = 96
+    static let height: CGFloat = 124
+    /// The least width for the words under a tall, narrow picture.
+    static let textWidth: CGFloat = 84
+
+    /// The picture's width at the row's height. The picture decides once it
+    /// is here; until then the canvas does, so the card keeps its size. A
+    /// very long or very narrow one is cropped to a shape that can be seen.
+    private var width: CGFloat {
+        let size = picture?.size
+            ?? CGSize(width: CGFloat(project.width), height: CGFloat(project.height))
+        guard size.width > 0, size.height > 0 else { return Self.height }
+        return (Self.height * min(2.4, max(0.45, size.width / size.height))).rounded()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Color.white.opacity(0.08)
-                .frame(width: wide ? 160 : Self.height, height: Self.height)
+                .frame(width: width, height: Self.height)
                 .overlay {
                     if let picture {
                         Image(uiImage: picture).resizable().scaledToFill()
@@ -594,7 +627,7 @@ struct HomeCard: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(alignment: .bottomLeading) {
-                    if wide {
+                    if last {
                         HugeIcon("play", size: 14)
                             .foregroundStyle(.white)
                             .frame(width: 28, height: 28)
@@ -606,18 +639,16 @@ struct HomeCard: View {
                 Text(project.name)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
-                    .lineLimit(1)
-                if wide {
-                    Text(editedLabel(
-                        modifiedMs: project.modifiedMs,
-                        nowMs: Int64(Date.now.timeIntervalSince1970 * 1000)))
-                        .font(.caption)
-                        .foregroundStyle(Palette.onGlow)
-                        .lineLimit(1)
-                }
+                Text(editedLabel(
+                    modifiedMs: project.modifiedMs,
+                    nowMs: Int64(Date.now.timeIntervalSince1970 * 1000)))
+                    .font(.caption)
+                    .foregroundStyle(Palette.onGlow)
+                    .minimumScaleFactor(0.8)
             }
+            .lineLimit(1)
         }
-        .frame(width: wide ? 160 : Self.height, alignment: .leading)
+        .frame(width: max(width, Self.textWidth), alignment: .leading)
         .contentShape(Rectangle())
         .task(id: project.modifiedMs) {
             picture = await ProjectPictures.picture(of: project.path)

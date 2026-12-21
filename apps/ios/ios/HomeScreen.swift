@@ -73,6 +73,8 @@ struct HomeScreen: View {
     private static let glowHeight: CGFloat = 390
     private static let pageTop = "home.top"
     private static let rowStart = "home.blank"
+    /// How many projects the row shows; the rest are on the page of all.
+    private static let recents = 8
 
     var body: some View {
         ZStack {
@@ -182,26 +184,6 @@ struct HomeScreen: View {
 
     private var top: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !projects.isEmpty {
-                HStack {
-                    Text("Projects")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    Button { showsAll = true } label: {
-                        HStack(spacing: 4) {
-                            Text("All \(projects.count)")
-                                .font(.subheadline.monospacedDigit())
-                            HugeIcon("chevron", size: 14)
-                        }
-                        .foregroundStyle(Palette.onGlow)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("All \(projects.count) projects")
-                }
-            }
             projectRow
             if let failure {
                 Text(failure)
@@ -211,23 +193,28 @@ struct HomeScreen: View {
             }
         }
         .padding(.horizontal, 16)
+        .padding(.top, 10)
         .padding(.bottom, 14)
     }
 
-    /// Blank first, where it can always be reached, then every project,
-    /// the last edited next to it. The row runs to the screen's edges.
+    /// Blank first, where it can always be reached, then the last projects
+    /// edited, newest next to it, and the way to all of them at the end. The
+    /// row runs to the screen's edges.
     private var projectRow: some View {
         ScrollViewReader { scroller in
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 10) {
                     blank.id(Self.rowStart)
-                    ForEach(projects, id: \.path) { project in
+                    ForEach(projects.prefix(Self.recents), id: \.path) { project in
                         Button { open(project, []) } label: {
                             HomeCard(project: project, last: project.path == projects.first?.path)
                         }
                         .buttonStyle(.plain)
                         .accessibilityHint("Continues this project")
                     }
+                    // Also with few projects: renaming, deleting and the
+                    // templates are on that page.
+                    if !projects.isEmpty { seeAll }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -238,6 +225,24 @@ struct HomeScreen: View {
             .onChange(of: projects.first?.path) { scroller.scrollTo(Self.rowStart) }
         }
         .padding(.horizontal, -16)
+    }
+
+    private var seeAll: some View {
+        Button { showsAll = true } label: {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(.white.opacity(0.1))
+                .frame(width: 84, height: HomeCard.height)
+                .overlay {
+                    VStack(spacing: 6) {
+                        HugeIcon("chevron", size: 24)
+                        Text("See all").font(.footnote.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("See all \(projects.count) projects")
     }
 
     private var blank: some View {

@@ -454,7 +454,7 @@ struct AlbumRow<Trailing: View>: View {
                     .lineLimit(1)
                 Text("\(album.count)")
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(Palette.muted)
+                    .foregroundStyle(Palette.onGlow)
             }
             Spacer()
             trailing

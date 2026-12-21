@@ -56,7 +56,11 @@ struct HomeScreen: View {
     @State private var scrollTarget: String?
     @State private var showsAll = false
     @State private var showsAbout = false
-    @State private var showsAlbums = false
+    @State private var showsSources = false
+    /// Files was chosen; its picker opens once the sheet has gone.
+    @State private var wantsFiles = false
+    /// Counts the choices of what to show; each takes the page to its top.
+    @State private var toTop = 0
     @State private var importingFiles = false
     @State private var systemPicking = false
     @State private var systemPicked: [PhotosPickerItem] = []
@@ -64,6 +68,7 @@ struct HomeScreen: View {
     /// The glow shown last, so coming back from a project does not flash.
     private static var lastGlow: UIImage?
     private static let glowHeight: CGFloat = 400
+    private static let pageTop = "home.top"
 
     var body: some View {
         ZStack {
@@ -87,7 +92,12 @@ struct HomeScreen: View {
             Self.lastGlow = made
         }
         .sheet(isPresented: $showsAbout) { AboutSheet() }
-        .sheet(isPresented: $showsAlbums) { albumSheet }
+        .sheet(isPresented: $showsSources) {
+            if wantsFiles {
+                wantsFiles = false
+                importingFiles = true
+            }
+        } content: { sourceSheet }
         .photosPicker(
             isPresented: $systemPicking, selection: $systemPicked,
             matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
@@ -112,6 +122,7 @@ struct HomeScreen: View {
             ScrollView {
                 VStack(spacing: 0) {
                     top
+                        .id(Self.pageTop)
                         .onGeometryChange(for: CGFloat.self, of: \.size.height) { scroll.headerAt = $0 }
                     LazyVGrid(
                         columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3),
@@ -130,6 +141,7 @@ struct HomeScreen: View {
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .named(MediaBrowser.space))
             } action: { frames.grid = $0 }
+            .onChange(of: toTop) { scroller.scrollTo(Self.pageTop, anchor: .top) }
             .onChange(of: scrollTarget) { _, target in
                 guard let target else { return }
                 scroller.scrollTo(target, anchor: .center)
@@ -237,7 +249,7 @@ struct HomeScreen: View {
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                if showsLibrary { sourceMenu }
+                if showsLibrary { sourceButton }
             }
             .padding(.horizontal, 16)
             .frame(height: 44)
@@ -258,16 +270,9 @@ struct HomeScreen: View {
         .background { PinnedBase(scroll: scroll) }
     }
 
-    /// Which clips show: a kind, an album, or the Files app.
-    private var sourceMenu: some View {
-        Menu {
-            Button(MediaLibrary.Tab.recents.rawValue) { library.tab = .recents }
-            Button(MediaLibrary.Tab.videos.rawValue) { library.tab = .videos }
-            Button(MediaLibrary.Tab.photos.rawValue) { library.tab = .photos }
-            Divider()
-            Button(MediaLibrary.Tab.albums.rawValue) { showsAlbums = true }
-            Button("Files") { importingFiles = true }
-        } label: {
+    /// What shows now; a tap opens the sheet to change it.
+    private var sourceButton: some View {
+        Button { showsSources = true } label: {
             HStack(spacing: 4) {
                 Text(library.album?.title ?? library.tab.rawValue)
                     .font(.subheadline)
@@ -280,6 +285,7 @@ struct HomeScreen: View {
             .contentShape(Rectangle())
         }
         .accessibilityLabel("Showing \(library.album?.title ?? library.tab.rawValue)")
+        .accessibilityHint("Chooses which clips show")
     }
 
     @ViewBuilder private var tiles: some View {
@@ -357,48 +363,91 @@ struct HomeScreen: View {
         .padding(.top, 6)
     }
 
-    /// The system's own sheet, bar and list, so it looks and closes like
-    /// every other sheet on the phone. The shown album has a check mark.
-    private var albumSheet: some View {
+    /// Which clips show: a kind, the Files app, or an album. The system's
+    /// own sheet, bar and list, so it looks and closes like every other
+    /// sheet on the phone; it floats at half height and stays there.
+    private var sourceSheet: some View {
         NavigationStack {
-            List(library.albums) { album in
-                Button {
-                    library.tab = .albums
-                    library.album = album
-                    showsAlbums = false
-                } label: {
-                    AlbumRow(album: album, thumbnails: library.thumbnails) {
-                        if library.album?.id == album.id {
-                            Image(systemName: "checkmark")
-                                .fontWeight(.semibold)
-                                .foregroundStyle(Palette.accent)
-                        }
+            List {
+                Section {
+                    kindRow(.recents, icon: "clock")
+                    kindRow(.videos, icon: "video")
+                    kindRow(.photos, icon: "photo")
+                    Button {
+                        wantsFiles = true
+                        showsSources = false
+                    } label: { sourceLabel("Files", icon: "folder", chosen: false) }
+                }
+                if !library.albums.isEmpty {
+                    Section("Albums") {
+                        ForEach(library.albums) { albumRow($0) }
                     }
                 }
-                .accessibilityLabel("\(album.title), \(album.count) items")
-                .accessibilityAddTraits(library.album?.id == album.id ? .isSelected : [])
             }
             .scrollContentBackground(.hidden)
-            .overlay {
-                if library.albums.isEmpty {
-                    Text("No albums").foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("Albums")
+            .navigationTitle("Show clips from")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if #available(iOS 26, *) {
-                        Button(role: .close) { showsAlbums = false }
+                        Button(role: .close) { showsSources = false }
                     } else {
-                        Button("Close") { showsAlbums = false }
+                        Button("Close") { showsSources = false }
                     }
                 }
             }
         }
         .preferredColorScheme(.dark)
         .onAppear { library.readAlbums() }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func kindRow(_ tab: MediaLibrary.Tab, icon: String) -> some View {
+        let chosen = library.album == nil && library.tab == tab
+        return Button { show(tab, nil) } label: {
+            sourceLabel(tab.rawValue, icon: icon, chosen: chosen)
+        }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func albumRow(_ album: MediaLibrary.Album) -> some View {
+        let chosen = library.album?.id == album.id
+        return Button { show(.albums, album) } label: {
+            AlbumRow(album: album, thumbnails: library.thumbnails) {
+                if chosen { chosenMark }
+            }
+        }
+        .accessibilityLabel("\(album.title), \(album.count) items")
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func sourceLabel(_ title: String, icon: String, chosen: Bool) -> some View {
+        HStack {
+            Label {
+                Text(title).foregroundStyle(Palette.text)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(Palette.onGlow)
+            }
+            Spacer()
+            if chosen { chosenMark }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var chosenMark: some View {
+        Image(systemName: "checkmark")
+            .fontWeight(.semibold)
+            .foregroundStyle(Palette.accent)
+            .accessibilityHidden(true)
+    }
+
+    /// Show a kind or an album from its newest item, the page at its top.
+    private func show(_ tab: MediaLibrary.Tab, _ album: MediaLibrary.Album?) {
+        library.tab = tab
+        library.album = album
+        toTop += 1
+        showsSources = false
     }
 
     // MARK: Starting

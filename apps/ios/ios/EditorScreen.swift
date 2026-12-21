@@ -97,21 +97,28 @@ struct EditorScreen: View {
         #endif
     }
 
+    /// The system's bar over the editor: Home, the project's name, Export.
     private var editor: some View {
-        VStack(spacing: 0) {
-            TitleBar(title: name, background: Color(white: 0.06)) {
-                Button {
-                    model.pause()
-                    home()
-                } label: {
-                    HugeIcon("home")
-                        .foregroundStyle(Palette.text)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+        NavigationStack {
+            workspace
+                .navigationTitle(name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            model.pause()
+                            home()
+                        } label: { HugeIcon("home") }
+                            .tint(.white)
+                            .accessibilityLabel("Home")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) { exportButton }
                 }
-                .accessibilityLabel("Home")
-            }
-            .overlay(alignment: .trailing) { exportButton }
+        }
+    }
+
+    private var workspace: some View {
+        VStack(spacing: 0) {
             preview
             transport
             CompoundStrip(model: model)
@@ -252,20 +259,19 @@ struct EditorScreen: View {
 
     /// Export, top right as in the reference phone editor.
     private var exportButton: some View {
-        Button {
+        let ready = model.hasClips && !model.isOpening
+        return Button {
             model.pause()
             exporting = true
         } label: {
             Text("Export")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Palette.exportInk)
-                .padding(.horizontal, 12)
-                .frame(height: 30)
-                .background(Palette.export, in: Capsule())
-                .opacity(model.hasClips ? 1 : 0.4)
+                .fontWeight(.semibold)
+                .foregroundStyle(ready ? Palette.exportInk : Palette.muted)
         }
-        .disabled(!model.hasClips || model.isOpening)
-        .padding(.trailing, 12)
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .tint(Palette.export)
+        .disabled(!ready)
     }
 
     private var preview: some View {

@@ -253,6 +253,21 @@ fn cut_for(draft: &Draft, track_index: usize, cover: usize, time: i64) -> Option
     None
 }
 
+/// When segment `place` of track `track` is first drawn: where the
+/// transition into it starts, or else its own start.
+pub(crate) fn first_drawn(draft: &Draft, track: usize, place: usize) -> Option<Micros> {
+    let segments = &draft.tracks.get(track)?.segments;
+    let start = segments.get(place)?.target.start;
+    let into = segments
+        .iter()
+        .position(|other| {
+            other.target.start.0.checked_add(other.target.duration.0) == Some(start.0)
+        })
+        .and_then(|previous| window_from(draft, track, previous))
+        .filter(|window| window.incoming == place);
+    Some(into.map_or(start, |window| Micros(window.start)))
+}
+
 struct Window {
     outgoing: usize,
     incoming: usize,

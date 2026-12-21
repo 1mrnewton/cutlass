@@ -69,6 +69,9 @@ pub struct Preview {
     reads: u32,
 }
 
+/// How far ahead playback opens clips, as on the desktop.
+const PREROLL: Micros = Micros(1_000_000);
+
 impl Preview {
     /// The phone's codecs and an empty cache.
     #[must_use]
@@ -159,6 +162,14 @@ impl Preview {
     #[must_use]
     pub fn pending(&self) -> bool {
         self.pending
+    }
+
+    /// Open the clips playback reaches within [`PREROLL`] of `time` and
+    /// start decoding them, so a cut or a transition finds its next clip
+    /// ready instead of opening the file on that frame.
+    pub fn preroll(&mut self, session: &Session, root: &Path, time: Micros) {
+        self.cache
+            .preroll(session, &self.readers, Some(root), time, PREROLL);
     }
 
     /// Attach the view the live picture is shown on, or detach it with

@@ -249,6 +249,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::CanvasRatio => "the canvas ratio is not a project ratio".to_owned(),
         EditError::Letterbox => "a letterbox belongs on a picture".to_owned(),
         EditError::LetterboxBlur => "the blur is not a fraction from 0 through 1".to_owned(),
+        EditError::LetterboxPattern => "the background design has a color or setting it cannot use".to_owned(),
         EditError::FrameRate => "the frame rate is not a project rate".to_owned(),
         EditError::ColorSpace => "the color space is not a project color space".to_owned(),
         EditError::Mastering => {

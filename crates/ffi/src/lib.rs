@@ -78,8 +78,8 @@ pub use animate::{
 pub use blend::{PhoneBlend, blend_modes};
 pub use cache::ResourceCache;
 pub use canvas::{
-    BACKGROUND_BLURS, BACKGROUND_COLORS, PhoneBackground, PhoneRatio, phone_background,
-    phone_ratios,
+    BACKGROUND_BLURS, BACKGROUND_COLORS, BackgroundDesign, PhoneBackground, PhoneRatio,
+    background_design_poster, background_designs, phone_background, phone_ratios,
 };
 pub use card::project_card;
 pub use chroma::PhoneChroma;
@@ -760,7 +760,7 @@ impl PhoneHost {
     }
 
     /// Fill the canvas around the main pictures, as one undo step. A blur
-    /// needs a picture on the main lane.
+    /// or a drawn background needs a picture on the main lane.
     pub fn set_background(&mut self, background: &PhoneBackground) -> Result<(), FfiError> {
         if *background == self.background() {
             return Ok(());
@@ -769,7 +769,11 @@ impl PhoneHost {
         let requests =
             canvas::background_requests(self.draft(), background, &taken).ok_or_else(|| {
                 FfiError::Refused {
-                    reason: "add a clip to blur behind".to_owned(),
+                    reason: match background {
+                        PhoneBackground::Pattern(_) => "add a clip to put a background behind",
+                        _ => "add a clip to blur behind",
+                    }
+                    .to_owned(),
                 }
             })?;
         self.apply(self.revision(), &requests)?;
@@ -3036,6 +3040,59 @@ mod tests {
             assert_eq!(first, (0.0, 0.0), "{}", graph.name);
             assert!((last.0 - 1.0).abs() < 1e-9 && (last.1 - 1.0).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn a_drawn_background_goes_behind_every_main_picture_and_draws() {
+        use crate::{PhoneBackground, background_design_poster, background_designs};
+
+        let designs = background_designs();
+        assert!(designs.len() > 40);
+        let name = designs[0].name.clone();
+        let tile = background_design_poster(&name, 8, 6).unwrap();
+        assert_eq!(tile.len(), 8 * 6 * 4);
+        assert!(background_design_poster("no such design", 8, 6).is_none());
+
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let pattern = PhoneBackground::Pattern(name.clone());
+        assert!(host.set_background(&pattern).is_err());
+        for _ in 0..2 {
+            let id = host
+                .import_probed(&fixture("pattern.png"), still(1_000_000))
+                .unwrap();
+            host.append(&id).unwrap();
+        }
+        assert!(
+            host.set_background(&PhoneBackground::Pattern("no such design".to_owned()))
+                .is_err()
+        );
+        host.set_background(&pattern).unwrap();
+        assert_eq!(host.background(), pattern);
+        let canvases = &host.draft().materials.canvases;
+        assert_eq!(canvases.len(), 2);
+        assert!(canvases.iter().all(|canvas| {
+            canvas.kind == "canvas_pattern"
+                && canvas
+                    .pattern
+                    .as_ref()
+                    .is_some_and(|stored| stored.name == name)
+        }));
+
+        host.set_background(&PhoneBackground::Blur(0.05)).unwrap();
+        assert_eq!(host.background(), PhoneBackground::Blur(0.05));
+        assert!(
+            host.draft()
+                .materials
+                .canvases
+                .iter()
+                .all(|canvas| canvas.pattern.is_none())
+        );
+        host.undo().unwrap();
+        assert_eq!(host.background(), pattern);
+        host.set_background(&PhoneBackground::None).unwrap();
+        assert!(host.draft().materials.canvases.is_empty());
     }
 
     #[test]

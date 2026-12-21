@@ -80,6 +80,8 @@ struct HomeScreen: View {
                     .zIndex(1)
             }
             home
+                // Covered by the page of all projects or a preview.
+                .accessibilityHidden(showsAll || previewing != nil)
             if let previewing { preview(previewing) }
         }
         .coordinateSpace(.named(MediaBrowser.space))

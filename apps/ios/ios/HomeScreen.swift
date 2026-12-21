@@ -123,6 +123,7 @@ struct HomeScreen: View {
             }
             // The chosen tab only: each page takes the tint off again.
             .tint(Palette.accent)
+            .modifier(ShrinkingTabBar())
             .accessibilityHidden(previewing != nil)
             // Over the bar too, so the bar and the tiles stay where they are.
             // The two are measured on the screen: a named space does not
@@ -610,6 +611,19 @@ struct HomeScreen: View {
                 showing = nil
             })
         .id(first.localIdentifier)
+    }
+}
+
+/// Scrolling down shrinks the tab bar to the open tab's button, so more of
+/// the page shows; a tap on it, or reaching the page's top, brings the bar
+/// back. Before iOS 26 the bar stays whole.
+private struct ShrinkingTabBar: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+        }
     }
 }
 

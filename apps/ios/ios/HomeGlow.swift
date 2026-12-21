@@ -18,14 +18,6 @@ extension Palette {
 final class HomeScroll {
     /// Points scrolled past the top; negative while pulled down.
     var y: CGFloat = 0
-    /// Where the clips' header reaches the top and stays.
-    var headerAt: CGFloat = .infinity
-
-    /// 0 while the header still moves, 1 once it stays at the top.
-    var pinned: Double {
-        guard headerAt.isFinite else { return 0 }
-        return min(1, max(0, (y - headerAt + 24) / 24))
-    }
 }
 
 /// The color behind the top of the home screen, from the last project's

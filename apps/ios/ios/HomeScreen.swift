@@ -179,10 +179,9 @@ struct HomeScreen: View {
                 VStack(spacing: 0) {
                     top
                         .id(Self.pageTop)
-                        .onGeometryChange(for: CGFloat.self, of: \.size.height) { scroll.headerAt = $0 }
                     LazyVGrid(
                         columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3),
-                        spacing: 2, pinnedViews: [.sectionHeaders]
+                        spacing: 2
                     ) {
                         Section { tiles } header: { clipsHeader }
                     }
@@ -207,7 +206,6 @@ struct HomeScreen: View {
         }
         .background { HomeGlow(picture: glow, height: Self.glowHeight, scroll: scroll) }
         .background(Palette.ink)
-        .overlay(alignment: .top) { StatusBarCover(scroll: scroll) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !picks.ids.isEmpty { tray }
         }
@@ -322,7 +320,6 @@ struct HomeScreen: View {
                 .padding(.bottom, 10)
             }
         }
-        .background { PinnedBase(scroll: scroll) }
     }
 
     /// What shows now; a tap opens the sheet to change it.
@@ -678,30 +675,6 @@ struct FixedTitle: ViewModifier {
             content
                 .navigationTitle(name)
                 .toolbarTitleDisplayMode(.inlineLarge)
-        }
-    }
-}
-
-/// The base behind the clips' header once it stays at the top, so tiles
-/// pass under it. From iOS 26 the title bar's own blur does that.
-private struct PinnedBase: View {
-    let scroll: HomeScroll
-    var body: some View {
-        if #unavailable(iOS 26) { Palette.ink.opacity(scroll.pinned) }
-    }
-}
-
-/// The same base behind the status bar and the title bar, where the system
-/// has no blur of its own.
-private struct StatusBarCover: View {
-    let scroll: HomeScroll
-    var body: some View {
-        if #unavailable(iOS 26) {
-            Color.clear
-                .frame(maxWidth: .infinity)
-                .frame(height: 0)
-                .background(Palette.ink.opacity(scroll.pinned), ignoresSafeAreaEdges: .top)
-                .allowsHitTesting(false)
         }
     }
 }

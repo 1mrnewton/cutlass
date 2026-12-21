@@ -541,8 +541,6 @@ struct LibraryTile: View {
     /// The trimmed part of a video, when it has one.
     let part: ClipPart?
     let showsCircle: Bool
-    /// Hold the tile to preview it, instead of a button on its picture.
-    var holdsToPreview = false
     /// The tile's width in points, for how sharp a picture to ask for.
     var side: CGFloat = 110
     let thumbnails: PHCachingImageManager
@@ -571,19 +569,17 @@ struct LibraryTile: View {
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    if !holdsToPreview {
-                        Button(action: preview) {
-                            HugeIcon("fullScreen", size: 12)
-                                .foregroundStyle(.white)
-                                .frame(width: 22, height: 22)
-                                .background(.black.opacity(0.45), in: Circle())
-                                .padding(5)
-                                .frame(width: 40, height: 40, alignment: .topLeading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Preview")
+                    Button(action: preview) {
+                        HugeIcon("fullScreen", size: 12)
+                            .foregroundStyle(.white)
+                            .frame(width: 22, height: 22)
+                            .background(.black.opacity(0.45), in: Circle())
+                            .padding(5)
+                            .frame(width: 40, height: 40, alignment: .topLeading)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Preview")
                 }
                 .overlay(alignment: .topTrailing) { badge.padding(5) }
                 .overlay(alignment: .bottomLeading) {
@@ -605,7 +601,6 @@ struct LibraryTile: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture(perform: tap)
-                .onLongPressGesture(minimumDuration: 0.35) { if holdsToPreview { preview() } }
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction(named: "Preview", preview)

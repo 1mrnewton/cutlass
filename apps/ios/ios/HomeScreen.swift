@@ -357,7 +357,7 @@ struct HomeScreen: View {
                 let id = asset.localIdentifier
                 LibraryTile(
                     asset: asset, number: picks.number(id), used: false, part: picks.parts[id],
-                    showsCircle: true, holdsToPreview: true, side: 140,
+                    showsCircle: true, side: 140,
                     thumbnails: library.thumbnails,
                     tap: { picks.tap(id) },
                     preview: {

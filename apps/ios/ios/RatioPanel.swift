@@ -32,7 +32,7 @@ struct RatioPanel: View {
 }
 
 /// One ratio: its frame outlined inside a square, and its name under it.
-private struct RatioTile: View {
+struct RatioTile: View {
     let ratio: CanvasRatio
 
     private static let box: CGFloat = 34

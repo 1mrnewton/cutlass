@@ -59,6 +59,10 @@ struct HomeScreen: View {
     @State private var showsAll = false
     @State private var showsAbout = false
     @State private var showsSources = false
+    @State private var showsRatios = false
+    /// The shape tapped in the ratio sheet: the project starts in it once
+    /// the sheet is gone, as the editor cannot cover a sheet that is up.
+    @State private var wantedRatio: String?
     /// Files was chosen; its picker opens once the sheet has gone.
     @State private var wantsFiles = false
     /// Counts the choices of what to show; each takes the page to its top.
@@ -104,6 +108,12 @@ struct HomeScreen: View {
                 importingFiles = true
             }
         } content: { sourceSheet }
+        .sheet(isPresented: $showsRatios) {
+            if let ratio = wantedRatio {
+                wantedRatio = nil
+                start(with: [], ratio: ratio)
+            }
+        } content: { ratioSheet }
         .photosPicker(
             isPresented: $systemPicking, selection: $systemPicked,
             matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
@@ -241,16 +251,16 @@ struct HomeScreen: View {
     }
 
     private var blank: some View {
-        Button { start(with: []) } label: {
+        Button { showsRatios = true } label: {
             RoundedRectangle(cornerRadius: 10)
                 .fill(.white.opacity(0.1))
                 .frame(width: 84, height: HomeCard.height)
                 .overlay { HugeIcon("plus", size: 24).foregroundStyle(.white) }
-                .overlay(alignment: .bottomLeading) { CardTitle(text: "Blank") }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Blank project")
+        .accessibilityLabel("New project")
+        .accessibilityHint("Asks for its aspect ratio")
     }
 
     // MARK: The clips
@@ -378,6 +388,44 @@ struct HomeScreen: View {
         .background(Palette.inkCard, in: RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal, 16)
         .padding(.top, 6)
+    }
+
+    /// The shape of a new project: the editor's own ratios and tiles. A tap
+    /// starts the project.
+    private var ratioSheet: some View {
+        NavigationStack {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(newProjectRatios(), id: \.ratio) { ratio in
+                        Button {
+                            wantedRatio = ratio.ratio
+                            showsRatios = false
+                        } label: { RatioTile(ratio: ratio) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(ratio.label)
+                            .accessibilityHint("Starts a new project")
+                    }
+                }
+            }
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .scrollIndicators(.hidden)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .padding(.top, 8)
+            .navigationTitle("Aspect ratio")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if #available(iOS 26, *) {
+                        Button(role: .close) { showsRatios = false }
+                    } else {
+                        Button("Close") { showsRatios = false }
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.height(152)])
+        .presentationDragIndicator(.visible)
     }
 
     /// Which clips show: a kind, the Files app, or an album. The system's
@@ -526,10 +574,11 @@ struct HomeScreen: View {
         projects = listProjects(root: Places.root)
     }
 
-    /// Make a project, open it and bring `items` onto its main row.
-    private func start(with items: [PickedMedia]) {
+    /// Make a project, open it and bring `items` onto its main row. An
+    /// original canvas takes the shape of the first of them.
+    private func start(with items: [PickedMedia], ratio: String = "original") {
         do {
-            let path = try createProject(root: Places.root)
+            let path = try createProjectIn(root: Places.root, ratio: ratio)
             failure = nil
             guard let made = listProjects(root: Places.root).first(where: { $0.path == path }) else {
                 return reload()

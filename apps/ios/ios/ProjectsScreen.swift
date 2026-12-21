@@ -12,20 +12,26 @@ enum Places {
     nonisolated static let fontFolders = ["/System/Library/Fonts"]
 }
 
-/// The whole app: the project list, or one open project in the editor.
+/// The whole app: the home screen, or one open project in the editor.
 /// There is no stack to go back through; the editor's home button returns
-/// here, and the list is read again.
+/// here, and the projects are read again.
 struct AppScreen: View {
     @State private var open: ProjectSummary?
+    /// The clips picked at home for the project being opened.
+    @State private var bringing: [PickedMedia] = []
+    @State private var picks = HomePicks()
 
     var body: some View {
         Group {
             if let project = open {
-                EditorScreen(project: project) { open = nil }
+                EditorScreen(project: project, bringing: bringing) { open = nil }
                     .id(project.path)
                     .transition(.opacity)
             } else {
-                ProjectsScreen { open = $0 }
+                HomeScreen(picks: picks) { project, items in
+                    bringing = items
+                    open = project
+                }
                     .transition(.opacity)
             }
         }
@@ -40,9 +46,11 @@ struct AppScreen: View {
     }
 }
 
-/// The launch screen: a new-project button and the saved projects, newest
-/// first, as on the desktop. A tap opens the project.
+/// Every project, opened from the home screen: a new-project button, the
+/// saved templates, and the projects newest first, as on the desktop. A tap
+/// opens the project.
 struct ProjectsScreen: View {
+    let back: () -> Void
     let onOpen: (ProjectSummary) -> Void
     @State private var projects: [ProjectSummary] = []
     @State private var failure: String?
@@ -51,7 +59,6 @@ struct ProjectsScreen: View {
     @State private var newName = ""
     /// The project waiting for its delete to be confirmed.
     @State private var deleting: ProjectSummary?
-    @State private var showsAbout = false
     @State private var templates: [TemplateSummary] = []
     /// The project being saved as a template, and the name typed so far.
     @State private var templating: ProjectSummary?
@@ -63,17 +70,15 @@ struct ProjectsScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TitleBar(title: "Projects")
-                .overlay(alignment: .trailing) {
-                    Button { showsAbout = true } label: {
-                        HugeIcon("settings", size: 20)
-                            .foregroundStyle(Palette.text)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .padding(.trailing, 6)
-                    .accessibilityLabel("About")
+            TitleBar(title: "Projects", background: Palette.ink) {
+                Button(action: back) {
+                    HugeIcon("chevronLeft")
+                        .foregroundStyle(Palette.text)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .accessibilityLabel("Home")
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     Button(action: newProject) {
@@ -138,7 +143,7 @@ struct ProjectsScreen: View {
                 .padding(16)
             }
         }
-        .background(Palette.panel)
+        .background(Palette.ink)
         .onAppear(perform: reload)
         // The dialogs hand their project to the buttons: the binding is
         // cleared before a button's action runs.
@@ -187,7 +192,6 @@ struct ProjectsScreen: View {
         } message: { _ in
             Text("Projects made from it keep their clips.")
         }
-        .sheet(isPresented: $showsAbout) { AboutSheet() }
     }
 
     @ViewBuilder private func actions(for project: ProjectSummary) -> some View {
@@ -355,7 +359,7 @@ struct ProjectCard: View {
             .padding(.trailing, 38)
             .frame(maxWidth: .infinity, minHeight: Self.footHeight, alignment: .leading)
         }
-        .background(Palette.bar)
+        .background(Palette.inkCard)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .contentShape(RoundedRectangle(cornerRadius: 12))
         // Asked again after each save, which may have drawn a new picture.
@@ -423,7 +427,7 @@ struct TemplateCard: View {
         }
         .frame(width: 150, alignment: .topLeading)
         .padding(12)
-        .background(Palette.bar, in: RoundedRectangle(cornerRadius: 12))
+        .background(Palette.inkCard, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.accent.opacity(0.5), lineWidth: 1))
         .contentShape(RoundedRectangle(cornerRadius: 12))
     }

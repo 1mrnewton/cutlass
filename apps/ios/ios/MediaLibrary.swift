@@ -113,6 +113,12 @@ final class MediaLibrary {
         return ids.compactMap { byId[$0] }
     }
 
+    /// Read the albums for a list shown apart from the Albums tab.
+    func readAlbums() {
+        guard access == .all || access == .some else { return }
+        albums = findAlbums()
+    }
+
     private func start() {
         guard access == .all || access == .some else { return }
         if watcher == nil {

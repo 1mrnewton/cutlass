@@ -66,14 +66,27 @@ struct EditorScreen: View {
         case text(String?)
     }
 
-    init(project: ProjectSummary, home: @escaping () -> Void) {
+    /// Clips picked at home, waiting for the project to open.
+    @State private var bringing: [PickedMedia]
+
+    init(project: ProjectSummary, bringing: [PickedMedia] = [], home: @escaping () -> Void) {
         name = project.name
+        _bringing = State(initialValue: bringing)
         self.home = home
         _model = State(initialValue: EditorModel(project: project.path))
     }
 
     var body: some View {
         editor
+            .onChange(of: model.isOpening, initial: true) { _, opening in
+                guard !opening, !bringing.isEmpty else { return }
+                let items = bringing
+                bringing = []
+                // A new cut starts at its beginning with nothing selected.
+                importEach(items, inPlace: .main, then: { model.selectedClip = nil }) {
+                    model.importFile(at: $0, libraryId: $1)
+                }
+            }
             .task { if PicksBench.steps != nil { await PicksBench.run(model) } }
         #if DEBUG
             .task {
@@ -740,6 +753,7 @@ struct EditorScreen: View {
     /// placed there, with no copy.
     private func importEach(
         _ items: [PickedMedia], inPlace: EditorModel.Placement? = nil,
+        then done: @escaping () -> Void = {},
         use: @escaping (URL, String?) -> Void
     ) {
         guard !items.isEmpty else { return }
@@ -763,7 +777,10 @@ struct EditorScreen: View {
                     model.show(error)
                 }
             }
-            model.afterSent { model.endImport() }
+            model.afterSent {
+                model.endImport()
+                done()
+            }
         }
     }
 }

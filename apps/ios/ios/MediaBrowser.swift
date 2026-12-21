@@ -326,47 +326,8 @@ struct MediaBrowser: View {
         .frame(maxHeight: .infinity)
     }
 
-    /// The albums, each with its newest picture, name and count.
     private var albumList: some View {
-        Group {
-            if library.albums.isEmpty {
-                Text("No albums")
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.muted)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(library.albums) { album in
-                            Button { library.album = album } label: {
-                                HStack(spacing: 12) {
-                                    AssetThumbnail(asset: album.cover, side: 64, thumbnails: library.thumbnails)
-                                        .frame(width: 64, height: 64)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(album.title)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(Palette.text)
-                                            .lineLimit(1)
-                                        Text("\(album.count)")
-                                            .font(.footnote.monospacedDigit())
-                                            .foregroundStyle(Palette.muted)
-                                    }
-                                    Spacer()
-                                    HugeIcon("chevron", size: 16)
-                                        .foregroundStyle(Palette.faint)
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(album.title), \(album.count) items")
-                        }
-                    }
-                }
-            }
-        }
-        .frame(maxHeight: .infinity)
+        AlbumList(albums: library.albums, thumbnails: library.thumbnails) { library.album = $0 }
     }
 
     private var empty: some View {
@@ -440,9 +401,60 @@ struct MediaBrowser: View {
     }
 }
 
+/// The albums, each with its newest picture, name and count.
+struct AlbumList: View {
+    let albums: [MediaLibrary.Album]
+    let thumbnails: PHCachingImageManager
+    let choose: (MediaLibrary.Album) -> Void
+
+    var body: some View {
+        Group {
+            if albums.isEmpty {
+                Text("No albums")
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.muted)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(albums) { album in
+                            Button { choose(album) } label: { row(album) }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(album.title), \(album.count) items")
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func row(_ album: MediaLibrary.Album) -> some View {
+        HStack(spacing: 12) {
+            AssetThumbnail(asset: album.cover, side: 64, thumbnails: thumbnails)
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(album.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                Text("\(album.count)")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(Palette.muted)
+            }
+            Spacer()
+            HugeIcon("chevron", size: 16)
+                .foregroundStyle(Palette.faint)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+    }
+}
+
 /// One library item: its picture, its length when it is a video, and its
 /// pick number.
-private struct LibraryTile: View {
+struct LibraryTile: View {
     let asset: PHAsset
     let number: UInt32?
     /// A clip in the project plays this item already.
@@ -450,6 +462,10 @@ private struct LibraryTile: View {
     /// The trimmed part of a video, when it has one.
     let part: ClipPart?
     let showsCircle: Bool
+    /// Hold the tile to preview it, instead of a button on its picture.
+    var holdsToPreview = false
+    /// The tile's width in points, for how sharp a picture to ask for.
+    var side: CGFloat = 110
     let thumbnails: PHCachingImageManager
     let tap: () -> Void
     /// Open the item in the previewer.
@@ -458,7 +474,7 @@ private struct LibraryTile: View {
     var body: some View {
         Palette.lane
                 .aspectRatio(1, contentMode: .fit)
-                .overlay { AssetThumbnail(asset: asset, side: 110, thumbnails: thumbnails) }
+                .overlay { AssetThumbnail(asset: asset, side: side, thumbnails: thumbnails) }
                 .clipped()
                 .overlay {
                     if number != nil { Color.black.opacity(0.35) }
@@ -476,17 +492,19 @@ private struct LibraryTile: View {
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    Button(action: preview) {
-                        HugeIcon("fullScreen", size: 12)
-                            .foregroundStyle(.white)
-                            .frame(width: 22, height: 22)
-                            .background(.black.opacity(0.45), in: Circle())
-                            .padding(5)
-                            .frame(width: 40, height: 40, alignment: .topLeading)
-                            .contentShape(Rectangle())
+                    if !holdsToPreview {
+                        Button(action: preview) {
+                            HugeIcon("fullScreen", size: 12)
+                                .foregroundStyle(.white)
+                                .frame(width: 22, height: 22)
+                                .background(.black.opacity(0.45), in: Circle())
+                                .padding(5)
+                                .frame(width: 40, height: 40, alignment: .topLeading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Preview")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Preview")
                 }
                 .overlay(alignment: .topTrailing) { badge.padding(5) }
                 .overlay(alignment: .bottomLeading) {
@@ -508,6 +526,7 @@ private struct LibraryTile: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture(perform: tap)
+                .onLongPressGesture(minimumDuration: 0.35) { if holdsToPreview { preview() } }
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction(named: "Preview", preview)
@@ -547,7 +566,7 @@ private struct LibraryTile: View {
 
 /// A library item's picture, filled to its frame; `side` is the frame's
 /// width in points. Nothing is drawn for no item.
-private struct AssetThumbnail: View {
+struct AssetThumbnail: View {
     let asset: PHAsset?
     let side: CGFloat
     let thumbnails: PHCachingImageManager

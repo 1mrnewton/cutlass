@@ -22265,6 +22265,35 @@ nonisolated public func hslColorNames() -> [String]  {
 })
 }
 /**
+ * How long ago a project saved at `modified_ms` was edited, as its card
+ * says it at `now_ms`, both milliseconds since 1970.
+ */
+nonisolated public func editedLabel(modifiedMs: Int64, nowMs: Int64) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_edited_label(
+        FfiConverterInt64.lower(modifiedMs),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+/**
+ * The soft color behind the top of the home screen, from the last project's
+ * card picture as `rgba`, `width` by `height` opaque sRGB pixels; a small
+ * copy is enough. The answer is a tiny picture to stretch over the screen,
+ * or `None` when the picture is too dark or gray to give one.
+ */
+nonisolated public func projectGlow(width: UInt32, height: UInt32, rgba: Data) -> Frame?  {
+    return try!  FfiConverterOptionTypeFrame.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_project_glow(
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),
+        FfiConverterData.lower(rgba),uniffiCallStatus
+    )
+})
+}
+/**
  * A video's length on its browser tile, such as `0:07` or `1:02:03`.
  */
 nonisolated public func mediaLength(lengthUs: Int64) -> String  {
@@ -23086,6 +23115,12 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() != 4597) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_edited_label() != 13360) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_project_glow() != 24094) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_media_length() != 1690) {

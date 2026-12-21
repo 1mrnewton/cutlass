@@ -27,6 +27,7 @@ mod compound;
 mod cover;
 mod effect;
 mod grade;
+mod home;
 mod library_pick;
 mod mastering;
 mod picks;

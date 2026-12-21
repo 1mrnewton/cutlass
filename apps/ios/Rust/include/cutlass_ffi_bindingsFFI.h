@@ -2274,6 +2274,16 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(RustCallStatus *_
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_EDITED_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_EDITED_LABEL
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_edited_label(int64_t modified_ms, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PROJECT_GLOW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PROJECT_GLOW
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_project_glow(uint32_t width, uint32_t height, RustBuffer rgba, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_MEDIA_LENGTH
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_MEDIA_LENGTH
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_media_length(int64_t length_us, RustCallStatus *_Nonnull out_status
@@ -3224,6 +3234,18 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_grade_remove_point(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_HSL_COLOR_NAMES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_HSL_COLOR_NAMES
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_EDITED_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_EDITED_LABEL
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_edited_label(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PROJECT_GLOW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PROJECT_GLOW
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_project_glow(void
     
 );
 #endif

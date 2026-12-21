@@ -29,6 +29,7 @@ mod error;
 mod export;
 mod gpu;
 mod grade;
+mod home;
 mod host;
 mod keys;
 mod layer;
@@ -145,6 +146,7 @@ pub use grade::{
     CURVE_SAMPLES, PhoneCurve, PhoneGrade, PhoneWheel, curve_shape, grade_add_point,
     grade_curve_points, grade_move_point, grade_remove_point, hsl_colors,
 };
+pub use home::{Glow, edited_label, project_glow};
 pub use host::Commands;
 pub use keys::{PhoneGraph, PhoneKeys, graphs};
 pub use layer::{

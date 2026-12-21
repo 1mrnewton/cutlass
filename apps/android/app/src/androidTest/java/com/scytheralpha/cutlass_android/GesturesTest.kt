@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -61,12 +62,22 @@ class GesturesTest {
             model.seek(0)
         }
         compose.waitUntil(30_000) { model.lanes.firstOrNull { it.main }?.clips?.size == 2 }
+        settle()
     }
 
     @After
     fun close() {
         scope.cancel()
         scratch.deleteRecursively()
+    }
+
+    /**
+     * Wait for what the test asked of Rust to land, then for the strip to be laid out with it: a zoom or an
+     * import returns at once, and a press aimed at the old layout misses its clip.
+     */
+    private fun settle() {
+        runBlocking(Dispatchers.Main) { model.settled() }
+        compose.waitForIdle()
     }
 
     private fun mainClips() = model.lanes.first { it.main }.clips.map { it.id }
@@ -89,12 +100,12 @@ class GesturesTest {
                 end1 = Offset(centerX + 120.dp.toPx(), y),
             )
         }
-        compose.waitForIdle()
+        settle()
         assertTrue("pinching out zooms in: ${model.pixelSize} after $before", model.pixelSize > before * 1.5)
 
         // Narrow the clips to about 20 dp a second, inside what the cut allows.
         compose.runOnUiThread { model.zoom(model.pixelSize, 20.0 / 1_000_000 / model.pixelSize, 400.0) }
-        compose.waitForIdle()
+        settle()
         val order = mainClips()
         assertEquals(2, order.size)
         val firstWidth = (model.lanes.first { it.main }.clips[0].durationUs * model.pixelSize).toFloat()

@@ -70,6 +70,7 @@ struct HomeScreen: View {
     @State private var wantsFiles = false
     /// Counts the choices of what to show; each takes the page to its top.
     @State private var toTop = 0
+    @State private var bar = TabBarScroll()
     @State private var importingFiles = false
     @State private var systemPicking = false
     @State private var systemPicked: [PhotosPickerItem] = []
@@ -122,7 +123,8 @@ struct HomeScreen: View {
             }
             // The chosen tab only: each page takes the tint off again.
             .tint(Palette.accent)
-            .modifier(ShrinkingTabBar())
+            .modifier(ShrinkingTabBar(bar: bar))
+            .environment(bar)
             .accessibilityHidden(previewing != nil)
             // Over the bar too, so the bar and the tiles stay where they are.
             // The two are measured on the screen: a named space does not
@@ -194,6 +196,7 @@ struct HomeScreen: View {
             }
             .scrollIndicators(.hidden)
             .softTitleEdge()
+            .reopensTabBar()
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { frames.grid = $0 }
@@ -621,20 +624,92 @@ private struct TabMark: View {
     }
 }
 
+/// Which way the open tab's page last scrolled, for the tab bar.
+@Observable
+final class TabBarScroll {
+    /// Whether the bar is held whole, while a page scrolls back up.
+    var whole = false
+}
+
 /// Scrolling down shrinks the tab bar to the open tab's button, so more of
-/// the page shows; a tap on it, or reaching the page's top, brings the bar
-/// back. Before iOS 26 the bar stays whole.
+/// the page shows; a short scroll up or a tap on it brings the bar back. The
+/// system says it does both, but on iOS 27 it waits for the page's top, so
+/// `reopensTabBar` turns the shrinking off on the way up. Before iOS 26 the
+/// bar stays whole.
 private struct ShrinkingTabBar: ViewModifier {
+    let bar: TabBarScroll
+
     func body(content: Content) -> some View {
         if #available(iOS 26, *) {
-            content.tabBarMinimizeBehavior(.onScrollDown)
+            content.tabBarMinimizeBehavior(bar.whole ? .never : .onScrollDown)
         } else {
             content
         }
     }
 }
 
+/// Watches a page's scroll for `ShrinkingTabBar`. Only a finger on the page
+/// counts, since the bounce at the page's end moves up by itself.
+private struct TabBarReopening: ViewModifier {
+    @Environment(TabBarScroll.self) private var bar: TabBarScroll?
+    @State private var touch = Touch()
+
+    private final class Touch {
+        /// The lowest point of the page this touch got to; nil with no finger.
+        var lowest: CGFloat?
+        var y: CGFloat = 0
+    }
+    /// How far up counts while the finger is still down, past its wobble.
+    private static let drag: CGFloat = 24
+    /// And as it lifts, when a short flick has said which way it goes.
+    private static let flick: CGFloat = 6
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
+                    touch.y = y
+                    guard let lowest = touch.lowest else { return }
+                    touch.lowest = max(lowest, y)
+                    reopen(past: Self.drag)
+                }
+                .onScrollPhaseChange { _, phase in
+                    switch phase {
+                    case .interacting:
+                        // The system decides to shrink as a scroll starts, so
+                        // it gets the bar back by then.
+                        touch.lowest = touch.y
+                        hold(false)
+                    case .idle:
+                        touch.lowest = nil
+                        hold(false)
+                    default:
+                        reopen(past: Self.flick)
+                        touch.lowest = nil
+                    }
+                }
+                .onDisappear {
+                    touch.lowest = nil
+                    hold(false)
+                }
+        } else {
+            content
+        }
+    }
+
+    private func reopen(past distance: CGFloat) {
+        if let lowest = touch.lowest, touch.y < lowest - distance { hold(true) }
+    }
+
+    private func hold(_ whole: Bool) {
+        if let bar, bar.whole != whole { bar.whole = whole }
+    }
+}
+
 extension View {
+    /// Brings the tab bar back when this page scrolls up a little.
+    func reopensTabBar() -> some View { modifier(TabBarReopening()) }
+
     /// Content blurs away under the title bar instead of meeting a line, which
     /// is what iOS 27 picks by itself.
     @ViewBuilder func softTitleEdge() -> some View {

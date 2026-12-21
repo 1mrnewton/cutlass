@@ -110,6 +110,7 @@ struct ProjectsScreen: View {
             .padding(16)
         }
         .softTitleEdge()
+        .reopensTabBar()
         .background(Palette.ink)
         .modifier(FixedTitle(name: "Projects"))
         .toolbar {

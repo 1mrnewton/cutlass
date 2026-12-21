@@ -86,6 +86,7 @@ struct ToolsScreen: View {
         }
         .scrollIndicators(.hidden)
         .softTitleEdge()
+        .reopensTabBar()
         .background { HomeGlow(picture: glow, height: 760, scroll: still) }
         // Behind the tab bar too, which the glow stops short of.
         .background(Palette.ink)

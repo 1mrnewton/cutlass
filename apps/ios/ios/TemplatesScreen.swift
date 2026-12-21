@@ -39,6 +39,7 @@ struct TemplatesScreen: View {
             .padding(16)
         }
         .softTitleEdge()
+        .reopensTabBar()
         .overlay { if templates.isEmpty { none } }
         .background(Palette.ink)
         .modifier(FixedTitle(name: "Templates"))

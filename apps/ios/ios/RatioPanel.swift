@@ -50,10 +50,6 @@ struct RatioTile: View {
         }
         .foregroundStyle(ratio.chosen ? Palette.accent : Palette.text)
         .frame(width: 60, height: 64)
-        .background(
-            Color(white: ratio.chosen ? 0.2 : 0.15),
-            in: RoundedRectangle(cornerRadius: 6)
-        )
         .contentShape(Rectangle())
     }
 

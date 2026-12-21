@@ -63,7 +63,7 @@ struct SpeechModelSheet: View {
             }
             Spacer()
             if model.id == choice.model {
-                Image(systemName: "checkmark").foregroundStyle(Palette.accent)
+                HugeIcon("done").foregroundStyle(Palette.accent)
             }
         }
         .contentShape(Rectangle())

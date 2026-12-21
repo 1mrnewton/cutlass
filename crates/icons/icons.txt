@@ -157,7 +157,16 @@ leaveCompound  Logout03Icon
 captionPresets TextFontIcon
 textToSpeech   AiVoiceGeneratorIcon
 # The phones' Tools tab.
-tools          ToolsIcon
+tools          ShapeCollectionIcon
+# The mask shapes; star, text and draw above are the others.
+maskLinear     SlashIcon
+maskMirror     EqualSignIcon
+maskCircle     CircleIcon
+maskRectangle  RectangleHorizontalIcon
+maskHeart      FavouriteIcon
+penTool        PenTool01Icon
+# A looping animation.
+repeat         RepeatIcon
 # The phones' sound tools; Normalize, Enhance voice and Reduce noise use
 # the desktop's marks above. Sound opens them from a clip's bar.
 sound          SpeakerIcon

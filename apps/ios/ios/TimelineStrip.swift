@@ -588,8 +588,7 @@ struct TimelineStrip: View {
         } label: {
             Group {
                 if cut.transition != nil || !cut.name.isEmpty {
-                    Image(systemName: "arrow.left.and.right")
-                        .font(.system(size: 9, weight: .bold))
+                    HugeIcon("slip", size: 14)
                 } else {
                     Rectangle().frame(width: 2, height: 10)
                 }

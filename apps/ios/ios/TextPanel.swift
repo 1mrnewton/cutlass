@@ -429,10 +429,10 @@ private struct StylesTab: View {
             }
             Spacer().frame(width: 12)
             ForEach(
-                [(0, "text.alignleft", "Left"), (1, "text.aligncenter", "Center"),
-                 (2, "text.alignright", "Right")], id: \.0
+                [(0, "textLeft", "Left"), (1, "textCenter", "Center"),
+                 (2, "textRight", "Right")], id: \.0
             ) { alignment, icon, label in
-                toggle(icon, symbol: true, on: style.alignment == alignment, label: "Align \(label)") {
+                toggle(icon, glyph: true, on: style.alignment == alignment, label: "Align \(label)") {
                     send(.align(alignment: Int32(alignment)), live: false)
                 }
             }
@@ -442,13 +442,13 @@ private struct StylesTab: View {
     }
 
     private func toggle(
-        _ text: String, symbol: Bool = false, on: Bool, label: String,
+        _ text: String, glyph: Bool = false, on: Bool, label: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Group {
-                if symbol {
-                    Image(systemName: text).font(.system(size: 15))
+                if glyph {
+                    HugeIcon(text, size: 18)
                 } else {
                     Text(text)
                         .font(.system(size: 16, weight: text == "B" ? .bold : .regular))

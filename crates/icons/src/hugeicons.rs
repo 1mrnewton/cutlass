@@ -5261,31 +5261,171 @@ pub static ICONS: &[IconData] = &[
     },
     IconData {
         name: "tools",
-        source: Some("ToolsIcon"),
+        source: Some("ShapeCollectionIcon"),
         marks: &[
             Mark {
-                shape: Shape::Path("M13 11L18 6"),
+                shape: Shape::Path(
+                    "M3.88886 9.66294C4.39331 10 5.09554 10 6.5 10C7.90446 10 8.60669 10 9.11114 9.66294C9.32952 9.51702 9.51702 9.32952 9.66294 9.11114C10 8.60669 10 7.90446 10 6.5C10 5.09554 10 4.39331 9.66294 3.88886C9.51702 3.67048 9.32952 3.48298 9.11114 3.33706C8.60669 3 7.90446 3 6.5 3C5.09554 3 4.39331 3 3.88886 3.33706C3.67048 3.48298 3.48298 3.67048 3.33706 3.88886C3 4.39331 3 5.09554 3 6.5C3 7.90446 3 8.60669 3.33706 9.11114C3.48298 9.32952 3.67048 9.51702 3.88886 9.66294Z",
+                ),
                 fill: false,
                 even_odd: false,
                 stroke: Some(Stroke {
                     width: 1.5,
-                    cap: Cap::Butt,
+                    cap: Cap::Round,
+                    join: Join::Round,
+                }),
+            },
+            Mark {
+                shape: Shape::Path(
+                    "M14.809 10H20.191C20.6378 10 21 9.63779 21 9.19098C21 9.06539 20.9708 8.94152 20.9146 8.82918L18.2236 3.44721C18.0866 3.17313 17.8064 3 17.5 3C17.1936 3 16.9134 3.17313 16.7764 3.44721L14.0854 8.82918C14.0292 8.94152 14 9.06539 14 9.19098C14 9.63779 14.3622 10 14.809 10Z",
+                ),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Round,
+                    join: Join::Round,
+                }),
+            },
+            Mark {
+                shape: Shape::Circle {
+                    cx: 6.5,
+                    cy: 17.5,
+                    r: 3.5,
+                },
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Round,
+                    join: Join::Round,
+                }),
+            },
+            Mark {
+                shape: Shape::Path(
+                    "M20.5 15V17.5C20.5 18.9142 20.5 19.6213 20.0607 20.0607C19.6213 20.5 18.9142 20.5 17.5 20.5H15M14.5 14.5L19.5 19.5",
+                ),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Round,
+                    join: Join::Round,
+                }),
+            },
+        ],
+    },
+    IconData {
+        name: "maskLinear",
+        source: Some("SlashIcon"),
+        marks: &[Mark {
+            shape: Shape::Path("M3.99219 20L19.9922 4"),
+            fill: false,
+            even_odd: false,
+            stroke: Some(Stroke {
+                width: 1.5,
+                cap: Cap::Round,
+                join: Join::Round,
+            }),
+        }],
+    },
+    IconData {
+        name: "maskMirror",
+        source: Some("EqualSignIcon"),
+        marks: &[
+            Mark {
+                shape: Shape::Path("M4 8H20"),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Round,
                     join: Join::Miter,
                 }),
             },
             Mark {
-                shape: Shape::Path("M19 7L17 5L19.5 3.5L20.5 4.5L19 7Z"),
+                shape: Shape::Path("M4 16H20"),
                 fill: false,
                 even_odd: false,
                 stroke: Some(Stroke {
                     width: 1.5,
-                    cap: Cap::Butt,
+                    cap: Cap::Round,
+                    join: Join::Miter,
+                }),
+            },
+        ],
+    },
+    IconData {
+        name: "maskCircle",
+        source: Some("CircleIcon"),
+        marks: &[Mark {
+            shape: Shape::Circle {
+                cx: 12.0,
+                cy: 12.0,
+                r: 10.0,
+            },
+            fill: false,
+            even_odd: false,
+            stroke: Some(Stroke {
+                width: 1.5,
+                cap: Cap::Butt,
+                join: Join::Round,
+            }),
+        }],
+    },
+    IconData {
+        name: "maskRectangle",
+        source: Some("RectangleHorizontalIcon"),
+        marks: &[Mark {
+            shape: Shape::Path(
+                "M1.99219 12C1.99219 9.19974 1.99219 7.79961 2.53715 6.73005C3.01652 5.78924 3.78142 5.02433 4.72223 4.54497C5.79179 4 7.19192 4 9.99219 4H13.9922C16.7924 4 18.1926 4 19.2621 4.54497C20.203 5.02433 20.9679 5.78924 21.4472 6.73005C21.9922 7.79961 21.9922 9.19974 21.9922 12C21.9922 14.8003 21.9922 16.2004 21.4472 17.27C20.9679 18.2108 20.203 18.9757 19.2621 19.455C18.1926 20 16.7925 20 13.9922 20H9.99219C7.19192 20 5.79179 20 4.72223 19.455C3.78142 18.9757 3.01652 18.2108 2.53715 17.27C1.99219 16.2004 1.99219 14.8003 1.99219 12Z",
+            ),
+            fill: false,
+            even_odd: false,
+            stroke: Some(Stroke {
+                width: 1.5,
+                cap: Cap::Butt,
+                join: Join::Round,
+            }),
+        }],
+    },
+    IconData {
+        name: "maskHeart",
+        source: Some("FavouriteIcon"),
+        marks: &[Mark {
+            shape: Shape::Path(
+                "M2 8.69444C2 13.0348 7.58942 17.858 10.4107 19.9677C11.3601 20.6776 12.6399 20.6776 13.5893 19.9677C16.4106 17.858 22 13.0348 22 8.69444C22 5.82563 19.8947 3.5 17 3.5C15.5 3.5 14 4 12 6C10 4 8.5 3.5 7 3.5C4.10526 3.5 2 5.82563 2 8.69444Z",
+            ),
+            fill: false,
+            even_odd: false,
+            stroke: Some(Stroke {
+                width: 1.5,
+                cap: Cap::Round,
+                join: Join::Round,
+            }),
+        }],
+    },
+    IconData {
+        name: "penTool",
+        source: Some("PenTool01Icon"),
+        marks: &[
+            Mark {
+                shape: Shape::Circle {
+                    cx: 12.0,
+                    cy: 12.0,
+                    r: 10.0,
+                },
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Round,
                     join: Join::Round,
                 }),
             },
             Mark {
                 shape: Shape::Path(
-                    "M4.02513 8.97487C3.01416 7.96391 2.75095 6.48836 3.23548 5.23548L4.65748 6.65748H6.65748V4.65748L5.23548 3.23548C6.48836 2.75095 7.96391 3.01416 8.97487 4.02513C9.98621 5.03647 10.2493 6.51274 9.76398 7.76593L16.2341 14.236C17.4873 13.7507 18.9635 14.0138 19.9749 15.0251C20.9858 16.0361 21.2491 17.5116 20.7645 18.7645L19.3425 17.3425L17.3425 17.3425V19.3425L18.7645 20.7645C17.5116 21.2491 16.0361 20.9858 15.0251 19.9749C14.0145 18.9643 13.7511 17.4895 14.2349 16.2369L7.76312 9.76507C6.51053 10.2489 5.03571 9.98546 4.02513 8.97487Z",
+                    "M6.5 20.5L7.90613 15.227C8.19164 14.1564 8.33439 13.621 8.73856 13.3105C9.14274 13 9.69677 13 10.8048 13H13.1952C14.3032 13 14.8573 13 15.2614 13.3105C15.6656 13.621 15.8084 14.1564 16.0939 15.227L17.5 20.5",
                 ),
                 fill: false,
                 even_odd: false,
@@ -5297,13 +5437,43 @@ pub static ICONS: &[IconData] = &[
             },
             Mark {
                 shape: Shape::Path(
-                    "M12.203 14.5L6.59897 20.1041C6.07115 20.6319 5.2154 20.6319 4.68758 20.1041L3.89586 19.3124C3.36805 18.7846 3.36805 17.9288 3.89586 17.401L9.49994 11.7969",
+                    "M9.5 13L11.0769 9.36095C11.4701 8.45365 11.6667 8 12 8C12.3333 8 12.5299 8.45365 12.9231 9.36095L14.5 13",
                 ),
                 fill: false,
                 even_odd: false,
                 stroke: Some(Stroke {
                     width: 1.5,
-                    cap: Cap::Butt,
+                    cap: Cap::Round,
+                    join: Join::Round,
+                }),
+            },
+        ],
+    },
+    IconData {
+        name: "repeat",
+        source: Some("RepeatIcon"),
+        marks: &[
+            Mark {
+                shape: Shape::Path(
+                    "M16.3884 3L17.3913 3.97574C17.8393 4.41165 18.0633 4.62961 17.9844 4.81481C17.9056 5 17.5888 5 16.9552 5H9.19422C5.22096 5 2 8.13401 2 12C2 13.4872 2.47668 14.8662 3.2895 16",
+                ),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Round,
+                    join: Join::Round,
+                }),
+            },
+            Mark {
+                shape: Shape::Path(
+                    "M7.61156 21L6.60875 20.0243C6.16074 19.5883 5.93673 19.3704 6.01557 19.1852C6.09441 19 6.4112 19 7.04478 19H14.8058C18.779 19 22 15.866 22 12C22 10.5128 21.5233 9.13383 20.7105 8",
+                ),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Round,
                     join: Join::Round,
                 }),
             },

@@ -78,19 +78,25 @@ struct HomeScreen: View {
     private static let rowStart = "home.blank"
 
     var body: some View {
+        NavigationStack {
+            page
+                // Home draws its own title over the glow. The name is still
+                // set: the back button's menu and VoiceOver say it.
+                .navigationTitle("Cutlass")
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(isPresented: $showsAll) {
+                    ProjectsScreen(closed: closed) { open($0, []) }
+                }
+        }
+    }
+
+    private var page: some View {
         ZStack {
-            if showsAll {
-                ProjectsScreen(closed: closed, back: { showsAll = false; reload() }) { open($0, []) }
-                    .transition(.move(edge: .trailing))
-                    .zIndex(1)
-            }
-            home
-                // Covered by the page of all projects or a preview.
-                .accessibilityHidden(showsAll || previewing != nil)
+            home.accessibilityHidden(previewing != nil)
             if let previewing { preview(previewing) }
         }
         .coordinateSpace(.named(MediaBrowser.space))
-        .animation(.easeOut(duration: 0.2), value: showsAll)
+        // Also when a page over this one goes back.
         .onAppear(perform: reload)
         .onChange(of: closed) { reload() }
         .task(id: projects.first.map { "\($0.path)\($0.modifiedMs)" }) {
@@ -335,7 +341,9 @@ struct HomeScreen: View {
                 .onGeometryChange(for: CGRect.self) { proxy in
                     proxy.frame(in: .named(MediaBrowser.space))
                 } action: { frames.frames[id] = $0 }
-                .onDisappear { frames.frames[id] = nil }
+                // Scrolled away, not covered by the page of all projects: the
+                // place is not told again when that page goes back.
+                .onDisappear { if !showsAll { frames.frames[id] = nil } }
                 .id(id)
             }
         }

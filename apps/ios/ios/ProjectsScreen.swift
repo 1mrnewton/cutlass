@@ -58,7 +58,6 @@ struct AppScreen: View {
 struct ProjectsScreen: View {
     /// Changes when an editor closes over this page.
     let closed: Int
-    let back: () -> Void
     let onOpen: (ProjectSummary) -> Void
     @State private var projects: [ProjectSummary] = []
     @State private var failure: String?
@@ -77,81 +76,71 @@ struct ProjectsScreen: View {
     private let columns = [GridItem(.adaptive(minimum: 160), spacing: 12)]
 
     var body: some View {
-        VStack(spacing: 0) {
-            TitleBar(title: "Projects", background: Palette.ink) {
-                Button(action: back) {
-                    HugeIcon("chevronLeft")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Button(action: newProject) {
+                    Text("New project")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Palette.exportInk)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(Palette.export, in: RoundedRectangle(cornerRadius: 8))
+                }
+                if let failure {
+                    Text(failure)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+                if !templates.isEmpty {
+                    Text("Templates")
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Palette.text)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Home")
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Button(action: newProject) {
-                        Text("New project")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Palette.exportInk)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 48)
-                            .background(Palette.export, in: RoundedRectangle(cornerRadius: 8))
-                    }
-                    if let failure {
-                        Text(failure)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                    if !templates.isEmpty {
-                        Text("Templates")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Palette.text)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 12) {
-                                ForEach(templates, id: \.path) { template in
-                                    Button { use(template) } label: { TemplateCard(template: template) }
-                                        .buttonStyle(.plain)
-                                        .contextMenu {
-                                            Button(role: .destructive) { deletingTemplate = template } label: {
-                                                Label("Delete", image: HugeIcon.asset("delete"))
-                                            }
-                                        }
-                                        .accessibilityHint("Starts a new project from this template")
-                                }
-                            }
-                        }
-                        Text("Projects")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Palette.text)
-                    }
-                    if projects.isEmpty {
-                        Text("No projects yet.")
-                            .font(.subheadline)
-                            .foregroundStyle(Palette.muted)
-                    }
-                    LazyVGrid(columns: columns, spacing: 12) {
-                        ForEach(projects, id: \.path) { project in
-                            // The more button sits beside the name and date, off
-                            // the picture.
-                            ZStack(alignment: .bottomTrailing) {
-                                Button { onOpen(project) } label: { ProjectCard(project: project) }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(templates, id: \.path) { template in
+                                Button { use(template) } label: { TemplateCard(template: template) }
                                     .buttonStyle(.plain)
-                                    .contextMenu { actions(for: project) }
-                                Menu { actions(for: project) } label: {
-                                    HugeIcon("more", size: 18)
-                                        .foregroundStyle(Palette.muted)
-                                        .frame(width: 40, height: ProjectCard.footHeight)
-                                        .contentShape(Rectangle())
-                                }
-                                .accessibilityLabel("More for \(project.name)")
+                                    .contextMenu {
+                                        Button(role: .destructive) { deletingTemplate = template } label: {
+                                            Label("Delete", image: HugeIcon.asset("delete"))
+                                        }
+                                    }
+                                    .accessibilityHint("Starts a new project from this template")
                             }
                         }
                     }
+                    Text("Projects")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.text)
                 }
-                .padding(16)
+                if projects.isEmpty {
+                    Text("No projects yet.")
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.muted)
+                }
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(projects, id: \.path) { project in
+                        // The more button sits beside the name and date, off
+                        // the picture.
+                        ZStack(alignment: .bottomTrailing) {
+                            Button { onOpen(project) } label: { ProjectCard(project: project) }
+                                .buttonStyle(.plain)
+                                .contextMenu { actions(for: project) }
+                            Menu { actions(for: project) } label: {
+                                HugeIcon("more", size: 18)
+                                    .foregroundStyle(Palette.muted)
+                                    .frame(width: 40, height: ProjectCard.footHeight)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("More for \(project.name)")
+                        }
+                    }
+                }
             }
+            .padding(16)
         }
         .background(Palette.ink)
+        .navigationTitle("Projects")
         .onAppear(perform: reload)
         .onChange(of: closed) { reload() }
         // The dialogs hand their project to the buttons: the binding is

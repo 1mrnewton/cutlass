@@ -167,8 +167,9 @@ struct MediaBrowser: View {
             headerButton("folder", "Files") { importingFiles = true }
                 .accessibilityHint("Pick from the Files app")
         }
-        .padding(.horizontal, 6)
-        .frame(height: 52)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .frame(height: 56)
     }
 
     private func headerButton(
@@ -178,8 +179,10 @@ struct MediaBrowser: View {
             HugeIcon(icon)
                 .foregroundStyle(Palette.text)
                 .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .contentShape(Circle())
+                .modifier(GlassCircle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
@@ -392,6 +395,18 @@ struct MediaBrowser: View {
         Task {
             try? await Task.sleep(for: .seconds(2))
             if notice == text { notice = nil }
+        }
+    }
+}
+
+/// The system's glass behind a round button, as its own bars draw it; a
+/// plain dark circle before iOS 26.
+private struct GlassCircle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            content.background(.white.opacity(0.1), in: Circle())
         }
     }
 }

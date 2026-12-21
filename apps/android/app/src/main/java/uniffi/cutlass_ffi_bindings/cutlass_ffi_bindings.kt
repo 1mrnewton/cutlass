@@ -953,6 +953,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_edited_label(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_project_glow(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_media_length(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_limiter_ceilings(
@@ -2402,6 +2406,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_edited_label(`modifiedMs`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_project_glow(`width`: Int,`height`: Int,`rgba`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_media_length(`lengthUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_limiter_ceilings(uniffi_out_err: UniffiRustCallStatus, 
@@ -2833,6 +2841,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() and 0xFFFF) != 4597) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_edited_label() and 0xFFFF) != 13360) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_project_glow() and 0xFFFF) != 24094) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_media_length() and 0xFFFF) != 1690) {
@@ -26020,6 +26034,41 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * How long ago a project saved at `modified_ms` was edited, as its card
+         * says it at `now_ms`, both milliseconds since 1970.
+         */ fun `editedLabel`(`modifiedMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_edited_label(
+    
+        
+        FfiConverterLong.lower(`modifiedMs`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The soft color behind the top of the home screen, from the last project's
+         * card picture as `rgba`, `width` by `height` opaque sRGB pixels; a small
+         * copy is enough. The answer is a tiny picture to stretch over the screen,
+         * or `None` when the picture is too dark or gray to give one.
+         */ fun `projectGlow`(`width`: kotlin.UInt, `height`: kotlin.UInt, `rgba`: kotlin.ByteArray): Frame? {
+            return FfiConverterOptionalTypeFrame.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_project_glow(
+    
+        
+        FfiConverterUInt.lower(`width`),
+        FfiConverterUInt.lower(`height`),
+        FfiConverterByteArray.lower(`rgba`),_status)
 }
     )
     }

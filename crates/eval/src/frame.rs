@@ -2853,6 +2853,20 @@ mod tests {
         );
         assert_eq!(row(&missing, 16, 0), [0, 255, 0, 255].repeat(16));
 
+        // A drawn background: one color through a plain gradient fills it.
+        let mut drawn = canvas("canvas_pattern", "#00FF00", 0.0, "");
+        drawn.pattern = Some(cutlass_model::CanvasPattern {
+            colors: vec!["#123456".to_owned()],
+            ..cutlass_model::CanvasPattern::default()
+        });
+        let pattern = framed(&path, None, Some(drawn.clone()));
+        assert_eq!(row(&pattern, 16, 0), [0x12, 0x34, 0x56, 255].repeat(16));
+        assert_eq!(rows(&pattern, 16, 1, 16), picture);
+        // With no recipe stored, its color shows.
+        drawn.pattern = None;
+        let bare = framed(&path, None, Some(drawn));
+        assert_eq!(row(&bare, 16, 0), [0, 255, 0, 255].repeat(16));
+
         let blur = framed(&path, None, Some(canvas("canvas_blur", "", 0.0, "")));
         assert_eq!(row(&blur, 16, 0), row(covered.rgba(), 16, 0));
         assert_eq!(rows(&blur, 16, 1, 16), picture);

@@ -8,6 +8,7 @@ description = "One snapshot at one time."
 
 [dependencies]
 cutlass-model = { path = "../model", version = "0.9.1" }
+cutlass-backgrounds = { path = "../backgrounds", version = "0.9.1" }
 cutlass-compositor = { path = "../compositor", version = "0.9.1" }
 cutlass-engine = { path = "../engine", version = "0.9.1" }
 cutlass-audio = { path = "../audio", version = "0.9.1" }

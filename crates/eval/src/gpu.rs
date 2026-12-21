@@ -575,6 +575,16 @@ impl GpuLayer {
     }
 
     /// One pixel stretched over the whole canvas.
+    /// A picture the size of the canvas, pixel for pixel.
+    pub(crate) fn canvas_picture(picture: CpuBytes) -> Self {
+        let placement = Placement::canvas(picture.width(), picture.height());
+        Self {
+            source: GpuSource::Rgba(picture),
+            placement,
+            backdrop: None,
+        }
+    }
+
     pub(crate) fn fill(pixel: CpuBytes) -> Self {
         Self {
             source: GpuSource::Rgba(pixel),

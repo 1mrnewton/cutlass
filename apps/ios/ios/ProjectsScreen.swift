@@ -52,7 +52,7 @@ struct AppScreen: View {
     }
 }
 
-/// Every project, opened from the home screen: a new-project button, the
+/// Every project, opened from the home screen: a + for a new one, the
 /// saved templates, and the projects newest first, as on the desktop. A tap
 /// opens the project.
 struct ProjectsScreen: View {
@@ -61,6 +61,7 @@ struct ProjectsScreen: View {
     let onOpen: (ProjectSummary) -> Void
     @State private var projects: [ProjectSummary] = []
     @State private var failure: String?
+    @State private var showsRatios = false
     /// The project being renamed, and the name typed so far.
     @State private var renaming: ProjectSummary?
     @State private var newName = ""
@@ -78,14 +79,6 @@ struct ProjectsScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Button(action: newProject) {
-                    Text("New project")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Palette.exportInk)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                        .background(Palette.export, in: RoundedRectangle(cornerRadius: 8))
-                }
                 if let failure {
                     Text(failure)
                         .font(.footnote)
@@ -141,6 +134,16 @@ struct ProjectsScreen: View {
         }
         .background(Palette.ink)
         .navigationTitle("Projects")
+        .toolbarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showsRatios = true } label: { HugeIcon("plus") }
+                    .tint(.white)
+                    .accessibilityLabel("New project")
+                    .accessibilityHint("Asks for its aspect ratio")
+            }
+        }
+        .newProjectRatio(isPresented: $showsRatios, start: newProject)
         .onAppear(perform: reload)
         .onChange(of: closed) { reload() }
         // The dialogs hand their project to the buttons: the binding is
@@ -262,9 +265,9 @@ struct ProjectsScreen: View {
         }
     }
 
-    private func newProject() {
+    private func newProject(ratio: String) {
         do {
-            let path = try createProject(root: Places.root)
+            let path = try createProjectIn(root: Places.root, ratio: ratio)
             failure = nil
             reload()
             if let made = projects.first(where: { $0.path == path }) {
@@ -275,43 +278,6 @@ struct ProjectsScreen: View {
         } catch {
             failure = error.localizedDescription
         }
-    }
-}
-
-/// A slim bar with a centered title, and an optional button on the left.
-struct TitleBar<Leading: View>: View {
-    let title: String
-    let background: Color
-    @ViewBuilder let leading: Leading
-
-    init(title: String, background: Color = Palette.bar, @ViewBuilder leading: () -> Leading) {
-        self.title = title
-        self.background = background
-        self.leading = leading()
-    }
-
-    var body: some View {
-        ZStack {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(Palette.text)
-                .lineLimit(1)
-                .padding(.horizontal, 60)
-            HStack {
-                leading
-                Spacer()
-            }
-            .padding(.horizontal, 8)
-        }
-        .frame(height: 48)
-        .frame(maxWidth: .infinity)
-        .background(background.ignoresSafeArea(edges: .top))
-    }
-}
-
-extension TitleBar where Leading == EmptyView {
-    init(title: String, background: Color = Palette.bar) {
-        self.init(title: title, background: background) { EmptyView() }
     }
 }
 

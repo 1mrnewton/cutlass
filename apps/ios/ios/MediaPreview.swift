@@ -29,6 +29,8 @@ struct MediaPreview: View {
     let items: PHFetchResult<PHAsset>
     /// The tile's frame in the browser, by id, or nil when it is off screen.
     let tile: (String) -> CGRect?
+    /// Where `tile` measures from.
+    let space: CoordinateSpace
     let number: (String) -> UInt32?
     let used: (String) -> Bool
     /// Whether the screen that opened the browser takes a part of a video.
@@ -73,7 +75,9 @@ struct MediaPreview: View {
 
     init(
         items: PHFetchResult<PHAsset>, first: PHAsset,
-        tile: @escaping (String) -> CGRect?, number: @escaping (String) -> UInt32?,
+        tile: @escaping (String) -> CGRect?,
+        space: CoordinateSpace = .named(MediaBrowser.space),
+        number: @escaping (String) -> UInt32?,
         used: @escaping (String) -> Bool, trims: Bool, part: @escaping (String) -> ClipPart?,
         toggle: @escaping (String) -> Void,
         setPart: @escaping (PHAsset, Int64, Int64) -> ClipPart,
@@ -81,6 +85,7 @@ struct MediaPreview: View {
     ) {
         self.items = items
         self.tile = tile
+        self.space = space
         self.number = number
         self.used = used
         self.trims = trims
@@ -100,7 +105,7 @@ struct MediaPreview: View {
 
     var body: some View {
         GeometryReader { geo in
-            let origin = geo.frame(in: .named(MediaBrowser.space)).origin
+            let origin = geo.frame(in: space).origin
             let bounds = CGRect(origin: .zero, size: geo.size)
             let full = fit(current, in: bounds)
             let from = tile(id).map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }

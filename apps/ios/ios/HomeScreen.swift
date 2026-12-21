@@ -60,9 +60,6 @@ struct HomeScreen: View {
     @State private var showsAbout = false
     @State private var showsSources = false
     @State private var showsRatios = false
-    /// The shape tapped in the ratio sheet: the project starts in it once
-    /// the sheet is gone, as the editor cannot cover a sheet that is up.
-    @State private var wantedRatio: String?
     /// Files was chosen; its picker opens once the sheet has gone.
     @State private var wantsFiles = false
     /// Counts the choices of what to show; each takes the page to its top.
@@ -78,24 +75,32 @@ struct HomeScreen: View {
     private static let rowStart = "home.blank"
 
     var body: some View {
-        NavigationStack {
-            page
-                // Home draws its own title over the glow. The name is still
-                // set: the back button's menu and VoiceOver say it.
-                .navigationTitle("Cutlass")
-                .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(isPresented: $showsAll) {
-                    ProjectsScreen(closed: closed) { open($0, []) }
-                }
+        ZStack {
+            NavigationStack {
+                page
+                    .navigationTitle("Cutlass")
+                    .toolbarTitleDisplayMode(.inlineLarge)
+                    .toolbar {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button { showsAbout = true } label: { HugeIcon("settings") }
+                                .tint(.white)
+                                .accessibilityLabel("About")
+                        }
+                    }
+                    .navigationDestination(isPresented: $showsAll) {
+                        ProjectsScreen(closed: closed) { open($0, []) }
+                    }
+            }
+            .accessibilityHidden(previewing != nil)
+            // Over the bar too, so the bar and the tiles stay where they are.
+            // The two are measured on the screen: a named space does not
+            // reach into the navigation.
+            if let previewing { preview(previewing) }
         }
     }
 
     private var page: some View {
-        ZStack {
-            home.accessibilityHidden(previewing != nil)
-            if let previewing { preview(previewing) }
-        }
-        .coordinateSpace(.named(MediaBrowser.space))
+        home
         // Also when a page over this one goes back.
         .onAppear(perform: reload)
         .onChange(of: closed) { reload() }
@@ -114,12 +119,7 @@ struct HomeScreen: View {
                 importingFiles = true
             }
         } content: { sourceSheet }
-        .sheet(isPresented: $showsRatios) {
-            if let ratio = wantedRatio {
-                wantedRatio = nil
-                start(with: [], ratio: ratio)
-            }
-        } content: { ratioSheet }
+        .newProjectRatio(isPresented: $showsRatios) { start(with: [], ratio: $0) }
         .photosPicker(
             isPresented: $systemPicking, selection: $systemPicked,
             matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
@@ -161,7 +161,7 @@ struct HomeScreen: View {
             }
             .scrollIndicators(.hidden)
             .onGeometryChange(for: CGRect.self) { proxy in
-                proxy.frame(in: .named(MediaBrowser.space))
+                proxy.frame(in: .global)
             } action: { frames.grid = $0 }
             .onChange(of: toTop) { scroller.scrollTo(Self.pageTop, anchor: .top) }
             .onChange(of: scrollTarget) { _, target in
@@ -182,22 +182,6 @@ struct HomeScreen: View {
 
     private var top: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Cutlass")
-                    .font(.title.weight(.bold))
-                    .foregroundStyle(.white)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button { showsAbout = true } label: {
-                    HugeIcon("settings")
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .padding(.trailing, -11)
-                .accessibilityLabel("About")
-            }
-            .padding(.top, 4)
             if !projects.isEmpty {
                 HStack {
                     Text("Projects")
@@ -339,7 +323,7 @@ struct HomeScreen: View {
                 )
                 .opacity(showing == id ? 0 : 1)
                 .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .named(MediaBrowser.space))
+                    proxy.frame(in: .global)
                 } action: { frames.frames[id] = $0 }
                 // Scrolled away, not covered by the page of all projects: the
                 // place is not told again when that page goes back.
@@ -396,44 +380,6 @@ struct HomeScreen: View {
         .background(Palette.inkCard, in: RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal, 16)
         .padding(.top, 6)
-    }
-
-    /// The shape of a new project: the editor's own ratios and tiles. A tap
-    /// starts the project.
-    private var ratioSheet: some View {
-        NavigationStack {
-            ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    ForEach(newProjectRatios(), id: \.ratio) { ratio in
-                        Button {
-                            wantedRatio = ratio.ratio
-                            showsRatios = false
-                        } label: { RatioTile(ratio: ratio) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(ratio.label)
-                            .accessibilityHint("Starts a new project")
-                    }
-                }
-            }
-            .contentMargins(.horizontal, 16, for: .scrollContent)
-            .scrollIndicators(.hidden)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .padding(.top, 8)
-            .navigationTitle("Aspect ratio")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if #available(iOS 26, *) {
-                        Button(role: .close) { showsRatios = false }
-                    } else {
-                        Button("Close") { showsRatios = false }
-                    }
-                }
-            }
-        }
-        .preferredColorScheme(.dark)
-        .presentationDetents([.height(152)])
-        .presentationDragIndicator(.visible)
     }
 
     /// Which clips show: a kind, the Files app, or an album. The system's
@@ -603,7 +549,7 @@ struct HomeScreen: View {
     private func preview(_ first: PHAsset) -> some View {
         MediaPreview(
             items: library.items, first: first,
-            tile: { frames.frames[$0] },
+            tile: { frames.frames[$0] }, space: .global,
             number: { picks.number($0) },
             used: { _ in false },
             trims: true, part: { picks.parts[$0] },
@@ -629,7 +575,7 @@ private struct PinnedBase: View {
     var body: some View { Palette.ink.opacity(scroll.pinned) }
 }
 
-/// The same base behind the status bar.
+/// The same base behind the status bar and the title bar.
 private struct StatusBarCover: View {
     let scroll: HomeScroll
     var body: some View {

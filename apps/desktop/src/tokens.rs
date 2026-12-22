@@ -1,27 +1,50 @@
 //! Colors, type, and chrome for the desktop window.
 //!
-//! Panels read these values. A panel does not pick its own color.
+//! Panels read these values. A panel does not pick its own color. The colors
+//! the phones share come from `cutlass-theme`; change them there.
 
+use cutlass_theme as theme;
 use egui::Color32;
+
+/// A shared color as egui takes it.
+const fn shared(color: theme::Color) -> Color32 {
+    Color32::from_rgb(color.r, color.g, color.b)
+}
+
+/// A shared color at `alpha` out of 255.
+const fn see_through(color: theme::Color, alpha: u8) -> Color32 {
+    const fn scaled(channel: u8, alpha: u8) -> u8 {
+        (channel as u16 * alpha as u16 / 255) as u8
+    }
+    Color32::from_rgba_premultiplied(
+        scaled(color.r, alpha),
+        scaled(color.g, alpha),
+        scaled(color.b, alpha),
+        alpha,
+    )
+}
 
 /// The gap between regions, and the hairline inside a region.
 pub const GAP: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
 /// Library, preview, inspector, and timeline.
-pub const PANEL: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1c);
+pub const PANEL: Color32 = shared(theme::PANEL);
 /// The project bar and the dialog body.
-pub const PROJECT_BAR: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
-/// The export control.
-pub const EXPORT: Color32 = Color32::from_rgb(0x00, 0xc8, 0xd7);
-/// Ink on the export control.
-pub const EXPORT_INK: Color32 = Color32::from_rgb(0x06, 0x22, 0x26);
-/// The export control under the pointer.
-pub const EXPORT_HOVER: Color32 = Color32::from_rgb(0x2a, 0xd4, 0xe0);
+pub const PROJECT_BAR: Color32 = shared(theme::BAR);
+/// The button a screen is for, such as Export, its ink, and the button under
+/// the pointer.
+pub const BUTTON: Color32 = shared(theme::BUTTON);
+pub const BUTTON_INK: Color32 = shared(theme::BUTTON_INK);
+pub const BUTTON_HOVER: Color32 = shared(theme::BUTTON_HOVER);
+/// What is picked or on, ink over it, and the same under the pointer.
+pub const ACCENT: Color32 = shared(theme::ACCENT);
+pub const ACCENT_INK: Color32 = shared(theme::ACCENT_INK);
+pub const ACCENT_HOVER: Color32 = shared(theme::ACCENT_HOVER);
 /// Primary text.
-pub const TEXT: Color32 = Color32::from_rgb(0xf3, 0xf3, 0xf3);
+pub const TEXT: Color32 = shared(theme::TEXT);
 /// Secondary text.
-pub const MUTED: Color32 = Color32::from_rgb(0xa3, 0xa3, 0xa3);
+pub const MUTED: Color32 = shared(theme::MUTED);
 /// Tertiary text.
-pub const FAINT: Color32 = Color32::from_rgb(0x73, 0x73, 0x73);
+pub const FAINT: Color32 = shared(theme::FAINT);
 /// A ruler tick.
 pub const RULER_TICK: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x5a);
 /// The playhead.
@@ -31,7 +54,7 @@ pub const ICON_BUTTON: Color32 = Color32::from_rgb(0x2a, 0x2a, 0x2a);
 /// The active library shelf.
 pub const ACTIVE: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
 /// The main lane.
-pub const LANE: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
+pub const LANE: Color32 = shared(theme::LANE);
 /// The empty main lane edge.
 pub const LANE_LINE: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x2e);
 /// A selected clip edge.
@@ -69,7 +92,7 @@ pub const FIELD_FILL: Color32 = RAISED;
 pub const FIELD_EDGE_HOVER: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
 pub const FIELD_EDGE_FOCUS: Color32 = Color32::from_rgb(0x6a, 0x6a, 0x6a);
 /// Selected text in a field: the accent, see-through.
-pub const TEXT_SELECTION: Color32 = Color32::from_rgba_premultiplied(0x00, 0x4a, 0x50, 0x60);
+pub const TEXT_SELECTION: Color32 = see_through(theme::ACCENT, 0x60);
 /// The well behind a row of choices: a see-through dark, so it sinks into
 /// a panel and a dialog alike.
 pub const SEGMENT_WELL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 72);
@@ -83,12 +106,12 @@ pub const SWITCH_TRACK_HOVER: Color32 = Color32::from_rgb(0x50, 0x50, 0x50);
 pub const SLIDER_TRACK: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
 /// The guides a drag shows: the line where a new lane opens and the
 /// line a clip snaps to. The accent, thin.
-pub const GUIDE: Color32 = EXPORT;
+pub const GUIDE: Color32 = ACCENT;
 pub const GUIDE_WIDTH: f32 = 1.0;
 /// Where a dragged clip will land: a faint slot, no edge.
 pub const LANDING: Color32 = Color32::from_rgba_premultiplied(0x1c, 0x1c, 0x1c, 0x1c);
 /// The ruler's band between the in and out marks.
-pub const MARKED: Color32 = Color32::from_rgba_premultiplied(0x00, 0x32, 0x36, 0x40);
+pub const MARKED: Color32 = see_through(theme::ACCENT, 0x40);
 
 pub const TYPE_SIZE: f32 = 13.0;
 pub const TIMECODE_SIZE: f32 = 12.0;
@@ -284,8 +307,6 @@ mod tests {
         assert_eq!(GAP, Color32::from_rgb(0x14, 0x14, 0x14));
         assert_eq!(PANEL, Color32::from_rgb(0x1c, 0x1c, 0x1c));
         assert_eq!(PROJECT_BAR, Color32::from_rgb(0x26, 0x26, 0x26));
-        assert_eq!(EXPORT, Color32::from_rgb(0x00, 0xc8, 0xd7));
-        assert_eq!(EXPORT_INK, Color32::from_rgb(0x06, 0x22, 0x26));
         assert_eq!(TEXT, Color32::from_rgb(0xf3, 0xf3, 0xf3));
         assert_eq!(MUTED, Color32::from_rgb(0xa3, 0xa3, 0xa3));
         assert_eq!(FAINT, Color32::from_rgb(0x73, 0x73, 0x73));

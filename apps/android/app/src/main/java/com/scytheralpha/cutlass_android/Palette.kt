@@ -1,18 +1,27 @@
 package com.scytheralpha.cutlass_android
 
 import androidx.compose.ui.graphics.Color
+import uniffi.cutlass_ffi_bindings.themeColors
 
-/** The desktop's colors, as the iOS app has them. */
+/**
+ * The app's colors, by what they are for. The values live in the shared Rust
+ * crate `cutlass-theme`, which every platform reads: change them there.
+ */
 object Palette {
-    val panel = Color(0xFF1C1C1C)
-    val bar = Color(0xFF262626)
-    val export = Color(0xFF00C8D7)
-    val exportInk = Color(0xFF062226)
-    val text = Color(0xFFF3F3F3)
-    val muted = Color(0xFFA3A3A3)
+    private val shared = themeColors()
 
-    /** Sliders, the selected control, and other live accents. */
-    val accent = export
+    /** The button a screen is for, such as Export, and ink over it. */
+    val button = solid(shared.button)
+    val buttonInk = solid(shared.buttonInk)
+
+    /** Sliders, the selected control, and other live accents, and ink over them. */
+    val accent = solid(shared.accent)
+    val accentInk = solid(shared.accentInk)
+
+    val panel = solid(shared.panel)
+    val bar = solid(shared.bar)
+    val text = solid(shared.text)
+    val muted = solid(shared.muted)
 
     /** The editor's own greys, from SwiftUI's `Color(white:)`. */
     val editor = white(0.06)
@@ -21,4 +30,7 @@ object Palette {
     val raised = white(0.17)
 
     fun white(level: Double): Color = Color(level.toFloat(), level.toFloat(), level.toFloat())
+
+    /** An opaque color from `0xRRGGBB`. */
+    private fun solid(hex: UInt): Color = Color(0xFF000000L or hex.toLong())
 }

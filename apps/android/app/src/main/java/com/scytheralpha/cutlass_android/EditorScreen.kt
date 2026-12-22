@@ -281,14 +281,14 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     val enabled = model.hasClips && !model.isOpening
                     Text(
                         "Export",
-                        color = Palette.exportInk,
+                        color = Palette.buttonInk,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
                         modifier = Modifier
                             .alpha(if (model.hasClips) 1f else 0.4f)
                             .padding(end = 6.dp)
                             .height(30.dp)
-                            .background(Palette.export, CircleShape)
+                            .background(Palette.button, CircleShape)
                             .clickable(role = Role.Button, enabled = enabled) {
                                 model.pause()
                                 exporting = true

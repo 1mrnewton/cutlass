@@ -187,13 +187,13 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
                             .fillMaxWidth()
                             .height(48.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Palette.export)
+                            .background(Palette.button)
                             .clickable { openMade { createProject(Places.root) } },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             "New project",
-                            color = Palette.exportInk,
+                            color = Palette.buttonInk,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 17.sp,
                         )

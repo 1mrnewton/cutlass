@@ -428,7 +428,7 @@ fn title_row(ui: &mut Ui, painter: &egui::Painter, state: &mut SceneMapState, re
                     Pos2::new(left, top + 14.0),
                     Pos2::new(left + width, top + 14.0),
                 ],
-                Stroke::new(1.0, tokens::EXPORT),
+                Stroke::new(1.0, tokens::ACCENT),
             );
         }
         if tab.clicked() && (!on || state.shut) {
@@ -536,7 +536,7 @@ fn paint_map(
     let selected = shell.selected();
     for card in &map.cards {
         let color = if selected == Some(&card.segment_id) {
-            tokens::EXPORT
+            tokens::ACCENT
         } else {
             tokens::TEXT
         };
@@ -551,13 +551,13 @@ fn paint_map(
         let (from, to) = (at(from), at(to));
         painter.add(egui::Shape::dashed_line(
             &[from, to],
-            Stroke::new(1.5, tokens::EXPORT),
+            Stroke::new(1.5, tokens::ACCENT),
             4.0,
             3.0,
         ));
     }
     let lit = camera.segment_id.is_some() && camera.segment_id.as_ref() == selected;
-    let color = if lit { tokens::EXPORT } else { tokens::TEXT };
+    let color = if lit { tokens::ACCENT } else { tokens::TEXT };
     let eye = eye_at.drawn;
     if eye_at.pinned {
         // Off the map: a tick out toward where it stands.

@@ -31,6 +31,12 @@ struct EditorScreen: View {
     @State private var pickingExtract = false
     /// The preview fills the screen.
     @State private var fullScreen = false
+    /// The project is being made into a template, or will be once the
+    /// export sheet is gone.
+    @State private var templating = false
+    @State private var templatingNext = false
+    /// A template was saved, to say so once its screen is gone.
+    @State private var templated = false
     /// The Cover sheet is open.
     @State private var covering = false
     /// The preview's height while the user has dragged the timeline's
@@ -70,14 +76,21 @@ struct EditorScreen: View {
     @State private var bringing: [PickedMedia]
     /// The tool tapped on the Tools tab, waiting for its clip or its words.
     @State private var starting: QuickTool?
+    /// Clips picked for the template's places, waiting for the project to open.
+    @State private var places: [PlacePick]
+    /// A project made from a template opens on its result, until the
+    /// timeline is opened from there.
+    @State private var showsResult: Bool
 
     init(
         project: ProjectSummary, bringing: [PickedMedia] = [], tool: QuickTool? = nil,
-        home: @escaping () -> Void
+        places: [PlacePick] = [], home: @escaping () -> Void
     ) {
         name = project.name
         _starting = State(initialValue: tool)
         _bringing = State(initialValue: bringing)
+        _places = State(initialValue: places)
+        _showsResult = State(initialValue: project.asTemplate || !places.isEmpty)
         self.home = home
         _model = State(initialValue: EditorModel(project: project.path))
     }
@@ -89,6 +102,11 @@ struct EditorScreen: View {
                 if starting?.kind == .textToSpeech {
                     model.say("Type the words to say, then tap the check")
                     panel = .text(nil)
+                }
+                if !places.isEmpty {
+                    let picks = places
+                    places = []
+                    model.fillTemplate(picks) { _ in }
                 }
                 guard !bringing.isEmpty else { return }
                 let items = bringing
@@ -153,34 +171,17 @@ struct EditorScreen: View {
     }
 
     private var workspace: some View {
-        VStack(spacing: 0) {
-            preview
-            transport
-            CompoundStrip(model: model)
-            grip
-            TimelineStrip(
-                model: model, addMedia: { pickingMain = true }, openCut: { _ in panel = .transitions },
-                openCover: {
+        Group {
+            if showsResult {
+                TemplateResultScreen(model: model) {
                     model.pause()
-                    covering = true
-                },
-                addAudio: {
-                    model.selectedClip = nil
-                    openBar = .audio
-                },
-                addText: {
-                    model.selectedClip = nil
-                    panel = .text(nil)
-                })
-                .frame(maxHeight: .infinity)
-                .background(Color(white: 0.09))
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { timelineShown = $0 }
-            bottom
+                    model.edit { try $0.setOnTimeline() }
+                    showsResult = false
+                }
+            } else {
+                timeline
+            }
         }
-        .animation(.easeOut(duration: 0.2), value: panel)
-        .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
-        .animation(.easeOut(duration: 0.15), value: openBar)
-        .animation(.easeOut(duration: 0.15), value: clipBar)
         .background(Color(white: 0.06))
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
@@ -281,8 +282,28 @@ struct EditorScreen: View {
                 model.inBackground(false)
             }
         }
-        .sheet(isPresented: $exporting) {
-            ExportSheet(model: model, name: name)
+        .sheet(isPresented: $exporting, onDismiss: {
+            templating = templatingNext
+            templatingNext = false
+        }) {
+            // A template is made of the whole project, not of a compound
+            // clip opened in it, nor of another template just used.
+            let whole = model.compoundDepth == 0 && !showsResult
+            ExportSheet(model: model, name: name, makeTemplate: !whole ? nil : {
+                templatingNext = true
+                exporting = false
+            })
+        }
+        .fullScreenCover(isPresented: $templating, onDismiss: {
+            if templated { model.say("Saved to Templates") }
+            templated = false
+        }) {
+            TemplateMakeScreen(model: model, name: name) {
+                templating = false
+            } saved: {
+                templated = true
+                templating = false
+            }
         }
         .sheet(isPresented: $covering) {
             CoverSheet(model: model) { covering = false }
@@ -290,6 +311,38 @@ struct EditorScreen: View {
         .fullScreenCover(isPresented: $fullScreen) {
             FullScreenPreview(model: model) { fullScreen = false }
         }
+    }
+
+    /// The preview, the timeline and its tools.
+    private var timeline: some View {
+        VStack(spacing: 0) {
+            preview
+            transport
+            CompoundStrip(model: model)
+            grip
+            TimelineStrip(
+                model: model, addMedia: { pickingMain = true }, openCut: { _ in panel = .transitions },
+                openCover: {
+                    model.pause()
+                    covering = true
+                },
+                addAudio: {
+                    model.selectedClip = nil
+                    openBar = .audio
+                },
+                addText: {
+                    model.selectedClip = nil
+                    panel = .text(nil)
+                })
+                .frame(maxHeight: .infinity)
+                .background(Color(white: 0.09))
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { timelineShown = $0 }
+            bottom
+        }
+        .animation(.easeOut(duration: 0.2), value: panel)
+        .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
+        .animation(.easeOut(duration: 0.15), value: openBar)
+        .animation(.easeOut(duration: 0.15), value: clipBar)
     }
 
     /// Export, top right as in the reference phone editor.
@@ -301,11 +354,11 @@ struct EditorScreen: View {
         } label: {
             Text("Export")
                 .fontWeight(.semibold)
-                .foregroundStyle(ready ? Palette.exportInk : Palette.muted)
+                .foregroundStyle(ready ? Palette.buttonInk : Palette.muted)
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
-        .tint(Palette.export)
+        .tint(Palette.button)
         .disabled(!ready)
     }
 
@@ -842,7 +895,7 @@ private struct PreviewBox: ViewModifier {
 /// A spinner shown once a wait that is still `busy` has lasted 0.3 s: a
 /// project opens in about 0.1 s, and a spinner shown for that long only
 /// flashes.
-private struct WaitSpinner: View {
+struct WaitSpinner: View {
     let busy: Bool
     @State private var waited = false
 

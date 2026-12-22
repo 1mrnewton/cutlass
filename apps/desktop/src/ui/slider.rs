@@ -114,9 +114,9 @@ impl Widget for Slider<'_> {
             let fill = if !enabled {
                 tokens::FAINT
             } else if lit {
-                tokens::EXPORT_HOVER
+                tokens::ACCENT_HOVER
             } else {
-                tokens::EXPORT
+                tokens::ACCENT
             };
             match fill_origin(low, high) {
                 Some(zero) => {

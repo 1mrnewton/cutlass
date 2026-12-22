@@ -379,7 +379,7 @@ private fun FontsTab(
                         font.label,
                         fontSize = 13.sp,
                         maxLines = 1,
-                        color = if (chosen) Color.Black else Color.White,
+                        color = if (chosen) Palette.accentInk else Color.White,
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(if (chosen) Palette.accent else Palette.white(0.18))

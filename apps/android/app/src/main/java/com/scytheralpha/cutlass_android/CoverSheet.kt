@@ -254,12 +254,12 @@ private fun CoverSheetWideButton(title: String, action: () -> Unit) {
             .fillMaxWidth()
             .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(Palette.accent)
+            .background(Palette.button)
             .clickable(onClick = action)
             .semantics { role = Role.Button },
         contentAlignment = Alignment.Center,
     ) {
-        Text(title, color = Color.Black, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Text(title, color = Palette.buttonInk, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
     }
 }
 

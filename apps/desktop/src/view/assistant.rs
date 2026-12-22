@@ -10,7 +10,7 @@ use crate::shell::Shell;
 use crate::{tokens, ui};
 
 const FAILED: Color32 = Color32::from_rgb(0xff, 0x7a, 0x70);
-const DONE: Color32 = Color32::from_rgb(0x2a, 0xd4, 0xe0);
+const DONE: Color32 = tokens::ACCENT;
 
 /// What the box says before anything is typed.
 pub const HINT: &str = "Ask Cutlass to edit…";

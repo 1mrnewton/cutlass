@@ -408,12 +408,12 @@ pub fn template_segment(id: SegmentId, material: &MaterialDraft, start: Micros) 
 }
 
 /// How many places of `draft` still hold their sample: a group of slots
-/// counts once, as the person fills it once.
+/// counts once, and is done when every slot of it is filled.
 #[must_use]
 pub fn template_unfilled(draft: &Draft) -> usize {
     template_places(&template_slots(draft))
         .iter()
-        .filter(|place| !place[0].filled)
+        .filter(|place| place.iter().any(|slot| !slot.filled))
         .count()
 }
 

@@ -1,0 +1,10 @@
+[package]
+name = "cutlass-theme"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The app's colors, in one place for the desktop and the phones."
+
+[lints]
+workspace = true

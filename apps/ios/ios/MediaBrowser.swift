@@ -17,7 +17,12 @@ struct MediaBrowser: View {
     let inProject: () -> Set<String>
     /// Whether the screen takes a part of a video, trimmed in the previewer.
     let trims: Bool
-    /// The picked items, in pick order.
+    /// A template's places, filled by the taps instead of a numbered list.
+    let places: TemplatePlaces?
+    /// How long a video must be, in microseconds; a shorter one is greyed.
+    let leastUs: Int64
+    /// The picked items, in pick order. Empty for a template, whose places
+    /// hold them.
     let add: ([PickedMedia]) -> Void
     /// Close without picking.
     let close: () -> Void
@@ -29,6 +34,10 @@ struct MediaBrowser: View {
     /// The picks, mirrored so SwiftUI redraws the numbers when they change.
     @State private var picks: [String] = []
     @State private var notice: String?
+    /// The notice is about linked places, whose fill can be taken back.
+    @State private var undoes = false
+    /// Asking whether linked places take the new clip too.
+    @State private var askingLinked = false
     /// The trimmed parts, mirrored from `pick` for the tiles.
     @State private var parts: [String: ClipPart] = [:]
     @State private var frames = TileFrames()
@@ -46,6 +55,7 @@ struct MediaBrowser: View {
     init(
         most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
         inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
+        places: TemplatePlaces? = nil, leastUs: Int64 = 0,
         add: @escaping ([PickedMedia]) -> Void, close: @escaping () -> Void,
         useSystemPicker: @escaping () -> Void
     ) {
@@ -53,6 +63,8 @@ struct MediaBrowser: View {
         self.kinds = kinds
         self.inProject = inProject
         self.trims = trims
+        self.places = places
+        self.leastUs = leastUs
         self.add = add
         self.close = close
         self.useSystemPicker = useSystemPicker
@@ -86,15 +98,30 @@ struct MediaBrowser: View {
         }
         .overlay(alignment: .bottom) {
             if let notice {
-                Text(notice)
-                    .font(.footnote)
-                    .foregroundStyle(Palette.text)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Palette.bar, in: Capsule())
-                    .padding(.bottom, picks.isEmpty || previewing != nil ? 24 : 84)
-                    .transition(.opacity)
+                HStack(spacing: 14) {
+                    Text(notice).foregroundStyle(Palette.text)
+                    if undoes, let places {
+                        Button("Undo") {
+                            places.undo()
+                            self.notice = nil
+                        }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Palette.accent)
+                    }
+                }
+                .font(.footnote)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Palette.bar, in: Capsule())
+                .padding(.bottom, noticeBottom)
+                .transition(.opacity)
             }
+        }
+        .alert("Change the linked clips too?", isPresented: $askingLinked) {
+            Button("Change all") { places?.replaceLinked() }
+            Button("Only this one", role: .cancel) {}
+        } message: {
+            Text("The clips with the same color dot use another photo or video.")
         }
         .animation(.easeOut(duration: 0.2), value: notice)
         .sheet(isPresented: $showsSources) {
@@ -118,6 +145,13 @@ struct MediaBrowser: View {
         .preferredColorScheme(.dark)
     }
 
+    /// How far up a notice sits, clear of the bar under the grid.
+    private var noticeBottom: CGFloat {
+        if previewing != nil { return 24 }
+        if places != nil { return PlacesBar.height + 10 }
+        return picks.isEmpty ? 24 : 84
+    }
+
     /// The kinds of file Files offers: the same kinds the library tabs show.
     private var fileTypes: [UTType] {
         switch kinds {
@@ -131,6 +165,13 @@ struct MediaBrowser: View {
     /// newest when the screen takes only so many.
     private func addFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        if let places {
+            for url in urls {
+                let file = PickedMedia.file(url)
+                answer(places.tap(file, id: url.absoluteString, video: file.isVideo))
+            }
+            return
+        }
         var items = library.assets(picks).map { PickedMedia.library($0, parts[$0.localIdentifier]) }
         items += urls.map(PickedMedia.file)
         if most > 0 { items = Array(items.suffix(Int(most))) }
@@ -145,7 +186,11 @@ struct MediaBrowser: View {
                 case .none: Color.clear.onAppear(perform: useSystemPicker)
                 case .all, .some:
                     grid
-                    if !picks.isEmpty { addBar }
+                    if let places {
+                        PlacesBar(places: places, thumbnails: library.thumbnails) { add([]) }
+                    } else if !picks.isEmpty {
+                        addBar
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -249,10 +294,10 @@ struct MediaBrowser: View {
             } label: {
                 Text("Continue")
                     .font(.headline)
-                    .foregroundStyle(Palette.exportInk)
+                    .foregroundStyle(Palette.buttonInk)
                     .frame(maxWidth: 260)
                     .padding(.vertical, 12)
-                    .background(Palette.accent, in: Capsule())
+                    .background(Palette.button, in: Capsule())
             }
             .padding(.top, 8)
             Button("Use the system picker", action: useSystemPicker)
@@ -283,7 +328,8 @@ struct MediaBrowser: View {
                             LibraryTile(
                                 asset: asset, number: picks.isEmpty ? nil : pick.number(id: id),
                                 used: used.contains(id), part: parts[id],
-                                showsCircle: most != 1, thumbnails: library.thumbnails,
+                                showsCircle: most != 1 && places == nil,
+                                places: places, leastUs: leastUs, thumbnails: library.thumbnails,
                                 tap: { tap(id) },
                                 preview: {
                                     previewing = asset
@@ -356,10 +402,10 @@ struct MediaBrowser: View {
             } label: {
                 Text(most == 1 ? "Add" : "Add (\(picks.count))")
                     .font(.headline)
-                    .foregroundStyle(Palette.exportInk)
+                    .foregroundStyle(Palette.buttonInk)
                     .padding(.horizontal, 22)
                     .padding(.vertical, 10)
-                    .background(Palette.accent, in: Capsule())
+                    .background(Palette.button, in: Capsule())
             }
         }
         .padding(.horizontal, 16)
@@ -369,6 +415,17 @@ struct MediaBrowser: View {
     }
 
     private func tap(_ id: String) {
+        if let places {
+            guard let asset = library.assets([id]).first else { return }
+            previewing = nil
+            showing = nil
+            answer(places.tap(asset))
+            return
+        }
+        if leastUs > 0, let asset = library.assets([id]).first, asset.isShorter(than: leastUs) {
+            say("This clip needs a video of at least \(placeLength(lengthUs: leastUs))")
+            return
+        }
         if pick.tap(id: id) == .full {
             say("You can add up to \(most) items")
         }
@@ -385,10 +442,25 @@ struct MediaBrowser: View {
         return kept
     }
 
-    private func say(_ text: String) {
+    /// Say what a tap did to a template's places, when it was more than
+    /// filling the chosen one.
+    private func answer(_ tap: PlaceTap) {
+        switch tap {
+        case let .filled(places):
+            if places > 1 { say("Filled \(places) linked clips", undoes: true) } else { notice = nil }
+        case .askLinked:
+            notice = nil
+            askingLinked = true
+        case .full: say("All clips are picked. Tap one to change it.")
+        case let .refused(reason): say(reason)
+        }
+    }
+
+    private func say(_ text: String, undoes: Bool = false) {
         notice = text
+        self.undoes = undoes
         Task {
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(undoes ? 4 : 2))
             if notice == text { notice = nil }
         }
     }
@@ -541,6 +613,11 @@ struct LibraryTile: View {
     /// The trimmed part of a video, when it has one.
     let part: ClipPart?
     let showsCircle: Bool
+    /// A template's places, read by the tile itself: the grid does not make
+    /// its tiles again when only these change.
+    var places: TemplatePlaces?
+    /// How long a video must be to fit.
+    var leastUs: Int64 = 0
     /// The tile's width in points, for how sharp a picture to ask for.
     var side: CGFloat = 110
     let thumbnails: PHCachingImageManager
@@ -548,13 +625,22 @@ struct LibraryTile: View {
     /// Open the item in the previewer.
     let preview: () -> Void
 
+    /// In how many places of a template the item is.
+    private var count: Int { places?.count(asset.localIdentifier) ?? 0 }
+    /// Whether the template's chosen place takes the item.
+    private var fits: Bool { places?.takes(asset) ?? !asset.isShorter(than: leastUs) }
+
     var body: some View {
         Palette.lane
                 .aspectRatio(1, contentMode: .fit)
                 .overlay { AssetThumbnail(asset: asset, side: side, thumbnails: thumbnails) }
                 .clipped()
                 .overlay {
-                    if number != nil { Color.black.opacity(0.35) }
+                    if !fits {
+                        Color.black.opacity(0.65)
+                    } else if number != nil || count > 0 {
+                        Color.black.opacity(0.35)
+                    }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if asset.mediaType == .video {
@@ -594,7 +680,7 @@ struct LibraryTile: View {
                     }
                 }
                 .overlay {
-                    if number != nil {
+                    if number != nil || count > 0 {
                         Rectangle().strokeBorder(Palette.accent, lineWidth: 2)
                             .allowsHitTesting(false)
                     }
@@ -605,8 +691,8 @@ struct LibraryTile: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction(named: "Preview", preview)
                 .accessibilityLabel(label)
-        .accessibilityValue(number.map { "Picked, number \($0)" } ?? "")
-        .accessibilityAddTraits(number != nil ? .isSelected : [])
+        .accessibilityValue(picked)
+        .accessibilityAddTraits(number != nil || count > 0 ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -614,9 +700,16 @@ struct LibraryTile: View {
         if let number {
             Text("\(number)")
                 .font(.caption.weight(.bold).monospacedDigit())
-                .foregroundStyle(Palette.exportInk)
+                .foregroundStyle(Palette.accentInk)
                 .frame(width: 22, height: 22)
                 .background(Palette.accent, in: Circle())
+        } else if count > 0 {
+            Text("×\(count)")
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(Palette.accentInk)
+                .padding(.horizontal, 6)
+                .frame(minWidth: 22, minHeight: 22)
+                .background(Palette.accent, in: Capsule())
         } else if showsCircle {
             Circle()
                 .strokeBorder(.white.opacity(0.9), lineWidth: 1.5)
@@ -628,6 +721,12 @@ struct LibraryTile: View {
     /// The video's length, or its kept part's when trimmed.
     private var shownLength: Int64 {
         part.map { $0.endUs - $0.startUs } ?? Int64(asset.duration * 1_000_000)
+    }
+
+    private var picked: String {
+        if let number { return "Picked, number \(number)" }
+        if count > 0 { return count == 1 ? "In 1 clip" : "In \(count) clips" }
+        return fits ? "" : "Does not fit this clip"
     }
 
     private var label: String {
@@ -723,11 +822,19 @@ extension View {
     func mediaBrowser(
         isPresented: Binding<Bool>, most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
         inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
-        afterClosing: Bool = false, picked: @escaping ([PickedMedia]) -> Void
+        leastUs: Int64 = 0, afterClosing: Bool = false,
+        picked: @escaping ([PickedMedia]) -> Void
     ) -> some View {
         modifier(MediaBrowserPresenter(
             isPresented: isPresented, most: most, kinds: kinds, inProject: inProject,
-            trims: trims, afterClosing: afterClosing, picked: picked))
+            trims: trims, leastUs: leastUs, afterClosing: afterClosing, picked: picked))
+    }
+}
+
+private extension PHAsset {
+    /// A video shorter than `us`; a photo never is.
+    func isShorter(than us: Int64) -> Bool {
+        mediaType == .video && Int64(duration * 1_000_000) < us
     }
 }
 
@@ -737,6 +844,7 @@ private struct MediaBrowserPresenter: ViewModifier {
     let kinds: MediaLibrary.Kinds
     let inProject: () -> Set<String>
     let trims: Bool
+    let leastUs: Int64
     let afterClosing: Bool
     let picked: ([PickedMedia]) -> Void
 
@@ -781,7 +889,7 @@ private struct MediaBrowserPresenter: ViewModifier {
                 }
             }) {
                 MediaBrowser(
-                    most: most, kinds: kinds, inProject: inProject, trims: trims,
+                    most: most, kinds: kinds, inProject: inProject, trims: trims, leastUs: leastUs,
                     add: { items in
                         browsing = false
                         if afterClosing { waiting = items } else { picked(items) }

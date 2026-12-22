@@ -219,7 +219,7 @@ struct MediaPreview: View {
                     if let number {
                         Text("\(number)")
                             .font(.subheadline.weight(.bold).monospacedDigit())
-                            .foregroundStyle(Palette.exportInk)
+                            .foregroundStyle(Palette.accentInk)
                             .frame(width: 28, height: 28)
                             .background(Palette.accent, in: Circle())
                     } else {
@@ -615,12 +615,12 @@ private struct TrimStrip: View {
                 UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: 6)
                     .fill(Palette.accent)
                     .frame(width: handle)
-                    .overlay { HugeIcon("chevronLeft", size: 12).foregroundStyle(Palette.exportInk) }
+                    .overlay { HugeIcon("chevronLeft", size: 12).foregroundStyle(Palette.accentInk) }
                 Spacer(minLength: 0)
                 UnevenRoundedRectangle(bottomTrailingRadius: 6, topTrailingRadius: 6)
                     .fill(Palette.accent)
                     .frame(width: handle)
-                    .overlay { HugeIcon("chevron", size: 12).foregroundStyle(Palette.exportInk) }
+                    .overlay { HugeIcon("chevron", size: 12).foregroundStyle(Palette.accentInk) }
             }
         }
         .frame(width: max(width, handle * 2), height: 52)

@@ -153,11 +153,11 @@ fn look(kind: ButtonKind, on: bool, enabled: bool, hovered: bool, pressed: bool)
     match kind {
         ButtonKind::Primary => Look {
             fill: if hovered || pressed {
-                tokens::EXPORT_HOVER
+                tokens::BUTTON_HOVER
             } else {
-                tokens::EXPORT
+                tokens::BUTTON
             },
-            ink: tokens::EXPORT_INK,
+            ink: tokens::BUTTON_INK,
         },
         ButtonKind::Secondary => Look {
             fill: if pressed {
@@ -302,8 +302,8 @@ mod tests {
     #[test]
     fn each_kind_reads_its_colors_from_the_tokens() {
         let rest = |kind| look(kind, false, true, false, false);
-        assert_eq!(rest(ButtonKind::Primary).fill, tokens::EXPORT);
-        assert_eq!(rest(ButtonKind::Primary).ink, tokens::EXPORT_INK);
+        assert_eq!(rest(ButtonKind::Primary).fill, tokens::BUTTON);
+        assert_eq!(rest(ButtonKind::Primary).ink, tokens::BUTTON_INK);
         assert_eq!(rest(ButtonKind::Secondary).fill, tokens::RAISED);
         assert_eq!(rest(ButtonKind::Ghost).fill, Color32::TRANSPARENT);
         assert_eq!(rest(ButtonKind::Ghost).ink, tokens::MUTED);
@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn hover_on_and_press_each_show() {
         let primary = look(ButtonKind::Primary, false, true, true, false);
-        assert_eq!(primary.fill, tokens::EXPORT_HOVER);
+        assert_eq!(primary.fill, tokens::BUTTON_HOVER);
         let ghost = look(ButtonKind::Ghost, false, true, true, false);
         assert_eq!((ghost.fill, ghost.ink), (tokens::RAISED, tokens::TEXT));
         let on = look(ButtonKind::Ghost, true, true, false, false);
@@ -330,7 +330,7 @@ mod tests {
         ] {
             let off = look(kind, false, false, true, true);
             assert_eq!(off.ink, tokens::FAINT);
-            assert_ne!(off.fill, tokens::EXPORT_HOVER);
+            assert_ne!(off.fill, tokens::BUTTON_HOVER);
             assert_ne!(off.fill, tokens::PRESSED);
         }
     }
@@ -364,7 +364,7 @@ mod tests {
             ui.add(Button::icon("play"));
         });
         let painted = fills(&output);
-        assert!(painted.contains(&tokens::EXPORT));
+        assert!(painted.contains(&tokens::BUTTON));
         assert!(painted.contains(&tokens::RAISED));
         // A ghost at rest paints no fill.
         assert_eq!(painted.len(), 2);

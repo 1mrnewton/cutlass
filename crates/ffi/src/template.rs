@@ -11,7 +11,7 @@ use cutlass_editor::{
     template_add_place_requests, template_clip_fill_requests, template_inside_requests,
     template_remove_place_requests,
 };
-use cutlass_model::{MaterialVideo, SegmentId, TemplateMark, template_clip};
+use cutlass_model::{MaterialId, MaterialVideo, SegmentId, TemplateMark, template_clip};
 use cutlass_probe::Probed;
 use cutlass_session::{ImportedMedium, Request};
 
@@ -30,13 +30,13 @@ pub enum PhoneTemplateMark {
     Music,
 }
 
-fn refused(reason: &str) -> FfiError {
+pub(crate) fn refused(reason: &str) -> FfiError {
     FfiError::Refused {
         reason: reason.to_owned(),
     }
 }
 
-enum Read {
+pub(crate) enum Read {
     Picture(Box<MaterialVideo>),
     Sound(Box<cutlass_model::MaterialAudio>),
 }
@@ -50,6 +50,13 @@ impl PhoneHost {
         })
     }
 
+    /// Every slot of template clip `clip` on its own, in fill order.
+    pub(crate) fn template_slot_views(&self, clip: &SegmentId) -> Vec<cutlass_editor::SlotView> {
+        cutlass_editor::template_slot_views(self.draft(), clip, &|stored| {
+            self.media_file(stored).ok()
+        })
+    }
+
     /// The picture of place `slot` of template clip `clip`: the frame
     /// that stands for it, no more than `side` pixels on its long side.
     #[must_use]
@@ -59,11 +66,8 @@ impl PhoneHost {
         slot: &SegmentId,
         side: u32,
     ) -> Option<crate::preview::Picture> {
-        let view = self.template_view(clip)?;
-        let place = view
-            .slots
-            .iter()
-            .find(|place| &place.slot.segment_id == slot)?;
+        let places = self.template_slot_views(clip);
+        let place = places.iter().find(|place| &place.slot.segment_id == slot)?;
         let file = place.file.as_ref()?;
         let (width, height, rgba) =
             cutlass_eval::media_poster(self.preview.readers(), file, place.poster_at, side)?;
@@ -141,7 +145,7 @@ impl PhoneHost {
         source: &Path,
     ) -> Result<(), FfiError> {
         self.fill_template(clip, |host, copied| {
-            match host.read_into(source, copied)? {
+            match host.read_into(clip, source, copied, &[])? {
                 Read::Picture(material) => Ok(TemplateFill {
                     media: vec![(slot.clone(), *material)],
                     ..TemplateFill::default()
@@ -155,7 +159,7 @@ impl PhoneHost {
     /// music. One undo step.
     pub fn set_template_music(&mut self, clip: &SegmentId, source: &Path) -> Result<(), FfiError> {
         self.fill_template(clip, |host, copied| {
-            match host.read_into(source, copied)? {
+            match host.read_into(clip, source, copied, &[])? {
                 Read::Sound(material) => Ok(TemplateFill {
                     music: Some(*material),
                     ..TemplateFill::default()
@@ -279,7 +283,11 @@ impl PhoneHost {
         Ok(())
     }
 
-    fn inside_edit(&mut self, clip: &SegmentId, changes: &[Request]) -> Result<(), FfiError> {
+    pub(crate) fn inside_edit(
+        &mut self,
+        clip: &SegmentId,
+        changes: &[Request],
+    ) -> Result<(), FfiError> {
         clip::unlocked(self.draft(), clip)?;
         let requests = template_inside_requests(self.draft(), clip, changes)
             .map_err(|error| refused(&error.to_string()))?;
@@ -290,7 +298,7 @@ impl PhoneHost {
     /// Build a fill with `build`, which may copy files in, draw again the
     /// freeze frames that follow it, and store it as one undo step. On any
     /// failure the copied files are taken back out.
-    fn fill_template(
+    pub(crate) fn fill_template(
         &mut self,
         clip: &SegmentId,
         build: impl FnOnce(&mut Self, &mut Vec<PathBuf>) -> Result<TemplateFill, FfiError>,
@@ -350,12 +358,25 @@ impl PhoneHost {
     }
 
     /// Probe `source`, copy it into the project and build its library
-    /// record without adding it.
-    fn read_into(&mut self, source: &Path, copied: &mut Vec<PathBuf>) -> Result<Read, FfiError> {
+    /// record without adding it. Its id is new to the project, to what
+    /// template clip `clip` holds, and to `more`, records built earlier in
+    /// the same fill.
+    pub(crate) fn read_into(
+        &mut self,
+        clip: &SegmentId,
+        source: &Path,
+        copied: &mut Vec<PathBuf>,
+        more: &[MaterialId],
+    ) -> Result<Read, FfiError> {
         let probed: Probed =
             cutlass_probe::probe(source).map_err(|error| refused(&error.to_string()))?;
         media::check(&probed)?;
-        let id = media::fresh(&media::ids(self.draft()), "mat");
+        let mut taken = media::ids(self.draft());
+        if let Some((_, inside)) = template_clip(self.draft(), clip) {
+            taken.extend(media::ids(inside));
+        }
+        taken.extend(more.iter().map(|id| id.as_str().to_owned()));
+        let id = media::fresh(&taken, "mat");
         let (stored, copy) = media::copy_in(self.root(), source)?;
         copied.push(copy);
         Ok(match media::imported(&id, stored, probed) {

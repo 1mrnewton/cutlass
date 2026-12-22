@@ -19,6 +19,8 @@ pub struct Project {
     folder: Folder,
     report: Vec<RepairNote>,
     writer: Writer,
+    /// Only looked at: every save is refused.
+    looked_at: bool,
 }
 
 impl Project {
@@ -37,12 +39,39 @@ impl Project {
             root,
             folder: opened.folder,
             report: opened.report,
+            looked_at: false,
         })
+    }
+
+    /// Read the folder at `root` to play it, as a template is before it is
+    /// used. Unlike [`Self::open`] nothing in the folder is written: an
+    /// older file is upgraded in memory only, and a save is refused.
+    pub fn look_at(root: &Path) -> Result<Self, FfiError> {
+        let mut folder = Folder::read(root)?;
+        folder.draft = cutlass_store::upgrade(&folder.draft)?;
+        let root = canonicalize(root)?;
+        Ok(Self {
+            writer: Writer::new(root.clone()),
+            root,
+            folder,
+            report: Vec::new(),
+            looked_at: true,
+        })
+    }
+
+    fn may_save(&self) -> Result<(), FfiError> {
+        if self.looked_at {
+            return Err(FfiError::Refused {
+                reason: "a template is only played here, not changed".to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Write the folder now, after any save still being written, and
     /// `history`, the undo history, beside its main timeline.
     pub fn save(&self, history: &SavedHistory) -> Result<(), FfiError> {
+        self.may_save()?;
         // This write supersedes theirs; an earlier failure is moot.
         let _ = self.writer.settle();
         cutlass_editor::write_with_history(&self.folder, &self.root, history)?;
@@ -53,6 +82,7 @@ impl Project {
     /// ten files, too slow for every edit on a phone. Answers an earlier
     /// such write that failed. Dropping the project waits for the write.
     pub fn save_soon(&self, history: SavedHistory) -> Result<(), FfiError> {
+        self.may_save()?;
         self.writer.save(self.folder.clone(), history, &self.root)?;
         Ok(())
     }
@@ -119,6 +149,12 @@ impl Project {
     /// keys of the biz config stay.
     pub fn set_linkage(&mut self, settings: LinkageSettings) {
         self.folder.set_linkage(settings);
+    }
+
+    /// Record for the next save that the project opens on its timeline and
+    /// no longer as the template it was made from.
+    pub fn set_on_timeline(&mut self) {
+        self.folder.set_on_timeline();
     }
 
     /// A path inside the project. Does not create files and does not read bytes.

@@ -1039,11 +1039,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_sticker_set_cards(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_place_length(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_catalog(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_catalog_categories(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_preset_looks(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_theme_colors(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question(
     ): Int
@@ -1571,6 +1575,30 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_template_view(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_link_replaceable(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_making_poster(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_save_template(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_all_replaceable(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_replaceable(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_template_making(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_unlink_replaceable(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_fill_template_places(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_on_timeline(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_result_volume(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_template_result(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_trim_result(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_forget_look(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_save_look(
@@ -1623,15 +1651,37 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_choose(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_count(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_current(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_places(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_replace_linked(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_take_out(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_takes(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_tap(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_undo(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stage(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_fraction(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stopped(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_constructor_editor_look_at_template(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_constructor_librarypick_new(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_constructor_templatepick_new(
     ): Int
     external fun ffi_cutlass_ffi_bindings_uniffi_contract_version(
     ): Int
@@ -1662,6 +1712,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_free_editor(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_constructor_editor_look_at_template(`root`: RustBuffer.ByValue,`bundle`: RustBuffer.ByValue,`template`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_constructor_editor_open(`root`: RustBuffer.ByValue,`bundle`: RustBuffer.ByValue,`project`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_add_adjustment(`ptr`: Long,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2172,6 +2224,30 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_template_view(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_link_replaceable(`ptr`: Long,`clipIds`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_making_poster(`ptr`: Long,`clipId`: RustBuffer.ByValue,`side`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_save_template(`ptr`: Long,`name`: RustBuffer.ByValue,`coverUs`: Long,`sound`: Byte,`flexible`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_all_replaceable(`ptr`: Long,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_replaceable(`ptr`: Long,`clipId`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_template_making(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_unlink_replaceable(`ptr`: Long,`clipIds`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_fill_template_places(`ptr`: Long,`clipId`: RustBuffer.ByValue,`files`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_on_timeline(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_result_volume(`ptr`: Long,`clipId`: RustBuffer.ByValue,`slotId`: RustBuffer.ByValue,`volume`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_template_result(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_trim_result(`ptr`: Long,`clipId`: RustBuffer.ByValue,`slotId`: RustBuffer.ByValue,`startUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_forget_look(`ptr`: Long,`index`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_save_look(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2258,6 +2334,30 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_jobprogress_fraction(`ptr`: Long,`done`: Float,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_clone_templatepick(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_free_templatepick(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_constructor_templatepick_new(`root`: RustBuffer.ByValue,`template`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_choose(`ptr`: Long,`at`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_count(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_current(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_places(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_replace_linked(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_take_out(`ptr`: Long,`at`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_takes(`ptr`: Long,`video`: Byte,`lengthUs`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_tap(`ptr`: Long,`id`: RustBuffer.ByValue,`video`: Byte,`lengthUs`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_undo(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_clone_voiceprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_free_voiceprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2500,11 +2600,15 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_sticker_set_cards(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_place_length(`lengthUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_text_catalog(`catalog`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`category`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_text_catalog_categories(`catalog`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_text_preset_looks(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_theme_colors(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_clear_undo_question(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2988,6 +3092,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_sticker_set_cards() and 0xFFFF) != 28118) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_place_length() and 0xFFFF) != 3004) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_text_catalog() and 0xFFFF) != 12606) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2995,6 +3102,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_text_preset_looks() and 0xFFFF) != 25231) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_theme_colors() and 0xFFFF) != 1221) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question() and 0xFFFF) != 21848) {
@@ -3786,6 +3896,42 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_template_view() and 0xFFFF) != 28307) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_link_replaceable() and 0xFFFF) != 52635) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_making_poster() and 0xFFFF) != 688) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_save_template() and 0xFFFF) != 53791) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_all_replaceable() and 0xFFFF) != 15028) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_replaceable() and 0xFFFF) != 61788) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_template_making() and 0xFFFF) != 39962) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_unlink_replaceable() and 0xFFFF) != 58469) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_fill_template_places() and 0xFFFF) != 45697) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_on_timeline() and 0xFFFF) != 61123) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_result_volume() and 0xFFFF) != 16033) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_template_result() and 0xFFFF) != 53805) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_trim_result() and 0xFFFF) != 46154) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_forget_look() and 0xFFFF) != 52871) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3864,6 +4010,33 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() and 0xFFFF) != 50612) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_choose() and 0xFFFF) != 45017) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_count() and 0xFFFF) != 14378) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_current() and 0xFFFF) != 16642) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_places() and 0xFFFF) != 56637) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_replace_linked() and 0xFFFF) != 17751) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_take_out() and 0xFFFF) != 40589) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_takes() and 0xFFFF) != 57065) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_tap() and 0xFFFF) != 53426) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_undo() and 0xFFFF) != 40806) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stage() and 0xFFFF) != 46596) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3873,10 +4046,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stopped() and 0xFFFF) != 26479) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_constructor_editor_look_at_template() and 0xFFFF) != 54657) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open() and 0xFFFF) != 960) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_constructor_librarypick_new() and 0xFFFF) != 59632) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_constructor_templatepick_new() and 0xFFFF) != 44247) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -6563,6 +6742,77 @@ public interface EditorInterface {
      * The clip as a template; nil for any other clip.
      */
     fun `templateView`(`clipId`: kotlin.String): TemplateView?
+    
+    /**
+     * Link the clips, so one photo or video fills them all.
+     */
+    fun `linkReplaceable`(`clipIds`: List<kotlin.String>)
+    
+    /**
+     * The picture of photo or video clip `clip_id` as it starts, `side`
+     * pixels on its long side; nil when its file cannot be read.
+     */
+    fun `makingPoster`(`clipId`: kotlin.String, `side`: kotlin.UInt): Frame?
+    
+    /**
+     * Save the open project, then save it as a template named `name`, its
+     * card drawn at `cover_us`, and return the template's folder.
+     * `sound` lets the videos put in it play their own sound, and
+     * `flexible` lets clips be added and taken out. A project with no
+     * replaceable clip is refused.
+     */
+    fun `saveTemplate`(`name`: kotlin.String, `coverUs`: kotlin.Long, `sound`: kotlin.Boolean, `flexible`: kotlin.Boolean): kotlin.String
+    
+    /**
+     * [`Self::set_replaceable`] for every clip, as one undo step.
+     */
+    fun `setAllReplaceable`(`on`: kotlin.Boolean)
+    
+    /**
+     * Let the person using the template replace the clip, or not. A clip
+     * that shows the same thing as a replaceable one is linked to it.
+     */
+    fun `setReplaceable`(`clipId`: kotlin.String, `on`: kotlin.Boolean)
+    
+    /**
+     * What of the open project a template can let a person change.
+     */
+    fun `templateMaking`(): TemplateMaking
+    
+    /**
+     * Take each of the clips out of the clips it is linked to.
+     */
+    fun `unlinkReplaceable`(`clipIds`: List<kotlin.String>)
+    
+    /**
+     * Put each file in its place of the template clip, and in no other,
+     * as one undo step. A file that cannot be read or does not fit leaves
+     * its place with the sample; the reasons are returned.
+     */
+    fun `fillTemplatePlaces`(`clipId`: kotlin.String, `files`: List<PlaceFile>): List<kotlin.String>
+    
+    /**
+     * The person went on from the template to the timeline: the project
+     * opens there from now on. Not an undo step.
+     */
+    fun `setOnTimeline`()
+    
+    /**
+     * How loud the video in one clip of the template plays; 1 is as it
+     * was recorded.
+     */
+    fun `setResultVolume`(`clipId`: kotlin.String, `slotId`: kotlin.String, `volume`: kotlin.Double)
+    
+    /**
+     * The template clip as the result screen shows it; nil for any other
+     * clip.
+     */
+    fun `templateResult`(`clipId`: kotlin.String): TemplateResult?
+    
+    /**
+     * Play the video in one clip of the template from `start_us` of it.
+     */
+    fun `trimResult`(`clipId`: kotlin.String, `slotId`: kotlin.String, `startUs`: kotlin.Long)
     
     /**
      * Take saved look `index` off the shelf.
@@ -11674,6 +11924,234 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Link the clips, so one photo or video fills them all.
+     */
+    @Throws(EditorException::class)override fun `linkReplaceable`(`clipIds`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_link_replaceable(
+        it,
+        
+        FfiConverterSequenceString.lower(`clipIds`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The picture of photo or video clip `clip_id` as it starts, `side`
+     * pixels on its long side; nil when its file cannot be read.
+     */
+    @Throws(EditorException::class)override fun `makingPoster`(`clipId`: kotlin.String, `side`: kotlin.UInt): Frame? {
+            return FfiConverterOptionalTypeFrame.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_making_poster(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterUInt.lower(`side`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Save the open project, then save it as a template named `name`, its
+     * card drawn at `cover_us`, and return the template's folder.
+     * `sound` lets the videos put in it play their own sound, and
+     * `flexible` lets clips be added and taken out. A project with no
+     * replaceable clip is refused.
+     */
+    @Throws(EditorException::class)override fun `saveTemplate`(`name`: kotlin.String, `coverUs`: kotlin.Long, `sound`: kotlin.Boolean, `flexible`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_save_template(
+        it,
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterLong.lower(`coverUs`),
+        FfiConverterBoolean.lower(`sound`),
+        FfiConverterBoolean.lower(`flexible`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * [`Self::set_replaceable`] for every clip, as one undo step.
+     */
+    @Throws(EditorException::class)override fun `setAllReplaceable`(`on`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_all_replaceable(
+        it,
+        
+        FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Let the person using the template replace the clip, or not. A clip
+     * that shows the same thing as a replaceable one is linked to it.
+     */
+    @Throws(EditorException::class)override fun `setReplaceable`(`clipId`: kotlin.String, `on`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_replaceable(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * What of the open project a template can let a person change.
+     */
+    @Throws(EditorException::class)override fun `templateMaking`(): TemplateMaking {
+            return FfiConverterTypeTemplateMaking.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_template_making(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Take each of the clips out of the clips it is linked to.
+     */
+    @Throws(EditorException::class)override fun `unlinkReplaceable`(`clipIds`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_unlink_replaceable(
+        it,
+        
+        FfiConverterSequenceString.lower(`clipIds`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Put each file in its place of the template clip, and in no other,
+     * as one undo step. A file that cannot be read or does not fit leaves
+     * its place with the sample; the reasons are returned.
+     */
+    @Throws(EditorException::class)override fun `fillTemplatePlaces`(`clipId`: kotlin.String, `files`: List<PlaceFile>): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_fill_template_places(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterSequenceTypePlaceFile.lower(`files`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The person went on from the template to the timeline: the project
+     * opens there from now on. Not an undo step.
+     */
+    @Throws(EditorException::class)override fun `setOnTimeline`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_on_timeline(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * How loud the video in one clip of the template plays; 1 is as it
+     * was recorded.
+     */
+    @Throws(EditorException::class)override fun `setResultVolume`(`clipId`: kotlin.String, `slotId`: kotlin.String, `volume`: kotlin.Double)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_result_volume(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterString.lower(`slotId`),
+        FfiConverterDouble.lower(`volume`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The template clip as the result screen shows it; nil for any other
+     * clip.
+     */
+    @Throws(EditorException::class)override fun `templateResult`(`clipId`: kotlin.String): TemplateResult? {
+            return FfiConverterOptionalTypeTemplateResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_template_result(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Play the video in one clip of the template from `start_us` of it.
+     */
+    @Throws(EditorException::class)override fun `trimResult`(`clipId`: kotlin.String, `slotId`: kotlin.String, `startUs`: kotlin.Long)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_trim_result(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterString.lower(`slotId`),
+        FfiConverterLong.lower(`startUs`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Take saved look `index` off the shelf.
      */
     @Throws(EditorException::class)override fun `forgetLook`(`index`: kotlin.UInt)
@@ -11910,6 +12388,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     companion object {
+        
+    /**
+     * Open template `template` in the Cutlass folder at `root` to play it
+     * before it is used. Its folder is never written: a save is refused.
+     */
+    @Throws(EditorException::class) fun `lookAtTemplate`(`root`: kotlin.String, `bundle`: kotlin.String, `template`: kotlin.String): Editor {
+            return FfiConverterTypeEditor.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_constructor_editor_look_at_template(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`bundle`),
+        FfiConverterString.lower(`template`),_status)
+}
+    )
+    }
+    
+
         
     /**
      * Open a project folder in the Cutlass folder at `root`, or create an
@@ -13364,6 +13861,461 @@ public object FfiConverterTypeSpeechProgress: FfiConverter<SpeechProgress, Long>
     override fun allocationSize(value: SpeechProgress) = 8UL
 
     override fun write(value: SpeechProgress, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * A template's places with the picks made so far.
+ */
+public interface TemplatePickInterface {
+    
+    /**
+     * Put the next tap in place `at`, filled or not.
+     */
+    fun `choose`(`at`: kotlin.UInt)
+    
+    /**
+     * In how many places the item `id` is.
+     */
+    fun `count`(`id`: kotlin.String): kotlin.UInt
+    
+    /**
+     * The place the next tap fills, from 0; nil once all are filled.
+     */
+    fun `current`(): kotlin.UInt?
+    
+    /**
+     * The places, in fill order.
+     */
+    fun `places`(): List<PickPlace>
+    
+    /**
+     * Give the places linked to the last one filled its item too.
+     */
+    fun `replaceLinked`()
+    
+    /**
+     * Empty place `at` and choose it.
+     */
+    fun `takeOut`(`at`: kotlin.UInt)
+    
+    /**
+     * Whether the chosen place takes a photo, or a video of this length.
+     */
+    fun `takes`(`video`: kotlin.Boolean, `lengthUs`: kotlin.Long?): kotlin.Boolean
+    
+    /**
+     * Put the item `id` in the chosen place and the empty places linked
+     * to it. `length_us` is a video's length, nil when it is not known.
+     */
+    fun `tap`(`id`: kotlin.String, `video`: kotlin.Boolean, `lengthUs`: kotlin.Long?): PlaceTap
+    
+    /**
+     * Take back the last fill of linked places.
+     */
+    fun `undo`()
+    
+    companion object
+}
+
+/**
+ * A template's places with the picks made so far.
+ */
+open class TemplatePick: Disposable, AutoCloseable, TemplatePickInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+    /**
+     * Nothing picked yet for template `template` in the Cutlass folder at
+     * `root`.
+     */
+    constructor(`root`: kotlin.String, `template`: kotlin.String) :
+        this(UniffiWithHandle, 
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_constructor_templatepick_new(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`template`),_status)
+}
+    )
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_cutlass_ffi_bindings_fn_free_templatepick(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_cutlass_ffi_bindings_fn_clone_templatepick(handle, status)
+        }
+    }
+
+    
+    /**
+     * Put the next tap in place `at`, filled or not.
+     */override fun `choose`(`at`: kotlin.UInt)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_templatepick_choose(
+        it,
+        
+        FfiConverterUInt.lower(`at`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * In how many places the item `id` is.
+     */override fun `count`(`id`: kotlin.String): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_templatepick_count(
+        it,
+        
+        FfiConverterString.lower(`id`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The place the next tap fills, from 0; nil once all are filled.
+     */override fun `current`(): kotlin.UInt? {
+            return FfiConverterOptionalUInt.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_templatepick_current(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The places, in fill order.
+     */override fun `places`(): List<PickPlace> {
+            return FfiConverterSequenceTypePickPlace.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_templatepick_places(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Give the places linked to the last one filled its item too.
+     */override fun `replaceLinked`()
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_templatepick_replace_linked(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Empty place `at` and choose it.
+     */override fun `takeOut`(`at`: kotlin.UInt)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_templatepick_take_out(
+        it,
+        
+        FfiConverterUInt.lower(`at`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Whether the chosen place takes a photo, or a video of this length.
+     */override fun `takes`(`video`: kotlin.Boolean, `lengthUs`: kotlin.Long?): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_templatepick_takes(
+        it,
+        
+        FfiConverterBoolean.lower(`video`),
+        FfiConverterOptionalLong.lower(`lengthUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Put the item `id` in the chosen place and the empty places linked
+     * to it. `length_us` is a video's length, nil when it is not known.
+     */override fun `tap`(`id`: kotlin.String, `video`: kotlin.Boolean, `lengthUs`: kotlin.Long?): PlaceTap {
+            return FfiConverterTypePlaceTap.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_templatepick_tap(
+        it,
+        
+        FfiConverterString.lower(`id`),
+        FfiConverterBoolean.lower(`video`),
+        FfiConverterOptionalLong.lower(`lengthUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Take back the last fill of linked places.
+     */override fun `undo`()
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_templatepick_undo(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTemplatePick: FfiConverter<TemplatePick, Long> {
+    override fun lower(value: TemplatePick): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): TemplatePick {
+        return TemplatePick(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): TemplatePick {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: TemplatePick) = 8UL
+
+    override fun write(value: TemplatePick, buf: ByteBuffer) {
         buf.putLong(lower(value))
     }
 }
@@ -16645,6 +17597,198 @@ public object FfiConverterTypeLineSpan: FfiConverterRustBuffer<LineSpan> {
 
 
 /**
+ * A photo or video clip of the project.
+ */
+data class MakeClip (
+    var `clipId`: kotlin.String
+    , 
+    /**
+     * The person using the template puts their own media here.
+     */
+    var `replaceable`: kotlin.Boolean
+    , 
+    /**
+     * Linked clips share a number, from 0; nil for a clip alone.
+     */
+    var `link`: kotlin.UInt?
+    , 
+    /**
+     * The other clips linked to it, by their place from 0.
+     */
+    var `linked`: List<kotlin.UInt>
+    , 
+    var `startUs`: kotlin.Long
+    , 
+    /**
+     * The seconds it plays, as its tile says them, such as `3.9s`.
+     */
+    var `length`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMakeClip: FfiConverterRustBuffer<MakeClip> {
+    override fun read(buf: ByteBuffer): MakeClip {
+        return MakeClip(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterSequenceUInt.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MakeClip) = (
+            FfiConverterString.allocationSize(value.`clipId`) +
+            FfiConverterBoolean.allocationSize(value.`replaceable`) +
+            FfiConverterOptionalUInt.allocationSize(value.`link`) +
+            FfiConverterSequenceUInt.allocationSize(value.`linked`) +
+            FfiConverterLong.allocationSize(value.`startUs`) +
+            FfiConverterString.allocationSize(value.`length`)
+    )
+
+    override fun write(value: MakeClip, buf: ByteBuffer) {
+            FfiConverterString.write(value.`clipId`, buf)
+            FfiConverterBoolean.write(value.`replaceable`, buf)
+            FfiConverterOptionalUInt.write(value.`link`, buf)
+            FfiConverterSequenceUInt.write(value.`linked`, buf)
+            FfiConverterLong.write(value.`startUs`, buf)
+            FfiConverterString.write(value.`length`, buf)
+    }
+}
+
+
+
+/**
+ * A sound clip of the project.
+ */
+data class MakeSound (
+    var `clipId`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    /**
+     * The person using the template may swap it: one sound at most.
+     */
+    var `swappable`: kotlin.Boolean
+    , 
+    var `startUs`: kotlin.Long
+    , 
+    /**
+     * The seconds it plays, such as `3.9s`.
+     */
+    var `length`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMakeSound: FfiConverterRustBuffer<MakeSound> {
+    override fun read(buf: ByteBuffer): MakeSound {
+        return MakeSound(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MakeSound) = (
+            FfiConverterString.allocationSize(value.`clipId`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterBoolean.allocationSize(value.`swappable`) +
+            FfiConverterLong.allocationSize(value.`startUs`) +
+            FfiConverterString.allocationSize(value.`length`)
+    )
+
+    override fun write(value: MakeSound, buf: ByteBuffer) {
+            FfiConverterString.write(value.`clipId`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterBoolean.write(value.`swappable`, buf)
+            FfiConverterLong.write(value.`startUs`, buf)
+            FfiConverterString.write(value.`length`, buf)
+    }
+}
+
+
+
+/**
+ * A text clip of the project.
+ */
+data class MakeText (
+    var `clipId`: kotlin.String
+    , 
+    var `words`: kotlin.String
+    , 
+    /**
+     * The person using the template may change its words.
+     */
+    var `editable`: kotlin.Boolean
+    , 
+    /**
+     * The middle of it, where it shows in full.
+     */
+    var `middleUs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMakeText: FfiConverterRustBuffer<MakeText> {
+    override fun read(buf: ByteBuffer): MakeText {
+        return MakeText(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MakeText) = (
+            FfiConverterString.allocationSize(value.`clipId`) +
+            FfiConverterString.allocationSize(value.`words`) +
+            FfiConverterBoolean.allocationSize(value.`editable`) +
+            FfiConverterLong.allocationSize(value.`middleUs`)
+    )
+
+    override fun write(value: MakeText, buf: ByteBuffer) {
+            FfiConverterString.write(value.`clipId`, buf)
+            FfiConverterString.write(value.`words`, buf)
+            FfiConverterBoolean.write(value.`editable`, buf)
+            FfiConverterLong.write(value.`middleUs`, buf)
+    }
+}
+
+
+
+/**
  * A mask's handles on the canvas, in canvas pixels with y down. `corners`
  * and `line` are x, y pairs; `line` is empty unless the mask is a line or
  * a mirror. `reach` is how far from a knob a finger still takes it.
@@ -17062,6 +18206,66 @@ public object FfiConverterTypeOwnStickerChoice: FfiConverterRustBuffer<OwnSticke
 
 
 /**
+ * One place of a template while it is being picked for.
+ */
+data class PickPlace (
+    var `takes`: SlotKind
+    , 
+    /**
+     * The seconds it needs, as its tile says them, such as `3.9s`.
+     */
+    var `length`: kotlin.String
+    , 
+    /**
+     * Linked places share a number, from 0; nil for a place alone.
+     */
+    var `link`: kotlin.UInt?
+    , 
+    /**
+     * The item in it.
+     */
+    var `item`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePickPlace: FfiConverterRustBuffer<PickPlace> {
+    override fun read(buf: ByteBuffer): PickPlace {
+        return PickPlace(
+            FfiConverterTypeSlotKind.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PickPlace) = (
+            FfiConverterTypeSlotKind.allocationSize(value.`takes`) +
+            FfiConverterString.allocationSize(value.`length`) +
+            FfiConverterOptionalUInt.allocationSize(value.`link`) +
+            FfiConverterOptionalString.allocationSize(value.`item`)
+    )
+
+    override fun write(value: PickPlace, buf: ByteBuffer) {
+            FfiConverterTypeSlotKind.write(value.`takes`, buf)
+            FfiConverterString.write(value.`length`, buf)
+            FfiConverterOptionalUInt.write(value.`link`, buf)
+            FfiConverterOptionalString.write(value.`item`, buf)
+    }
+}
+
+
+
+/**
  * One pick as a panel lists it.
  */
 data class PickRowInfo (
@@ -17225,6 +18429,50 @@ public object FfiConverterTypePickTap: FfiConverterRustBuffer<PickTap> {
 
 
 /**
+ * The file picked for one place.
+ */
+data class PlaceFile (
+    /**
+     * The place's number, from 0, in the order `places` gives them.
+     */
+    var `place`: kotlin.UInt
+    , 
+    var `path`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePlaceFile: FfiConverterRustBuffer<PlaceFile> {
+    override fun read(buf: ByteBuffer): PlaceFile {
+        return PlaceFile(
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PlaceFile) = (
+            FfiConverterUInt.allocationSize(value.`place`) +
+            FfiConverterString.allocationSize(value.`path`)
+    )
+
+    override fun write(value: PlaceFile, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`place`, buf)
+            FfiConverterString.write(value.`path`, buf)
+    }
+}
+
+
+
+/**
  * One screen frame of play: where the playhead went, whether play goes
  * on, and the picture there.
  */
@@ -17350,6 +18598,11 @@ data class ProjectSummary (
     var `width`: kotlin.Int
     , 
     var `height`: kotlin.Int
+    , 
+    /**
+     * It opens as the template it was made from, not on the timeline.
+     */
+    var `asTemplate`: kotlin.Boolean
     
 ){
     
@@ -17372,6 +18625,7 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterLong.read(buf),
             FfiConverterInt.read(buf),
             FfiConverterInt.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -17381,7 +18635,8 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterLong.allocationSize(value.`durationUs`) +
             FfiConverterLong.allocationSize(value.`modifiedMs`) +
             FfiConverterInt.allocationSize(value.`width`) +
-            FfiConverterInt.allocationSize(value.`height`)
+            FfiConverterInt.allocationSize(value.`height`) +
+            FfiConverterBoolean.allocationSize(value.`asTemplate`)
     )
 
     override fun write(value: ProjectSummary, buf: ByteBuffer) {
@@ -17391,6 +18646,7 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterLong.write(value.`modifiedMs`, buf)
             FfiConverterInt.write(value.`width`, buf)
             FfiConverterInt.write(value.`height`, buf)
+            FfiConverterBoolean.write(value.`asTemplate`, buf)
     }
 }
 
@@ -17459,6 +18715,264 @@ public object FfiConverterTypeRemoveBgState: FfiConverterRustBuffer<RemoveBgStat
             FfiConverterSequenceTypePickRowInfo.write(value.`picks`, buf)
             FfiConverterBoolean.write(value.`made`, buf)
             FfiConverterBoolean.write(value.`customOffered`, buf)
+    }
+}
+
+
+
+/**
+ * One clip of the template.
+ */
+data class ResultClip (
+    var `slotId`: kotlin.String
+    , 
+    var `takes`: SlotKind
+    , 
+    /**
+     * The person's own media is in it, not the sample.
+     */
+    var `filled`: kotlin.Boolean
+    , 
+    /**
+     * Linked clips share a number, from 0; nil for a clip alone.
+     */
+    var `link`: kotlin.UInt?
+    , 
+    /**
+     * The other clips linked to it, by their place from 0.
+     */
+    var `linked`: List<kotlin.UInt>
+    , 
+    /**
+     * Ask about the linked clips before replacing this one: one of them
+     * holds the person's own media. Otherwise they take the new one too.
+     */
+    var `asks`: kotlin.Boolean
+    , 
+    /**
+     * Where it starts in the project.
+     */
+    var `startUs`: kotlin.Long
+    , 
+    /**
+     * The seconds it plays, as its tile says them, such as `3.9s`.
+     */
+    var `length`: kotlin.String
+    , 
+    /**
+     * How much of a video it plays; one shorter than this does not fit.
+     */
+    var `needsUs`: kotlin.Long
+    , 
+    var `file`: kotlin.String?
+    , 
+    /**
+     * How loud its video plays; nil for a still.
+     */
+    var `volume`: kotlin.Double?
+    , 
+    /**
+     * Nil for a still, or a video with nothing more to show.
+     */
+    var `trim`: ResultTrim?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeResultClip: FfiConverterRustBuffer<ResultClip> {
+    override fun read(buf: ByteBuffer): ResultClip {
+        return ResultClip(
+            FfiConverterString.read(buf),
+            FfiConverterTypeSlotKind.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterSequenceUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalTypeResultTrim.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ResultClip) = (
+            FfiConverterString.allocationSize(value.`slotId`) +
+            FfiConverterTypeSlotKind.allocationSize(value.`takes`) +
+            FfiConverterBoolean.allocationSize(value.`filled`) +
+            FfiConverterOptionalUInt.allocationSize(value.`link`) +
+            FfiConverterSequenceUInt.allocationSize(value.`linked`) +
+            FfiConverterBoolean.allocationSize(value.`asks`) +
+            FfiConverterLong.allocationSize(value.`startUs`) +
+            FfiConverterString.allocationSize(value.`length`) +
+            FfiConverterLong.allocationSize(value.`needsUs`) +
+            FfiConverterOptionalString.allocationSize(value.`file`) +
+            FfiConverterOptionalDouble.allocationSize(value.`volume`) +
+            FfiConverterOptionalTypeResultTrim.allocationSize(value.`trim`)
+    )
+
+    override fun write(value: ResultClip, buf: ByteBuffer) {
+            FfiConverterString.write(value.`slotId`, buf)
+            FfiConverterTypeSlotKind.write(value.`takes`, buf)
+            FfiConverterBoolean.write(value.`filled`, buf)
+            FfiConverterOptionalUInt.write(value.`link`, buf)
+            FfiConverterSequenceUInt.write(value.`linked`, buf)
+            FfiConverterBoolean.write(value.`asks`, buf)
+            FfiConverterLong.write(value.`startUs`, buf)
+            FfiConverterString.write(value.`length`, buf)
+            FfiConverterLong.write(value.`needsUs`, buf)
+            FfiConverterOptionalString.write(value.`file`, buf)
+            FfiConverterOptionalDouble.write(value.`volume`, buf)
+            FfiConverterOptionalTypeResultTrim.write(value.`trim`, buf)
+    }
+}
+
+
+
+/**
+ * The music of the template a person may swap.
+ */
+data class ResultMusic (
+    var `name`: kotlin.String
+    , 
+    var `volume`: kotlin.Double
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeResultMusic: FfiConverterRustBuffer<ResultMusic> {
+    override fun read(buf: ByteBuffer): ResultMusic {
+        return ResultMusic(
+            FfiConverterString.read(buf),
+            FfiConverterDouble.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ResultMusic) = (
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterDouble.allocationSize(value.`volume`)
+    )
+
+    override fun write(value: ResultMusic, buf: ByteBuffer) {
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterDouble.write(value.`volume`, buf)
+    }
+}
+
+
+
+/**
+ * The part of its video a clip plays, which can slide along the video.
+ */
+data class ResultTrim (
+    var `startUs`: kotlin.Long
+    , 
+    var `lengthUs`: kotlin.Long
+    , 
+    /**
+     * How long the whole video is.
+     */
+    var `mediaUs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeResultTrim: FfiConverterRustBuffer<ResultTrim> {
+    override fun read(buf: ByteBuffer): ResultTrim {
+        return ResultTrim(
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ResultTrim) = (
+            FfiConverterLong.allocationSize(value.`startUs`) +
+            FfiConverterLong.allocationSize(value.`lengthUs`) +
+            FfiConverterLong.allocationSize(value.`mediaUs`)
+    )
+
+    override fun write(value: ResultTrim, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`startUs`, buf)
+            FfiConverterLong.write(value.`lengthUs`, buf)
+            FfiConverterLong.write(value.`mediaUs`, buf)
+    }
+}
+
+
+
+/**
+ * One text of the template a person may change.
+ */
+data class ResultWords (
+    var `textId`: kotlin.String
+    , 
+    var `words`: kotlin.String
+    , 
+    /**
+     * The middle of it in the project, where it shows in full.
+     */
+    var `middleUs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeResultWords: FfiConverterRustBuffer<ResultWords> {
+    override fun read(buf: ByteBuffer): ResultWords {
+        return ResultWords(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ResultWords) = (
+            FfiConverterString.allocationSize(value.`textId`) +
+            FfiConverterString.allocationSize(value.`words`) +
+            FfiConverterLong.allocationSize(value.`middleUs`)
+    )
+
+    override fun write(value: ResultWords, buf: ByteBuffer) {
+            FfiConverterString.write(value.`textId`, buf)
+            FfiConverterString.write(value.`words`, buf)
+            FfiConverterLong.write(value.`middleUs`, buf)
     }
 }
 
@@ -18498,6 +20012,52 @@ public object FfiConverterTypeStickerSetCard: FfiConverterRustBuffer<StickerSetC
 
 
 /**
+ * What of the open project a template can let a person change.
+ */
+data class TemplateMaking (
+    var `clips`: List<MakeClip>
+    , 
+    var `texts`: List<MakeText>
+    , 
+    var `sounds`: List<MakeSound>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTemplateMaking: FfiConverterRustBuffer<TemplateMaking> {
+    override fun read(buf: ByteBuffer): TemplateMaking {
+        return TemplateMaking(
+            FfiConverterSequenceTypeMakeClip.read(buf),
+            FfiConverterSequenceTypeMakeText.read(buf),
+            FfiConverterSequenceTypeMakeSound.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TemplateMaking) = (
+            FfiConverterSequenceTypeMakeClip.allocationSize(value.`clips`) +
+            FfiConverterSequenceTypeMakeText.allocationSize(value.`texts`) +
+            FfiConverterSequenceTypeMakeSound.allocationSize(value.`sounds`)
+    )
+
+    override fun write(value: TemplateMaking, buf: ByteBuffer) {
+            FfiConverterSequenceTypeMakeClip.write(value.`clips`, buf)
+            FfiConverterSequenceTypeMakeText.write(value.`texts`, buf)
+            FfiConverterSequenceTypeMakeSound.write(value.`sounds`, buf)
+    }
+}
+
+
+
+/**
  * One place of a template clip a person fills.
  */
 data class TemplatePlace (
@@ -18584,6 +20144,63 @@ public object FfiConverterTypeTemplatePlace: FfiConverterRustBuffer<TemplatePlac
 
 
 /**
+ * A template clip as the result screen shows it.
+ */
+data class TemplateResult (
+    /**
+     * In fill order, the order the picker's places have.
+     */
+    var `clips`: List<ResultClip>
+    , 
+    var `texts`: List<ResultWords>
+    , 
+    var `music`: ResultMusic?
+    , 
+    /**
+     * Clips may be added and taken out.
+     */
+    var `flexible`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTemplateResult: FfiConverterRustBuffer<TemplateResult> {
+    override fun read(buf: ByteBuffer): TemplateResult {
+        return TemplateResult(
+            FfiConverterSequenceTypeResultClip.read(buf),
+            FfiConverterSequenceTypeResultWords.read(buf),
+            FfiConverterOptionalTypeResultMusic.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TemplateResult) = (
+            FfiConverterSequenceTypeResultClip.allocationSize(value.`clips`) +
+            FfiConverterSequenceTypeResultWords.allocationSize(value.`texts`) +
+            FfiConverterOptionalTypeResultMusic.allocationSize(value.`music`) +
+            FfiConverterBoolean.allocationSize(value.`flexible`)
+    )
+
+    override fun write(value: TemplateResult, buf: ByteBuffer) {
+            FfiConverterSequenceTypeResultClip.write(value.`clips`, buf)
+            FfiConverterSequenceTypeResultWords.write(value.`texts`, buf)
+            FfiConverterOptionalTypeResultMusic.write(value.`music`, buf)
+            FfiConverterBoolean.write(value.`flexible`, buf)
+    }
+}
+
+
+
+/**
  * One project template in the gallery. `modified_ms` is milliseconds
  * since 1970.
  */
@@ -18597,9 +20214,24 @@ data class TemplateSummary (
     var `durationUs`: kotlin.Long
     , 
     /**
-     * How many photos or videos it takes.
+     * How many photos or videos it takes, linked ones counted once.
      */
     var `slots`: kotlin.UInt
+    , 
+    /**
+     * How many clips it takes, as the clip picker shows them.
+     */
+    var `clips`: kotlin.UInt
+    , 
+    /**
+     * How many of its texts can be changed.
+     */
+    var `texts`: kotlin.UInt
+    , 
+    /**
+     * Whether its music can be swapped.
+     */
+    var `music`: kotlin.Boolean
     , 
     var `width`: kotlin.Int
     , 
@@ -18627,6 +20259,9 @@ public object FfiConverterTypeTemplateSummary: FfiConverterRustBuffer<TemplateSu
             FfiConverterString.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterInt.read(buf),
             FfiConverterInt.read(buf),
             FfiConverterLong.read(buf),
@@ -18639,6 +20274,9 @@ public object FfiConverterTypeTemplateSummary: FfiConverterRustBuffer<TemplateSu
             FfiConverterString.allocationSize(value.`category`) +
             FfiConverterLong.allocationSize(value.`durationUs`) +
             FfiConverterUInt.allocationSize(value.`slots`) +
+            FfiConverterUInt.allocationSize(value.`clips`) +
+            FfiConverterUInt.allocationSize(value.`texts`) +
+            FfiConverterBoolean.allocationSize(value.`music`) +
             FfiConverterInt.allocationSize(value.`width`) +
             FfiConverterInt.allocationSize(value.`height`) +
             FfiConverterLong.allocationSize(value.`modifiedMs`)
@@ -18650,6 +20288,9 @@ public object FfiConverterTypeTemplateSummary: FfiConverterRustBuffer<TemplateSu
             FfiConverterString.write(value.`category`, buf)
             FfiConverterLong.write(value.`durationUs`, buf)
             FfiConverterUInt.write(value.`slots`, buf)
+            FfiConverterUInt.write(value.`clips`, buf)
+            FfiConverterUInt.write(value.`texts`, buf)
+            FfiConverterBoolean.write(value.`music`, buf)
             FfiConverterInt.write(value.`width`, buf)
             FfiConverterInt.write(value.`height`, buf)
             FfiConverterLong.write(value.`modifiedMs`, buf)
@@ -19171,6 +20812,93 @@ public object FfiConverterTypeTextStyleRanges: FfiConverterRustBuffer<TextStyleR
             FfiConverterDouble.write(value.`letterSpacingMax`, buf)
             FfiConverterDouble.write(value.`lineSpacingMin`, buf)
             FfiConverterDouble.write(value.`lineSpacingMax`, buf)
+    }
+}
+
+
+
+/**
+ * The shared colors, each as `0xRRGGBB`.
+ */
+data class ThemeColors (
+    /**
+     * The button a screen is for, and ink over it.
+     */
+    var `button`: kotlin.UInt
+    , 
+    var `buttonInk`: kotlin.UInt
+    , 
+    /**
+     * What is picked or on, and ink over it.
+     */
+    var `accent`: kotlin.UInt
+    , 
+    var `accentInk`: kotlin.UInt
+    , 
+    var `panel`: kotlin.UInt
+    , 
+    var `bar`: kotlin.UInt
+    , 
+    var `lane`: kotlin.UInt
+    , 
+    var `text`: kotlin.UInt
+    , 
+    var `muted`: kotlin.UInt
+    , 
+    var `faint`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeThemeColors: FfiConverterRustBuffer<ThemeColors> {
+    override fun read(buf: ByteBuffer): ThemeColors {
+        return ThemeColors(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ThemeColors) = (
+            FfiConverterUInt.allocationSize(value.`button`) +
+            FfiConverterUInt.allocationSize(value.`buttonInk`) +
+            FfiConverterUInt.allocationSize(value.`accent`) +
+            FfiConverterUInt.allocationSize(value.`accentInk`) +
+            FfiConverterUInt.allocationSize(value.`panel`) +
+            FfiConverterUInt.allocationSize(value.`bar`) +
+            FfiConverterUInt.allocationSize(value.`lane`) +
+            FfiConverterUInt.allocationSize(value.`text`) +
+            FfiConverterUInt.allocationSize(value.`muted`) +
+            FfiConverterUInt.allocationSize(value.`faint`)
+    )
+
+    override fun write(value: ThemeColors, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`button`, buf)
+            FfiConverterUInt.write(value.`buttonInk`, buf)
+            FfiConverterUInt.write(value.`accent`, buf)
+            FfiConverterUInt.write(value.`accentInk`, buf)
+            FfiConverterUInt.write(value.`panel`, buf)
+            FfiConverterUInt.write(value.`bar`, buf)
+            FfiConverterUInt.write(value.`lane`, buf)
+            FfiConverterUInt.write(value.`text`, buf)
+            FfiConverterUInt.write(value.`muted`, buf)
+            FfiConverterUInt.write(value.`faint`, buf)
     }
 }
 
@@ -20981,6 +22709,133 @@ public object FfiConverterTypePlaceChange : FfiConverterRustBuffer<PlaceChange>{
             }
             is PlaceChange.Reset -> {
                 buf.putInt(4)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * What tapping an item did.
+ */
+sealed class PlaceTap {
+    
+    /**
+     * It went in this many places: more than one when they are linked.
+     */
+    data class Filled(
+        val `places`: kotlin.UInt) : PlaceTap()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * It went in one place, and places linked to it hold something else:
+     * ask, then `replaceLinked` gives them this item too.
+     */
+    object AskLinked : PlaceTap()
+    
+    
+    /**
+     * Every place is filled and none is chosen, so nothing changed.
+     */
+    object Full : PlaceTap()
+    
+    
+    /**
+     * It does not fit the place, and why.
+     */
+    data class Refused(
+        val `reason`: kotlin.String) : PlaceTap()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePlaceTap : FfiConverterRustBuffer<PlaceTap>{
+    override fun read(buf: ByteBuffer): PlaceTap {
+        return when(buf.getInt()) {
+            1 -> PlaceTap.Filled(
+                FfiConverterUInt.read(buf),
+                )
+            2 -> PlaceTap.AskLinked
+            3 -> PlaceTap.Full
+            4 -> PlaceTap.Refused(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: PlaceTap): ULong = when(value) {
+        is PlaceTap.Filled -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`places`)
+            )
+        }
+        is PlaceTap.AskLinked -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is PlaceTap.Full -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is PlaceTap.Refused -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
+        }
+    }
+
+    override fun write(value: PlaceTap, buf: ByteBuffer) {
+        when(value) {
+            is PlaceTap.Filled -> {
+                buf.putInt(1)
+                FfiConverterUInt.write(value.`places`, buf)
+                Unit
+            }
+            is PlaceTap.AskLinked -> {
+                buf.putInt(2)
+                Unit
+            }
+            is PlaceTap.Full -> {
+                buf.putInt(3)
+                Unit
+            }
+            is PlaceTap.Refused -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`reason`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -22955,6 +24810,70 @@ public object FfiConverterOptionalTypeRemoveBgState: FfiConverterRustBuffer<Remo
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeResultMusic: FfiConverterRustBuffer<ResultMusic?> {
+    override fun read(buf: ByteBuffer): ResultMusic? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeResultMusic.read(buf)
+    }
+
+    override fun allocationSize(value: ResultMusic?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeResultMusic.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ResultMusic?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeResultMusic.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeResultTrim: FfiConverterRustBuffer<ResultTrim?> {
+    override fun read(buf: ByteBuffer): ResultTrim? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeResultTrim.read(buf)
+    }
+
+    override fun allocationSize(value: ResultTrim?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeResultTrim.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ResultTrim?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeResultTrim.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeShapeStyle: FfiConverterRustBuffer<ShapeStyle?> {
     override fun read(buf: ByteBuffer): ShapeStyle? {
         if (buf.get().toInt() == 0) {
@@ -23041,6 +24960,38 @@ public object FfiConverterOptionalTypeStage: FfiConverterRustBuffer<Stage?> {
         } else {
             buf.put(1)
             FfiConverterTypeStage.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeTemplateResult: FfiConverterRustBuffer<TemplateResult?> {
+    override fun read(buf: ByteBuffer): TemplateResult? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeTemplateResult.read(buf)
+    }
+
+    override fun allocationSize(value: TemplateResult?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeTemplateResult.allocationSize(value)
+        }
+    }
+
+    override fun write(value: TemplateResult?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeTemplateResult.write(value, buf)
         }
     }
 }
@@ -24323,6 +26274,90 @@ public object FfiConverterSequenceTypeLineSpan: FfiConverterRustBuffer<List<Line
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeMakeClip: FfiConverterRustBuffer<List<MakeClip>> {
+    override fun read(buf: ByteBuffer): List<MakeClip> {
+        val len = buf.getInt()
+        return List<MakeClip>(len) {
+            FfiConverterTypeMakeClip.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MakeClip>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMakeClip.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MakeClip>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMakeClip.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMakeSound: FfiConverterRustBuffer<List<MakeSound>> {
+    override fun read(buf: ByteBuffer): List<MakeSound> {
+        val len = buf.getInt()
+        return List<MakeSound>(len) {
+            FfiConverterTypeMakeSound.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MakeSound>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMakeSound.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MakeSound>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMakeSound.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMakeText: FfiConverterRustBuffer<List<MakeText>> {
+    override fun read(buf: ByteBuffer): List<MakeText> {
+        val len = buf.getInt()
+        return List<MakeText>(len) {
+            FfiConverterTypeMakeText.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MakeText>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMakeText.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MakeText>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMakeText.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeMaskShapeChoice: FfiConverterRustBuffer<List<MaskShapeChoice>> {
     override fun read(buf: ByteBuffer): List<MaskShapeChoice> {
         val len = buf.getInt()
@@ -24435,6 +26470,34 @@ public object FfiConverterSequenceTypeOwnStickerChoice: FfiConverterRustBuffer<L
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypePickPlace: FfiConverterRustBuffer<List<PickPlace>> {
+    override fun read(buf: ByteBuffer): List<PickPlace> {
+        val len = buf.getInt()
+        return List<PickPlace>(len) {
+            FfiConverterTypePickPlace.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<PickPlace>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypePickPlace.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<PickPlace>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypePickPlace.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypePickRowInfo: FfiConverterRustBuffer<List<PickRowInfo>> {
     override fun read(buf: ByteBuffer): List<PickRowInfo> {
         val len = buf.getInt()
@@ -24519,6 +26582,34 @@ public object FfiConverterSequenceTypePickTap: FfiConverterRustBuffer<List<PickT
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypePlaceFile: FfiConverterRustBuffer<List<PlaceFile>> {
+    override fun read(buf: ByteBuffer): List<PlaceFile> {
+        val len = buf.getInt()
+        return List<PlaceFile>(len) {
+            FfiConverterTypePlaceFile.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<PlaceFile>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypePlaceFile.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<PlaceFile>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypePlaceFile.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeProjectSummary: FfiConverterRustBuffer<List<ProjectSummary>> {
     override fun read(buf: ByteBuffer): List<ProjectSummary> {
         val len = buf.getInt()
@@ -24537,6 +26628,62 @@ public object FfiConverterSequenceTypeProjectSummary: FfiConverterRustBuffer<Lis
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeProjectSummary.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeResultClip: FfiConverterRustBuffer<List<ResultClip>> {
+    override fun read(buf: ByteBuffer): List<ResultClip> {
+        val len = buf.getInt()
+        return List<ResultClip>(len) {
+            FfiConverterTypeResultClip.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<ResultClip>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeResultClip.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<ResultClip>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeResultClip.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeResultWords: FfiConverterRustBuffer<List<ResultWords>> {
+    override fun read(buf: ByteBuffer): List<ResultWords> {
+        val len = buf.getInt()
+        return List<ResultWords>(len) {
+            FfiConverterTypeResultWords.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<ResultWords>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeResultWords.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<ResultWords>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeResultWords.write(it, buf)
         }
     }
 }
@@ -26845,6 +28992,20 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
+         * A length as a template's tiles say it, such as `3.9s`, rounded up.
+         */ fun `placeLength`(`lengthUs`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_place_length(
+    
+        
+        FfiConverterLong.lower(`lengthUs`),_status)
+}
+    )
+    }
+    
+
+        /**
          * `catalog`'s tiles in order after None, those in `category` (any, when
          * empty) whose name or category every word of `query` starts.
          */ fun `textCatalog`(`catalog`: TextCatalog, `query`: kotlin.String, `category`: kotlin.String): List<CatalogItem> {
@@ -26882,6 +29043,19 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterSequenceTypeTextPresetLook.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_text_preset_looks(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The colors every screen draws with.
+         */ fun `themeColors`(): ThemeColors {
+            return FfiConverterTypeThemeColors.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_theme_colors(
     
         _status)
 }

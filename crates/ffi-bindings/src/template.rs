@@ -66,7 +66,7 @@ pub struct TemplateView {
     pub flexible: bool,
 }
 
-const fn kind(takes: SlotTakes) -> SlotKind {
+pub(crate) const fn kind(takes: SlotTakes) -> SlotKind {
     match takes {
         SlotTakes::Either => SlotKind::Either,
         SlotTakes::Video => SlotKind::Video,

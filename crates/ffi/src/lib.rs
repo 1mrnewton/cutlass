@@ -56,6 +56,9 @@ mod stable;
 mod stage;
 mod strip;
 mod template;
+mod template_make;
+mod template_pick;
+mod template_result;
 mod text;
 mod text_catalog;
 mod tile;
@@ -119,7 +122,7 @@ pub use cutlass_logger::InitError as LogError;
 pub use cutlass_model::Reframe;
 pub use cutlass_model::{CleanVoice, FillChannel, Normalize, VoiceChange};
 pub use cutlass_model::{EffectTarget, TrackType};
-pub use cutlass_model::{PatternChange, SlotTakes};
+pub use cutlass_model::{PatternChange, SlotTakes, TemplateRules};
 pub use cutlass_picks::bench::{Bench as PickBench, profile_auto, time_pick_model};
 pub use cutlass_picks::select::SelectModel;
 pub use cutlass_playback::AudioHost;
@@ -129,9 +132,9 @@ pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
 pub use cutlass_speech::model::Speech;
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
-    ListedProject, ListedTemplate, create_project, delete_project, delete_template,
-    duplicate_project, list_projects, list_templates, rename_project, save_as_template,
-    use_template,
+    ListedProject, ListedTemplate, TemplateSave, create_project, delete_project, delete_template,
+    duplicate_project, list_projects, list_templates, listed_template, rename_project,
+    save_as_template, use_template,
 };
 pub use cutlass_vision::{Compute, Part};
 pub use effect::{
@@ -193,6 +196,11 @@ pub use stable::PhoneSteadying;
 pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
 pub use template::PhoneTemplateMark;
+pub use template_make::{MakeClip, MakeSound, MakeText, PhoneTemplateMaking};
+pub use template_pick::{PickItem, PickPlace, PlaceTap, TemplatePick, place_length};
+pub use template_result::{
+    PhoneTemplateMusic, PhoneTemplateResult, PhoneTemplateWords, ResultClip, ResultTrim,
+};
 pub use text::{
     NEW_TEXT_LENGTH, PhoneFont, PhoneFontAxis, PhonePattern, PhoneText, PhoneTextStyle,
     TEXT_COLORS, TEXT_STYLE_RANGES, TextStyleChange, TextStyleRanges,
@@ -320,6 +328,22 @@ impl PhoneHost {
     /// Open a project folder that is already on disk.
     pub fn open(project: &Path, bundle: &Path, cache: &Path, limit: u64) -> Result<Self, FfiError> {
         Self::from_project(Project::open(project)?, bundle, cache, limit)
+    }
+
+    /// Open the template at `template` to play it before it is used. Its
+    /// folder is not written, and a save is refused.
+    pub fn look_at_template(
+        template: &Path,
+        bundle: &Path,
+        cache: &Path,
+        limit: u64,
+    ) -> Result<Self, FfiError> {
+        if listed_template(template).is_none() {
+            return Err(FfiError::Refused {
+                reason: "this folder holds no template this version can read".to_owned(),
+            });
+        }
+        Self::from_project(Project::look_at(template)?, bundle, cache, limit)
     }
 
     fn from_project(

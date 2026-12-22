@@ -470,7 +470,7 @@ private fun Actions(model: EditorModel, clip: String, lines: Int) {
             Modifier
                 .weight(1f)
                 .heightIn(min = 40.dp)
-                .background(Palette.accent, shape)
+                .background(Palette.button, shape)
                 .clickable { model.makeSpeech(clip) }
                 .semantics { role = Role.Button },
             contentAlignment = Alignment.Center,
@@ -479,7 +479,7 @@ private fun Actions(model: EditorModel, clip: String, lines: Int) {
                 if (lines > 1) "Make $lines lines" else "Make",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Palette.exportInk,
+                color = Palette.buttonInk,
             )
         }
     }
@@ -566,7 +566,7 @@ fun VoiceBanner(model: EditorModel, hidden: Boolean, modifier: Modifier = Modifi
                             Modifier
                                 .fillMaxWidth(shown.fraction.toFloat().coerceIn(0f, 1f))
                                 .fillMaxHeight()
-                                .background(Palette.accent, CircleShape),
+                                .background(Color.Black, CircleShape),
                         )
                     }
                 }

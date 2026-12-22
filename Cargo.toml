@@ -88,6 +88,7 @@ members = [
     "crates/storage",
     "crates/store",
     "crates/text",
+    "crates/theme",
     "crates/transcription",
     "crates/speech",
     "crates/update",

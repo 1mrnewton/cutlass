@@ -136,7 +136,7 @@ fun SpeedPanel(model: EditorModel, clip: Clip, done: () -> Unit) {
 
 @Composable
 internal fun switchColors() = SwitchDefaults.colors(
-    checkedThumbColor = Color.White,
+    checkedThumbColor = Palette.accentInk,
     checkedTrackColor = Palette.accent,
     checkedBorderColor = Palette.accent,
     uncheckedThumbColor = Color.White,

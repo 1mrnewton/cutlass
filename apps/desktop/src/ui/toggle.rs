@@ -46,11 +46,11 @@ fn check_look(on: bool, enabled: bool, hovered: bool) -> (Color32, Color32, Colo
     match (on, enabled) {
         (true, true) => {
             let fill = if hovered {
-                tokens::EXPORT_HOVER
+                tokens::ACCENT_HOVER
             } else {
-                tokens::EXPORT
+                tokens::ACCENT
             };
-            (fill, fill, tokens::EXPORT_INK)
+            (fill, fill, tokens::ACCENT_INK)
         }
         (true, false) => (tokens::ACTIVE, tokens::ACTIVE, tokens::FAINT),
         (false, _) => {
@@ -161,8 +161,8 @@ impl<'a> Switch<'a> {
 /// A switch's track color.
 fn switch_track(on: bool, enabled: bool, hovered: bool) -> Color32 {
     match (on, enabled, hovered) {
-        (true, true, true) => tokens::EXPORT_HOVER,
-        (true, true, false) => tokens::EXPORT,
+        (true, true, true) => tokens::ACCENT_HOVER,
+        (true, true, false) => tokens::ACCENT,
         (true, false, _) => tokens::ACTIVE,
         (false, true, true) => tokens::SWITCH_TRACK_HOVER,
         (false, _, _) => tokens::SWITCH_TRACK,
@@ -195,10 +195,10 @@ impl Widget for Switch<'_> {
             );
             let knob = radius - tokens::SWITCH_KNOB_INSET;
             let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), along);
-            let ink = if enabled {
-                Color32::WHITE
-            } else {
-                tokens::MUTED
+            let ink = match (enabled, *self.on) {
+                (true, true) => tokens::ACCENT_INK,
+                (true, false) => Color32::WHITE,
+                (false, _) => tokens::MUTED,
             };
             painter.circle_filled(pos2(x, rect.center().y), knob, ink);
         }
@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn looks_follow_the_state() {
-        assert_eq!(check_look(true, true, false).0, tokens::EXPORT);
+        assert_eq!(check_look(true, true, false).0, tokens::ACCENT);
         assert_eq!(check_look(false, true, true).1, tokens::MUTED);
         assert_eq!(check_look(false, false, true).1, tokens::FAINT);
         assert_eq!(switch_track(false, true, false), tokens::SWITCH_TRACK);

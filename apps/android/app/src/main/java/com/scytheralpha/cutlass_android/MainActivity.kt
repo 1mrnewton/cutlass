@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Palette.accent,
+                    onPrimary = Palette.accentInk,
                     background = Palette.editor,
                     surface = Palette.panel,
                 ),

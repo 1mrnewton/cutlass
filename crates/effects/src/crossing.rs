@@ -449,7 +449,7 @@ pub fn transition_preview_t(elapsed: Micros) -> f32 {
 }
 
 /// The transition recipes the app ships, in shelf order.
-const BUNDLED_FILES: [&str; 195] = [
+const BUNDLED_FILES: [&str; 199] = [
     include_str!("../transitions/flash.json"),
     include_str!("../transitions/quick-flash.json"),
     include_str!("../transitions/red-flash.json"),
@@ -645,6 +645,10 @@ const BUNDLED_FILES: [&str; 195] = [
     include_str!("../transitions/corner-turn-right.json"),
     include_str!("../transitions/corner-turn-up.json"),
     include_str!("../transitions/corner-turn-down.json"),
+    include_str!("../transitions/streak-whip.json"),
+    include_str!("../transitions/streak-whip-right.json"),
+    include_str!("../transitions/diagonal-whip.json"),
+    include_str!("../transitions/diagonal-whip-down.json"),
 ];
 
 /// Every bundled transition recipe, read once.

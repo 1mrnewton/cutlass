@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "streak-whip-right",
+  "name": "Streak Whip Right",
+  "category": "Blur",
+  "duration": 0.4,
+  "cross": {"kind": 23, "angle": 0, "soft": 0.95, "rough": 1, "edge": 0.05}
+}

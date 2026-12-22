@@ -128,7 +128,11 @@ fn motion_blur_smears_along_its_angle() {
     // Upright stripes, eight pixels each.
     let stripes: Vec<u8> = (0..SIZE.0 * SIZE.1)
         .flat_map(|i| {
-            [if i % SIZE.0 / 8 % 2 == 0 { 255 } else { 0 }; 3]
+            [if (i % SIZE.0 / 8).is_multiple_of(2) {
+                255
+            } else {
+                0
+            }; 3]
                 .into_iter()
                 .chain([255])
         })
@@ -178,7 +182,7 @@ fn film_burn_leaves_black_black_away_from_its_light() {
 fn grid() -> Vec<u8> {
     (0..SIZE.0 * SIZE.1)
         .flat_map(|i| {
-            let on = (i % SIZE.0 / 3 + i / SIZE.0 / 3) % 2 == 0;
+            let on = (i % SIZE.0 / 3 + i / SIZE.0 / 3).is_multiple_of(2);
             [if on { 230 } else { 30 }; 3].into_iter().chain([255])
         })
         .collect()

@@ -941,7 +941,8 @@ const SUBJECT_AURA: &[Param] = &[
 ];
 
 /// `height` is how tall the flames grow, in shorter sides. `cool` 1 burns
-/// blue instead of orange.
+/// blue instead of orange. `red`, `green` and `blue`, once none is below 0,
+/// burn that colour instead of either.
 const SUBJECT_FLAMES: &[Param] = &[
     param("amount", 1.0, 0.0, 2.0),
     param("height", 0.12, 0.0, 0.4),
@@ -949,6 +950,9 @@ const SUBJECT_FLAMES: &[Param] = &[
     param("seed", 1.0, 0.0, 1000.0),
     param("wild", 1.0, 0.0, 2.0),
     param("cool", 0.0, 0.0, 1.0),
+    param("red", -1.0, -1.0, 1.0),
+    param("green", -1.0, -1.0, 1.0),
+    param("blue", -1.0, -1.0, 1.0),
 ];
 
 /// `spread` is how far from the edge sparks are born, in shorter sides.

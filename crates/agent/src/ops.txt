@@ -206,7 +206,7 @@ set_line_spacing: Add space between lines, as a fraction of the text size above 
 set_line_width: Set the wrap width in pixels, 0 to 8192; 0 keeps the text on one line unless it has line breaks; face as in set_text_size.
 {"op":"set_line_width","segment_id":"title-1","width":800.0,"face":""}
 
-set_text_font: Set a text clip's font file name, with no folder (such as Inter[opsz,wght].ttf); a new font drops the axes set for the old one.
+set_text_font: Set a text clip's font file name, with no folder (such as Inter[opsz,wght].ttf); a new font drops the axes set for the old one. The full path of a .ttf, .otf or .ttc file on this computer (/Users/me/Downloads/Mine.ttf) adds that font to Cutlass, copied into its Fonts folder, and sets the clip in it; a file that is not a font is refused, and so is a name of no font here.
 {"op":"set_text_font","segment_id":"title-1","face":"Montserrat[wght].ttf"}
 
 set_text_font_axes: Set a variable font's axes as "tag=value" pairs joined by commas, each tag four letters, such as wght=650,wdth=80, in each axis's own units; empty leaves the font as its file has it.
@@ -261,7 +261,7 @@ set_caption_stagger: Start each letter of a caption word millis milliseconds aft
 set_caption_accent: Draw the colour a caption's style marks its words in (karaoke's and new-word's spoken word, highlight's box) as color "#rrggbb", or empty for the style's own again; a style that marks by size or opacity alone, such as classic or word-by-word, draws the same either way.
 {"op":"set_caption_accent","segment_id":"cap-1","color":"#ff8a3d"}
 
-add_text: Place a new white text clip at size 80 saying content (not blank) from start for duration (microseconds) on text lane track_id, made when missing, with new ids segment_id and material_id; face is a font file name with no folder, such as Inter[opsz,wght].ttf, and must not be empty. A straight title is placed by the box its lines stand in, not by its ink: its position is the middle of that box, and the first line's baseline lies 0.3 em (0.3 times the text size, times the clip's scale) below it whatever the letters, so one-line titles of one size at the same y share a baseline.
+add_text: Place a new white text clip at size 80 saying content (not blank) from start for duration (microseconds) on text lane track_id, made when missing, with new ids segment_id and material_id; face is a font file name with no folder, such as Inter[opsz,wght].ttf, or the full path of a font file to add as in set_text_font, and must not be empty. A straight title is placed by the box its lines stand in, not by its ink: its position is the middle of that box, and the first line's baseline lies 0.3 em (0.3 times the text size, times the clip's scale) below it whatever the letters, so one-line titles of one size at the same y share a baseline.
 {"op":"add_text","track_id":"text-1","segment_id":"title-2","material_id":"title-2-text","start":3000000,"duration":3000000,"content":"Day two","face":"Inter[opsz,wght].ttf"}
 
 add_color: Place a new clip of one color (#RRGGBB) from start for duration (microseconds) on picture lane track_id, a video lane made when missing, with new ids segment_id and material_id. Flat it fills the canvas whatever its transform (a backdrop); put in 3D with set_space it is a card the canvas's size at scale 1 that moves, turns and recedes as the camera sees it.

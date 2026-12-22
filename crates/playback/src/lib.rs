@@ -22,6 +22,7 @@ mod film_cache;
 mod master;
 mod meter;
 mod mixer;
+mod own_fonts;
 mod playhead;
 mod present;
 mod preview;
@@ -44,6 +45,7 @@ pub use meter::{
     meter_fraction, window_peak,
 };
 pub use mixer::{LEAD as MIX_LEAD, MixJob, Mixer, WINDOW as MIX_WINDOW, mastered_mix};
+pub use own_fonts::{FontFile, FontFileError, missing_fonts, missing_fonts_note};
 pub use playhead::{Player, PlayheadError, Readback, Tick};
 pub use present::{FrameCache, PresentError, Presentation};
 pub use preview::{PLAY_FRAMES, PreviewMix, preview_frames, queue_mix};

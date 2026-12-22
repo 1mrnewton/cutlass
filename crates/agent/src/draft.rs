@@ -508,6 +508,13 @@ pub enum DraftError {
         /// The id that was asked for.
         id: SegmentId,
     },
+    /// The font a request names is not here, and could not be added.
+    NoFont {
+        /// The request's place in the combo, from 0.
+        index: usize,
+        /// Why, in words.
+        why: Box<str>,
+    },
     /// The range ends before it starts, or its duration does not fit.
     InvalidRange,
     /// A failed combo could not be named again from the open draft.
@@ -557,6 +564,10 @@ impl fmt::Display for DraftError {
                 formatter,
                 "{id} has no letters to measure: it is not a title (a caption has no one box), \
                  has nothing to see, or its font is missing"
+            ),
+            Self::NoFont { index, why } => write!(
+                formatter,
+                "request {index} failed: {why}. The draft is unchanged"
             ),
             Self::InvalidRange => write!(formatter, "the range ends before it starts"),
             Self::RequestIdReused { id } => write!(
@@ -635,6 +646,28 @@ impl fmt::Debug for Measure {
     }
 }
 
+/// What finds the font a request names: the app holds the faces and the
+/// folder they are kept in, so it hands this in.
+pub struct FindFont(Box<FindFontFn>);
+
+/// The rule a [`FindFont`] runs: given a font's name, or the full path of
+/// a font file, and whether to keep that file, the name a title is set in
+/// it by, or why there is none.
+type FindFontFn = dyn Fn(&str, bool) -> Result<String, String>;
+
+impl FindFont {
+    #[must_use]
+    pub fn new(find: impl Fn(&str, bool) -> Result<String, String> + 'static) -> Self {
+        Self(Box::new(find))
+    }
+}
+
+impl fmt::Debug for FindFont {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FindFont")
+    }
+}
+
 /// Draft queries and combos for one open session.
 #[derive(Debug)]
 pub struct DraftTools {
@@ -642,6 +675,7 @@ pub struct DraftTools {
     idempotent: HashMap<String, Committed>,
     follow_up: Option<FollowUp>,
     measure: Option<Measure>,
+    find_font: Option<FindFont>,
 }
 
 impl DraftTools {
@@ -653,6 +687,7 @@ impl DraftTools {
             idempotent: HashMap::new(),
             follow_up: None,
             measure: None,
+            find_font: None,
         }
     }
 
@@ -667,6 +702,13 @@ impl DraftTools {
     #[must_use]
     pub fn with_measure(mut self, measure: Measure) -> Self {
         self.measure = Some(measure);
+        self
+    }
+
+    /// These tools with `find` naming the fonts requests ask for.
+    #[must_use]
+    pub fn with_fonts(mut self, find: FindFont) -> Self {
+        self.find_font = Some(find);
         self
     }
 
@@ -765,6 +807,8 @@ impl DraftTools {
         requests: &[Request],
         mode: ApplyMode,
     ) -> Result<ApplyResult, DraftError> {
+        let named = self.fonts_named(expected, requests, mode)?;
+        let requests = named.as_deref().unwrap_or(requests);
         let measured = self.measured(requests);
         let requests = measured.as_deref().unwrap_or(requests);
         match mode {
@@ -773,6 +817,48 @@ impl DraftTools {
             }
             ApplyMode::Commit => self.commit(expected, requests),
         }
+    }
+
+    /// `requests` with each font file asked for by its path added to the
+    /// app's fonts and named as titles name it; a dry run adds none.
+    /// `None` when the requests name no font, or are for another revision
+    /// and will be refused as they are.
+    fn fonts_named(
+        &self,
+        expected: u64,
+        requests: &[Request],
+        mode: ApplyMode,
+    ) -> Result<Option<Vec<Request>>, DraftError> {
+        let Some(find) = &self.find_font else {
+            return Ok(None);
+        };
+        if expected != self.session.revision() {
+            return Ok(None);
+        }
+        let mut named = None;
+        for (index, request) in requests.iter().enumerate() {
+            let asked = match request {
+                Request::SetTextFont { face, .. } => face.trim(),
+                // A new title takes a file too; its name is the app's to give.
+                Request::AddText { face, .. } if face.contains(['/', '\\']) => face.trim(),
+                _ => continue,
+            };
+            if asked.is_empty() {
+                continue;
+            }
+            let name =
+                (find.0)(asked, mode == ApplyMode::Commit).map_err(|why| DraftError::NoFont {
+                    index,
+                    why: why.into(),
+                })?;
+            let named = named.get_or_insert_with(|| requests.to_vec());
+            if let Some(Request::SetTextFont { face, .. } | Request::AddText { face, .. }) =
+                named.get_mut(index)
+            {
+                *face = name;
+            }
+        }
+        Ok(named)
     }
 
     /// `requests` with each title to be fitted measured as the requests
@@ -1971,6 +2057,53 @@ mod tests {
             requests,
             mode,
         }
+    }
+
+    #[test]
+    fn a_font_file_is_added_and_the_title_set_in_the_name_it_gets() {
+        let kept = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&kept);
+        let find = super::FindFont::new(move |asked, keep| match asked {
+            "/fonts/Mine.ttf" => {
+                if keep {
+                    seen.borrow_mut().push(asked.to_owned());
+                }
+                Ok("Mine 2.ttf".to_owned())
+            }
+            "Known.ttf" => Ok(asked.to_owned()),
+            _ => Err(format!("no font is named {asked}")),
+        });
+        let mut tools = open_tools().0.with_fonts(find);
+        let combo = |face: &str| -> Vec<Request> {
+            serde_json::from_value(serde_json::json!([
+                {"op":"add_text","track_id":"x","segment_id":"t","material_id":"m","start":0,
+                 "duration":1_000_000,"content":"Hi","face":"/fonts/Mine.ttf"},
+                {"op":"set_text_font","segment_id":"t","face":face},
+            ]))
+            .unwrap()
+        };
+        let refused = tools
+            .apply(apply_input(None, 0, combo("Gone.ttf"), ApplyMode::DryRun))
+            .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "request 1 failed: no font is named Gone.ttf. The draft is unchanged"
+        );
+        tools
+            .apply(apply_input(None, 0, combo("Known.ttf"), ApplyMode::DryRun))
+            .unwrap();
+        assert!(kept.borrow().is_empty());
+        tools
+            .apply(apply_input(
+                None,
+                0,
+                combo("/fonts/Mine.ttf"),
+                ApplyMode::Commit,
+            ))
+            .unwrap();
+        assert_eq!(kept.borrow().len(), 2);
+        let face = &tools.session().draft().materials.texts;
+        assert!(face.iter().any(|text| text.font_path == "Mine 2.ttf"));
     }
 
     #[test]

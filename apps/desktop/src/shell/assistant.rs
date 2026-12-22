@@ -544,8 +544,9 @@ impl Shell {
             crate::sandbox::local_sandbox(crate::sandbox::this_program(), self.project_folder()),
         );
         let mut draft = DraftTools::new(session)
-            .with_follow_up(super::camera_follow_up(self.face()))
-            .with_measure(super::text_measure(self.face()));
+            .with_follow_up(super::camera_follow_up(self.faces()))
+            .with_measure(super::text_measure(self.faces()))
+            .with_fonts(super::find_font(self.faces()));
         draft.set_remembered(std::mem::take(&mut self.agent_request_ids));
         let next_export = self.agent_export_next();
         let window = RefCell::new(&mut *self);
@@ -622,6 +623,7 @@ impl Shell {
             };
         }
         self.agent_track_jobs = track_jobs;
+        self.follow_faces();
         if session.revision() != before {
             self.session = Some(session);
             self.lanes_cache.replace(None);

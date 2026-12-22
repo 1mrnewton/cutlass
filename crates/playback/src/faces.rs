@@ -699,6 +699,37 @@ impl FaceTable {
             .collect()
     }
 
+    /// Whether the font file the table knows as `file` holds exactly
+    /// `bytes`; `None` when no face it has is of a file by that name.
+    pub(crate) fn is_file(&self, file: &str, bytes: &[u8]) -> Option<bool> {
+        let face = self.faces.iter().find(|face| of_file(&face.name, file))?;
+        Some(match &face.bytes {
+            Bytes::Read(have) => have == bytes,
+            Bytes::Fixed(have) | Bytes::Pinned(have, ..) => *have == bytes,
+            Bytes::Later(source, _) => {
+                let long = std::fs::metadata(&source.path).map(|meta| meta.len());
+                long.is_ok_and(|long| long == bytes.len() as u64)
+                    && std::fs::read(&source.path).is_ok_and(|have| have == bytes)
+            }
+        })
+    }
+
+    /// The name a title is set in a font file by: the file's own, or for
+    /// a collection its first face's. `None` when no face is of it.
+    #[must_use]
+    pub fn file_name(&self, file: &str) -> Option<String> {
+        let first = format!("{file}#0");
+        let named = |name: &str| self.faces.iter().any(|face| face.name == name);
+        if named(file) {
+            return Some(file.to_owned());
+        }
+        if named(&first) {
+            return Some(first);
+        }
+        let face = self.faces.iter().find(|face| of_file(&face.name, file))?;
+        Some(face.name.clone())
+    }
+
     fn push(&mut self, name: String, label: String, bytes: Bytes, style: Style) {
         if name.is_empty() || self.faces.iter().any(|face| face.name == name) {
             return;
@@ -731,6 +762,13 @@ impl FaceTable {
             map: OnceLock::new(),
         });
     }
+}
+
+/// Whether the face `name` is one of the font file `file`: the file's
+/// name, or that with a collection's face or a style after it.
+fn of_file(name: &str, file: &str) -> bool {
+    name.strip_prefix(file)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['#', '@']))
 }
 
 /// Faces made for Japanese, which come first for kana: a face made for

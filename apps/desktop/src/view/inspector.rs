@@ -69,6 +69,8 @@ pub(super) struct InspectorState {
     pub(super) chips: HashMap<&'static str, usize>,
     /// The LUT file picker was asked for; the view opens it.
     pub(super) wants_lut: bool,
+    /// Ask for a font file to add.
+    pub(super) wants_font: bool,
     /// The pictures drawn for the Presets, Bubble and Effects tiles, by
     /// item id. They outlast a pick of another clip.
     pub(super) tiles: HashMap<String, egui::TextureHandle>,
@@ -3167,10 +3169,14 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
         faces
             .iter()
             .find(|(name, _)| *name == inspection.font)
-            .map_or_else(|| face_label(&inspection.font), |(_, label)| label.clone())
+            .map_or_else(
+                || format!("{} (missing)", face_label(&inspection.font)),
+                |(_, label)| label.clone(),
+            )
     };
     let query = state.fields.entry(FONT_SEARCH.to_owned()).or_default();
     let mut picked = None;
+    let mut add = false;
     label_row(ui, "Font", |ui| {
         let shown = current.clone();
         let menu = egui::ComboBox::from_id_salt("text-font")
@@ -3188,6 +3194,10 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
                     .icon("search")
                     .focus()
                     .show(ui);
+                if ui.add(ui::Choice::new(false, "Add font file…").wide()).clicked() {
+                    add = true;
+                    ui.close();
+                }
                 let matching = cutlass_playback::matching_faces(&faces, query);
                 // Enter takes the first face left.
                 let entered = field.response.lost_focus()
@@ -3224,6 +3234,9 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
             info
         });
     });
+    if add {
+        state.wants_font = true;
+    }
     if let Some(face) = picked {
         if let Some(query) = state.fields.get_mut(FONT_SEARCH) {
             query.clear();

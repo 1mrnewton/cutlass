@@ -1484,6 +1484,20 @@ impl Shell {
         self.face.labelled()
     }
 
+    /// Add the font file at `path` to Cutlass's fonts, and set the
+    /// selected title in it.
+    pub fn add_text_font(&mut self, path: &std::path::Path) -> Result<(), ShellError> {
+        let name = self
+            .faces
+            .add(path, true)
+            .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+        self.follow_faces();
+        if self.text_segment().is_ok() {
+            self.set_text_face(&name)?;
+        }
+        Ok(())
+    }
+
     /// Set the selected title in `face`. The same face is not an undo step.
     pub fn set_text_face(&mut self, face: &str) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;
@@ -3008,12 +3022,16 @@ pub(super) mod tests {
         let temp = Temp::new();
         let mut desktop = every_kind(&temp);
         pick(&mut desktop, "words");
+        let start = desktop.selected_segment().unwrap().target.start;
+        desktop.seek(start);
         let before = desktop.draft().unwrap().clone();
         desktop.set_text_slant(-20.0).unwrap();
         assert_eq!(desktop.text_look().unwrap().slant, -20.0);
         assert!(desktop.set_text_slant(60.0).is_err());
         desktop
-            .toggle_setting_key(KeyedSetting::TextStyle(cutlass_model::TextStyleKey::Slant))
+            .toggle_setting_key(crate::shell::KeyedSetting::TextStyle(
+                cutlass_model::TextStyleKey::Slant,
+            ))
             .unwrap();
         // A keyed slant takes a key where the playhead is.
         desktop.set_text_slant(10.0).unwrap();
@@ -3087,10 +3105,77 @@ pub(super) mod tests {
         assert_eq!(look.glow_strength, super::GLOW_STRENGTH_START);
         assert_eq!((look.glow_lean_x, look.glow_lean_y), (0.0, 0.0));
 
-        for _ in 0..4 {
+        for _ in 0..8 {
             desktop.undo().unwrap();
         }
         assert_eq!(desktop.draft().unwrap(), &before);
+    }
+
+    #[test]
+    fn a_font_file_is_added_and_the_title_is_set_in_it() {
+        const SAMPLE: &[u8] = include_bytes!("../../../../crates/font/fixtures/sample.ttf");
+        let temp = Temp::new();
+        let mut desktop = every_kind(&temp);
+        let fonts = temp.path.join("Fonts");
+        desktop.keep_fonts_folder(fonts.clone());
+        pick(&mut desktop, "words");
+        let bad = temp.path.join("bad.ttf");
+        std::fs::write(&bad, b"no font").unwrap();
+        let said = desktop.add_text_font(&bad).unwrap_err().to_string();
+        assert!(said.contains("not a font"), "{said}");
+        assert!(!fonts.exists());
+        let mine = temp.path.join("Zz Mine.ttf");
+        std::fs::write(&mine, SAMPLE).unwrap();
+        desktop.add_text_font(&mine).unwrap();
+        assert_eq!(std::fs::read(fonts.join("Zz Mine.ttf")).unwrap(), SAMPLE);
+        assert!(
+            desktop
+                .text_faces()
+                .iter()
+                .any(|face| face == "Zz Mine.ttf")
+        );
+        let set = |desktop: &Shell| {
+            let draft = desktop.draft().unwrap();
+            draft
+                .materials
+                .texts
+                .iter()
+                .any(|text| text.font_path == "Zz Mine.ttf")
+        };
+        assert!(set(&desktop));
+        // A window without that font says which it lacks.
+        let missing = |desktop: &Shell| {
+            desktop
+                .missing_fonts_note()
+                .is_some_and(|note| note.contains("Zz Mine.ttf"))
+        };
+        assert!(!missing(&desktop));
+        desktop.keep_fonts_folder(temp.path.join("Other"));
+        desktop.follow_faces();
+        assert!(missing(&desktop));
+
+        // The assistant and MCP add one by its path in the same way.
+        desktop.undo().unwrap();
+        assert!(!set(&desktop));
+        let add = |desktop: &mut Shell, face: &str| {
+            let revision = desktop.session().unwrap().revision();
+            let call = cutlass_agent::ToolCall {
+                id: "1".to_owned(),
+                name: "draft.apply".to_owned(),
+                arguments: serde_json::json!({
+                    "expected_revision": revision,
+                    "requests": [{"op": "set_text_font", "segment_id": "words", "face": face}],
+                })
+                .to_string(),
+            };
+            desktop.run_agent_tool(&call, &[]).outcome
+        };
+        let refused = add(&mut desktop, "Zz Mine.ttf");
+        assert!(refused.is_error, "{}", refused.content);
+        assert!(refused.content.contains("Zz Mine.ttf"));
+        let added = add(&mut desktop, &mine.display().to_string());
+        assert!(!added.is_error, "{}", added.content);
+        assert!(set(&desktop) && !missing(&desktop));
     }
 
     #[test]

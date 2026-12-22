@@ -10,7 +10,7 @@ mod lifecycle {
         Packet, SampleAspect, SequenceTiming, Transfer, VideoOutput,
     };
     use cutlass_mpeg2::Mpeg2Decoder;
-    use cutlass_mpeg2::es::{AccessUnit, Splitter, split};
+    use cutlass_mpeg2::es::{AccessUnit, MAX_UNIT_BYTES, Splitter, split};
 
     fn fixture(name: &str) -> Vec<u8> {
         std::fs::read(format!(
@@ -270,6 +270,41 @@ mod lifecycle {
         // Small frames are not held to a count.
         let out = decoder.push(&packet(sparse_packet(64, 40), 0)).unwrap();
         assert_eq!(out.len(), 39);
+    }
+
+    #[test]
+    fn a_splitter_pushed_past_its_limit_holds_nothing() {
+        let whole = units("progressive.m2v");
+        let mut splitter = Splitter::new();
+        assert!(splitter.push(&[0, 0, 1, 0xb3]).unwrap().is_empty());
+        let mut long = vec![0xff; MAX_UNIT_BYTES];
+        // A caller that ignores the error and pushes on.
+        assert!(matches!(
+            splitter.push(&long),
+            Err(CodecError::Limit { .. })
+        ));
+        long.truncate(MAX_UNIT_BYTES / 2);
+        for _ in 0..3 {
+            assert!(splitter.push(&long).unwrap().is_empty());
+        }
+        let mut after = splitter.push(&fixture("progressive.m2v")).unwrap();
+        after.extend(splitter.finish().unwrap());
+        assert_eq!(after.len(), whole.len());
+        assert!(after.iter().zip(&whole).all(|(a, b)| a.data == b.data));
+    }
+
+    #[test]
+    fn a_splitter_drops_a_unit_it_cannot_read() {
+        let whole = units("progressive.m2v");
+        let mut splitter = Splitter::new();
+        // A picture header of no bytes, ended by the next start code.
+        assert!(matches!(
+            splitter.push(&[0, 0, 1, 0, 0, 0, 1, 0xb2]),
+            Err(CodecError::Truncated { .. })
+        ));
+        let mut after = splitter.push(&fixture("progressive.m2v")).unwrap();
+        after.extend(splitter.finish().unwrap());
+        assert_eq!(after.len(), whole.len());
     }
 
     #[test]

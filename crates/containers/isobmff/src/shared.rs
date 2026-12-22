@@ -67,6 +67,7 @@ pub(crate) fn map_open(error: Error) -> OpenError {
         Error::UnsupportedBrand { .. } => OpenError::UnsupportedBrand {
             family: cutlass_codec::ContainerId::Isobmff,
         },
+        Error::DuplicateTrack { id } => OpenError::DuplicateTrack { id },
         other => OpenError::Source {
             message: other.to_string(),
         },

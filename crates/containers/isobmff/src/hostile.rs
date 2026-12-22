@@ -423,3 +423,22 @@ fn the_edit_limit_holds_for_a_list_in_several_boxes() {
     let opened = open(&movie(&[boxed(b"edts", &full_list)])).unwrap();
     assert_eq!(opened.streams()[0].edits.len(), 4_096);
 }
+
+#[test]
+fn two_tracks_with_one_id_are_refused() {
+    let stated = Stated { size: 0, count: 0 };
+    let movie = |second| {
+        let mut file = ftyp();
+        file.extend(moov(&[
+            trak(1, 0, stated, &[]),
+            trak(second, 0, stated, &[]),
+        ]));
+        file
+    };
+    assert_eq!(refused(&movie(1)), Error::DuplicateTrack { id: 1 });
+    assert!(matches!(
+        crate::IsoBmffFile::open(std::io::Cursor::new(movie(1))),
+        Err(cutlass_container::OpenError::DuplicateTrack { id: 1 })
+    ));
+    assert_eq!(open(&movie(2)).unwrap().streams().len(), 2);
+}

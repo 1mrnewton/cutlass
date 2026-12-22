@@ -157,6 +157,7 @@ impl IsoBmff {
             if built.tracks.iter().any(|track| !track.self_contained) {
                 return Err(Error::ExternalReference);
             }
+            distinct_tracks(&built.tracks)?;
             let fragments = if built.fragmented {
                 Some(Fragments {
                     first: first_moof.unwrap_or(at),
@@ -195,6 +196,7 @@ impl IsoBmff {
         if let Some((origin, payload)) = meta {
             let tracks = heif::parse_meta(&payload, origin, &mut budget, 0)?;
             if !tracks.is_empty() {
+                distinct_tracks(&tracks)?;
                 return Ok(from_tracks(
                     Timescale(1),
                     brands,
@@ -219,6 +221,22 @@ fn restore_fragment_cursor(fragments: &mut Option<Fragments>, saved: Option<(u64
         fragments.next = next;
         fragments.exhausted = exhausted;
     }
+}
+
+/// Packets and seeks name a track by its id, so two tracks cannot share one.
+/// There are at most [`crate::limits::MAX_TRACKS`].
+fn distinct_tracks(tracks: &[BuiltTrack]) -> Result<(), Error> {
+    for (index, track) in tracks.iter().enumerate() {
+        let id = track.stream.params.track_id;
+        if tracks
+            .iter()
+            .take(index)
+            .any(|earlier| earlier.stream.params.track_id == id)
+        {
+            return Err(Error::DuplicateTrack { id });
+        }
+    }
+    Ok(())
 }
 
 fn from_tracks(

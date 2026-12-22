@@ -18,8 +18,9 @@
 //! The encoder turns the RGB into YUV with a matrix of its own choosing.
 //! The emulator's software encoders use BT.601 whatever the format's
 //! `color-standard` or the surface's dataspace says, and write no matrix in
-//! the stream, so a player guesses; on saturated colors that guess can be
-//! off by the difference between BT.601 and BT.709.
+//! the stream. The export's MP4 names BT.709, which is asked for here, so on
+//! those encoders saturated colors are off by the difference between BT.601
+//! and BT.709.
 //!
 //! The encoder writes Annex B with the parameter sets in a codec-config
 //! buffer. Each unit leaves as 4-byte length-prefixed NAL units without

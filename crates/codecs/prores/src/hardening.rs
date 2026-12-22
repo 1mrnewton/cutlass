@@ -393,6 +393,21 @@ fn a_refused_frame_leaves_the_decoder_as_it_was() {
 }
 
 #[test]
+fn failed_frames_of_changing_size_do_not_pile_up_planes() {
+    let mut decoder = decoder();
+    for width in (32..=96).rev().step_by(2) {
+        let mut bad = valid(Profile::P4444, width, 32, true);
+        let picture = 8 + usize::from(u16::from_be_bytes([bad[8], bad[9]]));
+        // The quantization index of the first slice, after the slice table.
+        let slices = usize::from(u16::from_be_bytes([bad[picture + 5], bad[picture + 6]]));
+        bad[picture + 8 + 2 * slices + 1] = 0;
+        malformed(decoder.decode(&bad).map(|_| ()), "quantization index");
+        // Y, Cb, Cr and alpha of this frame, and none of an earlier size.
+        assert_eq!(decoder.spare_planes(), 4, "{width}");
+    }
+}
+
+#[test]
 fn the_video_traits_carry_time_through() {
     let source = busy(PixelFormat::Yuv422p10, 32, 16);
     let mut encoder = ProresEncoder::open(&params(Profile::Proxy)).expect("open");

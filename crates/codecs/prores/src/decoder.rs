@@ -103,6 +103,11 @@ impl ProresDecoder {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn spare_planes(&self) -> usize {
+        self.reuse.spare_planes()
+    }
+
     /// Decodes one frame as 8-bit 4:2:0, without alpha.
     pub(crate) fn decode_yuv420(&mut self, data: &[u8]) -> Result<Picture420, CodecError> {
         let depth = self.depth_for(data)?;

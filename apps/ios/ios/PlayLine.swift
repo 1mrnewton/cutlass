@@ -7,6 +7,9 @@ struct PlayLine: View {
     let durationUs: Int64
     /// The time under the finger, and nil once it is lifted.
     @Binding var dragging: Double?
+    /// It runs from edge to edge under the picture, and a finger takes it
+    /// from the picture's foot, clear of the buttons below.
+    var flush = false
     let seek: (Int64) -> Void
     /// A finger came down.
     var began: () -> Void = {}
@@ -19,9 +22,10 @@ struct PlayLine: View {
                 Rectangle().fill(.white.opacity(0.3))
                 Rectangle().fill(.white).frame(width: box.size.width * time / length)
             }
-            .frame(height: dragging == nil ? 4 : 10)
-            .clipShape(Capsule())
-            .frame(maxHeight: .infinity)
+            .frame(height: flush ? (dragging == nil ? 2 : 6) : (dragging == nil ? 4 : 10))
+            .clipShape(RoundedRectangle(cornerRadius: flush ? 0 : 5))
+            .padding(.bottom, flush ? 6 : 0)
+            .frame(maxHeight: .infinity, alignment: flush ? .bottom : .center)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -34,6 +38,8 @@ struct PlayLine: View {
                     .onEnded { _ in dragging = nil })
         }
         .frame(height: 44)
+        .padding(.top, flush ? -36 : 0)
+        .padding(.bottom, flush ? -6 : 0)
         .animation(.easeOut(duration: 0.15), value: dragging == nil)
         // VoiceOver reads the time, and a swipe up or down moves a tenth.
         .accessibilityElement()

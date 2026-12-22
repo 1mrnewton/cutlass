@@ -26,10 +26,21 @@ struct TemplateResultScreen: View {
     /// Go on to the timeline.
     let openEditor: () -> Void
 
-    private enum Tab: String, CaseIterable { case media = "Media", audio = "Audio", text = "Text" }
+    private enum Tab: String, CaseIterable {
+        case media = "Media", audio = "Audio", text = "Text"
 
-    /// A tool open on the chosen clip, in place of the tabs.
-    private enum Tool { case trim, volume }
+        var icon: String {
+            switch self {
+            case .media: "clips"
+            case .audio: "audio"
+            case .text: "text"
+            }
+        }
+    }
+
+    /// A tool open in place of the tabs: on the chosen clip, on the music,
+    /// or on one text.
+    private enum Tool: Equatable { case trim, volume, music, words(String) }
 
     @State private var tab = Tab.media
     /// The chosen clip's slot.
@@ -49,12 +60,20 @@ struct TemplateResultScreen: View {
     /// The project is the template as one clip.
     private var clip: String? { model.lanes.first(where: \.main)?.clips.first?.id }
 
+    private var typing: Bool {
+        if case .words = tool { true } else { false }
+    }
+
     var body: some View {
         let _ = model.edits
         let result = clip.flatMap { model.templateResult($0) }
         let current = result?.clips.first { $0.slotId == chosen }
         VStack(spacing: 0) {
             player
+            PlayLine(
+                timeUs: model.playheadUs, durationUs: model.durationUs, dragging: $dragging,
+                flush: true, seek: { model.seek($0) }, began: { model.pause() })
+                .zIndex(1)
             transport
             Group {
                 if let clip, let current, tool == .trim, let trim = current.trim, let file = current.file {
@@ -72,14 +91,27 @@ struct TemplateResultScreen: View {
                             model.setResultVolume(clip, current.slotId, $0)
                         }
                     }
+                } else if let clip, let music = result?.music, tool == .music {
+                    PanelFrame(title: "Volume", close: { tool = nil }) {
+                        VolumeSlider(label: "Music volume", volume: music.volume) {
+                            model.setTemplateMusicVolume(clip, $0)
+                        }
+                    }
+                } else if let clip, case let .words(id) = tool,
+                          let text = result?.texts.first(where: { $0.textId == id }) {
+                    WordsField(words: text.words, close: { tool = nil }) { words in
+                        model.edit { try $0.setTemplateText(clipId: clip, textId: id, words: words) }
+                    }
+                    .id(id)
                 } else {
                     tabs(result, current)
                 }
             }
-            // The player keeps its size when a tool opens.
-            .frame(minHeight: 214, alignment: .top)
-            .background(Palette.panel)
+            // The player keeps its size when a tool opens. The keyboard takes
+            // that room itself.
+            .frame(minHeight: typing ? nil : 220, alignment: .top)
         }
+        .background(.black)
         .animation(.easeOut(duration: 0.2), value: tool)
         .mediaBrowser(
             isPresented: $picking, most: 1, kinds: replacing.map { .taken(by: $0.takes) } ?? .all,
@@ -114,7 +146,6 @@ struct TemplateResultScreen: View {
 
     private var player: some View {
         ZStack {
-            Color(white: 0.06)
             Color.black
                 .aspectRatio(model.canvasAspect, contentMode: .fit)
             PreviewLayer(model: model)
@@ -132,65 +163,97 @@ struct TemplateResultScreen: View {
     }
 
     private var transport: some View {
-        HStack(spacing: 12) {
+        ZStack {
+            HStack(spacing: 8) {
+                Text(clock(timeUs: Int64(dragging ?? Double(model.playheadUs))))
+                Rectangle().fill(Palette.muted).frame(width: 1, height: 8)
+                Text(clock(timeUs: model.durationUs)).foregroundStyle(Palette.muted)
+                Spacer()
+                Button(action: openEditor) {
+                    HStack(spacing: 6) {
+                        HugeIcon("scissors", size: 18)
+                        Text("Edit more").fontWeight(.semibold)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.18))
+                    }
+                    .frame(height: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityHint("Opens the timeline")
+            }
+            .font(.subheadline.monospacedDigit().weight(.medium))
             Button { model.togglePlay() } label: {
-                HugeIcon(model.isPlaying ? "pause" : "play", size: 24)
+                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 20))
+                    .frame(width: 56, height: 44)
+                    .contentShape(Rectangle())
             }
             .disabled(!model.hasClips)
             .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
-            Text(clock(timeUs: Int64(dragging ?? Double(model.playheadUs))))
-                .font(.caption.monospacedDigit())
-            PlayLine(
-                timeUs: model.playheadUs, durationUs: model.durationUs, dragging: $dragging,
-                seek: { model.seek($0) }, began: { model.pause() })
-                .padding(.vertical, -8)
-            Text(clock(timeUs: model.durationUs))
-                .font(.caption.monospacedDigit())
         }
+        .buttonStyle(.plain)
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .padding(.vertical, 4)
+        .dynamicTypeSize(...DynamicTypeSize.large)
     }
 
     // MARK: Tabs
 
     private func tabs(_ result: TemplateResult?, _ current: ResultClip?) -> some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 12) {
-                Picker("What to change", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                Button("Edit more", action: openEditor)
-                    .font(.subheadline.weight(.medium))
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .tint(.white)
-                    .accessibilityHint("Opens the timeline")
-            }
-            .padding(.horizontal, 16)
+        VStack(spacing: 0) {
             Group {
                 if let result {
                     switch tab {
                     case .media: media(result, current)
                     case .audio: audio(result)
-                    case .text: ResultTexts(model: model, clip: clip ?? "", texts: result.texts)
+                    case .text: texts(result)
                     }
                 } else {
                     Color.clear
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 156, alignment: .top)
+            .frame(height: 152, alignment: .top)
+            HStack(spacing: 0) {
+                ForEach(Tab.allCases, id: \.self) { tabButton($0) }
+            }
         }
-        .padding(.top, 12)
+        .padding(.top, 10)
+    }
+
+    /// The open tab has a bar where the others have their name.
+    private func tabButton(_ item: Tab) -> some View {
+        Button { tab = item } label: {
+            VStack(spacing: 5) {
+                HugeIcon(item.icon, size: 24)
+                Text(item.rawValue)
+                    .font(.caption2.weight(.medium))
+                    .opacity(tab == item ? 0 : 1)
+                    .overlay {
+                        if tab == item {
+                            Capsule().fill(Palette.accent).frame(width: 18, height: 4)
+                        }
+                    }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 54)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .accessibilityLabel(item.rawValue)
+        .accessibilityAddTraits(tab == item ? .isSelected : [])
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
     private func media(_ result: TemplateResult, _ current: ResultClip?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .top, spacing: 12) {
                     ForEach(Array(result.clips.enumerated()), id: \.element.slotId) { index, item in
                         tile(item, index, flexible: result.flexible)
                     }
@@ -305,28 +368,68 @@ struct TemplateResultScreen: View {
 
     @ViewBuilder
     private func audio(_ result: TemplateResult) -> some View {
-        if let music = result.music, let clip {
-            VStack(alignment: .leading, spacing: 14) {
+        if let music = result.music {
+            VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 12) {
-                    HugeIcon("audio").foregroundStyle(Palette.muted)
+                    Palette.lane
+                        .overlay { HugeIcon("audio", size: 24).foregroundStyle(.white) }
+                        .frame(width: 64, height: 64)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
                     Text(music.name.isEmpty ? "Music" : music.name)
                         .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Button("Replace") { choosingMusic = true }
-                        .font(.subheadline.weight(.medium))
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .tint(.white)
-                        .accessibilityLabel("Replace music")
+                        .lineLimit(2)
                 }
-                VolumeSlider(label: "Music volume", volume: music.volume) {
-                    model.setTemplateMusicVolume(clip, $0)
+                .accessibilityElement(children: .combine)
+                .padding(.horizontal, 16)
+                HStack(spacing: 0) {
+                    action("Replace", "replace") { choosingMusic = true }
+                    action("Volume", "volume") { open(.music) }
                 }
             }
-            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         } else {
             nothing("This template has no music to change. Tap Edit more to add a sound.")
+        }
+    }
+
+    @ViewBuilder
+    private func texts(_ result: TemplateResult) -> some View {
+        if result.texts.isEmpty {
+            nothing("This template has no text to change. Tap Edit more to add one.")
+        } else {
+            VStack(alignment: .leading, spacing: 20) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 12) {
+                        ForEach(result.texts, id: \.textId) { text in
+                            Button {
+                                model.seek(text.middleUs)
+                                open(.words(text.textId))
+                            } label: {
+                                Text(text.words.isEmpty ? "Text" : text.words)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(3)
+                                    .multilineTextAlignment(.center)
+                                    .minimumScaleFactor(0.8)
+                                    .padding(6)
+                                    .frame(width: 64, height: 64)
+                                    .background(Palette.lane, in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(text.words.isEmpty ? Palette.muted : .white)
+                            .accessibilityHint("Changes the words")
+                        }
+                    }
+                }
+                .contentMargins(.horizontal, 16, for: .scrollContent)
+                .scrollIndicators(.hidden)
+                Text("Tap a text to change it")
+                    .font(.footnote)
+                    .foregroundStyle(Palette.muted)
+                    .padding(.horizontal, 16)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         }
     }
 
@@ -374,63 +477,32 @@ private func nothing(_ text: String) -> some View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
 }
 
-/// The template's texts, each changed where it stands. Tapping one shows
-/// it in the player.
-private struct ResultTexts: View {
-    let model: EditorModel
-    let clip: String
-    let texts: [ResultWords]
-    /// Words typed and not yet sent, by text.
-    @State private var typed: [String: String] = [:]
-    @FocusState private var focused: String?
+/// One text's words over the keyboard. They are kept however it is closed.
+private struct WordsField: View {
+    let words: String
+    let close: () -> Void
+    let set: (String) -> Void
+    @State private var typed: String
+    @FocusState private var focused: Bool
 
-    var body: some View {
-        if texts.isEmpty {
-            nothing("This template has no text to change. Tap Edit more to add one.")
-        } else {
-            ScrollView {
-                VStack(spacing: 8) {
-                    ForEach(texts, id: \.textId) { text in
-                        TextField(
-                            "Words",
-                            text: Binding(
-                                get: { typed[text.textId] ?? text.words },
-                                set: { typed[text.textId] = $0 }),
-                            axis: .vertical
-                        )
-                        .lineLimit(1...3)
-                        .focused($focused, equals: text.textId)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 11)
-                        .background(Palette.bar, in: RoundedRectangle(cornerRadius: 8))
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 12)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Done") { focused = nil }
-                }
-            }
-            .onChange(of: focused) { before, now in
-                if let before { send(before) }
-                if let text = texts.first(where: { $0.textId == now }) {
-                    model.pause()
-                    model.seek(text.middleUs)
-                }
-            }
-            .onDisappear { if let focused { send(focused) } }
-        }
+    init(words: String, close: @escaping () -> Void, set: @escaping (String) -> Void) {
+        self.words = words
+        self.close = close
+        self.set = set
+        _typed = State(initialValue: words)
     }
 
-    private func send(_ text: String) {
-        guard let words = typed[text] else { return }
-        model.edit({ [clip] in
-            try $0.setTemplateText(clipId: clip, textId: text, words: words)
-        }, read: { if focused != text { typed[text] = nil } })
+    var body: some View {
+        PanelFrame(title: "Text", close: close) {
+            TextField("Words", text: $typed, axis: .vertical)
+                .lineLimit(1...3)
+                .focused($focused)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 11)
+                .background(Palette.bar, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .onAppear { focused = true }
+        .onDisappear { if typed != words { set(typed) } }
     }
 }
 

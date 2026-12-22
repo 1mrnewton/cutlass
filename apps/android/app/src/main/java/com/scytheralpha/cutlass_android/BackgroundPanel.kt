@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,17 +46,24 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.cutlass_ffi_bindings.Background
+import uniffi.cutlass_ffi_bindings.BackgroundDesign
 import uniffi.cutlass_ffi_bindings.backgroundBlurs
 import uniffi.cutlass_ffi_bindings.backgroundColors
+import uniffi.cutlass_ffi_bindings.backgroundDesigns
 
-/** The two kinds of fill the panel offers. */
+/** The kinds of fill the panel offers. */
 private enum class BackgroundFillTab(val title: String) {
     COLOR("Color"),
     BLUR("Blur"),
+    DESIGNS("Designs"),
 }
 
 private val backgroundSwatches: List<String> by lazy { backgroundColors() }
 private val backgroundStrengths: List<Double> by lazy { backgroundBlurs() }
+private val designs: List<BackgroundDesign> by lazy { backgroundDesigns() }
+
+/** The design sections, in picker order. */
+private val designGroups: List<String> by lazy { designs.map { it.group }.distinct() }
 
 /** The side of every tile in the panel. */
 private val backgroundTile = 52.dp
@@ -63,13 +72,24 @@ private val backgroundTileShape = RoundedCornerShape(8.dp)
 
 /**
  * What fills the canvas around the main clips. Color sets the project
- * color; Blur puts every main clip over a blurred copy of itself. A tap
- * applies at once, as one undo step.
+ * color; Blur puts every main clip over a blurred copy of itself; Designs
+ * puts every main clip over a drawn background. A tap applies at once, as
+ * one undo step.
  */
 @Composable
 fun BackgroundPanel(model: EditorModel, done: () -> Unit) {
     var tab by remember {
-        mutableStateOf(if (model.background is Background.Blur) BackgroundFillTab.BLUR else BackgroundFillTab.COLOR)
+        mutableStateOf(
+            when (model.background) {
+                is Background.Blur -> BackgroundFillTab.BLUR
+                is Background.Pattern -> BackgroundFillTab.DESIGNS
+                else -> BackgroundFillTab.COLOR
+            },
+        )
+    }
+    var group by remember {
+        val chosen = (model.background as? Background.Pattern)?.name
+        mutableStateOf(designs.find { it.name == chosen }?.group ?: designGroups.firstOrNull().orEmpty())
     }
     // The blur tiles show the picture at the playhead, read back while this is open.
     DisposableEffect(model) {
@@ -79,10 +99,24 @@ fun BackgroundPanel(model: EditorModel, done: () -> Unit) {
 
     PanelFrame(title = "Background", close = done) {
         BackgroundTabs(tab) { tab = it }
+        if (tab == BackgroundFillTab.DESIGNS) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (name in designGroups) {
+                    BackgroundGroupChip(name, chosen = group == name) { group = name }
+                }
+            }
+        }
+        // Another tab or section starts at its first tile.
+        val tiles = key(tab, group) { rememberScrollState() }
         Row(
             Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScroll(tiles)
                 // Room for the ring around the chosen tile.
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -110,12 +144,23 @@ fun BackgroundPanel(model: EditorModel, done: () -> Unit) {
                         ) { model.setBackground(fill) }
                     }
                 }
+                BackgroundFillTab.DESIGNS -> {
+                    for (design in designs) {
+                        if (design.group != group) continue
+                        val fill = Background.Pattern(design.name)
+                        BackgroundDesignTile(
+                            name = design.name,
+                            picture = model.designPoster(design.name),
+                            chosen = model.background == fill,
+                        ) { model.setBackground(fill) }
+                    }
+                }
             }
         }
     }
 }
 
-/** Color and Blur side by side, the chosen one raised, as iOS's segmented picker draws them. */
+/** The kinds of fill side by side, the chosen one raised, as iOS's segmented picker draws them. */
 @Composable
 private fun BackgroundTabs(tab: BackgroundFillTab, choose: (BackgroundFillTab) -> Unit) {
     Row(
@@ -150,7 +195,7 @@ private fun BackgroundTabs(tab: BackgroundFillTab, choose: (BackgroundFillTab) -
     }
 }
 
-/** A tile that takes a color or blur off. */
+/** A tile that takes the background off. */
 @Composable
 private fun BackgroundNoneTile(chosen: Boolean, tap: () -> Unit) {
     Box(
@@ -216,6 +261,47 @@ private fun BackgroundBlurTile(
             )
         }
     }
+}
+
+/** A drawn background, as Rust draws it. */
+@Composable
+private fun BackgroundDesignTile(name: String, picture: ImageBitmap?, chosen: Boolean, tap: () -> Unit) {
+    Box(
+        Modifier
+            .size(backgroundTile)
+            .backgroundChosenRing(chosen)
+            .clip(backgroundTileShape)
+            .background(Palette.raised)
+            .clickable(onClick = tap)
+            .semantics {
+                contentDescription = name
+                selected = chosen
+            },
+    ) {
+        if (picture != null) {
+            Image(
+                picture,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+/** A section of designs, tinted when it is the one shown. */
+@Composable
+private fun BackgroundGroupChip(name: String, chosen: Boolean, tap: () -> Unit) {
+    Box(
+        Modifier
+            .height(32.dp)
+            .clip(CircleShape)
+            .background(if (chosen) Palette.accent.copy(alpha = 0.25f) else Palette.white(0.19))
+            .clickable(onClick = tap)
+            .semantics { selected = chosen }
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(name, color = Color.White, fontSize = 13.sp) }
 }
 
 /** An accent ring 3 points outside the tile when it is chosen, drawn over it and never clipped by it. */

@@ -421,6 +421,37 @@ fn damaged_frames_never_panic_the_demuxer() {
     }
 }
 
+/// A header with no total and no frame sizes, then `count` frames whose
+/// CRC-16 is wrong. Every frame carries `number(index)`.
+fn wrong_checksums(count: u64, number: impl Fn(u64) -> u64) -> Vec<u8> {
+    let mut bytes = header_with(&[(0, info_body())]);
+    for index in 0..count {
+        let mut data = frame(number(index), 4096, false, 0);
+        let last = data.len() - 1;
+        data[last] ^= 0x55;
+        bytes.extend(data);
+    }
+    bytes
+}
+
+#[test]
+fn a_file_of_wrong_checksums_is_not_looked_through_once_for_each_frame() {
+    let count = 200_000;
+    let bytes = wrong_checksums(count, |index| index);
+    let mut demux = open(&bytes).expect("open");
+    let mut read = 0;
+    while let Some(packet) = demux.read_packet().expect("read") {
+        assert_eq!(packet.timestamp().presentation(), Some(read * 4096));
+        read += 1;
+    }
+    // The last frame has no header after it: its checksum fails, so it is
+    // cut.
+    assert_eq!(read as u64, count - 1);
+    assert!(demux.damaged_tail());
+    let bound = 16 * 1024 * 1024 + 12 * bytes.len() as u64;
+    assert!(demux.looked_at() < bound, "{}", demux.looked_at());
+}
+
 /// A reader that fails once, at the `fail_at`th read.
 struct Flaky {
     inner: Cursor<Vec<u8>>,

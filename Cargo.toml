@@ -62,6 +62,7 @@ members = [
     "crates/font",
     "crates/fonts",
     "crates/generated",
+    "crates/glb",
     "crates/gpu",
     "crates/icons",
     "crates/licenses",

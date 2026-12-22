@@ -1130,6 +1130,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-glb"
+version = "0.9.1"
+dependencies = [
+ "cutlass-decode",
+ "cutlass-encode",
+ "cutlass-glb",
+ "cutlass-jpeg",
+ "cutlass-png",
+ "cutlass-webp",
+ "serde_json",
+]
+
+[[package]]
 name = "cutlass-gpu"
 version = "0.9.1"
 

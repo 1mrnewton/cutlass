@@ -375,3 +375,25 @@ fn item_rows_find_their_item_without_a_scan() {
     assert_eq!(refused(&file), Error::Missing { what: "moov" });
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
 }
+
+#[test]
+fn the_boxes_at_the_top_of_a_file_are_counted() {
+    let mut file = ftyp();
+    let count = usize::try_from(crate::limits::MAX_ATOMS).unwrap();
+    file.extend(boxed(b"mdat", &[]).repeat(count));
+    assert!(matches!(refused(&file), Error::Limit { what: "boxes", .. }));
+}
+
+#[test]
+fn index_rows_of_every_sidx_share_one_limit() {
+    let mut body = words(&[0, 1, 1000, 0, 0, 65_535]);
+    body.extend(words(&[1, 1, 0]).repeat(65_535));
+    let sidx = boxed(b"sidx", &body);
+    let mut file = ftyp();
+    file.extend(sidx.repeat(62));
+    let error = refused(&file);
+    assert!(
+        matches!(error, Error::Limit { what: "table rows", value } if value < 4_100_000),
+        "{error:?}"
+    );
+}

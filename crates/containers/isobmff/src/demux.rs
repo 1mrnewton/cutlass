@@ -6,7 +6,7 @@ use crate::fragment::{self, RunAllowance, SidxRef, Tfra};
 use crate::heif;
 use crate::index::{Allowance, Grouped, Samples};
 use crate::legacy::{Demux, Error, Packet, SeekAt, Source, Stream, Timescale};
-use crate::limits::{MAX_ATOMS, MAX_FILE_SAMPLES, MAX_METADATA_BYTES, MAX_SAMPLES};
+use crate::limits::{MAX_ATOMS, MAX_FILE_SAMPLES, MAX_METADATA_BYTES, MAX_SAMPLES, MAX_TABLE_ROWS};
 use crate::movie::{self, BuiltTrack, Trex};
 use crate::parse::{self, FileHeader, file_header};
 use std::collections::BTreeMap;
@@ -108,6 +108,7 @@ impl IsoBmff {
             let Some(header) = file_header(source, at, file_len)? else {
                 break;
             };
+            parse::count_box(&mut budget)?;
             match &header.kind {
                 b"ftyp" => {
                     let payload = parse::load_payload(source, &header, MAX_METADATA_BYTES)?;
@@ -130,6 +131,12 @@ impl IsoBmff {
                 b"sidx" => {
                     let payload = parse::load_payload(source, &header, MAX_METADATA_BYTES)?;
                     sidx.extend(fragment::parse_sidx(&payload, header.end)?);
+                    if sidx.len() > MAX_TABLE_ROWS {
+                        return Err(Error::Limit {
+                            what: "table rows",
+                            value: u64::try_from(sidx.len()).unwrap_or(u64::MAX),
+                        });
+                    }
                 }
                 b"meta" => {
                     let payload = parse::load_payload(source, &header, MAX_METADATA_BYTES)?;

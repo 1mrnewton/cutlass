@@ -2130,6 +2130,40 @@ mod tests {
         assert_eq!(super::text_size(&missing, &OneFont, segment), None);
     }
 
+    struct Sizes<'a>(&'a Draft);
+
+    impl cutlass_editor::TextSizes for Sizes<'_> {
+        fn text_size(&self, segment: &Segment, time: Micros) -> Option<(f64, f64)> {
+            let (width, height) = super::text_size_at(self.0, &OneFont, segment, time)?;
+            Some((f64::from(width), f64::from(height)))
+        }
+    }
+
+    /// The preview's box for a title wider than the canvas is where this
+    /// crate draws it.
+    #[test]
+    fn the_stage_box_of_a_title_larger_than_the_canvas_is_where_it_is_drawn() {
+        let mut draft = text_segment("AAAAAAAAAA", false);
+        // Half its size, so both ends show.
+        draft.tracks[0].segments[0].uniform_scale.value = 0.5;
+        let segment = &draft.tracks[0].segments[0];
+        let measured = super::text_ink_at(&draft, &OneFont, segment, Micros(0)).unwrap();
+        assert!(measured.size[0] > 300.0, "{measured:?}");
+        let stage =
+            cutlass_editor::stage_box(&draft, &segment.id, Micros(0), &Sizes(&draft)).unwrap();
+        let (left, right) = inked_ends(&pixels(&draft, 0), 256);
+        // As far from the box's middle as they were measured, on its scale.
+        let grown = stage.width / measured.size[0];
+        let (first, last) = (
+            stage.center_x + measured.ink[0] * grown,
+            stage.center_x + measured.ink[2] * grown,
+        );
+        assert!(
+            (left as f64 - first).abs() <= 1.5 && (right as f64 + 1.0 - last).abs() <= 1.5,
+            "drawn {left}..={right}, boxed {first}..{last}"
+        );
+    }
+
     #[test]
     fn a_titles_ink_is_told_where_it_is_drawn_and_can_be_fitted_to_a_box() {
         let mut draft = text_segment("AAA", false);

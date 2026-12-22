@@ -195,7 +195,8 @@ pub struct StageStep {
 pub struct StageGesture {
     segment_id: SegmentId,
     canvas: (f64, f64),
-    /// The picture fitted in the canvas at scale 1.
+    /// The clip's size at scale 1: a picture's fitted in the canvas, a
+    /// title's or shape's its own.
     fitted: (f64, f64),
     start: Pose,
     /// The point the clip turns and is sized about.
@@ -896,8 +897,8 @@ fn pivot_point(canvas: (f64, f64), fitted: (f64, f64), pose: Pose, pivot: Pivot)
 }
 
 /// The size drawn at scale 1. A picture fits inside the canvas, keeping
-/// the cropped shape; a title keeps its own size unless it is larger than
-/// the canvas, when it fits too.
+/// the cropped shape; a title or a shape keeps its own size, even past the
+/// canvas's edges, as the renderer draws it.
 fn fitted(
     draft: &Draft,
     segment: &Segment,
@@ -942,7 +943,7 @@ fn fitted(
     if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
         return None;
     }
-    if native && width <= canvas.0 && height <= canvas.1 {
+    if native {
         return Some((width, height));
     }
     let fit = (canvas.0 / width).min(canvas.1 / height);
@@ -1182,6 +1183,10 @@ mod tests {
         assert!(near(stage.center_x, 960.0) && near(stage.center_y, 540.0));
         let line = stage_box(&draft, &SegmentId::new("line"), Micros(0), &NoText).unwrap();
         assert!(near(line.width, 400.0) && near(line.height, 8.0));
+        // Wider than the canvas, it is still its own size.
+        draft.materials.shapes[0].shape_size = vec![2400.0, 1200.0];
+        let stage = stage_box(&draft, &SegmentId::new("shape"), Micros(0), &NoText).unwrap();
+        assert!(near(stage.width, 2400.0) && near(stage.height, 1200.0));
     }
 
     #[test]
@@ -1302,8 +1307,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_title_keeps_its_own_size_and_is_picked_above_the_picture() {
+    /// The draft with a title over it on a row of its own.
+    fn titled() -> (Draft, SegmentId) {
         let mut draft = draft();
         draft
             .materials
@@ -1316,12 +1321,34 @@ mod tests {
             .segments
             .push(Segment::new("title", "words", TimeRange::new(0, 10)));
         draft.tracks.insert(0, words);
-        let title = SegmentId::new("title");
+        (draft, SegmentId::new("title"))
+    }
+
+    #[test]
+    fn a_title_larger_than_the_canvas_is_boxed_dragged_and_snapped_at_its_own_size() {
+        let (draft, title) = titled();
+        let size = Sized(2400.0, 600.0);
+        let stage = stage_box(&draft, &title, Micros(0), &size).unwrap();
+        assert!(near(stage.width, 2400.0) && near(stage.height, 600.0));
+        // It is picked by letters a box shrunk to fit would leave out.
+        let picked = stage_pick(&draft, Micros(5), (20.0, 260.0), &size);
+        assert_eq!(picked, Some(title.clone()));
+        let gesture = stage_gesture(&draft, &title, Micros(0), &size).unwrap();
+        let half = gesture.step(300.0, 0.0, 0.5, 0.0).stage;
+        assert!(near(half.width, 1200.0) && near(half.height, 300.0));
+        // Its top edge snaps to the canvas's: half its own height down.
+        let snapped = gesture.step(0.0, -245.0, 1.0, 0.0).stage;
+        assert!(near(snapped.center_y, 300.0), "{}", snapped.center_y);
+        let (x, _) = stage_align(&draft, &title, Micros(0), &size, StageAlign::Left).unwrap();
+        assert!(near(x, 240.0 / 960.0), "{x}");
+    }
+
+    #[test]
+    fn a_title_keeps_its_own_size_and_is_picked_above_the_picture() {
+        let (draft, title) = titled();
         assert_eq!(stage_box(&draft, &title, Micros(0), &NoText), None);
         let stage = stage_box(&draft, &title, Micros(0), &Sized(300.0, 80.0)).unwrap();
         assert!(near(stage.width, 300.0) && near(stage.height, 80.0));
-        let huge = stage_box(&draft, &title, Micros(0), &Sized(3840.0, 80.0)).unwrap();
-        assert!(near(huge.width, 1920.0) && near(huge.height, 40.0));
         let picked = stage_pick(&draft, Micros(5), (960.0, 540.0), &Sized(300.0, 80.0));
         assert_eq!(picked, Some(title.clone()));
         let beside = stage_pick(&draft, Micros(5), (960.0, 300.0), &Sized(300.0, 80.0));

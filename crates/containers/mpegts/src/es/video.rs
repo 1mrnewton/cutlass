@@ -12,8 +12,10 @@
 //! code, moves the PES payload into the packet without a copy. Other
 //! layouts append and split.
 
+use std::ops::Deref;
+
 use super::bits::{find_start_code, starts_with_start_code};
-use super::{Facts, FrameFault, Pes, Unit};
+use super::{Facts, FrameFault, MAX_UNITS_PER_PES, Pes, Unit};
 
 /// How a unit relates to the access unit in progress.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,9 +67,66 @@ struct Mark {
     position: u64,
 }
 
+/// The bytes framed so far, with the ones already given out left in front
+/// until they are at least half: taking many small access units off a long
+/// payload costs no more than the payload.
+#[derive(Default)]
+struct Gathered {
+    bytes: Vec<u8>,
+    /// Bytes of `bytes` already given out.
+    head: usize,
+}
+
+impl Deref for Gathered {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes[self.head..]
+    }
+}
+
+impl Gathered {
+    const fn new(bytes: Vec<u8>) -> Self {
+        Self { bytes, head: 0 }
+    }
+
+    /// Bytes in memory, the ones given out included.
+    const fn held(&self) -> usize {
+        self.bytes.len()
+    }
+
+    fn append(&mut self, more: &[u8]) {
+        if self.head > 0 {
+            self.bytes = self.to_vec();
+            self.head = 0;
+        }
+        self.bytes.extend_from_slice(more);
+    }
+
+    fn skip(&mut self, count: usize) {
+        self.head = (self.head + count).min(self.bytes.len());
+        if self.head > 0 && self.head >= self.len() {
+            self.bytes = self.to_vec();
+            self.head = 0;
+        }
+    }
+
+    /// Takes the first `at` bytes off. The shorter part is the one copied.
+    fn take(&mut self, at: usize) -> Vec<u8> {
+        let at = at.min(self.len());
+        if self.head == 0 && self.len() - at <= at {
+            let tail = self.bytes.split_off(at);
+            return std::mem::replace(&mut self.bytes, tail);
+        }
+        let front = self[..at].to_vec();
+        self.skip(at);
+        front
+    }
+}
+
 pub struct VideoFramer<S: Syntax> {
     syntax: S,
-    cur: Vec<u8>,
+    cur: Gathered,
     marks: Vec<Mark>,
     /// `cur` starts at a start code; until then bytes are dropped.
     aligned: bool,
@@ -100,7 +159,7 @@ impl<S: Syntax> VideoFramer<S> {
     pub fn new(max_unit: usize) -> Self {
         Self {
             syntax: S::default(),
-            cur: Vec::new(),
+            cur: Gathered::default(),
             marks: Vec::new(),
             aligned: false,
             last: None,
@@ -124,12 +183,12 @@ impl<S: Syntax> VideoFramer<S> {
         self.syntax.facts()
     }
 
-    pub fn buffered(&self) -> usize {
-        self.cur.len()
+    pub const fn buffered(&self) -> usize {
+        self.cur.held()
     }
 
     pub fn reset(&mut self) {
-        self.cur = Vec::new();
+        self.cur = Gathered::default();
         self.marks.clear();
         self.aligned = false;
         self.last = None;
@@ -147,6 +206,7 @@ impl<S: Syntax> VideoFramer<S> {
 
     pub fn push(&mut self, pes: Pes, out: &mut Vec<Unit>) -> Result<(), FrameFault> {
         let incoming = pes.payload;
+        let stop = out.len().saturating_add(MAX_UNITS_PER_PES);
         let starts = starts_with_start_code(&incoming);
         if starts && !self.cur.is_empty() {
             self.close_last(out);
@@ -158,7 +218,7 @@ impl<S: Syntax> VideoFramer<S> {
             position: pes.position,
         });
         if self.cur.is_empty() {
-            self.cur = incoming;
+            self.cur = Gathered::new(incoming);
             self.last = None;
             self.last_classified = false;
             self.last_whole = false;
@@ -166,9 +226,14 @@ impl<S: Syntax> VideoFramer<S> {
         } else if starts {
             self.fast(incoming, out);
         } else {
-            self.cur.extend_from_slice(&incoming);
+            self.cur.append(&incoming);
         }
-        self.scan_units(out);
+        self.scan_units(out, stop);
+        if out.len() >= stop {
+            self.skipped = self.skipped.saturating_add(self.cur.len() as u64);
+            self.reset();
+            return Err(FrameFault::TooManyUnits);
+        }
         if self.cur.len() > self.max_unit {
             let declared = self.cur.len() as u64;
             self.skipped = self.skipped.saturating_add(declared);
@@ -182,7 +247,7 @@ impl<S: Syntax> VideoFramer<S> {
     }
 
     pub fn flush(&mut self, out: &mut Vec<Unit>) {
-        self.scan_units(out);
+        self.scan_units(out, out.len().saturating_add(MAX_UNITS_PER_PES));
         if !self.cur.is_empty() {
             self.close_last(out);
         }
@@ -238,7 +303,7 @@ impl<S: Syntax> VideoFramer<S> {
             match self.apply(class, split) {
                 Some(at) if at == base => {
                     self.emit(base, out);
-                    self.cur = incoming;
+                    self.cur = Gathered::new(incoming);
                     self.moved += 1;
                     self.last = Some(unit);
                     self.last_classified = true;
@@ -247,7 +312,7 @@ impl<S: Syntax> VideoFramer<S> {
                     return;
                 }
                 Some(at) => {
-                    self.cur.extend_from_slice(&incoming);
+                    self.cur.append(&incoming);
                     self.emit(at, out);
                     let start = base + unit - at;
                     self.last = Some(start);
@@ -269,16 +334,16 @@ impl<S: Syntax> VideoFramer<S> {
     /// Appends `incoming`, whose unit at `unit` is the last one found, with
     /// its (classified, whole) state.
     fn adopt_tail(&mut self, base: usize, unit: usize, state: (bool, bool), incoming: &[u8]) {
-        self.cur.extend_from_slice(incoming);
+        self.cur.append(incoming);
         self.last = Some(base + unit);
         self.last_classified = state.0;
         self.last_whole = state.1;
         self.scan = base + unit + 3;
     }
 
-    /// Walks the units of `cur` from `scan`.
-    fn scan_units(&mut self, out: &mut Vec<Unit>) {
-        loop {
+    /// Walks the units of `cur` from `scan`, until `out` holds `stop` units.
+    fn scan_units(&mut self, out: &mut Vec<Unit>, stop: usize) {
+        while out.len() < stop {
             let found = find_start_code(&self.cur, self.scan);
             let Some(start) = self.last else {
                 let Some(at) = found else {
@@ -335,7 +400,7 @@ impl<S: Syntax> VideoFramer<S> {
         if count == 0 {
             return;
         }
-        self.cur.drain(..count);
+        self.cur.skip(count);
         self.skipped = self.skipped.saturating_add(count as u64);
         for mark in &mut self.marks {
             mark.at -= count as i64;
@@ -428,12 +493,7 @@ impl<S: Syntax> VideoFramer<S> {
 
     /// Emits `cur[..at]` as one access unit and keeps the rest.
     fn emit(&mut self, at: usize, out: &mut Vec<Unit>) {
-        let bytes = if at >= self.cur.len() {
-            std::mem::take(&mut self.cur)
-        } else {
-            let tail = self.cur.split_off(at);
-            std::mem::replace(&mut self.cur, tail)
-        };
+        let bytes = self.cur.take(at);
         let shift = bytes.len();
         // The access unit takes the timestamp of the last PES packet that
         // started at or before it, unless an earlier unit took it.
@@ -484,7 +544,7 @@ fn split_point(bytes: &[u8], start: usize) -> usize {
 mod tests {
     use super::VideoFramer;
     use crate::es::h264::H264;
-    use crate::es::{Pes, Unit};
+    use crate::es::{FrameFault, MAX_UNITS_PER_PES, Pes, Unit};
 
     /// Writes bits MSB first, with Exp-Golomb codes.
     #[derive(Default)]
@@ -756,6 +816,33 @@ mod tests {
         assert_eq!(out[0].bytes, aus[0].0);
         assert_eq!(out[0].pts, Some(5));
         assert_eq!(framer.skipped, 7);
+    }
+
+    #[test]
+    fn many_small_pictures_in_one_pes_packet_cost_no_more_than_their_bytes() {
+        let framed = |pictures: usize| {
+            let mut framer = VideoFramer::<H264>::new(16 << 20);
+            let mut out = Vec::new();
+            let result = framer.push(
+                Pes {
+                    payload: [0, 0, 1, 0x65, 0x88, 0x84, 0x40].repeat(pictures),
+                    ..Pes::default()
+                },
+                &mut out,
+            );
+            framer.flush(&mut out);
+            (out, result)
+        };
+        let (out, result) = framed(4000);
+        assert!(result.is_ok());
+        assert_eq!(out.len(), 4000);
+        assert!(out.iter().all(|unit| unit.bytes.len() == 7));
+        let held: usize = out.iter().map(|unit| unit.bytes.capacity()).sum();
+        assert!(held <= 4 * 7 * 4000, "{held} bytes held");
+        // More pictures than any real packet has: the rest is dropped.
+        let (out, result) = framed(MAX_UNITS_PER_PES + 100);
+        assert_eq!(result, Err(FrameFault::TooManyUnits));
+        assert_eq!(out.len(), MAX_UNITS_PER_PES);
     }
 
     #[test]

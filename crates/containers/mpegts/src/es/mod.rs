@@ -64,8 +64,8 @@ pub enum FrameFault {
     TooManyUnits,
 }
 
-/// Frames an audio PES packet may split into. A real packet holds a few
-/// dozen at most.
+/// Access units a PES packet may split into. A real packet holds a few
+/// dozen audio frames, or a few pictures, at most.
 pub const MAX_UNITS_PER_PES: usize = 16_384;
 
 /// What a stream's bitstream says about it, once enough of it was read.

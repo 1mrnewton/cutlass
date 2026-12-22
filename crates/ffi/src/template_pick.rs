@@ -251,11 +251,11 @@ fn check(place: &PickPlace, video: bool, length: Option<Micros>) -> Result<(), S
     let medium = if video { Medium::Video } else { Medium::Photo };
     if !place.takes.accepts(medium) {
         let wants = if video { "a photo" } else { "a video" };
-        return Err(format!("This place takes {wants}"));
+        return Err(format!("This clip takes {wants}"));
     }
     match length {
         Some(length) if video && length < place.needs => Err(format!(
-            "This place needs a video of at least {}",
+            "This clip needs a video of at least {}",
             place_length(place.needs)
         )),
         _ => Ok(()),
@@ -436,7 +436,7 @@ mod tests {
         assert!(pick.takes(false, None) && pick.takes(true, None));
         assert_eq!(
             pick.tap(&video("short", 3)),
-            PlaceTap::Refused("This place needs a video of at least 3.9s".to_owned())
+            PlaceTap::Refused("This clip needs a video of at least 3.9s".to_owned())
         );
         let mut photos = TemplateSlot {
             takes: SlotTakes::Photo,
@@ -445,7 +445,7 @@ mod tests {
         let mut only = TemplatePick::new(std::slice::from_ref(&photos));
         assert_eq!(
             only.tap(&video("a", 9)),
-            PlaceTap::Refused("This place takes a photo".to_owned())
+            PlaceTap::Refused("This clip takes a photo".to_owned())
         );
         photos.takes = SlotTakes::Either;
         let mut only = TemplatePick::new(&[photos]);

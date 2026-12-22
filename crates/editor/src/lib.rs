@@ -207,9 +207,9 @@ pub use sticker_place::{
 pub use subtitles::{SubtitleFormat, SubtitleMiss, subtitle_request};
 pub use sync::{SyncMiss, SyncPlan, sync_plan, sync_requests};
 pub use template_fill::{
-    FillError, SlotFraming, TEMPLATE_CARD_PREFIX, TemplateFill, fits_slot, slot_framing,
-    slot_framing_request, slot_sound_requests, template_clip_fill_requests, template_clip_requests,
-    template_fill_requests, template_inside_requests,
+    FillError, SlotFraming, TEMPLATE_CARD_PREFIX, TemplateFill, fits_slot, fits_slot_alone,
+    slot_framing, slot_framing_request, slot_sound_requests, template_clip_fill_requests,
+    template_clip_requests, template_fill_requests, template_inside_requests,
 };
 pub use template_freeze::{FreezeFollow, follow_freeze, template_freeze_follows};
 pub use template_places::{

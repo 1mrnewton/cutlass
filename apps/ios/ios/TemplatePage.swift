@@ -1,8 +1,9 @@
 import PhotosUI
 import SwiftUI
 
-/// A template's own page: it plays, over and over, with its clip count and
-/// length under it, and one button to use it. Using it picks clips for all
+/// A template's own page: it plays over and over, as wide as the screen,
+/// with its length and clip count over its foot and one button to use it. A
+/// tap pauses it, which brings out the bar to look through it. Using it picks clips for all
 /// its places; the project is made once they are picked.
 struct TemplatePage: View {
     let template: TemplateSummary
@@ -49,46 +50,12 @@ struct TemplatePage: View {
     private var ready: Bool { !model.isOpening && model.durationUs > 0 }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack(alignment: .bottom) {
             player
-            VStack(alignment: .leading, spacing: 16) {
-                transport
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(template.name)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(2)
-                    Text(template.asks)
-                        .font(.subheadline)
-                        .foregroundStyle(Palette.muted)
-                    if let more = template.changesToo {
-                        Text(more)
-                            .font(.subheadline)
-                            .foregroundStyle(Palette.muted)
-                    }
-                }
-                if let failure = failure ?? model.notice?.text {
-                    Text(failure)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
-                Button(action: pick) {
-                    Text("Use template")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.large)
-                .tint(Palette.accent)
-                .foregroundStyle(Palette.exportInk)
-                .accessibilityHint("Picks clips for this template")
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
+            spokenPlayer
+            details
         }
-        .background(Palette.ink)
+        .background(.black)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
@@ -166,6 +133,8 @@ struct TemplatePage: View {
 
     // MARK: Player
 
+    /// Behind the bars too, on the black a video's own bars have, so the
+    /// picture has no edge around it.
     private var player: some View {
         ZStack {
             if let cover {
@@ -175,24 +144,85 @@ struct TemplatePage: View {
             }
             PreviewLayer(model: model)
                 .aspectRatio(aspect, contentMode: .fit)
+            if paused {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 44))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.4), radius: 8)
+                    .transition(.opacity)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
-        .accessibilityHidden(true)
         .onGeometryChange(for: CGSize.self, of: \.size) { model.showPreview(in: $0, scale: displayScale) }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
     }
 
-    private var transport: some View {
-        HStack(spacing: 12) {
-            Button(action: toggle) {
-                HugeIcon(model.isPlaying ? "pause" : "play", size: 24)
-                    .frame(width: 32, height: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .disabled(!ready)
+    /// The player as VoiceOver finds it, clear of the top bar, whose buttons
+    /// it would otherwise cover.
+    private var spokenPlayer: some View {
+        Color.clear
+            .accessibilityElement()
             .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, toggle)
+            .allowsHitTesting(false)
+    }
+
+    /// Paused by the person, rather than starting over at its end.
+    private var paused: Bool { ready && !model.isPlaying && !repeats }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if paused { bar }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(template.name)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(2)
+                TemplateFacts(template: template, full: true, icon: 18)
+                    .font(.subheadline.weight(.medium))
+            }
+            .allowsHitTesting(false)
+            if let failure = failure ?? model.notice?.text {
+                Text(failure)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+            Button(action: pick) {
+                Text("Use template")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+            .tint(Palette.accent)
+            .foregroundStyle(Palette.exportInk)
+            .accessibilityHint("Picks clips for this template")
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .padding(.top, 48)
+        .padding(.bottom, 12)
+        // The words stay readable over a bright picture.
+        .background {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black.opacity(0.55), location: 0.3),
+                    .init(color: .black.opacity(0.8), location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
+        .animation(.easeOut(duration: 0.15), value: paused)
+    }
+
+    private var bar: some View {
+        HStack(spacing: 12) {
             Slider(
                 value: Binding(
                     get: { dragging ?? Double(model.playheadUs) },
@@ -202,18 +232,19 @@ struct TemplatePage: View {
                     }),
                 in: 0...Double(max(model.durationUs, 1))
             ) { editing in
-                if editing { hold() } else { dragging = nil }
+                if !editing { dragging = nil }
             }
             .tint(.white)
-            .disabled(!ready)
             .accessibilityLabel("Playhead")
-            .accessibilityValue(clock(timeUs: Int64(dragging ?? Double(model.playheadUs))))
-            Text(clock(timeUs: Int64(dragging ?? Double(model.playheadUs))))
+            .accessibilityValue(time)
+            Text(time)
                 .font(.caption.monospacedDigit())
         }
-        .foregroundStyle(.white)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .transition(.opacity)
     }
+
+    private var time: String { clock(timeUs: Int64(dragging ?? Double(model.playheadUs))) }
 
     private func toggle() {
         guard ready else { return }
@@ -272,19 +303,6 @@ struct TemplatePage: View {
             failure = message
         } catch {
             failure = error.localizedDescription
-        }
-    }
-}
-
-extension TemplateSummary {
-    /// What else a person may change, or nil when only the clips.
-    var changesToo: String? {
-        let words = texts == 1 ? "1 text" : "\(texts) texts"
-        return switch (texts > 0, music) {
-        case (true, true): "You can also change \(words) and the music"
-        case (true, false): "You can also change \(words)"
-        case (false, true): "You can also change the music"
-        case (false, false): nil
         }
     }
 }

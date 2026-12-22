@@ -105,10 +105,42 @@ struct TemplatesScreen: View {
     }
 }
 
-extension TemplateSummary {
-    /// How many clips it takes and its length, as its card and page say it.
-    var asks: String {
-        "\(clips) \(clips == 1 ? "clip" : "clips")  \(ProjectCard.length(durationUs))"
+/// A template's length and how many clips it takes, each behind its icon.
+/// `full` adds the texts and the music a person may change.
+struct TemplateFacts: View {
+    let template: TemplateSummary
+    var full = false
+    var icon: CGFloat = 14
+
+    var body: some View {
+        HStack(spacing: 12) {
+            fact("clock", clock(timeUs: template.durationUs))
+            fact("clips", "\(template.clips)")
+            if full, template.texts > 0 { fact("text", "\(template.texts)") }
+            if full, template.music { HugeIcon("audio", size: icon) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+    }
+
+    private func fact(_ name: String, _ value: String) -> some View {
+        HStack(spacing: 4) {
+            HugeIcon(name, size: icon)
+            Text(value).monospacedDigit()
+        }
+    }
+
+    private var spoken: String {
+        var parts = [
+            Duration.microseconds(template.durationUs)
+                .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide)),
+            template.clips == 1 ? "1 clip" : "\(template.clips) clips",
+        ]
+        if full, template.texts > 0 {
+            parts.append(template.texts == 1 ? "1 text you can change" : "\(template.texts) texts you can change")
+        }
+        if full, template.music { parts.append("music you can change") }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -155,7 +187,7 @@ struct TemplateCard: View {
                 Text(template.name)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Palette.text)
-                Text(template.asks)
+                TemplateFacts(template: template)
                     .font(.caption)
                     .foregroundStyle(Palette.muted)
             }

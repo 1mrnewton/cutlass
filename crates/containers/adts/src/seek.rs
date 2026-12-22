@@ -449,7 +449,7 @@ impl AdtsDemuxer {
     /// `samples`, for a reader that has moved to the first byte of a frame.
     /// The stream and its configuration stay.
     fn restart_at(&mut self, samples: u64) {
-        self.buf.clear();
+        self.pending.clear();
         self.ready.clear();
         self.ended = false;
         self.skipped = 0;

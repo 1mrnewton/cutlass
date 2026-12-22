@@ -51,8 +51,59 @@ struct Header {
     header_len: usize,
 }
 
-pub struct AdtsDemuxer {
+/// Bytes waiting to be framed. Taking from the front moves nothing; each push
+/// closes the hole once.
+#[derive(Default)]
+struct Pending {
     buf: Vec<u8>,
+    taken: usize,
+}
+
+impl Pending {
+    fn bytes(&self) -> &[u8] {
+        &self.buf[self.taken..]
+    }
+
+    /// Adds `data`, or refuses it when more than `limit` bytes would wait.
+    fn push(&mut self, data: &[u8], limit: usize) -> Result<(), CodecError> {
+        if self.bytes().len().saturating_add(data.len()) > limit {
+            return Err(CodecError::Limit {
+                what: "buffered bytes",
+            });
+        }
+        self.buf.drain(..self.taken);
+        self.taken = 0;
+        self.buf.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn take(&mut self, count: usize) {
+        self.taken = self.taken.saturating_add(count).min(self.buf.len());
+    }
+
+    /// Passes the first byte and those after it that are not `sync`, while
+    /// at least `keep` bytes stay, and at most `limit` of them. Returns how
+    /// many were passed.
+    fn resync(&mut self, sync: u8, keep: usize, limit: usize) -> usize {
+        let bytes = self.bytes();
+        let most = bytes.len().saturating_sub(keep).min(limit).max(1);
+        let window = bytes.get(1..most).unwrap_or(&[]);
+        let step = window
+            .iter()
+            .position(|&byte| byte == sync)
+            .map_or(most, |at| at + 1);
+        self.take(step);
+        step
+    }
+
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.taken = 0;
+    }
+}
+
+pub struct AdtsDemuxer {
+    pending: Pending,
     ready: VecDeque<Packet>,
     streams: Vec<StreamInfo>,
     ended: bool,
@@ -75,7 +126,7 @@ impl AdtsDemuxer {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            buf: Vec::new(),
+            pending: Pending::default(),
             ready: VecDeque::new(),
             streams: Vec::new(),
             ended: false,
@@ -93,19 +144,14 @@ impl AdtsDemuxer {
                 what: "push after finish",
             });
         }
-        if self.buf.len().saturating_add(data.len()) > MAX_BUFFER {
-            return Err(CodecError::Limit {
-                what: "buffered bytes",
-            });
-        }
-        self.buf.extend_from_slice(data);
+        self.pending.push(data, MAX_BUFFER)?;
         self.pull_ready()
     }
 
     pub fn finish_bytes(&mut self) -> Result<(), CodecError> {
         self.ended = true;
         self.pull_ready()?;
-        if self.buf.is_empty() {
+        if self.pending.bytes().is_empty() {
             Ok(())
         } else {
             Err(CodecError::Truncated {
@@ -117,14 +163,14 @@ impl AdtsDemuxer {
 
     fn pull_ready(&mut self) -> Result<(), CodecError> {
         loop {
-            if self.buf.len() < 7 {
+            if self.pending.bytes().len() < 7 {
                 return Ok(());
             }
-            let header = match sniff(&self.buf) {
+            let header = match sniff(self.pending.bytes()) {
                 Sniff::NeedMore => return Ok(()),
                 Sniff::Skip => {
-                    self.buf.remove(0);
-                    self.skipped += 1;
+                    let left = (MAX_RESYNC + 1).saturating_sub(self.skipped);
+                    self.skipped += self.pending.resync(0xFF, 6, left);
                     if self.skipped > MAX_RESYNC {
                         return Err(CodecError::Limit { what: "resync" });
                     }
@@ -132,7 +178,7 @@ impl AdtsDemuxer {
                 }
                 Sniff::Header(header) => header,
             };
-            if self.buf.len() < header.frame_len {
+            if self.pending.bytes().len() < header.frame_len {
                 return Ok(());
             }
             self.accept(header)?;
@@ -141,19 +187,19 @@ impl AdtsDemuxer {
 
     fn accept(&mut self, header: Header) -> Result<(), CodecError> {
         if header.blocks != 0 && header.protection_absent {
-            self.buf.drain(..header.frame_len);
+            self.pending.take(header.frame_len);
             return Err(CodecError::Unsupported {
                 what: "unpositioned raw data blocks",
             });
         }
         if header.profile != 1 {
-            self.buf.drain(..header.frame_len);
+            self.pending.take(header.frame_len);
             return Err(named_profile(header.profile));
         }
         let rate = rate_of(header.rate_index, header.mpeg2)?;
         let layout = layout_of(header.channels)?;
         if self.conflicts(rate, &layout, header.mpeg2) {
-            self.buf.drain(..header.frame_len);
+            self.pending.take(header.frame_len);
             return Err(CodecError::Unsupported {
                 what: "configuration change",
             });
@@ -168,8 +214,8 @@ impl AdtsDemuxer {
             });
         }
         self.layout = Some(layout);
-        let frame: Vec<u8> = self.buf[..header.frame_len].to_vec();
-        self.buf.drain(..header.frame_len);
+        let frame: Vec<u8> = self.pending.bytes()[..header.frame_len].to_vec();
+        self.pending.take(header.frame_len);
         self.skipped = 0;
         self.emit_blocks(&frame, &header, rate)?;
         Ok(())
@@ -274,7 +320,7 @@ impl Demuxer for AdtsDemuxer {
             return Ok(Some(packet));
         }
         if self.ended {
-            if self.buf.is_empty() {
+            if self.pending.bytes().is_empty() {
                 Ok(None)
             } else {
                 Err(CodecError::Truncated {
@@ -795,6 +841,40 @@ mod tests {
             split.iter().map(|p| p.data.clone()).collect::<Vec<_>>(),
             whole.iter().map(|p| p.data.clone()).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn passing_junk_and_frames_moves_no_bytes() {
+        // 400,000 bytes of junk, then the smallest frames.
+        let mut bytes = vec![0u8; 400_000];
+        for _ in 0..50_000 {
+            bytes.extend([0xFF, 0xF1, 0x50, 0x80, 0x00, 0xFF, 0xFC]);
+        }
+        let mut demux = AdtsDemuxer::new();
+        demux.push_bytes(&bytes).unwrap();
+        // What was passed is still in place, so nothing was moved for it.
+        assert_eq!(demux.pending.taken, bytes.len());
+        assert_eq!(demux.ready.len(), 50_000);
+        demux.push_bytes(&[0xFF]).unwrap();
+        assert_eq!((demux.pending.buf.len(), demux.pending.taken), (1, 0));
+    }
+
+    #[test]
+    fn junk_past_the_limit_is_refused_at_the_same_byte_however_it_arrives() {
+        for step in [1 << 16, 999, 1 << 19] {
+            let mut demux = AdtsDemuxer::new();
+            let mut pushed = 0;
+            let junk = vec![0u8; step];
+            let error = loop {
+                match demux.push_bytes(&junk) {
+                    Ok(()) => pushed += step,
+                    Err(error) => break error,
+                }
+            };
+            assert_eq!(error, CodecError::Limit { what: "resync" });
+            assert!(pushed <= super::MAX_RESYNC + 6 && pushed + step > super::MAX_RESYNC);
+            assert_eq!(demux.skipped, super::MAX_RESYNC + 1);
+        }
     }
 
     #[test]

@@ -9,6 +9,7 @@
 
 use std::collections::VecDeque;
 
+use crate::Pending;
 use crate::api::{Demuxer, Muxer, StreamInfo};
 use cutlass_codec::access::{CodecError, CodecParams, Packet};
 use cutlass_codec::{CodecId, ContainerId};
@@ -18,7 +19,7 @@ const MAX_BUFFER: usize = 1 << 20;
 const MAX_RESYNC: usize = 1 << 20;
 
 pub struct LatmDemuxer {
-    buf: Vec<u8>,
+    pending: Pending,
     ready: VecDeque<Packet>,
     streams: Vec<StreamInfo>,
     asc: Option<ParsedAsc>,
@@ -41,7 +42,7 @@ impl LatmDemuxer {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            buf: Vec::new(),
+            pending: Pending::default(),
             ready: VecDeque::new(),
             streams: Vec::new(),
             asc: None,
@@ -57,19 +58,14 @@ impl LatmDemuxer {
                 what: "push after finish",
             });
         }
-        if self.buf.len().saturating_add(data.len()) > MAX_BUFFER {
-            return Err(CodecError::Limit {
-                what: "buffered bytes",
-            });
-        }
-        self.buf.extend_from_slice(data);
+        self.pending.push(data, MAX_BUFFER)?;
         self.pull()
     }
 
     pub fn finish_bytes(&mut self) -> Result<(), CodecError> {
         self.ended = true;
         self.pull()?;
-        if self.buf.is_empty() {
+        if self.pending.bytes().is_empty() {
             Ok(())
         } else {
             Err(CodecError::Truncated {
@@ -81,28 +77,23 @@ impl LatmDemuxer {
 
     fn pull(&mut self) -> Result<(), CodecError> {
         loop {
-            if self.buf.len() < 3 {
+            let bytes = self.pending.bytes();
+            if bytes.len() < 3 {
                 return Ok(());
             }
-            if self.buf[0] != 0x56 || self.buf[1] & 0xE0 != 0xE0 {
-                self.buf.remove(0);
-                self.skipped += 1;
+            let length = (usize::from(bytes[1] & 0x1F) << 8) | usize::from(bytes[2]);
+            if bytes[0] != 0x56 || bytes[1] & 0xE0 != 0xE0 || length == 0 {
+                let left = (MAX_RESYNC + 1).saturating_sub(self.skipped);
+                self.skipped += self.pending.resync(0x56, 2, left);
                 if self.skipped > MAX_RESYNC {
                     return Err(CodecError::Limit { what: "resync" });
                 }
                 continue;
             }
-            let length = (usize::from(self.buf[1] & 0x1F) << 8) | usize::from(self.buf[2]);
-            if length == 0 || length > MAX_FRAME {
-                self.buf.remove(0);
-                self.skipped += 1;
-                continue;
-            }
-            if self.buf.len() < 3 + length {
+            let Some(element) = bytes.get(3..3 + length).map(<[u8]>::to_vec) else {
                 return Ok(());
-            }
-            let element = self.buf[3..3 + length].to_vec();
-            self.buf.drain(..3 + length);
+            };
+            self.pending.take(3 + length);
             self.skipped = 0;
             self.take_element(&element)?;
         }
@@ -181,7 +172,7 @@ impl Demuxer for LatmDemuxer {
             return Ok(Some(packet));
         }
         if self.ended {
-            if self.buf.is_empty() {
+            if self.pending.bytes().is_empty() {
                 Ok(None)
             } else {
                 Err(CodecError::Truncated {

@@ -19,7 +19,7 @@ use crate::{tokens, ui};
 use super::inspector::{InspectorState, body, note, pages, send, slider, switch_row};
 
 const GRID: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
-const LINE: Color32 = Color32::from_rgb(0x2a, 0xd4, 0xe0);
+const LINE: Color32 = tokens::ACCENT;
 
 /// The tab: Normal for a constant speed, Curve for a curve.
 pub(super) fn speed_tab(

@@ -626,6 +626,7 @@ dependencies = [
  "cutlass-storage",
  "cutlass-store",
  "cutlass-text",
+ "cutlass-theme",
  "cutlass-transcription",
  "cutlass-update",
  "cutlass-vision",
@@ -1077,6 +1078,7 @@ version = "0.9.1"
 dependencies = [
  "cutlass-ffi",
  "cutlass-logger",
+ "cutlass-theme",
  "uniffi",
 ]
 
@@ -1627,6 +1629,10 @@ dependencies = [
  "cutlass-picture",
  "cutlass-png",
 ]
+
+[[package]]
+name = "cutlass-theme"
+version = "0.9.1"
 
 [[package]]
 name = "cutlass-transcription"

@@ -28,7 +28,7 @@ const CODE: f32 = 12.0;
 const BLOCK_GAP: f32 = 6.0;
 /// How far a quote's and a list item's blocks sit in.
 const INDENT: f32 = 14.0;
-const LINK: Color32 = tokens::EXPORT_HOVER;
+const LINK: Color32 = tokens::ACCENT;
 /// Strong words are white, the brightest the panel draws.
 const STRONG: Color32 = Color32::WHITE;
 /// A code block's ground, darker than the panel.
@@ -401,7 +401,7 @@ fn task_box(ui: &Ui, rect: egui::Rect, ticked: bool) {
     let painter = ui.painter();
     if ticked {
         painter.rect_filled(square, 2.0, LINK);
-        let ink = Stroke::new(1.5, tokens::EXPORT_INK);
+        let ink = Stroke::new(1.5, tokens::ACCENT_INK);
         let left = square.left_center() + vec2(2.5, 0.0);
         let bottom = square.center_bottom() - vec2(1.0, 3.0);
         let right = square.right_top() + vec2(-2.5, 3.0);

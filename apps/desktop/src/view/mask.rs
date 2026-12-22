@@ -775,7 +775,7 @@ pub(super) fn mask_layer(
     };
     response.on_hover_cursor(cursor);
     // The outline: the box, or a line's line.
-    let line = Stroke::new(1.5, tokens::EXPORT);
+    let line = Stroke::new(1.5, tokens::ACCENT);
     let thin = Stroke::new(1.0, egui::Color32::from_white_alpha(200));
     let corners: Vec<Pos2> = handles.corners.iter().map(|&c| to_screen(c)).collect();
     match handles.line {
@@ -796,7 +796,7 @@ pub(super) fn mask_layer(
     );
     painter.line_segment([top, turn], thin);
     painter.circle(turn, 5.0, egui::Color32::WHITE, line);
-    painter.circle_filled(middle, 3.5, tokens::EXPORT);
+    painter.circle_filled(middle, 3.5, tokens::ACCENT);
     let diamond = |at: Pos2, r: f32| {
         vec![
             Pos2::new(at.x, at.y - r),
@@ -887,7 +887,7 @@ fn pen_points(
         },
     );
     let screen = |p: [f64; 2]| to_screen((p[0], p[1]));
-    let stroke = Stroke::new(1.5, tokens::EXPORT);
+    let stroke = Stroke::new(1.5, tokens::ACCENT);
     for cubic in pen.cubics() {
         painter.add(Shape::CubicBezier(
             egui::epaint::CubicBezierShape::from_points_stroke(
@@ -900,7 +900,7 @@ fn pen_points(
     }
     for (index, point) in pen.points().iter().enumerate() {
         let fill = if index == 0 {
-            tokens::EXPORT
+            tokens::ACCENT
         } else {
             egui::Color32::WHITE
         };

@@ -45,6 +45,7 @@ mod template_make;
 mod template_pick;
 mod template_result;
 mod text_catalog;
+mod theme;
 mod undo;
 mod voice;
 

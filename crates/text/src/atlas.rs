@@ -34,8 +34,9 @@ pub(crate) const ATLAS_EM: f32 = 64.0;
 const COARSEST_EM: f32 = 8.0;
 /// Texels of distance stored on each side of the outline.
 pub(crate) const SPREAD: f32 = 8.0;
-/// The most detail a field is painted with: 512 texels to the em.
-pub(crate) const MOST_DETAIL: u32 = 8;
+/// The most detail a field is painted with: 1024 texels to the em. Only a
+/// letter drawn larger than that many pixels asks for it.
+pub(crate) const MOST_DETAIL: u32 = 16;
 /// How many times its field's texels a letter is drawn at before it is
 /// painted with more detail.
 const MOST_ENLARGED: f32 = 2.0;
@@ -136,7 +137,7 @@ impl GlyphImage {
 }
 
 /// How much detail a letter drawn `size` pixels to the em needs: 1 for the
-/// usual field, then 2, 4 and [`MOST_DETAIL`].
+/// usual field, then doubling to [`MOST_DETAIL`].
 pub(crate) fn detail_for(size: f32) -> u32 {
     let mut detail = 1;
     while detail < MOST_DETAIL && size > ATLAS_EM * MOST_ENLARGED * times(detail) {
@@ -1094,7 +1095,9 @@ mod tests {
             (256.0, 2),
             (512.0, 4),
             (700.0, 8),
-            (8_000.0, 8),
+            (1_024.0, 8),
+            (1_025.0, 16),
+            (40_000.0, 16),
             (f32::NAN, 1),
         ] {
             assert_eq!(super::detail_for(size), detail, "{size}");
@@ -1108,7 +1111,7 @@ mod tests {
         let letter = heavy.glyph_id('g').expect("map").expect("letter");
         for (font, glyph) in [(&heavy, letter), (&wide, 1), (&wide, 2)] {
             let usual = super::title_glyph(font, glyph, 1).expect("usual");
-            for detail in [2, 4, 8] {
+            for detail in [2, 4, 8, 16] {
                 let finer = super::title_glyph(font, glyph, detail).expect("finer");
                 assert!(finer.width > usual.width && finer.sdf.is_empty());
                 assert_eq!(

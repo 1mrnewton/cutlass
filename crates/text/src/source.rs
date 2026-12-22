@@ -349,6 +349,8 @@ pub struct TextSource {
     typed: Option<usize>,
     /// The caret drawn where the next character goes.
     caret: Option<Caret>,
+    /// Opened to be cut: its picture may be larger than one can be.
+    zoomed: bool,
 }
 
 /// The bar drawn where a title's next typed character goes.
@@ -398,7 +400,7 @@ impl TextSource {
         segment: &Segment,
         faces: &'f dyn FaceSource,
     ) -> Result<Self, TextError> {
-        Self::open_any(bytes, face, material, glow, segment, faces, None)
+        Self::open_any(bytes, face, material, glow, segment, faces, None, false)
     }
 
     /// [`Self::open_with_faces`], keeping in `cache` what the next open of
@@ -414,7 +416,41 @@ impl TextSource {
         faces: &'f dyn FaceSource,
         cache: &TextCache,
     ) -> Result<Self, TextError> {
-        Self::open_any(bytes, face, material, glow, segment, faces, Some(cache))
+        Self::open_any(
+            bytes,
+            face,
+            material,
+            glow,
+            segment,
+            faces,
+            Some(cache),
+            false,
+        )
+    }
+
+    /// [`Self::open_cached`] for a title so large that only a part of it is
+    /// drawn: its picture may be larger than a picture can be, and is not
+    /// drawn until [`Self::cut`] leaves a part that is not.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_zoomed<'f>(
+        bytes: &'f [u8],
+        face: Option<u32>,
+        material: &MaterialText,
+        glow: Option<&BloomParams>,
+        segment: &Segment,
+        faces: &'f dyn FaceSource,
+        cache: &TextCache,
+    ) -> Result<Self, TextError> {
+        Self::open_any(
+            bytes,
+            face,
+            material,
+            glow,
+            segment,
+            faces,
+            Some(cache),
+            true,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -426,6 +462,7 @@ impl TextSource {
         segment: &Segment,
         faces: &'f dyn FaceSource,
         cache: Option<&TextCache>,
+        zoomed: bool,
     ) -> Result<Self, TextError> {
         if segment.target.duration.0 > 0
             && segment
@@ -456,7 +493,7 @@ impl TextSource {
             text: &words.text,
             cache,
         };
-        Self::from_fonts(&chosen, &words.runs, material, glow, segment)
+        Self::from_fonts(&chosen, &words.runs, material, glow, segment, zoomed)
     }
 
     fn from_fonts(
@@ -465,6 +502,7 @@ impl TextSource {
         material: &MaterialText,
         glow: Option<&BloomParams>,
         segment: &Segment,
+        zoomed: bool,
     ) -> Result<Self, TextError> {
         let Chosen {
             fonts,
@@ -535,8 +573,15 @@ impl TextSource {
         } else {
             ring_middle
         };
-        let (origin_x, origin_y, width, height, background) =
-            picture_bounds(&mesh, &bends, &style, laid.font_size, &shadows, middle)?;
+        let (origin_x, origin_y, width, height, background) = picture_bounds(
+            &mesh,
+            &bends,
+            &style,
+            laid.font_size,
+            &shadows,
+            middle,
+            zoomed,
+        )?;
         let letters = letters_of(&crate::richtext::read(material)?.text, &mesh.glyphs);
         let title = Pattern::of(material, laid.font_size);
         // Each glyph's own bold, lean and underline: its range's, or the
@@ -601,6 +646,7 @@ impl TextSource {
             pens,
             typed: None,
             caret: None,
+            zoomed,
         };
         // A caret may stand after any character: the picture holds it
         // wherever it goes.
@@ -743,6 +789,52 @@ impl TextSource {
         } else {
             (self.width, self.height)
         }
+    }
+
+    /// How far past a pixel the letters still color it, in picture pixels:
+    /// a shadow's throw and blur, and a glow's. `None` for a glow with rays,
+    /// which reach it from anywhere.
+    #[must_use]
+    pub fn soft_reach(&self) -> Option<f32> {
+        // The masks are blurred a few pixels at a time.
+        let blurred = |blur: f32| blur * 2.0 + 16.0;
+        let glow = match &self.style.glow {
+            Some(glow) if glow.rays.is_some() => return None,
+            Some(glow) => blurred(glow.blur),
+            None => 0.0,
+        };
+        Some(
+            self.looks
+                .iter()
+                .filter_map(|look| look.shadow.as_ref())
+                .map(|shadow| shadow.dx.abs().max(shadow.dy.abs()) + blurred(shadow.blur))
+                .fold(glow, f32::max),
+        )
+    }
+
+    /// Leave of the picture only the part `width` by `height` pixels whose
+    /// top left is `left`, `top`. A pixel at least [`Self::soft_reach`]
+    /// inside the part is as it is in the whole; nearer its edges a shadow
+    /// or a glow of letters outside may be missing.
+    pub fn cut(&mut self, left: u32, top: u32, width: u32, height: u32) {
+        // A turned picture is cut before it is turned: across it is down
+        // here, and down it is across from the other end.
+        let [left, top, width, height] = if self.turned {
+            let from = self.height.saturating_sub(left.saturating_add(width));
+            [top, from, height, width]
+        } else {
+            [left, top, width, height]
+        };
+        self.origin_x += pixel(left);
+        self.origin_y += pixel(top);
+        for area in &mut self.background {
+            area.left -= pixel(left);
+            area.right -= pixel(left);
+            area.top -= pixel(top);
+            area.bottom -= pixel(top);
+        }
+        self.width = width;
+        self.height = height;
     }
 
     #[must_use]
@@ -891,13 +983,14 @@ impl TextSource {
             .max((reach.bottom + room) - bottom)
             .max(0.0)
             .ceil();
-        if !more_x.is_finite() || !more_y.is_finite() || more_x > 4_096.0 || more_y > 4_096.0 {
+        let most = if self.zoomed { ZOOMED_EDGE } else { 4_096.0 };
+        if !more_x.is_finite() || !more_y.is_finite() || more_x > most || more_y > most {
             return;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let (grow_x, grow_y) = (more_x as u32, more_y as u32);
         let (width, height) = (self.width + 2 * grow_x, self.height + 2 * grow_y);
-        if rgba_len(width, height).is_none() {
+        if !self.zoomed && rgba_len(width, height).is_none() {
             return;
         }
         self.origin_x -= more_x;
@@ -1723,6 +1816,7 @@ fn picture_bounds(
     font_size: f32,
     shadows: &[Shadow],
     middle: Option<(f32, f32)>,
+    zoomed: bool,
 ) -> Result<(f32, f32, u32, u32, Vec<Area>), TextError> {
     let mut min_x = f32::MAX;
     let mut min_y = f32::MAX;
@@ -1775,14 +1869,14 @@ fn picture_bounds(
     // Even edges keep the picture's centre on a pixel corner, so a title
     // drawn at whole multiples of its size lands on whole pixels.
     let even = |edge: u32| edge + edge % 2;
-    let width = even(edge(area.right - left)?);
-    let height = even(edge(area.bottom - top)?);
-    if rgba_len(width, height).is_none() {
+    let width = even(edge(area.right - left, zoomed)?);
+    let height = even(edge(area.bottom - top, zoomed)?);
+    if !zoomed && rgba_len(width, height).is_none() {
         return Err(TextError::Limit);
     }
     // A picture too large once grown keeps its ink's box.
     let (left, top, width, height) = middle
-        .and_then(|middle| about(middle, (left, top), (width, height)))
+        .and_then(|middle| about(middle, (left, top), (width, height), zoomed))
         .unwrap_or((left, top, width, height));
     let background = style.background.as_ref().map_or_else(Vec::new, |back| {
         let fronts = if back.lines {
@@ -1809,18 +1903,25 @@ fn picture_bounds(
 /// The box at `origin` of `size` grown until its middle is the whole pixel
 /// nearest `middle`, or `None` when that is past what a picture may be.
 /// Both sides stay even, as [`picture_bounds`] leaves them.
-fn about(middle: (f32, f32), origin: (f32, f32), size: (u32, u32)) -> Option<(f32, f32, u32, u32)> {
+fn about(
+    middle: (f32, f32),
+    origin: (f32, f32),
+    size: (u32, u32),
+    zoomed: bool,
+) -> Option<(f32, f32, u32, u32)> {
     let side = |middle: f32, low: f32, size: u32| -> Option<(f32, u32)> {
         let middle = middle.round();
         #[allow(clippy::cast_precision_loss)]
         let high = low + size as f32;
         let reach = (middle - low).max(high - middle).ceil();
-        let grown = edge(2.0 * reach).ok()?;
+        let grown = edge(2.0 * reach, zoomed).ok()?;
         Some((middle - reach, grown))
     };
     let (left, width) = side(middle.0, origin.0, size.0)?;
     let (top, height) = side(middle.1, origin.1, size.1)?;
-    rgba_len(width, height)?;
+    if !zoomed {
+        rgba_len(width, height)?;
+    }
     Some((left, top, width, height))
 }
 
@@ -1846,8 +1947,13 @@ fn line_cells(mesh: &TextMesh) -> Vec<Area> {
     lines.into_iter().map(|(_, area)| area).collect()
 }
 
-fn edge(value: f32) -> Result<u32, TextError> {
-    if !value.is_finite() || value <= 0.0 || value > 8_192.0 {
+/// The longest edge of a picture only a part of is drawn: to here a pixel
+/// is placed within an eighth of itself.
+const ZOOMED_EDGE: f32 = 1_048_576.0;
+
+fn edge(value: f32, zoomed: bool) -> Result<u32, TextError> {
+    let most = if zoomed { ZOOMED_EDGE } else { 8_192.0 };
+    if !value.is_finite() || value <= 0.0 || value > most {
         return Err(TextError::Limit);
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -2179,22 +2285,28 @@ mod tests {
         // Ink from 20 to 50 down, the lines' middle at 50: thirty more
         // rows below put it halfway. Across it is halfway already.
         assert_eq!(
-            super::about((30.0, 50.0), (10.0, 20.0), (40, 30)),
+            super::about((30.0, 50.0), (10.0, 20.0), (40, 30), false),
             Some((10.0, 20.0, 40, 60))
         );
         // A middle between pixels takes the nearest whole one, and both
         // sides stay even.
         assert_eq!(
-            super::about((30.4, 34.6), (10.0, 20.0), (40, 30)),
+            super::about((30.4, 34.6), (10.0, 20.0), (40, 30), false),
             Some((10.0, 20.0, 40, 30))
         );
         assert_eq!(
-            super::about((33.0, 35.0), (10.0, 20.0), (40, 30)),
+            super::about((33.0, 35.0), (10.0, 20.0), (40, 30), false),
             Some((10.0, 20.0, 46, 30))
         );
         // Past what a picture may be, the ink's box is kept.
-        assert_eq!(super::about((9_000.0, 35.0), (10.0, 20.0), (40, 30)), None);
-        assert_eq!(super::about((f32::NAN, 35.0), (10.0, 20.0), (40, 30)), None);
+        assert_eq!(
+            super::about((9_000.0, 35.0), (10.0, 20.0), (40, 30), false),
+            None
+        );
+        assert_eq!(
+            super::about((f32::NAN, 35.0), (10.0, 20.0), (40, 30), false),
+            None
+        );
     }
 
     /// Inter, which ships with the program.
@@ -3896,6 +4008,137 @@ mod tests {
         assert!(spared > 0, "no pixel was stepped over");
     }
 
+    #[test]
+    fn a_part_cut_from_a_title_is_that_part_of_the_whole() {
+        use cutlass_model::{GradientStop, TextGradient};
+        let words = |style: &dyn Fn(&mut MaterialText)| {
+            let mut text = material("AB fie\nBA");
+            text.font_size = 210.0;
+            style(&mut text);
+            text
+        };
+        let mut plain = [
+            words(&|_| {}),
+            words(&|text| {
+                text.border_color = "#FF0000".to_owned();
+                text.border_width = 0.06;
+                text.border_alpha = 1.0;
+            }),
+            words(&|text| {
+                text.bold_width = 0.03;
+                text.italic_degree = 12;
+                text.underline = true;
+            }),
+            words(&|text| {
+                text.background_style = 1;
+                text.background_round_radius = 0.5;
+            }),
+            words(&|text| {
+                text.fill_gradient = Some(TextGradient::new(
+                    vec![
+                        GradientStop::new("#FF0000", 0.0),
+                        GradientStop::new("#0000FF", 1.0),
+                    ],
+                    0.0,
+                    false,
+                ));
+            }),
+            words(&|text| {
+                text.curve_on = true;
+                text.curve = 0.5;
+            }),
+            words(&|text| text.typesetting = 1),
+        ]
+        .map(|text| (text, None, 0))
+        .to_vec();
+        // Softened masks are made a half to an eighth the size, which a
+        // cut starts at another pixel: a step or two apart.
+        plain.push((
+            words(&|text| {
+                text.has_shadow = true;
+                text.shadow_color = "#0000FF".to_owned();
+                text.shadow_alpha = 1.0;
+                text.shadow_distance = 9.0;
+                text.shadow_angle = -30.0;
+                text.shadow_smoothing = 0.2;
+            }),
+            None,
+            6,
+        ));
+        let glow = BloomParams {
+            color: "#FFCC00".to_owned(),
+            strength: 0.8,
+            range: 0.3,
+            ..BloomParams::default()
+        };
+        plain.push((words(&|_| {}), Some(&glow), 6));
+        for (at, (text, glow, off)) in plain.into_iter().enumerate() {
+            let cache = crate::TextCache::new();
+            let open = || {
+                TextSource::open_zoomed(TTF, None, &text, glow, &segment(), &crate::NoFaces, &cache)
+                    .expect("title")
+            };
+            let whole = open();
+            let (wide, tall) = whole.size();
+            let rgba = cpu(whole.sample(Micros(1_000)));
+            let reach = whole.soft_reach().expect("no rays");
+            let mut part = open();
+            let (left, top) = (wide / 5, tall / 7);
+            let (width, height) = (wide * 3 / 5, tall * 4 / 7);
+            part.cut(left, top, width, height);
+            assert_eq!(part.size(), (width, height));
+            let cut = cpu(part.sample(Micros(1_000)));
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let inset = reach as u32;
+            assert!(inset * 2 + 40 < width.min(height), "style {at}: {inset}");
+            let mut inked = 0;
+            for y in inset..height - inset {
+                for x in inset..width - inset {
+                    let from = usize::try_from((y + top) * wide + x + left).expect("from") * 4;
+                    let to = usize::try_from(y * width + x).expect("to") * 4;
+                    let (a, b) = (&rgba[from..from + 4], &cut[to..to + 4]);
+                    assert!(
+                        a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= off),
+                        "style {at} at {x}, {y}: {a:?} is {b:?}"
+                    );
+                    inked += u32::from(b[3] > 0);
+                }
+            }
+            assert!(inked > 1_000, "style {at}: {inked}");
+        }
+        let rays = BloomParams {
+            rays: true,
+            ..glow.clone()
+        };
+        let lit = TextSource::open_with_glow(TTF, None, &words(&|_| {}), Some(&rays), &segment());
+        assert_eq!(lit.expect("title").soft_reach(), None);
+    }
+
+    #[test]
+    fn a_title_larger_than_a_picture_is_drawn_a_part_at_a_time() {
+        let mut text = material("ABBA");
+        text.font_size = 30_000.0;
+        let cache = crate::TextCache::new();
+        let refused = TextSource::open(TTF, None, &text, &segment());
+        assert_eq!(refused.err(), Some(TextError::Limit));
+        let open = || {
+            TextSource::open_zoomed(TTF, None, &text, None, &segment(), &crate::NoFaces, &cache)
+                .expect("title")
+        };
+        let mut part = open();
+        let (wide, tall) = part.size();
+        assert!(wide > 60_000 && tall > 20_000, "{wide} by {tall}");
+        // The whole of it is past what a picture may be, and is a miss.
+        assert!(matches!(part.sample(Micros(1_000)), Sample::Miss));
+        part.cut(wide / 2 - 200, tall / 2 - 100, 400, 200);
+        assert_eq!(cpu(part.sample(Micros(1_000))).len(), 400 * 200 * 4);
+        // Past even that, it is refused.
+        text.font_size = 3.0e6;
+        let refused =
+            TextSource::open_zoomed(TTF, None, &text, None, &segment(), &crate::NoFaces, &cache);
+        assert!(refused.is_err());
+    }
+
     /// Montserrat at its heaviest, set to say `content`.
     fn heavy(content: &str, size: f64) -> (TextSource, Vec<u8>) {
         let bytes = cutlass_fonts::files()
@@ -3948,12 +4191,14 @@ mod tests {
 
     #[test]
     fn a_title_of_many_huge_letters_takes_them_with_less_detail() {
-        // Thirty letters may all have the most; a page of a thousand
-        // signs may not, and letters of the usual size cost nothing.
-        assert_eq!(super::most_detail([8; 30].into_iter()), 8);
+        // Ten letters may all have the most and thirty nearly; a page of a
+        // thousand signs may not, and the usual size costs nothing.
+        assert_eq!(super::most_detail([16; 10].into_iter()), 16);
+        assert_eq!(super::most_detail([16; 30].into_iter()), 8);
+        assert_eq!(super::most_detail([8; 30].into_iter()), 16);
         assert_eq!(super::most_detail([8; 100].into_iter()), 4);
         assert_eq!(super::most_detail([8; 1_000].into_iter()), 1);
-        assert_eq!(super::most_detail([1; 5_000].into_iter()), 8);
+        assert_eq!(super::most_detail([1; 5_000].into_iter()), 16);
         let bytes: usize = heavy("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&", 150.0)
             .0
             .atlases

@@ -5,7 +5,7 @@
 //! and only its edge is truer. The field reaches as far in ems too, so an
 //! outline can grow as wide.
 //!
-//! The cell has up to sixty-four times the texels and its reach is many
+//! The cell has up to 256 times the texels and its reach is many
 //! texels, so it is measured in squares: the edges that can be nearest
 //! anywhere in a square are found from its middle, and its texels are
 //! measured against those alone.
@@ -17,8 +17,8 @@
 use cutlass_font::Outline;
 
 use super::{
-    ATLAS_EM, Edge, GlyphImage, GlyphKind, Point, SPREAD, cross_x, edges_of, polylines_within,
-    segment_distance, strokes_of, times,
+    ATLAS_EM, Edge, GlyphImage, GlyphKind, MOST_DETAIL, Point, SPREAD, cross_x, edges_of,
+    polylines_within, segment_distance, strokes_of, times,
 };
 use crate::TextError;
 
@@ -27,6 +27,9 @@ const MAX_TEXELS: u32 = 2 * 1024 * 1024;
 /// How far a curve's handle may lie from its straight piece, in these
 /// finer texels, of which a drawn pixel is never fewer than half.
 const FLAT: f32 = 0.1;
+/// The same for a field of the most detail, whose letters are drawn at any
+/// size past it.
+const LARGEST_FLAT: f32 = 0.02;
 /// Texels along a square.
 const SQUARE: usize = 16;
 /// How far to each side of an edge the letter is looked for, in texels.
@@ -62,7 +65,12 @@ pub(super) fn paint(outline: &Outline, cell: &Cell, detail: u32) -> Result<Glyph
     }
     let (width, height) = (cell.width * cut, cell.height * cut);
     let (unit, spread) = (cell.unit / times(cut), SPREAD * times(cut));
-    let lines = polylines_within(outline, cell.left, cell.top, unit, FLAT)?;
+    let flat = if detail < MOST_DETAIL {
+        FLAT
+    } else {
+        LARGEST_FLAT
+    };
+    let lines = polylines_within(outline, cell.left, cell.top, unit, flat)?;
     let edges = edges_of(&lines);
     let fine = raster(width, height, &bordering(&edges), &edges, spread)?;
     Ok(GlyphImage {

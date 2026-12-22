@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "smoke-swirl",
+  "name": "Smoke Swirl",
+  "category": "Wipe",
+  "duration": 0.9,
+  "cross": {"kind": 25, "angle": 90, "soft": 0.5}
+}

@@ -94,11 +94,38 @@ pub enum CrossKind {
     /// rim eats it and the incoming picture shows through the holes.
     /// `seed` picks the fire and `rough` is how ragged its front is.
     Burn,
+    /// The two pictures on two walls of a corner that turns a quarter,
+    /// moving the way `angle` points (the nearest of right, up, left and
+    /// down). The camera moves in as it turns, so the walls always fill
+    /// the frame. `soft` is how deep the corner looks and `rough` how much
+    /// the turn blurs.
+    Corner,
+    /// A camera whipped along `angle`: a long smear that keeps fine
+    /// streaks. `soft` is its length in shorter sides, `rough` how strong
+    /// the streaks are, `edge` how far it bends, `seed` picks the streaks,
+    /// and `red`, `green`, `blue` tint it where it is fastest.
+    Whip,
+    /// A window onto the incoming picture: a ghost of it, a flash of the
+    /// `red`, `green`, `blue` colour, then the picture clear, before the
+    /// whole frame flashes and cuts, in hard steps. `count` picks the
+    /// window (1 a box, 2 a band, 3 an X, 4 half the frame), turned by
+    /// `angle`; `soft` is its share of the frame and `rough` how washed
+    /// the ghost is.
+    Window,
+    /// A wall of `red`, `green`, `blue` smoke that rolls along `angle`,
+    /// the swap hidden under it. `soft` is how thick it is and `seed`
+    /// picks the smoke.
+    Smoke,
+    /// A burnt film cut: the incoming picture starts far too bright with
+    /// the outgoing one ghosted in it, and settles. `soft` is how bright,
+    /// `rough` how strong the ghost and `red`, `green`, `blue` the light's
+    /// colour.
+    Overburn,
 }
 
 impl CrossKind {
     /// Every kind, in the order of its number.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 27] = [
         Self::Wipe,
         Self::Circle,
         Self::Blinds,
@@ -121,6 +148,11 @@ impl CrossKind {
         Self::Brush,
         Self::Tear,
         Self::Burn,
+        Self::Corner,
+        Self::Whip,
+        Self::Window,
+        Self::Smoke,
+        Self::Overburn,
     ];
 }
 
@@ -139,10 +171,11 @@ const fn param(name: &'static str, default: f32, min: f32, max: f32) -> Param {
 /// colour along the swapping line, as wide as that part of the run.
 /// `close` runs the swap the other way: a shape closes in on the
 /// outgoing picture instead of opening out of it. `seed` and `rough` shape
-/// the drawn kinds: ink, brush, tear and burn.
+/// the drawn kinds: ink, brush, tear and burn. The kinds after them say
+/// themselves what they read from these.
 pub const CROSS: &[Param] = &[
     param("progress", 0.0, 0.0, 1.0),
-    param("kind", 8.0, 0.0, 21.0),
+    param("kind", 8.0, 0.0, 26.0),
     param("angle", 0.0, -360.0, 360.0),
     param("soft", 0.02, 0.0, 1.0),
     param("count", 8.0, 1.0, 64.0),
@@ -416,7 +449,7 @@ pub fn transition_preview_t(elapsed: Micros) -> f32 {
 }
 
 /// The transition recipes the app ships, in shelf order.
-const BUNDLED_FILES: [&str; 191] = [
+const BUNDLED_FILES: [&str; 209] = [
     include_str!("../transitions/flash.json"),
     include_str!("../transitions/quick-flash.json"),
     include_str!("../transitions/red-flash.json"),
@@ -608,6 +641,24 @@ const BUNDLED_FILES: [&str; 191] = [
     include_str!("../transitions/film-burn.json"),
     include_str!("../transitions/burn-away.json"),
     include_str!("../transitions/corner-burn.json"),
+    include_str!("../transitions/corner-turn.json"),
+    include_str!("../transitions/corner-turn-right.json"),
+    include_str!("../transitions/corner-turn-up.json"),
+    include_str!("../transitions/corner-turn-down.json"),
+    include_str!("../transitions/streak-whip.json"),
+    include_str!("../transitions/streak-whip-right.json"),
+    include_str!("../transitions/diagonal-whip.json"),
+    include_str!("../transitions/diagonal-whip-down.json"),
+    include_str!("../transitions/window-flash.json"),
+    include_str!("../transitions/band-flash.json"),
+    include_str!("../transitions/cross-flash.json"),
+    include_str!("../transitions/half-flash.json"),
+    include_str!("../transitions/smoke-swirl.json"),
+    include_str!("../transitions/burnt-cut.json"),
+    include_str!("../transitions/roll-in-down.json"),
+    include_str!("../transitions/roll-in-up.json"),
+    include_str!("../transitions/roll-in-left.json"),
+    include_str!("../transitions/roll-in-right.json"),
 ];
 
 /// Every bundled transition recipe, read once.
@@ -728,13 +779,13 @@ mod tests {
         assert!(half.outgoing.is_empty() && half.incoming.is_empty());
         // The last kind reads; one past it does not.
         assert_eq!(
-            read(r#"{"version":1,"id":"a","name":"A","cross":{"kind":21}}"#)
+            read(r#"{"version":1,"id":"a","name":"A","cross":{"kind":26}}"#)
                 .at(0.5)
                 .kind(),
-            CrossKind::Burn
+            CrossKind::Overburn
         );
         assert!(
-            TransitionRecipe::read(br#"{"version":1,"id":"a","name":"A","cross":{"kind":22}}"#)
+            TransitionRecipe::read(br#"{"version":1,"id":"a","name":"A","cross":{"kind":27}}"#)
                 .is_err()
         );
     }

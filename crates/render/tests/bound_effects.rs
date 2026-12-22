@@ -539,5 +539,31 @@ fn a_reveal_half_way_shows_the_clip_below_and_not_black() {
             "{} does not finish",
             recipe.id
         );
+        // Reversed, it starts whole and has gone from over the lower clip
+        // by the end of its run.
+        let mut session = Session::open(draft);
+        session
+            .apply(
+                0,
+                &[Request::SetEffectControl {
+                    segment_id: "fx".into(),
+                    material_id: "fx-copy".into(),
+                    control: "reverse".to_owned(),
+                    value: 1.0,
+                }],
+            )
+            .expect("reverse");
+        let gone = draw(&renderer, session.draft(), 3_900_000);
+        assert!(
+            gone.chunks(4).all(|pixel| pixel[0] < 5 && pixel[2] > 250),
+            "{} reversed leaves something",
+            recipe.id
+        );
+        let whole = draw(&renderer, session.draft(), 0);
+        assert!(
+            whole.chunks(4).all(|pixel| pixel[0] > 240),
+            "{} reversed does not start whole",
+            recipe.id
+        );
     }
 }

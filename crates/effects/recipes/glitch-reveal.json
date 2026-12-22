@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 7,
   "id": "glitch-reveal",
   "name": "Glitch Reveal",
   "category": "Reveal",
@@ -7,6 +7,7 @@
   "poster": 0.3,
   "controls": [
     {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
+    {"id": "reverse", "name": "Reverse", "default": 0, "min": 0, "max": 1, "unit": "switch", "reverse": true},
     {"id": "glitch", "name": "Glitch", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[1, "amount"], [2, "x"]]}
   ],
   "passes": [

@@ -12,7 +12,8 @@
 //! dropped and can still be turned. A control that does not fit, or that
 //! moves a value another kept control moves, is baked into the values it
 //! moves. Each effect's speed is baked into its own timing, and one Speed
-//! control plays the whole preset faster or slower. Keys on a control are
+//! control plays the whole preset faster or slower; an effect played
+//! backwards has its keys turned round. Keys on a control are
 //! not kept: the value at the moment saved is.
 
 use std::collections::BTreeMap;
@@ -20,7 +21,7 @@ use std::fmt;
 
 use crate::recipe::{
     Block, Control, ControlUnit, Curve, LEFT, MAX_JITTER_RATE, MAX_PASSES, MAX_SAVED, ORIGINAL,
-    Param, Pass, RECIPE_VERSION, Recipe, RecipeError, Target, check_curve,
+    Param, Pass, RECIPE_VERSION, Recipe, RecipeError, Target, backwards, check_curve, keyed_run,
 };
 
 /// The most controls a preset made from a clip's effects shows; the rest
@@ -135,6 +136,8 @@ pub fn merge_stack(
             max: 3.0,
             unit: ControlUnit::Times,
             speed: true,
+            reverse: false,
+            unset: None,
             scale: Vec::new(),
             set: Vec::new(),
             keyframe: String::new(),
@@ -163,9 +166,24 @@ pub fn merge_stack(
                 }
             }
         }
+        let turned = recipe
+            .controls
+            .iter()
+            .any(|control| control.reverse && value_of(control) > 0.5);
+        if let Some(run) = keyed_run(&passes).filter(|_| turned) {
+            for pass in &mut passes {
+                for curve in pass.params.values_mut() {
+                    *curve = backwards(curve, run);
+                }
+            }
+        }
 
         // Which of its controls stay controls, and which are baked in.
-        let own: Vec<&Control> = recipe.controls.iter().filter(|c| !c.speed).collect();
+        let own: Vec<&Control> = recipe
+            .controls
+            .iter()
+            .filter(|control| !control.speed && !control.reverse)
+            .collect();
         let mut kept = vec![false; own.len()];
         for keep in kept.iter_mut().take(room) {
             *keep = true;
@@ -191,8 +209,14 @@ pub fn merge_stack(
         for (control, keep) in own.iter().zip(&kept) {
             let value = value_of(control);
             if *keep {
+                // At its default a colour leaves each pass its own shade, so
+                // the shades it gives now are written in first.
+                if control.unit == ControlUnit::Colour {
+                    bake(&mut passes, control, value);
+                }
                 let mut carried = (*control).clone();
                 carried.default = value;
+                carried.unset = None;
                 carried.keyframe = String::new();
                 for Target(pass, _) in carried.scale.iter_mut().chain(&mut carried.set) {
                     *pass += offset;
@@ -359,6 +383,9 @@ fn bake(passes: &mut [Pass], control: &Control, value: f32) {
             continue;
         };
         let curve = if set {
+            let Some(value) = control.sets(name, value) else {
+                continue;
+            };
             Curve::Constant(value)
         } else {
             let curve = pass

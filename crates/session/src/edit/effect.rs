@@ -50,6 +50,7 @@ pub fn add_effect(
         ..MaterialVideoEffect::default()
     });
     if let Some(effect) = draft.materials.video_effects.last_mut() {
+        cutlass_effects::store_new_controls(effect, recipe);
         cutlass_effects::carry_recipe(effect);
     }
     Ok(())

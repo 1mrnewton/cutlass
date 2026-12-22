@@ -981,6 +981,15 @@ fn recipe_pages(
                 }
                 continue;
             }
+            if control.unit == cutlass_effects::ControlUnit::Switch {
+                let on = *value > 0.5;
+                if switch_row(ui, &control.name, on, true).clicked() {
+                    let id = control.id.clone();
+                    let next = if on { 0.0 } else { 1.0 };
+                    send(shell, move |shell| shell.set_effect_control(&id, next));
+                }
+                continue;
+            }
             // A speed control is not keyed; it has no buttons.
             let setting = shell.effect_control_setting(&control.id);
             let moved = match setting {

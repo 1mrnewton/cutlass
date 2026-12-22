@@ -9,7 +9,8 @@ pub(crate) const NAME: &str = "English (stretched)";
 
 /// Accents a message's text. Variables are not passed here. Vowels are a
 /// little over a third of English, so doubling them gives the length.
-pub(crate) fn accent(text: &str) -> Cow<'_, str> {
+#[must_use]
+pub fn accent(text: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(text.len() * 2);
     for letter in text.chars() {
         let (accented, times) = match letter {
@@ -38,6 +39,8 @@ pub(crate) fn accent(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-pub(crate) fn bracket(words: &str) -> String {
+/// Encloses a whole message, so that a clipped one shows.
+#[must_use]
+pub fn bracket(words: &str) -> String {
     format!("[{words}]")
 }

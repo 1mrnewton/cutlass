@@ -211,6 +211,9 @@ pub mod support {
 
     pub use fluent_bundle::FluentValue as Value;
 
+    /// For `tools/i18n`, which writes the pseudo-language to files.
+    pub use crate::pseudo::{accent, bracket};
+
     use super::{CATALOG, current};
 
     /// A message's place, remembered at its call site: 0 before the first

@@ -1,0 +1,786 @@
+# Other names people search the shelves by, beside each item's own name.
+#
+# One line an item: `<kind> <name>: other name, other name`, where kind is
+# effect, transition, filter, animation or font, and name is the one the
+# shelf shows (a font's is its family). A line `<kind> category <category>:`
+# gives other names to everything filed there, so a new item has those from
+# the start. An item with no line is found by its name and category alone.
+#
+# Leave out words the name already has, plurals, and words that only start
+# another word here: a search finds those by itself. Leave out the kinds too
+# (filter, font): a search uses them to tell the shelves apart.
+
+effect category Atmosphere: weather, overlay, air
+effect category Basic: colour, color, grade
+effect category Blur: soft, unsharp, out of focus
+effect category Body: person, cutout, subject
+effect category Distort: warp, bend, deform
+effect category Glitch: digital, broken, error, distortion
+effect category Light: lighting, shine
+effect category Motion: move, camera, animate
+effect category Noise: texture, procedural, background
+effect category Retro: vintage, old, analog, nostalgic
+effect category Reveal: wipe, appear, intro, opening, mask in
+
+effect 8-Bit: pixel art, retro game, arcade, nes, mosaic
+effect Amber Leak: orange light, film burn, warm flare
+effect Background Blur: portrait mode, bokeh, depth of field, defocus
+effect Bad Signal: tv interference, no signal, broken tv, noise
+effect Band Tear: strips, torn bars, slices, horizontal shift
+effect Barn Doors: open from the middle, curtain, split
+effect Black & White: monochrome, greyscale, grayscale, bw, desaturate, no colour, mono
+effect Black & White Film: film grain, monochrome, noir, bw, mono, greyscale, old movie
+effect Black Flash: blackout, dark blink, dip to black, cut to black
+effect Blinds: venetian, stripes, slats, louvre
+effect Blink: eye, eyelids, waking up, pov, open eyes
+effect Blizzard: snow storm, winter, wind, heavy snow
+effect Blue Flame: fire, burning, aura
+effect Blue Leak: cold light, film burn, flare
+effect Blur: gaussian, defocus, smooth, soften
+effect Blur Flash: pulse, exposure, bloom
+effect Blur In: focus in, sharpen, unblur, settle, come into focus
+effect Blur Out: defocus, lose focus, fade to blur
+effect Body Fire: flame, burning, aura
+effect Bokeh Lights: light circles, orbs, fairy lights, defocused
+effect Bounce: jump, spring, hop, elastic
+effect Bright: exposure, lighten, brightness, high key
+effect Brush Reveal: paint, stroke, watercolour, handpainted
+effect Bubble: glass ball, sphere, bulge, globe
+effect Bulge Pulse: beat, swell, magnify, fisheye
+effect Burn From Corner: fire, paper, flame
+effect Burn Out: fire, paper, flame, disappear
+effect Burn Through: film melt, burnt film, fire, hole
+effect Burning Edge: fire, paper, flame, border, frame
+effect Caustics: water light, pool, underwater, sea floor
+effect Checkerboard: squares, chess, tiles, grid
+effect Chroma Shake: rgb, chromatic aberration, colour fringe, jitter
+effect Cinematic: movie, film look, letterbox, widescreen, hollywood
+effect Clock Wipe: radial, sweep, dial, timer, hand, ticks
+effect Color Bokeh: colour, light circles, orbs, rainbow
+effect Color Cycle: colour, hue shift, rainbow, party
+effect Color Echo: colour, trails, clones, silhouette, copies
+effect Color Glitch: colour, rgb, chromatic
+effect Color Pop: colour, selective colour, one colour, splash, black and white background
+effect Comic: cartoon, ink, manga, toon, drawing
+effect Comic Dots: cartoon, halftone, manga, pop art, ben day
+effect Confetti: party, celebration, birthday, paper bits
+effect Cool: cold, blue, temperature, winter
+effect Corrupt: broken file, damaged, databend
+effect Cross Process: lomo, film, colour shift
+effect CRT: old tv, television, monitor, scan lines, screen, tube
+effect Crumpled Paper: creased, wrinkled, folded, poster
+effect Dark Room: dim background, darken, spotlight
+effect Data Blocks: compression, macroblock, pixel, squares
+effect Datamosh: pixel drag, melt, compression, smear
+effect Daydream: haze, glow, soft, bloom
+effect Depixelate: mosaic, uncensor, sharpen, resolve
+effect Diagonal Wipe: slant, slanted, angled
+effect Diamond: rhombus, shape, lozenge
+effect Digital Glitch: pixel, corrupt, blocks
+effect Disco: party, club, rainbow lights, dance
+effect Dissolve: fade, noise, melt away
+effect Double Exposure: overlay, two pictures, superimpose, ghost, blend
+effect Downpour: heavy rain, storm, wet
+effect Dream Warp: trippy, hallucination, wavy
+effect Dream Zoom: hazy, radial, memory, flashback
+effect Dreamy: haze, glow, soft, memory, flashback
+effect Drop In: fall, land, enter from above
+effect Dual Leak: two colours, film burn, flare, orange and blue
+effect Duotone: two tone, two colours, gradient map
+effect Dust: specks, particles, floating, motes
+effect Dust Beam: light ray, sunbeam, particles, motes
+effect Dusty Film: specks, dirt, scratches, old movie, hairs
+effect Dutch Angle: tilt, slant, slanted, skew, lean, rotate, crooked
+effect Earthquake: shake, tremor, rumble, camera shake
+effect Electric Edge: lightning, outline, energy, plasma
+effect Electric Veins: lightning, plasma, energy, threads, cracks
+effect Embers: fire, sparks, ash, campfire
+effect Endless Scroll: loop, film roll, repeat, slot machine, conveyor
+effect Error: warning, computer, crash, popup
+effect Exposure Flash: overexpose, blown out, bright, camera flash
+effect Faded Film: washed out, matte, bleached
+effect Fade In: from black, appear, opening
+effect Film Burn: burnt, fire, light leak, end of roll, orange
+effect Film Leak: light leak, film burn, end of roll, flare
+effect Film Scratches: lines, damage, old movie, dirt
+effect Fireworks: celebration, new year, explosion, burst
+effect Fisheye: wide angle, wide, lens, bulge, skate
+effect Flag Wave: cloth, ripple, wind, banner
+effect Flare Sweep: lens, shine, light pass, glint
+effect Flash Zoom: punch, beat, hit
+effect Flicker: strobe, blink, broken light, candle, unstable
+effect Float: drift, hover, levitate, gentle
+effect Flow Warp: liquid, smear, melt
+effect Focus Pulse: beat, blur, breathing
+effect Fog: mist, haze, cloud, smoke
+effect Fractal Clouds: fog, nebula, smoke, perlin
+effect Frosted: glass, ice, blur, privacy
+effect Frosted Glass: ice, window, privacy, shower door
+effect Funhouse: mirror, circus, stretch
+effect Ghost: trails, echo, afterimage, onion skin, copies
+effect Glitch: rgb, corrupt, tear
+effect Glitch Flash: rgb, burst, hit
+effect Glitch Reveal: rgb, digital, decode
+effect Glow: bloom, halo, light
+effect God Rays: sunbeams, light shafts, volumetric, crepuscular
+effect Golden Aura: glow, halo, outline, energy
+effect Golden Duotone: gold, yellow, two tone, two colours
+effect Golden Hour: sunset, sunrise, sun, warm
+effect Ground Mist: fog, low cloud, graveyard, spooky
+effect Halftone: dots, newspaper, print, comic, screen print
+effect Handheld: camera shake, documentary, wobble, vlog
+effect Heartbeat: pulse, thump, love, zoom
+effect Heat Haze: mirage, desert, hot air, shimmer
+effect Heavy Grain: noise, film, iso, gritty
+effect Hit: impact, punch, beat, bass
+effect Hologram: sci-fi, projection, future, scan lines
+effect Impact: hit, punch, slam, boom
+effect Ink Reveal: spread, bleed, blot, watercolour
+effect Interlace: scan lines, tv, field, comb
+effect Invert: negative, inverse, opposite colours, x-ray, reverse colours
+effect Invert Flicker: negative, inverse, strobe, flash
+effect Iris In: circle, round, open, old cartoon
+effect Jello: jelly, wobble, rolling shutter, elastic
+effect Kaleidoscope: mirror, symmetry, trippy, pattern
+effect Leak Wash: light leak, film burn, flare
+effect Lens: magnify, magnifying glass, bulge, loupe
+effect Lens Blur: bokeh, depth of field, defocus, aperture
+effect Lens Flare: sun, anamorphic, glint
+effect Lens Fringe: chromatic aberration, rgb, purple fringing, edge colour
+effect Light Burst: flash, rays, explosion, bright
+effect Light Leak: film burn, flare, orange, analog
+effect Lime Duotone: green, yellow, two tone, two colours
+effect Liquid: water, fluid, melt, marble
+effect Liquid Warp: water, fluid, melt, marble
+effect Little Planet: tiny world, globe, 360, polar, sphere
+effect Living Texture: animated background, organic, moving pattern
+effect Mandala: kaleidoscope, symmetry, circle pattern
+effect Matte: flat, faded blacks, low contrast
+effect Melt: drip, liquid, wax
+effect Mirror: reflect, symmetry, flip, half
+effect Mirror Vertical: reflect, symmetry, flip, water reflection
+effect Moody: dark, dramatic, shadow
+effect Moonlight: night, blue, dark, day for night
+effect Motion Blur: directional blur, speed, smear, whip, streak
+effect Muted: desaturated, soft colours, pale
+effect Neon Edges: outline, glow, edge detection, contour
+effect Neon Glow: bloom, cyberpunk, sign, light
+effect Neon Outline: glow, edge, contour, stroke, silhouette
+effect Neon Trace: outline, edge, contour, line drawing
+effect Newsprint: newspaper, halftone, dots, press
+effect Night Vision: green, military, spy, infrared, goggles
+effect Nine Grid: 3x3, tiles, repeat, multiply
+effect Noir: black and white, detective, monochrome, high contrast, mono
+effect Noise Dissolve: fade, grain, disintegrate, organic
+effect Ocean Duotone: blue, teal, two tone, two colours
+effect Old Film: 1920s, vintage movie, sepia, scratches, projector
+effect Old Paper: parchment, texture, aged, antique
+effect Pan Left: slide, scroll, camera move
+effect Pan Right: slide, scroll, camera move
+effect Paper Print: texture, ink, poster
+effect Particles: emitter, dots, streaks, sparkle, dust, explosion
+effect Pastel: soft colours, pale, candy, light
+effect Pattern: repeat, tile, wallpaper, truchet, mosaic
+effect Photo Drop: polaroid, snapshot, picture falls, frame
+effect Photo Stack: polaroid, snapshots, pile, collage, frame
+effect Pinch: squeeze, suck in, shrink middle
+effect Pink Duotone: magenta, two tone, two colours
+effect Pixel Glitch: mosaic, blocks, digital
+effect Pixel Reveal: mosaic, blocks, squares
+effect Pixelate: mosaic, censor, blocks, hide face
+effect Pocket Game: handheld console, green screen game, pixel, 8 bit
+effect Pop Art: warhol, comic, posterize, bold colours
+effect Pop In: scale up, appear, bounce in
+effect Print Dots: halftone, cmyk, newspaper
+effect Prism: rainbow, refraction, triangle, rgb, glass
+effect Projector: film gate, frame, old movie, sprocket, cinema, home movie, light beam
+effect Psychedelic: trippy, acid, sixties, hallucination
+effect Punchy: contrast, vibrant, bold, pop
+effect Rack Focus: focus pull, defocus, shift focus
+effect Radiance: glow, rays, bloom, aura
+effect Rain: wet, storm, drops
+effect Rainbow Aura: glow, halo, outline, colourful
+effect Rainbow Map: gradient map, heat map, spectrum, colourful
+effect Real Grain: film grain, noise, iso, texture, 35mm
+effect Red Pulse: alarm, danger, warning, heartbeat, emergency
+effect Retro Glitch: vhs, analog, old tv
+effect Retro TV: television, crt, old set, screen, frame
+effect RGB Shift: chromatic aberration, colour fringe, channel offset
+effect RGB Split: chromatic aberration, colour fringe, channel offset, 3d glasses
+effect Rock: sway, tilt, seesaw, boat
+effect Rose Leak: pink light, film burn, flare, romantic
+effect Rough Print: ink, stamp, photocopy, xerox, riso
+effect Scan Glitch: scan lines, tv, bars
+effect Scratched Film: damage, old movie, dust, hairs, lines
+effect Searchlight: torch, flashlight, spotlight, beam
+effect Sepia: brown, antique, old photo, western
+effect Shake: camera shake, jitter, vibrate, tremble
+effect Shake Blur: camera shake, jitter, motion
+effect Shimmer: sparkle, glisten, ripple, mirage
+effect Shockwave: ripple, explosion, ring, blast
+effect Shutters: blinds, slats, camera
+effect Side by Side: split screen, double, two up, duplicate, compare
+effect Signal Loss: no signal, tv static, torn, black and white
+effect Silent Film: 1920s, old movie, black and white, title card
+effect Six Grid: 2x3, tiles, repeat, multiply, collage
+effect Sketch: pencil, drawing, line art, crosshatch
+effect Slide Up: enter from below, rise, move
+effect Slow Zoom: ken burns, push in, creep, documentary
+effect Smoke: fog, vapour, vapor, haze, cloud
+effect Smoke Reveal: fog, vapour, vapor, cloud
+effect Snowfall: snow, winter, christmas, flakes
+effect Soft Focus: dreamy, glow, beauty, haze, pro mist
+effect Soft Glow: bloom, dreamy, halation, pro mist
+effect Soft Wipe: feathered, gradient, linear
+effect Sparks: welding, fire, grinder, embers
+effect Speed Lines: anime, manga, action, zoom lines, fast
+effect Spin: rotate, turn, wheel, roll
+effect Spin Blur: rotate, radial blur, wheel, whirl
+effect Spin In: rotate, turn, enter, roll
+effect Spin Out: rotate, turn, exit, roll
+effect Spin Reveal: rotate, radial, turn, wheel
+effect Split Open: doors, curtain, halves, crack
+effect Split Screen: side by side, duplicate, double, two up
+effect Spotlight: stage, circle light, vignette, focus
+effect Squeeze: squash, stretch, press
+effect Stained Print: coffee, ink, grunge, dirty
+effect Star Glow: sparkle, cross screen, glint, twinkle
+effect Static: tv noise, snow, no signal, white noise
+effect Stop Motion Grit: low frame rate, choppy, claymation, stepped, handmade
+effect Streak Flare: anamorphic, blue line, lens, sci-fi
+effect Strobe: flash, flicker, club, blink
+effect Stutter: freeze, repeat, lag, choppy, frame skip
+effect Sun Flare: lens, sunshine, summer
+effect Super 8: 8mm, 16mm, home movie, sprocket, film gate, frame, camcorder, cine film
+effect Sway: swing, rock, gentle, drift
+effect Swirl: twirl, twist, whirlpool, spiral
+effect Tape Tracking: vhs, vcr, video cassette, noise bar
+effect Teal & Orange: blockbuster, hollywood, cinematic, movie
+effect Tear: rip, slices, screen tearing, shift
+effect Tear Reveal: rip, paper, torn
+effect Thermal: heat map, infrared, temperature
+effect Tilt Shift: edge blur, miniature, toy town, model, depth of field
+effect Tilt Up: camera move, scroll, pan, look up
+effect Tint: colour wash, colour overlay, tone
+effect Torn Photo: rip, paper, collage, ripped edge
+effect Triple Stack: three, layers, repeat, split screen
+effect Tumble In: roll, fall, spin, enter
+effect Tunnel: vortex, infinite zoom, wormhole, droste
+effect Turbulence: displacement, noise, shake, ripple
+effect TV Off: switch off, turn off, crt, shutdown, outro
+effect TV On: switch on, turn on, crt, power up, intro
+effect Twinkle: sparkle, stars, glitter, fairy
+effect Twist: swirl, twirl, spiral
+effect Underwater: sea, ocean, pool, dive, blue
+effect Vertical Blur: directional, motion blur, up and down, streak, angle
+effect VHS: videotape, vcr, camcorder, 80s, 90s, eighties, nineties, cassette
+effect VHS Rewind: videotape, vcr, fast forward, cassette, tracking
+effect Vignette: dark corners, dark edges, border, focus
+effect Vivid: saturated, vibrant, colourful, bold
+effect Vortex: swirl, whirlpool, spiral, black hole
+effect Warm: orange, temperature, sunny, cosy
+effect Water Ripple: drop, pond, waves, rings
+effect Watercolor: watercolour, painting, paint, brush, art
+effect Wave Glitch: wobble, sine, analog, vhs
+effect Wavy: ripple, sine, wobble, undulate
+effect Whip In: fast pan, swish, enter, motion blur
+effect Whip Pan: swish pan, fast camera, motion blur, flick
+effect White Flash: camera flash, bright, blink, dip to white
+effect White In: fade from white, bright, appear, opening
+effect Wipe Down: linear, top to bottom, uncover
+effect Wipe In: linear, uncover, slide
+effect Wipe Left: linear, uncover, sideways
+effect Wobble: jelly, shake, unstable, drunk
+effect Worn Print: aged, faded poster, grunge, scuffed
+effect Zoom Blur: radial, speed, burst, explosion
+effect Zoom Burst: explosion, radial, punch, speed
+effect Zoom In: push in, scale up, closer, enlarge, ken burns
+effect Zoom Out: pull out, pull back, scale down, wider, shrink
+effect Zoom Pulse: beat, punch, heartbeat, bass
+effect Zoom Reveal: scale, grow, enlarge
+
+transition category Basic: simple, classic
+transition category Blur: soft, defocus, smooth
+transition category Distort: warp, bend, deform
+transition category Glitch: digital, broken, error, distortion
+transition category Light: bright, glow
+transition category Shape: mask, geometric
+transition category Slide: move, swipe, pan
+transition category Spin: rotate, turn
+transition category Wipe: linear, uncover
+transition category Zoom: scale, punch
+
+transition Band Wipe: bars, stripes, strips
+transition Barrel Roll: rotate, flip over, wheel
+transition Bitcrush: 8 bit, posterize, low quality, pixel
+transition Black Hole: vortex, suck in, swallow, space
+transition Bleach: white out, overexpose, washed out
+transition Blinds Across: venetian, slats, stripes, shutters
+transition Blinds Down: venetian, slats, stripes, shutters
+transition Block Glitch: squares, pixel, compression
+transition Bloom: glow, light, overexpose, flower
+transition Blue Leak: light leak, film burn, cold
+transition Blur: gaussian, crossblur, soften
+transition Blur Circle: iris, round, focus
+transition Blur Dip: defocus, soft fade
+transition Bounce In: spring, elastic, drop
+transition Brush Strokes: paint, painted, watercolour
+transition Brush Swipe: paint, stroke, smear
+transition Bulge: fisheye, swell, magnify, balloon
+transition Burn Away: fire, paper, flame, burnt
+transition Burn Fade: fire, film burn, burnt, orange
+transition Camera Flash: photo, snapshot, shutter, paparazzi, white
+transition Card Stack: pile, deck, layers, photos
+transition Channel Shift: rgb, chromatic aberration, colour split
+transition Checker Wipe: checkerboard, squares, chess
+transition Circle Close: iris out, round, old cartoon, ending
+transition Circle From Corner: iris, round, radial
+transition Circle Open: iris in, round, old cartoon
+transition Clock From Below: radial, dial, sweep, timer
+transition Clock Wipe: radial, dial, sweep, timer, hand, ticks
+transition Coin Flip: turn over, 3d, card, rotate
+transition Color Glitch: colour, rgb, chromatic
+transition Corner Burn: fire, paper, flame, burnt
+transition Corrupt: broken file, damaged, databend
+transition Crash Zoom: fast zoom, whip zoom, snap, smash
+transition Datamosh: pixel drag, melt, smear, compression
+transition Defocus Zoom: blur, lens, rack focus
+transition Diagonal Slide: slant, slanted, angled, corner
+transition Diagonal Slide Down: slant, slanted, angled, corner
+transition Diamond Close: rhombus, iris, lozenge
+transition Diamond Open: rhombus, iris, lozenge
+transition Digital Squares: pixel, blocks, mosaic
+transition Dip to Black: fade to black, fade out, blackout, fade through black
+transition Dip to White: fade to white, white flash, fade through white
+transition Dissolve: double exposure, crossfade, cross fade, mix, blend, xfade
+transition Dolly Fade: push in, crossfade, zoom, camera move
+transition Doors Close: curtain, shut, horizontal
+transition Doors Close Down: curtain, shut, vertical, garage
+transition Dream Fade: flashback, memory, hazy, dissolve
+transition Drop Down: fall, from above, land
+transition Elastic Push: spring, bounce, rubber
+transition Error: warning, computer, crash
+transition Film Burn: burnt, light leak, end of roll, orange, fire
+transition Film Fade: crossfade, old movie, analog
+transition Fisheye: wide angle, wide, lens, bulge
+transition Flash: white, blink, bright, exposure, camera
+transition Flip Cards: turn over, memory game, tiles, 3d
+transition Flip Horizontal: turn over, page, card, 3d, mirror
+transition Flip Vertical: turn over, page, card, 3d, mirror
+transition Focus Pull: rack focus, defocus, lens
+transition Frost Fade: ice, frozen, glass, winter
+transition Glitch: rgb, corrupt, tear, signal
+transition Glitch Flash: rgb, burst, hit
+transition Glow Fade: bloom, light, dissolve
+transition Golden Flash: gold, yellow, warm, bright
+transition Grain Dissolve: noise, film, dust, crossfade
+transition Grid: tiles, squares, mosaic
+transition Grow In: scale up, enlarge, appear
+transition Heart Close: love, valentine, wedding, iris
+transition Heart Open: love, valentine, wedding, iris
+transition Heart Pop: love, valentine, like, beat
+transition Heat Haze: mirage, desert, shimmer, hot air
+transition Heavy Blur: strong, gaussian, thick
+transition Hexagon Close: honeycomb, iris, six sides
+transition Hexagon Open: honeycomb, iris, six sides
+transition Ink Blot: spread, bleed, rorschach, liquid
+transition Ink Splash: splatter, paint, liquid
+transition Interlace: scan lines, tv, comb
+transition Invert Flash: negative, inverse, blink, x-ray
+transition Iris Zoom: circle, round
+transition Jelly: jello, wobble, elastic
+transition Kaleidoscope: mirror, symmetry, trippy
+transition Lens Blur: bokeh, defocus, aperture
+transition Lens Warp: fisheye, bulge, optical
+transition Lens Zoom: fisheye, optical, magnify
+transition Light Burn: film burn, overexpose, bright
+transition Light Leak: film burn, flare, orange, analog
+transition Light Rays: god rays, sunbeams, shafts
+transition Light Sweep: shine, glint, pass, scan
+transition Lightning: thunder, storm, electric, bolt
+transition Line Wipe: edge, bar, border, divider
+transition Luma Fade: brightness, luminance, shadows first, dissolve
+transition Melt: drip, liquid, wax
+transition Mono Fade: black and white, monochrome, greyscale, desaturate
+transition Motion Blur Down: whip, whip pan, swish, fast, directional
+transition Motion Blur Left: whip, whip pan, swish, fast, directional
+transition Motion Blur Right: whip, whip pan, swish, fast, directional
+transition Motion Blur Up: whip, whip pan, swish, fast, directional
+transition Neon Flash: cyberpunk, glow, colourful, club
+transition Overexpose: exposure, blown out, white, burnt, bright
+transition Paper Rip Down: torn, tear, collage
+transition Paper Tear: torn, rip, collage
+transition Photo Slide: slideshow, polaroid, picture, gallery
+transition Pinch: squeeze, suck in, shrink
+transition Pink Leak: light leak, film burn, romantic
+transition Pixel Dissolve: mosaic, blocks, crossfade
+transition Pixel Glitch: mosaic, blocks
+transition Pop In: scale up, appear, bounce
+transition Pop Out: scale down, vanish, shrink
+transition Prism Flash: rainbow, refraction, rgb
+transition Punch In: snap, zoom in, beat, cut closer
+transition Push Down: shove, scroll, slide
+transition Push Left: shove, scroll, slide
+transition Push Right: shove, scroll, slide
+transition Push Up: shove, scroll, slide
+transition Quick Flash: blink, white, fast, exposure
+transition Radial Blur: spin, whirl, rotate, wheel
+transition Rainbow Flash: colourful, spectrum, pride
+transition Red Flash: alarm, danger, blood, blink
+transition Reveal Down: uncover, peel, from under
+transition Reveal Left: uncover, peel, from under
+transition Reveal Right: uncover, peel, from under
+transition Reveal Up: uncover, peel, from under
+transition RGB Glitch: chromatic aberration, colour split
+transition Ring: circle, donut, round, halo
+transition Ripple: water, pond, waves, drop
+transition Rise Up: from below, lift, enter
+transition Roll Left: tumble, wheel, rotate
+transition Roll Right: tumble, wheel, rotate
+transition Scan Wipe: scan lines, tv, bar
+transition Shine: glint, sparkle, sweep
+transition Shockwave: ripple, explosion, blast, ring
+transition Shrink Away: scale down, minimise, minimize, vanish
+transition Shutter: camera, aperture, blades, photo
+transition Signal Loss: no signal, tv static, broken tv
+transition Slice Glitch: strips, bands, tear
+transition Slide & Fade: move, dissolve, soft
+transition Slide Down: cover, over, move
+transition Slide Left: cover, over, move
+transition Slide Right: cover, over, move
+transition Slide Up: cover, over, move
+transition Slow Fade: long, crossfade, dissolve, gentle
+transition Snap Zoom: fast zoom, crash, quick, whip zoom
+transition Soft Blur: gentle, gaussian, light
+transition Soft Circle: iris, round, feathered, vignette
+transition Soft Wipe Left: feathered, gradient
+transition Soft Wipe Right: feathered, gradient
+transition Spin: rotate, whirl, wheel, turn
+transition Spin In: rotate, whirl, wheel
+transition Spin Left: rotate, whirl, wheel, anticlockwise, counterclockwise
+transition Spin Out: rotate, whirl, wheel
+transition Spin Right: rotate, whirl, wheel, clockwise
+transition Spin Zoom: rotate, whirl, scale
+transition Spiral In: swirl, whirl, vortex
+transition Split Across: halves, open, doors, curtain
+transition Split Down: halves, open, doors, curtain
+transition Spotlight: circle, stage, iris, torch
+transition Squeeze: squash, press, narrow
+transition Star Burst: explosion, sparkle, rays
+transition Star Close: iris, five point, magic
+transition Star Open: iris, five point, magic
+transition Star Spin: rotate, five point, magic
+transition Stretch: elastic, smear, pull, wide
+transition Stretch Up: elastic, smear, pull, tall
+transition Strobe: flicker, flash, club, blink
+transition Sun Burst: rays, sunshine, flare, summer
+transition Sunrise: sun, morning, dawn, warm
+transition Swing In: hinge, door, pendulum
+transition Swipe Down: whip, swish, push, fast
+transition Swipe Left: whip, swish, push, fast
+transition Swipe Right: whip, swish, push, fast
+transition Swipe Up: whip, swish, push, fast, scroll
+transition Swirl Wipe: twirl, spiral, whirlpool
+transition Tear: rip, slices, screen tearing
+transition Tile: grid, repeat, mosaic
+transition Tiles: grid, mosaic, squares
+transition Tilt In: slant, slanted, skew, lean, angle
+transition Tilt Shift: miniature, depth of field, toy
+transition Tint Fade: colour, wash, dissolve
+transition Tornado: whirl, vortex, spin, twister
+transition Tunnel Zoom: wormhole, infinite, vortex
+transition TV Static: noise, snow, no signal, television
+transition Twist: swirl, twirl, wring
+transition Underexpose: exposure, darken, fade dark, dip
+transition Venetian: blinds, slats, shutters
+transition VHS: videotape, vcr, 80s, 90s, cassette, retro
+transition Vortex: whirlpool, swirl, spiral
+transition Warp Zoom: hyperspace, lightspeed, speed, tunnel
+transition Water Drop: ripple, pond, splash
+transition Wave: ripple, sine, flag
+transition Wave Down: ripple, sine, flag
+transition Wipe Blur: soft, feathered
+transition Wipe Down: top to bottom, edge
+transition Wipe Down Left: diagonal, corner, slant
+transition Wipe Down Right: diagonal, corner, slant
+transition Wipe Left: right to left, edge
+transition Wipe Right: left to right, edge
+transition Wipe Slide: push, move, edge
+transition Wipe Up: bottom to top, edge
+transition Wipe Up Left: diagonal, corner, slant
+transition Wipe Up Right: diagonal, corner, slant
+transition Zip Across: zipper, teeth, open
+transition Zip Down: zipper, teeth, open
+transition Zoom Blur In: speed, radial, push in
+transition Zoom Fade: crossfade, dissolve, push in
+transition Zoom In: push in, closer, enlarge
+transition Zoom Left: pan, whip, sideways
+transition Zoom Out: pull out, pull back, wider
+transition Zoom Out Fade: pull back, crossfade, dissolve
+transition Zoom Pulse: beat, heartbeat, bass
+transition Zoom Right: pan, whip, sideways
+transition Zoom Rotate In: spin, twist, whirl
+transition Zoom Through: fly through, infinite, portal
+
+filter category Bright: light, airy, exposure, happy
+filter category Cinema: movie, cinematic, hollywood, grade
+filter category Creative: stylised, stylized, bold, unusual
+filter category Film: analog, analogue, stock
+filter category Food: tasty, meal, restaurant, cooking
+filter category Landscape: nature, travel, outdoor, scenery
+filter category Mono: black and white, monochrome, greyscale, grayscale, bw
+filter category Moody: dark, dramatic, sad
+filter category Portrait: skin, face, beauty, selfie
+filter category Vintage: retro, old, nostalgic, aged
+
+filter Abyss: deep sea, blue, dark
+filter Acid: neon, green, trippy, psychedelic
+filter Airy: soft, white, wedding, light
+filter Album: scrapbook, family photo, faded
+filter Alpine: mountain, snow, cold
+filter Antique: brown, sepia, museum
+filter Arctic: ice, cold, blue, snow
+filter Autumn: fall, orange, leaves
+filter Bakery: bread, golden, warm
+filter Beach Day: sea, sand, summer, holiday
+filter Berry: purple, red, fruit
+filter Bistro: restaurant, warm, wine
+filter Bleach Bypass: silver, desaturated, gritty, war film
+filter Blockbuster: action, teal and orange, trailer
+filter Blue Filter: lens, sky
+filter Blue Hour: dusk, twilight, evening
+filter Blue Splash: selective colour, one colour, colour pop
+filter Blush: pink, soft, makeup
+filter Bright: lighten, brightness, high key
+filter Bronze: tan, brown, warm skin
+filter Brooding: gloomy, shadow, tense
+filter Bruise: purple, blue, dark
+filter Brunch: breakfast, light, cafe
+filter Candy: sweet, pink, pastel, bubblegum
+filter Canyon: red rock, desert, orange
+filter Charcoal: drawing, dark, soft black
+filter Cheerful: happy, sunny, colourful
+filter Chrome: metallic, punchy, slide
+filter Cine Negative: vision, movie stock, cinema
+filter Cinema: film look, theatre
+filter Citrus: lemon, orange, yellow
+filter Classic: timeless, simple, standard
+filter Clean: neutral, clear, white, product
+filter Coastal: sea, beach, ocean
+filter Cocoa: chocolate, brown, coffee
+filter Code Green: hacker, computer
+filter Cold: blue, winter, temperature
+filter Colour Negative: color, inverse, c41, print film
+filter Cool: blue, cold, temperature
+filter Copper: orange, metal, toned
+filter Cream: beige, soft, ivory
+filter Crisp: sharp, clear, contrast
+filter Cross Process: lomo, colour shift, green shadows
+filter Crystal: clear, ice, blue
+filter Cyanotype: blueprint, blue, sun print
+filter Cyberpunk: neon, night city, magenta
+filter Dark Forest: green, woods, spooky
+filter Daydream: hazy, soft, pastel
+filter Daylight: neutral, sun, outdoor
+filter Deep Glow: radiant, warm, bloom
+filter Deli: fresh, savoury, sandwich
+filter Desert: sand, dune, dry, orange
+filter Dewy: fresh, glowing, moist
+filter Documentary: natural, real, news
+filter Dream: hazy, pink, fantasy
+filter Duo Purple: duotone, two tone, violet
+filter Dusk: evening, twilight, sunset
+filter Dusty: faded, brown, dirty
+filter Eighties: 80s, 1980s, retro
+filter Electric: neon, blue, vivid
+filter Ember: fire, red, orange
+filter Epic: grand, adventure, contrast
+filter Epic Drama: grand, fantasy, contrast
+filter Expired: old film, colour shift, faded
+filter Faded: washed out, matte, low contrast
+filter Faded Blue: washed out, denim, cold
+filter Faded Print: washed out, photo, poster
+filter Film: 35mm, analog, cinema
+filter Film 200: iso, 35mm, fine grain, gold
+filter Film 400: iso, 35mm
+filter Film 800: iso, 35mm, low light, night
+filter Fog: mist, haze, grey
+filter Fresh: green, clean, salad
+filter Fresh Air: clean, blue sky, outdoor
+filter Frost: ice, winter, cold
+filter Garden: green, plants, flowers
+filter Glacier: ice, blue, cold
+filter Glaze: shiny, dessert, gloss
+filter Glow Up: radiant, beauty, bright
+filter Gold Rush: golden, yellow, rich
+filter Golden: gold, sunset, warm
+filter Golden Age: old hollywood, classic movie
+filter Golden Valley: sunset, fields, warm
+filter Grainy: noise, texture, gritty
+filter Graphite: pencil, grey, soft
+filter Green Filter: lens, foliage, skin tones
+filter Green Splash: selective colour, one colour, colour pop
+filter Greens: vegetables, salad, vegan
+filter Grey Day: gray, cloudy, dull, overcast
+filter Grit: gritty, harsh, high contrast, street
+filter Hazy Sun: sunshine, glow, soft
+filter Heirloom: family, antique, sepia
+filter High Key: white, overexposed, studio
+filter Highland: scotland, moor, green
+filter Honey: golden, amber, warm
+filter Horizon: sky, sunset, wide
+filter Hue Shift: change colours, psychedelic, alien
+filter Indie: festival, faded, art film
+filter Infrared: white trees, surreal, aerochrome
+filter Ink: high contrast, deep black, print
+filter Instant: polaroid, square photo, snapshot
+filter Juicy: fruit, saturated, fresh
+filter Lavender: purple, lilac, violet
+filter Lemonade: yellow, summer, fresh
+filter Lomo: cross process, vignette, toy camera
+filter Low Key: shadow, dark, film noir
+filter Lush: green, jungle, saturated
+filter Matte Film: flat, faded blacks, low contrast
+filter Matte Mono: flat, faded blacks, low contrast
+filter Matte Skin: flat, makeup, smooth
+filter Meadow: grass, green, field
+filter Melancholy: blue, lonely, sorrow
+filter Memory: flashback, faded, soft
+filter Mint: green, fresh, pastel
+filter Mist: fog, haze, morning
+filter Mono: simple, neutral, desaturate
+filter Moody: shadow, gloomy, desaturated
+filter Moonlight: night, blue, day for night
+filter Morning: sunrise, soft, dawn
+filter Muted: desaturated, pale, low saturation
+filter Natural: neutral, true, subtle
+filter Neo Noir: neon, crime, night, detective
+filter Neon: night city, cyberpunk, sign
+filter Newsprint: newspaper, press, grey
+filter Night: day for night, blue, evening
+filter Nocturne: night, blue, quiet
+filter Noir: detective, high contrast, film noir, shadow
+filter Ocean: sea, blue, teal
+filter Old Print: photo, faded, yellow
+filter Olive: green, mediterranean, tan
+filter Opposite: invert, inverse, negative, complementary
+filter Overcast: cloudy, grey, gray, flat
+filter Pastel: soft colours, pale, spring
+filter Peach: orange, pink, soft
+filter Picnic: summer, grass, outdoor
+filter Platinum: silver, soft grey, elegant
+filter Pop: vibrant, punchy, saturated
+filter Pop Art: warhol, comic, posterize
+filter Porcelain: pale, white, doll, smooth
+filter Postcard: travel, holiday, souvenir
+filter Pull: underdeveloped, low contrast, soft
+filter Push: overdeveloped, high contrast, grain
+filter Radiant: glowing, bright, healthy
+filter Rain: wet, blue, grey, gloomy
+filter Red Filter: lens, dark sky, dramatic
+filter Red Splash: selective colour, one colour, colour pop
+filter Retro Warm: orange, seventies, 70s
+filter Romance: love, wedding, pink, soft
+filter Rose: pink, blush, romantic
+filter Rustic: wood, farm, brown
+filter Savory: savoury, dinner, rich
+filter Sci-Fi: science fiction, future, blue, space
+filter Selenium: toned, purple, darkroom
+filter Sepia: brown, antique, western
+filter Seventies: 70s, 1970s, orange, brown
+filter Shadow: dark, contrast, low key
+filter Silver: metallic, gelatin, bright
+filter Sixties: 60s, 1960s, mod
+filter Slate: grey, gray, blue, stone
+filter Slide Film: transparency, chrome, saturated
+filter Smoke: grey, haze, dusty
+filter Snapshot: point and shoot, disposable camera, flash
+filter Soft Glow: bloom, dreamy, beauty
+filter Soft Mono: gentle, low contrast
+filter Sorbet: pastel, pink, fruit
+filter Spark: vivid, contrast, energetic
+filter Spicy: red, hot, curry
+filter Spring: flowers, green, fresh
+filter Stormy: thunder, dark sky, grey
+filter Storybook: fairy tale, fantasy, whimsical
+filter Studio: professional, clean, headshot
+filter Summer: sunny, warm, holiday
+filter Summer '76: 70s, seventies, sunny, warm
+filter Sun Faded: washed out, bleached, pale
+filter Sunkissed: tan, golden, warm skin
+filter Sunny: sunshine, yellow, warm
+filter Sunrise: dawn, morning, pink
+filter Sunset Pop: orange, pink, vivid
+filter Super 8: 8mm, home movie, cine film
+filter Sweet: dessert, cake, pink
+filter Synthwave: 80s, eighties, neon, purple
+filter Tasty: appetising, rich, saturated
+filter Tea Stain: brown, paper, sepia
+filter Teal & Orange: blockbuster, action, contrast
+filter Thermal: heat map, infrared, temperature
+filter Thriller: suspense, crime, green, dark
+filter Toxic: green, poison, radioactive
+filter Tungsten: indoor, blue, bulb, night
+filter Vaporwave: vapourwave, pink, purple, aesthetic, 90s
+filter Velvet: smooth, rich, deep
+filter Verdant: green, forest, plants
+filter Vibrant: saturated, colourful, vivid
+filter Vintage: antique, faded, classic
+filter Vivid: saturated, colourful, vibrant
+filter Warm: orange, temperature, cosy
+filter Warm Kitchen: cosy, home cooking, orange
+filter Western: cowboy, desert, yellow, dusty
+filter White: clean, minimal, high key
+filter Yellowed: old paper, aged, nicotine
+filter Zesty: lemon, lime, fresh
+
+animation Breathe: pulse, scale, gentle, idle
+animation Erase: delete, backspace, typewriter out, untype
+animation Fade In: appear, dissolve, opacity
+animation Fade Out: disappear, dissolve, opacity
+animation Flicker: blink, strobe, neon, flash
+animation Float: hover, drift, bob, idle
+animation Letter Fade: one by one, character, reveal
+animation Pop: bounce, scale, spring, letters
+animation Pulse: beat, heartbeat, throb, scale
+animation Shake: jitter, vibrate, tremble, wiggle
+animation Slide Down: drop, move, fly, enter, exit
+animation Slide Left: move, fly, enter, exit
+animation Slide Right: move, fly, enter, exit
+animation Slide Up: rise, move, fly, enter, exit
+animation Swing: pendulum, rock, sway, tilt, wiggle
+animation Typewriter: typing, type on, letters, keyboard
+animation Word Rise: word by word, slide up, lift, reveal
+animation Word Sink: word by word, slide down, fall
+animation Write Off: handwriting, erase, stroke, draw
+animation Write On: handwriting, draw, stroke, signature
+animation Zoom In: grow, scale up, enlarge
+animation Zoom Out: shrink, scale down
+
+font Abril Fatface: serif, didone, fashion, magazine, heavy, bold, elegant, headline
+font Anton: condensed, narrow, tall, impact, bold, heavy, headline, poster, sans, block letters
+font Bangers: comic, cartoon, superhero, fun, loud
+font Bebas Neue: condensed, narrow, tall, capitals, uppercase, headline, poster, sans
+font Caveat: handwriting, handwritten, script, casual, pen, notes
+font Dancing Script: handwriting, cursive, calligraphy, wedding, elegant, brush
+font DM Serif Display: elegant, headline, high contrast, editorial
+font Fredoka: rounded, playful, kids, bubbly, friendly, wide, sans
+font Gentium Book Plus: serif, reading, classic, phonetic
+font Inter: sans serif, clean, neutral, interface, plain, modern
+font JetBrains Mono: monospace, monospaced, code, terminal, typewriter, programming
+font Lobster: script, brush, retro, diner, cursive, bold
+font Lora: serif, elegant, reading, book
+font Montserrat: geometric, sans serif, modern, wide, bold, clean
+font Noto Sans Math: symbols, equations, formula
+font Noto Sans Symbols 2: icons, arrows, dingbats, signs
+font Nunito: rounded, soft, friendly, sans serif
+font Oswald: condensed, narrow, tall, headline, sans serif, news
+font Pacifico: script, brush, surf, cursive, summer, handwriting
+font Permanent Marker: handwriting, handwritten, felt tip, graffiti, pen, scrawl
+font Playfair Display: serif, elegant, fashion, magazine, luxury, wedding
+font Poppins: geometric, sans serif, round, modern, wide, clean
+font Press Start 2P: pixel, 8 bit, arcade, retro game, video game, wide, monospace
+font Raleway: sans serif, thin, elegant, geometric, modern
+font Righteous: retro, art deco, 70s, seventies, wide, display
+font Rubik: sans serif, rounded corners, bold, friendly
+font Space Grotesk: sans serif, tech, futuristic, modern, quirky, wide

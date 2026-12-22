@@ -10,10 +10,12 @@ use std::collections::HashMap;
 
 use cutlass_effects::bundled;
 use cutlass_model::{
-    Draft, MaterialId, MaterialRef, Micros, Segment, SegmentId, Track, TrackAttribute, TrackId,
-    TrackType,
+    Draft, MaterialId, MaterialRef, Micros, Search, Segment, SegmentId, Track, TrackAttribute,
+    TrackId, TrackType,
 };
 use cutlass_session::Request;
+
+use crate::other_names::{Shelved, shelf_rank};
 
 /// How long an effect added at the playhead or on a row lasts.
 pub const EFFECT_LENGTH: Micros = Micros(3_000_000);
@@ -31,15 +33,14 @@ pub const FILTER_CARD_PREFIX: &str = "filter:";
 /// The bundled filters as `(card id, name)`, in shelf order.
 #[must_use]
 pub fn filter_cards() -> Vec<(String, &'static str)> {
-    cutlass_effects::looks()
-        .iter()
-        .map(|look| {
-            (
-                format!("{FILTER_CARD_PREFIX}{}", look.effect_id()),
-                look.name.as_str(),
-            )
-        })
-        .collect()
+    cutlass_effects::looks().iter().map(filter_card).collect()
+}
+
+fn filter_card(look: &'static cutlass_effects::Look) -> (String, &'static str) {
+    (
+        format!("{FILTER_CARD_PREFIX}{}", look.effect_id()),
+        look.name.as_str(),
+    )
 }
 
 /// The filters shelf's categories that hold at least one filter, in shelf
@@ -92,6 +93,26 @@ pub fn effect_cards() -> Vec<EffectCard> {
             }
         })
         .collect()
+}
+
+/// The effects a shelf's search box finds for `typed`, the closest first:
+/// by name, other names or category. Nothing typed is every effect, in
+/// shelf order.
+#[must_use]
+pub fn found_effects(typed: &str) -> Vec<EffectCard> {
+    Search::new(typed).pick(effect_cards(), |search, card| {
+        shelf_rank(search, Shelved::Effect, &card.name, &card.category, &[])
+    })
+}
+
+/// The filters a shelf's search box finds for `typed`, as
+/// [`filter_cards`] gives them and as [`found_effects`] finds effects.
+#[must_use]
+pub fn found_filters(typed: &str) -> Vec<(String, &'static str)> {
+    let looks = Search::new(typed).pick(cutlass_effects::looks(), |search, look| {
+        shelf_rank(search, Shelved::Filter, &look.name, &look.category, &[])
+    });
+    looks.into_iter().map(filter_card).collect()
 }
 
 /// The shelf's categories that hold at least one effect, in shelf order.

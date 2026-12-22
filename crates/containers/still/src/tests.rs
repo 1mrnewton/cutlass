@@ -477,6 +477,36 @@ fn a_gif_past_the_frame_limit_returns_no_demuxer() {
 }
 
 #[test]
+fn filler_chunks_in_an_animated_webp_are_walked_once() {
+    let frames = usize::try_from(MAX_FRAMES).unwrap();
+    let vp8 = chunk(b"VP8 ", &vp8_payload());
+    let mut body = b"WEBP".to_vec();
+    body.extend(chunk(b"VP8X", &vp8x(true)));
+    body.extend(chunk(b"ANIM", &anim_chunk(0)));
+    body.extend(anmf(100, 0, &vp8).repeat(frames));
+    body.extend(chunk(b"JUNK", &[]).repeat(500_000));
+    let file = riff(&body);
+    let started = std::time::Instant::now();
+    let mut demux = open_ok(&file);
+    // Tens of milliseconds, and half a minute when each frame walks every chunk.
+    let took = started.elapsed();
+    assert!(took.as_secs() < 5, "{took:?}");
+    assert_eq!(demux.frame_count(), frames);
+    // The last frame still runs to the end of the file.
+    let packets = read_all(&mut demux);
+    assert_eq!(packets.last().unwrap().bytes().len(), 34 + 8 * 500_000 + 8);
+
+    let mut body = b"WEBP".to_vec();
+    body.extend(chunk(b"VP8X", &vp8x(true)));
+    body.extend(chunk(b"ANIM", &anim_chunk(0)));
+    body.extend(anmf(100, 0, &vp8).repeat(frames + 3));
+    assert!(matches!(
+        open_bytes(&riff(&body)),
+        Err(OpenError::HostileSize { limit, .. }) if limit == u64::from(MAX_FRAMES)
+    ));
+}
+
+#[test]
 fn seek_uses_the_index_and_prerolls_to_the_first_gif_frame() {
     let mut demux = open_ok(JPEG);
     let consumed = demux.consumed();

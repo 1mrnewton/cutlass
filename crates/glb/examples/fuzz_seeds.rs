@@ -17,6 +17,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("everything", everything()?),
     ] {
         std::fs::write(folder.join(name), glb.bytes())?;
+        // The same in the target's second form, which is easier to change.
+        let mut json = glb.json.clone();
+        json["buffers"] = json!([{"byteLength": glb.bin.len()}]);
+        let mut open = json.to_string().into_bytes();
+        open.extend([0xff; 4]);
+        open.extend(&glb.bin);
+        std::fs::write(folder.join(format!("{name}-open")), open)?;
     }
     Ok(())
 }

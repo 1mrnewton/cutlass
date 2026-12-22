@@ -162,6 +162,11 @@ def main():
         for index, path in enumerate(webp[:16]):
             write("webp", f"repo-{index}", frame(0, b"", [path.read_bytes()]))
         print(f"webp: {len(webp[:16])} repository files")
+    run([
+        "cargo", "run", "--manifest-path", str(ROOT.parent / "Cargo.toml"), "-p", "cutlass-glb",
+        "--features", "test-support", "--example", "fuzz_seeds", "--", str(CORPUS / "glb"),
+    ])
+    print("glb: files the crate's own builder makes")
 
 
 if __name__ == "__main__":

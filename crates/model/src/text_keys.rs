@@ -4,7 +4,7 @@
 
 use crate::keyframe::{KeyframeGraph, sample};
 use crate::materials::{
-    BloomParams, MAX_CURVE, MaterialEffect, MaterialText, Materials, segment_bloom,
+    BloomParams, MAX_CURVE, MAX_SLANT, MaterialEffect, MaterialText, Materials, segment_bloom,
 };
 use crate::segment::Segment;
 use crate::time::Micros;
@@ -15,7 +15,7 @@ use crate::time::Micros;
 pub const MAX_TEXT_SIZE: f64 = 2_048.0;
 
 /// The key names, in [`TextStyleKey::ALL`] order.
-pub static TEXT_STYLE_KEYS: [&str; 16] = [
+pub static TEXT_STYLE_KEYS: [&str; 17] = [
     "KFTypeTextSize",
     "KFTypeTextLetterSpacing",
     "KFTypeTextLineSpacing",
@@ -32,6 +32,7 @@ pub static TEXT_STYLE_KEYS: [&str; 16] = [
     "KFTypeTextBackgroundOffsetX",
     "KFTypeTextBackgroundOffsetY",
     "KFTypeTextCurve",
+    "KFTypeTextSlant",
 ];
 
 /// A title's glow strength, from 0 to 1. A Cutlass name.
@@ -105,11 +106,13 @@ pub enum TextStyleKey {
     BackgroundOffsetY,
     /// How far the lines bend, in degrees of arc.
     Curve,
+    /// How far the letters lean, in degrees right of upright.
+    Slant,
 }
 
 impl TextStyleKey {
     /// Every setting.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Size,
         Self::LetterSpacing,
         Self::LineSpacing,
@@ -126,6 +129,7 @@ impl TextStyleKey {
         Self::BackgroundOffsetX,
         Self::BackgroundOffsetY,
         Self::Curve,
+        Self::Slant,
     ];
 
     fn index(self) -> usize {
@@ -167,6 +171,7 @@ impl TextStyleKey {
             | Self::BackgroundHeight => (0.0..=1.0).contains(&value),
             Self::BackgroundOffsetX | Self::BackgroundOffsetY => (-1.0..=1.0).contains(&value),
             Self::Curve => (-MAX_CURVE..=MAX_CURVE).contains(&value),
+            Self::Slant => (-MAX_SLANT..=MAX_SLANT).contains(&value),
             Self::ShadowDistance => (0.0..=100.0).contains(&value),
             Self::ShadowAngle => true,
         }
@@ -191,6 +196,7 @@ impl TextStyleKey {
             | Self::BackgroundHeight => "0 to 1",
             Self::BackgroundOffsetX | Self::BackgroundOffsetY => "-1 to 1 (ems)",
             Self::Curve => "-360 to 360 (degrees of arc)",
+            Self::Slant => "-45 to 45 (degrees right of upright)",
             Self::ShadowDistance => "0 to 100",
             Self::ShadowAngle => "any finite number (degrees)",
         }
@@ -216,6 +222,7 @@ impl TextStyleKey {
             Self::BackgroundOffsetX => text.background_offset_x,
             Self::BackgroundOffsetY => text.background_offset_y,
             Self::Curve => text.curve,
+            Self::Slant => text.slant,
         }
     }
 
@@ -236,6 +243,7 @@ impl TextStyleKey {
             | Self::BackgroundHeight => value.clamp(0.0, 1.0),
             Self::BackgroundOffsetX | Self::BackgroundOffsetY => value.clamp(-1.0, 1.0),
             Self::Curve => value.clamp(-MAX_CURVE, MAX_CURVE),
+            Self::Slant => value.clamp(-MAX_SLANT, MAX_SLANT),
             Self::ShadowDistance => value.clamp(0.0, 100.0),
             Self::ShadowAngle => value,
         };
@@ -256,6 +264,7 @@ impl TextStyleKey {
             Self::BackgroundOffsetX => &mut text.background_offset_x,
             Self::BackgroundOffsetY => &mut text.background_offset_y,
             Self::Curve => &mut text.curve,
+            Self::Slant => &mut text.slant,
         };
         *field = value;
     }

@@ -774,6 +774,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetTextOutline { .. } => "set_text_outline",
         Request::SetTextShadow { .. } => "set_text_shadow",
         Request::SetTextShadowOpacity { .. } => "set_text_shadow_opacity",
+        Request::SetTextSlant { .. } => "set_text_slant",
         Request::SetTextCurve { .. } => "set_text_curve",
         Request::SetTextCurveFit { .. } => "set_text_curve_fit",
         Request::SetTextTyping { .. } => "set_text_typing",

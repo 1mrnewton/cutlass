@@ -98,8 +98,13 @@ struct Chosen<'c, 'f> {
 struct Pattern {
     /// How far each letter's edge grows outward.
     bold: f32,
-    /// Pixels a letter leans right for each pixel above its baseline.
+    /// Pixels a letter leans right for each pixel above its baseline, by
+    /// its italic and its slant together.
     shear: f32,
+    /// The lean of the title's italic alone, in degrees; zero when off.
+    italic: f32,
+    /// The lean every letter takes besides, italic or not, in degrees.
+    slant: f32,
     /// The bar under each line: its thickness and how far below the
     /// baseline its top sits.
     underline: Option<(f32, f32)>,
@@ -109,16 +114,24 @@ struct Pattern {
 const MOST_BOLD: f32 = 0.1;
 /// The steepest lean an italic takes, in degrees.
 const MOST_ITALIC: f32 = 45.0;
+/// The steepest lean an italic and a slant make together, in degrees.
+const MOST_LEAN: f32 = 60.0;
 /// An underline's thickness, as a share of the font size.
 const UNDERLINE_WIDTH: f32 = 0.06;
 /// How far under the baseline an underline's top sits, as a share of the
 /// font size.
 const UNDERLINE_OFFSET: f32 = 0.12;
 
+/// Pixels a letter leaning `degrees` goes right for each pixel up.
+fn lean(degrees: f32) -> f32 {
+    degrees.clamp(-MOST_LEAN, MOST_LEAN).to_radians().tan()
+}
+
 impl Pattern {
     /// The pattern `material` asks for at `font_size` pixels. `bold_width`
     /// is the edge's growth as a share of the font size; `italic_degree` is
-    /// the lean in degrees. Values that are not usable leave that part off.
+    /// the lean in degrees, and `slant` a lean on top of it. Values that are
+    /// not usable leave that part off.
     fn of(material: &MaterialText, font_size: f32) -> Self {
         #[allow(clippy::cast_possible_truncation)]
         let bold = material.bold_width as f32;
@@ -129,13 +142,21 @@ impl Pattern {
         };
         #[allow(clippy::cast_precision_loss)]
         let degrees = (material.italic_degree as f32).clamp(-MOST_ITALIC, MOST_ITALIC);
-        let shear = degrees.to_radians().tan();
+        #[allow(clippy::cast_possible_truncation)]
+        let slant = material.slant as f32;
+        let slant = if slant.is_finite() {
+            slant.clamp(-MOST_ITALIC, MOST_ITALIC)
+        } else {
+            0.0
+        };
         let underline = material
             .underline
             .then_some((UNDERLINE_WIDTH * font_size, UNDERLINE_OFFSET * font_size));
         Self {
             bold,
-            shear: if shear.is_finite() { shear } else { 0.0 },
+            shear: lean(degrees + slant),
+            italic: degrees,
+            slant,
             underline,
         }
     }
@@ -143,19 +164,23 @@ impl Pattern {
     /// This pattern, the title's, as one glyph takes it: with what its
     /// range turns on or off, at its letters' size (`size` times the
     /// title's `font_size`), and without the thickening or the lean its
-    /// face already has (`real`: bold, italic).
+    /// face already has (`real`: bold, italic). A slant leans every letter,
+    /// whatever its face.
     fn for_glyph(self, run: Option<&Run>, real: (bool, bool), font_size: f32, size: f32) -> Self {
         let wants = |own: Option<bool>, title: bool| own.unwrap_or(title);
         let bold = wants(run.and_then(|run| run.bold), self.bold > 0.0);
-        let italic = wants(run.and_then(|run| run.italic), self.shear != 0.0);
+        let italic = wants(run.and_then(|run| run.italic), self.italic != 0.0);
         let underline = wants(run.and_then(|run| run.underline), self.underline.is_some());
         // A range turned on in a title that is off takes the usual amounts.
         #[allow(clippy::cast_possible_truncation)]
         let usual_bold = cutlass_model::TEXT_BOLD_WIDTH as f32 * font_size;
         #[allow(clippy::cast_precision_loss)]
-        let usual_shear = (cutlass_model::TEXT_ITALIC_DEGREE as f32)
-            .to_radians()
-            .tan();
+        let usual_italic = cutlass_model::TEXT_ITALIC_DEGREE as f32;
+        let italic = match (italic && !real.1, self.italic != 0.0) {
+            (false, _) => 0.0,
+            (true, true) => self.italic,
+            (true, false) => usual_italic,
+        };
         Self {
             bold: if bold && !real.0 {
                 (if self.bold > 0.0 {
@@ -166,11 +191,9 @@ impl Pattern {
             } else {
                 0.0
             },
-            shear: match (italic && !real.1, self.shear != 0.0) {
-                (false, _) => 0.0,
-                (true, true) => self.shear,
-                (true, false) => usual_shear,
-            },
+            shear: lean(italic + self.slant),
+            italic,
+            slant: self.slant,
             underline: underline.then(|| {
                 self.underline
                     .unwrap_or((UNDERLINE_WIDTH * font_size, UNDERLINE_OFFSET * font_size))
@@ -2600,6 +2623,68 @@ mod tests {
         let steepest = super::MOST_ITALIC as i32;
         most.italic_degree = steepest;
         assert_eq!(picture(&italic), picture(&most));
+    }
+
+    #[test]
+    fn a_slant_leans_every_letter_and_an_italic_face_keeps_its_own_lean() {
+        /// A family whose italic is a face of its own.
+        struct Family;
+        impl crate::FaceSource for Family {
+            fn named(&self, _path: &str) -> Option<&[u8]> {
+                None
+            }
+
+            fn fallback(&self, _character: char, _emoji: bool) -> Option<&[u8]> {
+                None
+            }
+
+            fn styled(
+                &self,
+                _path: &str,
+                _bold: bool,
+                italic: bool,
+            ) -> Option<crate::StyledFace<'_>> {
+                italic.then_some(crate::StyledFace {
+                    bytes: TTF,
+                    bold: false,
+                    italic: true,
+                })
+            }
+        }
+        let leaned = |slant: f64, italic: i32| {
+            let mut text = material("A");
+            text.slant = slant;
+            text.italic_degree = italic;
+            text
+        };
+        // A slant leans the letters as far as an italic of that many
+        // degrees does, and the two add.
+        assert_eq!(picture(&leaned(15.0, 0)), picture(&leaned(0.0, 15)));
+        assert_eq!(picture(&leaned(-30.0, 0)), picture(&leaned(0.0, -30)));
+        assert_eq!(picture(&leaned(8.0, 12)), picture(&leaned(20.0, 0)));
+        assert_ne!(picture(&leaned(15.0, 0)), picture(&leaned(15.5, 0)));
+        // Past the most, or not a number, it is held.
+        assert_eq!(picture(&leaned(80.0, 0)), picture(&leaned(45.0, 0)));
+        assert_eq!(picture(&leaned(f64::NAN, 0)), picture(&leaned(0.0, 0)));
+
+        // The family's italic face already leans: italic leaves it as it
+        // is, and a slant leans it as it leans an upright one.
+        let real = |text: &MaterialText| {
+            let source =
+                TextSource::open_with_faces(TTF, None, text, None, &segment(), &Family).unwrap();
+            source.patterns.iter().map(|p| p.shear).collect::<Vec<_>>()
+        };
+        assert_eq!(real(&leaned(0.0, 12)), [0.0]);
+        assert_eq!(real(&leaned(15.0, 12)), [super::lean(15.0)]);
+        assert_eq!(real(&leaned(15.0, 0)), [super::lean(15.0)]);
+
+        // A range made italic takes the usual italic on top of the slant,
+        // and one made upright keeps the slant.
+        let mut text = rich(r#"{"range":[0,1],"italic":true},{"range":[1,2],"italic":false}"#);
+        text.slant = 10.0;
+        let source = TextSource::open(TTF, None, &text, &segment()).unwrap();
+        let shears: Vec<f32> = source.patterns.iter().map(|p| p.shear).collect();
+        assert_eq!(shears[..2], [super::lean(22.0), super::lean(10.0)]);
     }
 
     #[test]

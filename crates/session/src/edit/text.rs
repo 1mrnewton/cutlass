@@ -514,6 +514,21 @@ pub fn set_text_shadow_opacity(
     Ok(())
 }
 
+/// Lean the letters `degrees` right of upright, up to
+/// [`cutlass_model::MAX_SLANT`] either way, on top of italic.
+pub fn set_text_slant(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    degrees: f64,
+) -> Result<(), EditError> {
+    let index = own_text(draft, segment_id)?;
+    if !(-cutlass_model::MAX_SLANT..=cutlass_model::MAX_SLANT).contains(&degrees) {
+        return Err(EditError::TextStyle);
+    }
+    draft.materials.texts[index].slant = degrees;
+    Ok(())
+}
+
 /// Bend the lines along an arc `degrees` wide, up to [`MAX_CURVE`] either
 /// way, or draw them straight while keeping the degrees.
 pub fn set_text_curve(
@@ -1417,6 +1432,36 @@ mod tests {
         ] {
             assert_eq!(session.apply(6, &[request]).unwrap_err(), error);
         }
+    }
+
+    #[test]
+    fn a_slant_is_stored_apart_from_italic_and_a_steep_one_is_refused() {
+        let mut session = open();
+        let slant = |degrees: f64| Request::SetTextSlant {
+            segment_id: "a".into(),
+            degrees,
+        };
+        let text = |session: &Session| {
+            let text = &session.draft().materials.texts[0];
+            (text.slant, text.italic_degree)
+        };
+        session.apply(0, &[slant(-30.5)]).unwrap();
+        assert_eq!(text(&session), (-30.5, 0));
+        let saved = serde_json::to_string(session.draft()).unwrap();
+        let read: Draft = serde_json::from_str(&saved).unwrap();
+        assert_eq!(read.materials.texts[0].slant, -30.5);
+        session.apply(1, &[slant(45.0)]).unwrap();
+        for degrees in [45.5, -46.0, f64::NAN] {
+            assert_eq!(
+                session.apply(2, &[slant(degrees)]).unwrap_err(),
+                EditError::TextStyle
+            );
+        }
+        assert_eq!(text(&session), (45.0, 0));
+        session.apply(2, &[slant(0.0)]).unwrap();
+        // An upright text is saved as it was before slants were kept.
+        let saved = serde_json::to_string(session.draft()).unwrap();
+        assert!(!saved.contains("cutlass_slant"));
     }
 
     #[test]

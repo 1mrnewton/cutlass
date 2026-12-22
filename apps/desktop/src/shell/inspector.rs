@@ -1089,6 +1089,19 @@ impl Shell {
         self.apply_text_requests(requests)
     }
 
+    /// Lean the selected title's letters `degrees` right of upright, keyed
+    /// here when it keys them. One undo restores it.
+    pub fn set_text_slant(&mut self, degrees: f64) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        let mut requests = vec![Request::SetTextSlant {
+            segment_id,
+            degrees,
+        }];
+        requests.extend(self.style_keys(&[(cutlass_model::TextStyleKey::Slant, degrees)]));
+        self.apply_text_requests(requests)
+    }
+
     /// Bend the selected title's lines along an arc `degrees` wide, or
     /// draw them straight keeping the degrees; keyed here when it keys
     /// them. One undo restores it.
@@ -2972,6 +2985,27 @@ pub(super) mod tests {
         );
         desktop.undo().unwrap();
         assert!(!desktop.text_look().unwrap().background_lines);
+    }
+
+    #[test]
+    fn a_title_slant_is_set_keyed_and_undone() {
+        let temp = Temp::new();
+        let mut desktop = every_kind(&temp);
+        pick(&mut desktop, "words");
+        let before = desktop.draft().unwrap().clone();
+        desktop.set_text_slant(-20.0).unwrap();
+        assert_eq!(desktop.text_look().unwrap().slant, -20.0);
+        assert!(desktop.set_text_slant(60.0).is_err());
+        desktop
+            .toggle_setting_key(KeyedSetting::TextStyle(cutlass_model::TextStyleKey::Slant))
+            .unwrap();
+        // A keyed slant takes a key where the playhead is.
+        desktop.set_text_slant(10.0).unwrap();
+        assert_eq!(desktop.text_look().unwrap().slant, 10.0);
+        for _ in 0..3 {
+            desktop.undo().unwrap();
+        }
+        assert_eq!(desktop.draft().unwrap(), &before);
     }
 
     #[test]

@@ -41,6 +41,8 @@ pub struct SavedLook {
     pub glow: Option<SavedGlow>,
     /// Whether the lines bend, and by how many degrees of arc.
     pub curve: Option<(bool, f64)>,
+    /// How far the letters lean, in degrees right of upright.
+    pub slant: Option<f64>,
 }
 
 /// How a saved look lays its box out: one for each line or one for all,
@@ -109,6 +111,7 @@ pub fn saved_look(draft: &Draft, segment: &Segment, name: &str) -> Option<SavedL
             lean: [look.glow_lean_x, look.glow_lean_y],
         }),
         curve: Some((look.curve_on, look.curve)),
+        slant: Some(look.slant),
     })
 }
 
@@ -205,6 +208,12 @@ pub fn look_requests(
             offset_y: layout.offset[1],
         });
     }
+    if let Some(degrees) = look.slant {
+        requests.push(Request::SetTextSlant {
+            segment_id: id(),
+            degrees,
+        });
+    }
     if let Some((on, degrees)) = look.curve {
         requests.push(Request::SetTextCurve {
             segment_id: id(),
@@ -295,6 +304,7 @@ fn write_look(look: &SavedLook) -> Value {
             "lean": glow.lean,
         })),
         "curve": look.curve.map(|(on, degrees)| json!({ "on": on, "degrees": degrees })),
+        "slant": look.slant,
     })
 }
 
@@ -361,6 +371,7 @@ fn read_look(look: &Map<String, Value>) -> Option<SavedLook> {
                 lean: pair(part, "lean").unwrap_or([0.0, 0.0]),
             })
         }),
+        slant: number("slant"),
         curve: part("curve").and_then(|part| {
             Some((
                 part.get("on").and_then(Value::as_bool).unwrap_or(false),
@@ -492,6 +503,7 @@ mod tests {
                 lean: [-1.0, 3.0],
             }),
             curve: Some((true, 72.0)),
+            slant: Some(-15.0),
         }
     }
 
@@ -544,6 +556,7 @@ mod tests {
             "SetTextShadowOpacity",
             "SetTextBackgroundBox",
             "SetTextCurve",
+            "SetTextSlant",
         ] {
             assert!(has(&requests, name), "{name}");
         }
@@ -561,6 +574,7 @@ mod tests {
             background_box: None,
             glow: None,
             curve: None,
+            slant: None,
             ..look()
         };
         let requests = super::look_requests(&id, &old, "A.ttf", 1080.0);
@@ -568,6 +582,7 @@ mod tests {
             "SetTextShadowOpacity",
             "SetTextBackgroundBox",
             "SetTextCurve",
+            "SetTextSlant",
         ] {
             assert!(!has(&requests, name), "{name}");
         }

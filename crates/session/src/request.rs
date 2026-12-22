@@ -520,6 +520,10 @@ pub enum Request {
         #[serde(default)]
         face: String,
     },
+    /// Lean a text clip's letters `degrees` right of upright, -45 to 45,
+    /// each about its line's baseline; 0 stands them up. It adds to
+    /// italic, and to the lean an italic face is drawn with.
+    SetTextSlant { segment_id: SegmentId, degrees: f64 },
     /// Turn bold, italic or underline on or off for the letters from
     /// `start` up to `end`, which count characters of the words; a part
     /// that is `None` stays as it is. A plain title becomes a rich one.

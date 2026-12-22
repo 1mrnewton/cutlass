@@ -1076,6 +1076,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             opacity,
         } => text::set_text_shadow_opacity(draft, segment_id, *opacity),
+        Request::SetTextSlant {
+            segment_id,
+            degrees,
+        } => text::set_text_slant(draft, segment_id, *degrees),
         Request::SetTextCurve {
             segment_id,
             on,

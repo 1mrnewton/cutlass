@@ -2637,6 +2637,7 @@ fn text_basic(
             send(shell, |shell| shell.set_text_size(value));
         }
         pattern_row(shell, ui, state, inspection);
+        slant_row(shell, ui, state);
         label_row(ui, "Case", |ui| {
             for (label, tip, case) in [
                 ("TT", "Upper case", LetterCase::Upper),
@@ -2977,6 +2978,27 @@ fn pattern_row(
     toggle_pattern(shell, selected, part);
     if let Some((start, end)) = selected {
         reselect(ui, state, start, end);
+    }
+}
+
+/// How far the letters lean, on top of italic: a slider in whole degrees
+/// that can be keyed.
+fn slant_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
+    let Some(look) = shell.text_look() else {
+        return;
+    };
+    let most = cutlass_model::MAX_SLANT;
+    let degrees = look.slant.round();
+    let setting = KeyedSetting::TextStyle(Style::Slant);
+    let changed = setting_row(shell, ui, setting, true, |ui| {
+        slider(ui, state, "slant", "Slant", degrees, -most..=most, |v| {
+            format!("{v:.0}°")
+        })
+    });
+    if let Some(value) = changed {
+        send(shell, |shell| {
+            shell.set_text_slant(value.round().clamp(-most, most))
+        });
     }
 }
 

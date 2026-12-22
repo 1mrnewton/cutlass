@@ -1,0 +1,96 @@
+# What each editing term means in Cutlass, so that every language picks one word
+# for it and keeps to it. One "term = meaning" to a line, the term in lower case
+# and in the singular. A language's own glossary.txt has the same terms with the
+# word it uses. Use the word that video editors in that language already use, even
+# when it is the English one.
+
+# The project
+
+project = Everything one edit is made of: its timelines, media and settings
+media = The videos, photos and sounds brought into a project
+library = The panel that holds the media, and the text, effects and music to add
+timeline = The area where clips are laid out along time
+clip = One piece of video, photo, sound or text on the timeline
+track = A row of the timeline that holds clips
+main track = The track the film is built on; the other tracks go with it
+playhead = The line on the timeline that marks the moment being shown
+preview = The picture of the film at the playhead
+canvas = The area of the finished picture; clips are placed on it
+cover = The still picture that stands for the finished video
+template = An edit saved to be used again with other media
+compound clip = Several clips joined into one, which can be opened and edited
+export = To write the finished video to a file
+import = To bring files into the project
+
+# Editing on the timeline
+
+split = To cut a clip in two at the playhead
+trim = To shorten or lengthen a clip by moving one of its ends
+crop = To cut away the sides of the picture, not of its time
+ripple delete = To delete a clip and close the gap it leaves
+slip = To move what a clip shows without moving the clip
+freeze frame = One frame of a video held still for a while
+marker = A named point on the timeline
+mark in = The start of the marked range
+mark out = The end of the marked range
+snap = To stick to a nearby edge while being dragged
+magnet = The switch that keeps the main track without gaps
+linkage = The switch that makes titles, effects and sounds move with the clip under them
+group = Several clips that are selected and moved together
+ungroup = To take a group apart again
+undo = To take back the last edit
+redo = To make an edit again that was taken back
+
+# The picture
+
+keyframe = A point in time where a setting has a value; it changes smoothly between two of them
+transition = The change from one clip to the next, such as a dissolve
+effect = Something that changes how the picture looks or moves, such as glitch or shake
+filter = A ready-made colour look
+adjustment = A correction of brightness, contrast or colour
+overlay = A clip that lies on top of another one
+opacity = How solid a clip is, from see-through to fully covering
+blend mode = How a clip's colours mix with what is under it
+mask = A shape that shows only part of a clip
+matte = A picture whose light and dark decide which parts of a clip are seen
+chroma key = Making one colour see-through, such as a green screen
+cutout = Taking the background away from a person or a thing
+stabilize = To take the shake out of a video
+tracking = Following a moving thing in the picture, so that something can stick to it
+motion blur = The smear of things that move fast
+aspect ratio = The shape of the picture, such as 16:9
+reframe = To fit a video into another aspect ratio with its subject in view
+frame = One picture of a video
+frame rate = How many frames are shown in a second
+speed curve = A clip's speed as a line that rises and falls
+reverse = To play a clip backwards
+LUT = A colour table in a .cube file; the short form is used in most languages
+stroke = The outline around letters or a shape
+letterbox = Black bars that fill the frame around a picture
+still = One frame saved or used as a photo
+
+# Words on the picture
+
+title = Text placed on the picture
+caption = A line of text that shows what is being said
+sticker = A small picture placed on the video
+text style = A ready-made look for text
+
+# Sound
+
+volume = How loud a clip is
+fade = Sound or picture that comes up or goes away bit by bit
+mute = To silence a track or a clip
+solo = To hear one track alone
+beat = A point where the music hits, marked so that cuts can land on it
+voiceover = A voice recorded or made to be heard over the pictures
+loudness = How loud a sound seems to a listener, measured in LUFS
+limiter = What keeps the sound from going over a level
+
+# Files and speed
+
+proxy = A smaller copy of a video that plays more easily while editing
+render = To work out the finished frames of a part of the timeline
+bitrate = How much data a second of the file takes
+codec = The way video or sound is packed in a file
+resolution = The size of the picture in pixels

@@ -5691,5 +5691,103 @@ pub static ICONS: &[IconData] = &[
             },
         ],
     },
+    IconData {
+        name: "clock",
+        source: Some("Clock01Icon"),
+        marks: &[
+            Mark {
+                shape: Shape::Circle {
+                    cx: 12.0,
+                    cy: 12.0,
+                    r: 10.0,
+                },
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Butt,
+                    join: Join::Miter,
+                }),
+            },
+            Mark {
+                shape: Shape::Path("M12 8V12L14 14"),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Round,
+                    join: Join::Round,
+                }),
+            },
+        ],
+    },
+    IconData {
+        name: "clips",
+        source: Some("Film01Icon"),
+        marks: &[
+            Mark {
+                shape: Shape::Path(
+                    "M2.5 12C2.5 7.52166 2.5 5.28249 3.89124 3.89124C5.28249 2.5 7.52166 2.5 12 2.5C16.4783 2.5 18.7175 2.5 20.1088 3.89124C21.5 5.28249 21.5 7.52166 21.5 12C21.5 16.4783 21.5 18.7175 20.1088 20.1088C18.7175 21.5 16.4783 21.5 12 21.5C7.52166 21.5 5.28249 21.5 3.89124 20.1088C2.5 18.7175 2.5 16.4783 2.5 12Z",
+                ),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Butt,
+                    join: Join::Miter,
+                }),
+            },
+            Mark {
+                shape: Shape::Path("M2.5 7H21.5"),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Butt,
+                    join: Join::Round,
+                }),
+            },
+            Mark {
+                shape: Shape::Path("M2.5 17H21.5"),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Butt,
+                    join: Join::Round,
+                }),
+            },
+            Mark {
+                shape: Shape::Path("M12 17L12 7"),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Round,
+                    join: Join::Round,
+                }),
+            },
+            Mark {
+                shape: Shape::Path("M8 7L8 3M16 7L16 3"),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Round,
+                    join: Join::Round,
+                }),
+            },
+            Mark {
+                shape: Shape::Path("M8 21L8 17M16 21L16 17"),
+                fill: false,
+                even_odd: false,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    cap: Cap::Round,
+                    join: Join::Round,
+                }),
+            },
+        ],
+    },
     crate::custom::BLADE,
 ];

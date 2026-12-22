@@ -224,6 +224,28 @@ fn progressive_scans_are_held_to_a_count_of_blocks() {
 }
 
 #[test]
+fn a_frame_with_too_little_data_is_refused_before_its_planes_exist() {
+    // 64 megapixels in 4:4:4 is 960 MB of planes and coefficients, and
+    // 3,145,728 blocks of at least one bit each.
+    let comps = [(1, 0x11, 0), (2, 0x11, 0), (3, 0x11, 0)];
+    for (marker, last) in [(0xc0, 63), (0xc2, 0)] {
+        let mut file = vec![0xff, 0xd8];
+        file.extend(dqt(&[1u8; 64]));
+        file.extend(sof(marker, 8192, 8192, &comps));
+        file.extend(dht(0x00, &DC_LUMA_COUNTS, &DC_LUMA_SYMBOLS));
+        file.extend(dht(0x10, &AC_LUMA_COUNTS, &AC_LUMA_SYMBOLS));
+        file.extend(sos(&[(1, 0), (2, 0), (3, 0)], 0, last, 0, 0));
+        file.extend_from_slice(&[0xff, 0xd9]);
+        match decode(&file) {
+            Err(CodecError::Truncated {
+                what: "scan data", ..
+            }) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
 fn successive_dc_shifts_before_the_idct() {
     let mut file = vec![0xff, 0xd8];
     file.extend(dqt(&[1u8; 64]));

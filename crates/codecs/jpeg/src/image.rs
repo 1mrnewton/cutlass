@@ -385,8 +385,12 @@ fn walk(
                 if header_only {
                     return Ok(Walked::Header(header_of(Some(frame), &meta)));
                 }
-                allocate(frame)?;
                 let scan = parse_sos(frame, body, input.at())?;
+                if !frame.allocated {
+                    let left = bytes.len().saturating_sub(input.offset());
+                    enough_for_blocks(frame, left, input.at())?;
+                    allocate(frame)?;
+                }
                 if frame.progressive {
                     scan_blocks = scan_blocks
                         .checked_sub(blocks_visited(frame, &scan))
@@ -586,10 +590,22 @@ fn zeroed<T: Clone + Default>(len: usize) -> Result<Vec<T>, CodecError> {
     Ok(values)
 }
 
-fn allocate(frame: &mut Frame) -> Result<(), CodecError> {
-    if frame.allocated {
-        return Ok(());
+/// Refuse a picture with fewer than one bit of data left for each block. A
+/// Huffman code is at least one bit, and every block has a DC code, so such
+/// a file cannot decode, and its planes need not be allocated to say so.
+fn enough_for_blocks(frame: &Frame, left: usize, at: u64) -> Result<(), CodecError> {
+    let blocks: usize = frame
+        .comps
+        .iter()
+        .map(|comp| comp.blocks_w * comp.blocks_h)
+        .sum();
+    if left < blocks / 8 {
+        return Err(truncated(at, "scan data"));
     }
+    Ok(())
+}
+
+fn allocate(frame: &mut Frame) -> Result<(), CodecError> {
     for comp in &mut frame.comps {
         let blocks = comp
             .padded_w

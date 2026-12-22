@@ -1,5 +1,5 @@
 name: Feature
-description: One planned behavior that can be closed on its own
+description: For people who know the code. One planned behavior that can be closed on its own
 title: "[feature] "
 labels: ["feature", "needs triage"]
 body:

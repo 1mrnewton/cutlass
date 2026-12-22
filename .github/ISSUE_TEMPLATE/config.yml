@@ -3,3 +3,6 @@ contact_links:
   - name: Ask a question
     url: https://github.com/1mrnewton/cutlass/discussions
     about: Use a discussion for a question that is not a change to make.
+  - name: Report a security problem
+    url: https://github.com/1mrnewton/cutlass/security/advisories/new
+    about: Only the maintainer sees it. Please do not open a public issue.

@@ -397,6 +397,7 @@ mod tests {
                     ..cutlass_effects::Mask::new(shape)
                 },
                 frame,
+                aspect: width as f32 / height as f32,
             };
             let layers = FrameLayers {
                 width,

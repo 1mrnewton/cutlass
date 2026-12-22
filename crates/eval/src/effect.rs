@@ -15,6 +15,7 @@
 //! this pass.
 
 use cutlass_compositor::{ComposeError, Device, Extent, Frame, submit};
+use cutlass_effects::clip_aspect;
 use cutlass_effects::recipe as find_recipe;
 use cutlass_effects::{
     ADJUSTMENT, Block, Colour, EffectSource, PackageKind, PackageStore, Step, animation_package_id,
@@ -679,7 +680,11 @@ pub(crate) fn own_mask_pass(
     #[allow(clippy::cast_possible_truncation)]
     let frame = frame.0.map(|value| value as f32);
     Some(GpuLayer::cut(
-        GpuSource::Cut(cutlass_effects::CanvasMasks { masks, frame }),
+        GpuSource::Cut(cutlass_effects::CanvasMasks {
+            masks,
+            frame,
+            aspect: clip_aspect(draft, segment, time),
+        }),
         extent.width,
         extent.height,
     ))
@@ -891,6 +896,8 @@ fn frost_mask(
     let mut mask = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Pen);
     mask.width = 1.0;
     mask.height = 1.0;
+    // It fills the shape's own box, so there is nothing to keep true.
+    mask.true_shape = false;
     // Drawn about as large as the shape itself, not as the canvas.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let drawn = |side: f64| side.abs().ceil().clamp(1.0, f64::from(u16::MAX)) as u32;
@@ -898,6 +905,7 @@ fn frost_mask(
         &cutlass_effects::MaskArt::Pen { points },
         &mask,
         (drawn(width), drawn(height)),
+        1.0,
     )?;
     let frame = clip_frame(draft, segment, time, (extent.width, extent.height))?;
     #[allow(clippy::cast_possible_truncation)]
@@ -908,6 +916,7 @@ fn frost_mask(
             art: Some(art),
         }],
         frame,
+        aspect: 1.0,
     })
 }
 
@@ -1263,7 +1272,11 @@ fn effect_mask(
     let frame = clip_frame(draft, segment, time, (extent.width, extent.height))?;
     #[allow(clippy::cast_possible_truncation)]
     let frame = frame.0.map(|value| value as f32);
-    Some(cutlass_effects::CanvasMasks { masks, frame })
+    Some(cutlass_effects::CanvasMasks {
+        masks,
+        frame,
+        aspect: clip_aspect(draft, segment, time),
+    })
 }
 
 /// `segment`'s masks of `kind` as their keys move them at `time`, each
@@ -1278,13 +1291,14 @@ pub(crate) fn drawn_masks(
         u32::try_from(draft.canvas_config.width).unwrap_or(1),
         u32::try_from(draft.canvas_config.height).unwrap_or(1),
     );
+    let aspect = clip_aspect(draft, segment, time);
     cutlass_effects::listed_masks(draft, segment, kind)
         .iter()
         .map(|listed| {
             let mask = listed.at(segment, &draft.keyframe_graph_list, time);
             let art = listed
                 .art_at(segment, &draft.keyframe_graph_list, time)
-                .and_then(|art| crate::mask_art::art_picture(&art, &mask, canvas));
+                .and_then(|art| crate::mask_art::art_picture(&art, &mask, canvas, aspect));
             cutlass_effects::DrawnMask { mask, art }
         })
         .collect()
@@ -1509,8 +1523,9 @@ fn masked(
         return input;
     };
     let mut rgba = input.rgba().to_vec();
+    let aspect = clip_aspect(draft, segment, time);
     #[allow(clippy::cast_possible_truncation)]
-    cutlass_effects::apply_drawn(masks, &mut rgba, width, |x, y| {
+    cutlass_effects::apply_drawn(masks, aspect, &mut rgba, width, |x, y| {
         let (u, v) = frame.apply(f64::from(x), f64::from(y))?;
         Some((u as f32, v as f32))
     });
@@ -1535,8 +1550,9 @@ fn adjusted_in(
     let before = input.rgba().to_vec();
     let after = adjusted(colour, input, time);
     let mut rgba = after.rgba().to_vec();
+    let aspect = clip_aspect(draft, segment, time);
     #[allow(clippy::cast_possible_truncation)]
-    cutlass_effects::limit_drawn(&masks, &before, &mut rgba, width, |x, y| {
+    cutlass_effects::limit_drawn(&masks, aspect, &before, &mut rgba, width, |x, y| {
         let (u, v) = frame.apply(f64::from(x), f64::from(y))?;
         Some((u as f32, v as f32))
     });

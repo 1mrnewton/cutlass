@@ -18786,7 +18786,6 @@ mod tests {
             .unwrap();
         let mask = desktop.focused_mask().expect("in hand");
         let frame = desktop.mask_frame().expect("a frame in 3D");
-        let frame = cutlass_editor::ClipFrame(frame);
         let handles = cutlass_editor::mask_handles(&mask, &frame).expect("handles");
         // Its middle is the picture's own middle where it is drawn.
         let middle = frame.clip(handles.middle.0, handles.middle.1).unwrap();

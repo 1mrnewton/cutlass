@@ -322,9 +322,10 @@ fn colour_inside_a_mask_matches_the_cpu_limit() {
             ..Mask::new(MaskShape::Circle)
         },
         frame,
+        aspect: 1.4,
     };
     let mut expected = on_cpu(&bytes, size, &colour, 0);
-    mask.mask.limit(&bytes, &mut expected, size.0, |x, y| {
+    mask.mask.limit(1.4, &bytes, &mut expected, size.0, |x, y| {
         cutlass_effects::frame_point(frame, x, y)
     });
     let got = on_gpu(&renderer, &bytes, size, &colour, 0, Some(&mask));
@@ -372,10 +373,14 @@ fn colour_inside_a_stack_of_masks_matches_the_cpu_limit() {
         },
     ];
     let mut expected = on_cpu(&bytes, size, &colour, 0);
-    cutlass_effects::limit_drawn(&masks, &bytes, &mut expected, size.0, |x, y| {
+    cutlass_effects::limit_drawn(&masks, 1.4, &bytes, &mut expected, size.0, |x, y| {
         cutlass_effects::frame_point(frame, x, y)
     });
-    let stack = cutlass_effects::CanvasMasks { masks, frame };
+    let stack = cutlass_effects::CanvasMasks {
+        masks,
+        frame,
+        aspect: 1.4,
+    };
     let canvas = renderer.canvas(size.0, size.1).expect("canvas");
     let picture = Rgba {
         width: size.0,

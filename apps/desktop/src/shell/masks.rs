@@ -287,7 +287,7 @@ impl Shell {
 
     /// The selected clip's drawn size in canvas pixels at the playhead.
     fn mask_clip_size(&self) -> Option<(f64, f64)> {
-        let frame = cutlass_editor::ClipFrame(self.mask_frame()?);
+        let frame = self.mask_frame()?;
         let middle = frame.canvas(0.0, 0.0)?;
         let right = frame.canvas(1.0, 0.0)?;
         let up = frame.canvas(0.0, 1.0)?;
@@ -300,13 +300,16 @@ impl Shell {
     /// The selected clip's frame at the playhead: the map from a canvas
     /// pixel to the clip's own picture, where its masks are measured.
     #[must_use]
-    pub fn mask_frame(&self) -> Option<[f64; 9]> {
+    pub fn mask_frame(&self) -> Option<cutlass_editor::ClipFrame> {
         let draft = self.draft()?;
         let segment = self.selected_segment()?;
         let (width, height) = cutlass_editor::canvas_size(draft);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let canvas = (width.max(1.0) as u32, height.max(1.0) as u32);
-        cutlass_eval::clip_frame(draft, segment, self.playhead, canvas)
+        Some(cutlass_editor::ClipFrame(
+            cutlass_eval::clip_frame(draft, segment, self.playhead, canvas)?,
+            cutlass_effects::clip_aspect(draft, segment, self.playhead),
+        ))
     }
 
     /// A text mask's drawing: `text` in the face named `font`.
@@ -405,7 +408,6 @@ impl Shell {
         let (Some(mask), Some(frame)) = (self.focused_mask(), self.mask_frame()) else {
             return Ok(());
         };
-        let frame = cutlass_editor::ClipFrame(frame);
         let art = cutlass_editor::pen_art(&mask, &frame, pen.points()).ok_or_else(|| {
             ShellError::Unavailable("a pen mask needs three points or more".to_owned())
         })?;
@@ -421,10 +423,9 @@ impl Shell {
         let listed = self
             .focused_listed()
             .ok_or_else(|| ShellError::Unavailable("pick a mask first".to_owned()))?;
-        let frame = cutlass_editor::ClipFrame(
-            self.mask_frame()
-                .ok_or_else(|| ShellError::Unavailable("the clip is not shown here".to_owned()))?,
-        );
+        let frame = self
+            .mask_frame()
+            .ok_or_else(|| ShellError::Unavailable("the clip is not shown here".to_owned()))?;
         let mask = listed.at(
             self.selected_segment().ok_or(ShellError::NoProject)?,
             &self

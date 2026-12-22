@@ -16,6 +16,8 @@ fn renderer() -> Option<Renderer> {
 }
 
 const SIZE: (u32, u32) = (40, 28);
+/// The shape of a clip that fills it.
+const ASPECT: f32 = 40.0 / 28.0;
 
 /// Canvas pixels to the frame of a clip that fills the canvas: -1 to 1
 /// across, 1 at the top to -1 at the bottom.
@@ -89,9 +91,14 @@ fn a_clip_mask_cuts_as_the_cpu_does() {
             ..Mask::new(shape)
         };
         let mut expected = scene();
-        mask.apply(&mut expected, SIZE.0, to_clip(frame));
+        mask.apply(ASPECT, &mut expected, SIZE.0, to_clip(frame));
         assert_ne!(expected, scene(), "{shape:?} cuts something");
-        let masks = CanvasMask { mask, frame }.into();
+        let masks = CanvasMask {
+            mask,
+            frame,
+            aspect: ASPECT,
+        }
+        .into();
         let got = draw(&renderer, Layer::Cut(&masks)).expect("draw");
         within(&format!("{shape:?}"), &got, &expected);
     }
@@ -126,8 +133,13 @@ fn a_mask_and_a_selection_on_a_clip_at_an_angle_cut_as_the_cpu_does() {
                 ..Mask::new(shape)
             };
             let mut expected = scene();
-            mask.apply(&mut expected, SIZE.0, to_clip(frame));
-            let masks = CanvasMask { mask, frame }.into();
+            mask.apply(ASPECT, &mut expected, SIZE.0, to_clip(frame));
+            let masks = CanvasMask {
+                mask,
+                frame,
+                aspect: ASPECT,
+            }
+            .into();
             let got = draw(&renderer, Layer::Cut(&masks)).expect("draw");
             within(&format!("{shape:?} at {slope}"), &got, &expected);
             if slope < 0.0 {
@@ -269,6 +281,7 @@ fn a_cut_on_a_shrunk_canvas_lands_where_it_does_on_the_full_one() {
             ..Mask::new(MaskShape::Linear)
         },
         frame: full_frame(SIZE),
+        aspect: ASPECT,
     }
     .into();
     let half = crate::preview_size(SIZE, 0.5);
@@ -378,9 +391,13 @@ fn a_stack_of_masks_cuts_as_the_cpu_does() {
     let frame = full_frame(SIZE);
     for (index, masks) in stacks().into_iter().enumerate() {
         let mut expected = scene();
-        apply_drawn(&masks, &mut expected, SIZE.0, to_clip(frame));
+        apply_drawn(&masks, ASPECT, &mut expected, SIZE.0, to_clip(frame));
         assert_ne!(expected, scene(), "stack {index} cuts something");
-        let stack = CanvasMasks { masks, frame };
+        let stack = CanvasMasks {
+            masks,
+            frame,
+            aspect: ASPECT,
+        };
         let got = draw(&renderer, Layer::Cut(&stack)).expect("draw");
         within(&format!("stack {index}"), &got, &expected);
     }
@@ -401,6 +418,7 @@ fn a_drawn_mask_larger_than_the_device_is_refused() {
             }),
         }],
         frame: full_frame(SIZE),
+        aspect: ASPECT,
     };
     let result = draw(&renderer, Layer::Cut(&stack));
     assert!(

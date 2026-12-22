@@ -382,6 +382,37 @@ fn the_requests_read_from_json() {
 }
 
 #[test]
+fn an_edit_keeps_how_a_mask_is_measured_and_what_is_not_known_of_it() {
+    let mut draft = one_clip();
+    let circle = Mask::new(MaskShape::Circle);
+    add_mask(&mut draft, &a(), &id("m"), &circle, None, false).unwrap();
+    // As a project saved before masks kept their shape has it, with a
+    // field from elsewhere.
+    let raw = &mut draft.materials.common_mask[0];
+    raw.fields.remove("true_shape");
+    raw.fields
+        .insert("other_app".to_owned(), serde_json::json!({"a": 1}));
+    let turned = Mask {
+        rotation: 45.0,
+        ..circle
+    };
+    edit_mask(&mut draft, &a(), 0, &id("m2"), &turned, None, false).unwrap();
+    let fields = &draft.materials.common_mask[0].fields;
+    assert_eq!(fields.get("true_shape"), None);
+    assert_eq!(fields["other_app"], serde_json::json!({"a": 1}));
+    assert_eq!(fields["rotation"], serde_json::json!(45.0));
+    // Nor does an edit make a new one old.
+    add_mask(&mut draft, &a(), &id("n"), &circle, None, false).unwrap();
+    let old = Mask {
+        true_shape: false,
+        ..circle
+    };
+    edit_mask(&mut draft, &a(), 1, &id("n2"), &old, None, false).unwrap();
+    let listed = segment_masks(&draft, &draft.tracks[0].segments[0]);
+    assert!(!listed[0].mask.true_shape && listed[1].mask.true_shape);
+}
+
+#[test]
 fn a_drawn_mask_keeps_its_drawing_until_it_is_given_another() {
     use cutlass_effects::{BrushStroke, MaskArt};
     let mut draft = one_clip();

@@ -263,3 +263,120 @@ fn a_filled_photo_leaves_no_line_of_the_canvas_at_an_edge() {
     }
     let _ = std::fs::remove_dir_all(path.parent().expect("folder"));
 }
+
+/// Written as a PPM when `CUTLASS_LOOK` names a folder, to look at.
+fn look(name: &str, size: (u32, u32), rgba: &[u8]) {
+    let Some(folder) = std::env::var_os("CUTLASS_LOOK") else {
+        return;
+    };
+    let mut bytes = format!("P6 {} {} 255\n", size.0, size.1).into_bytes();
+    bytes.extend(
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]]),
+    );
+    std::fs::write(PathBuf::from(folder).join(format!("{name}.ppm")), bytes).expect("written");
+}
+
+/// A photo filling a black canvas of its own shape, cut by `mask`.
+fn masked_photo(
+    path: &Path,
+    (width, height): (u32, u32),
+    mask: cutlass_effects::Mask,
+    art: Option<cutlass_effects::MaskArt>,
+) -> Draft {
+    let mut draft = placed(path);
+    draft.canvas_config.width = width as i32;
+    draft.canvas_config.height = height as i32;
+    draft.canvas_config.background = Some("#000000".to_owned());
+    draft.materials.videos[0].width = width as i32;
+    draft.materials.videos[0].height = height as i32;
+    draft.tracks[0].segments[0].clip = cutlass_model::Clip::default();
+    let mut session = cutlass_session::Session::open(draft);
+    session
+        .apply(
+            0,
+            &[cutlass_session::Request::AddMask {
+                segment_id: "photo".into(),
+                material_id: "mask".into(),
+                mask,
+                art,
+                color: false,
+            }],
+        )
+        .expect("masked");
+    session.draft().clone()
+}
+
+/// On a tall photo a line at 45 degrees leans 45 degrees and a round corner
+/// is round, on the GPU as on the CPU; a mask saved before that was so is
+/// drawn as it was, leaning past 60.
+#[test]
+fn a_turned_mask_on_a_tall_photo_leans_as_asked_and_an_old_one_as_it_did() {
+    use cutlass_effects::{BrushStroke, Mask, MaskArt, MaskShape};
+    let Some(renderer) = renderer() else { return };
+    let size = (180_u32, 320_u32);
+    let path = photo("lean", size.0, size.1);
+    let flat = vec![200_u8; (size.0 * size.1) as usize];
+    std::fs::write(&path, grey_png(size.0, size.1, &flat)).expect("grey");
+    let lit = |frame: &[u8], x: u32, y: u32| frame[((y * size.0 + x) * 4) as usize] > 100;
+    let draw = |name: &str, mask: Mask, art: Option<MaskArt>| {
+        let (gpu, cpu, _) = both(&renderer, &masked_photo(&path, size, mask, art));
+        look(name, size, &gpu);
+        for (index, (a, b)) in gpu.iter().zip(&cpu).enumerate() {
+            assert!(a.abs_diff(*b) <= 3, "{name}: byte {index}: {a} and {b}");
+        }
+        gpu
+    };
+    for (true_shape, lean) in [(true, 45.0_f64), (false, 60.64)] {
+        let line = Mask {
+            rotation: 45.0,
+            true_shape,
+            ..Mask::new(MaskShape::Linear)
+        };
+        let frame = draw(&format!("line-{true_shape}"), line, None);
+        // Where the edge crosses two columns.
+        let crossing = |x: u32| {
+            (1..size.1)
+                .find(|&y| lit(&frame, x, y) != lit(&frame, x, y - 1))
+                .expect("an edge")
+        };
+        let rise = f64::from(crossing(60)) - f64::from(crossing(120));
+        let degrees = (rise / 60.0).atan().to_degrees();
+        assert!((degrees - lean).abs() < 1.0, "{true_shape}: {degrees}");
+    }
+    // A card's corner takes as much off its side as off its top.
+    let card = Mask {
+        width: 0.8,
+        height: 0.8,
+        round: 0.5,
+        ..Mask::new(MaskShape::Rectangle)
+    };
+    let frame = draw("card", card, None);
+    let (left, top) = (18, 32);
+    let along = (left..90).find(|&x| lit(&frame, x, top + 1)).unwrap() - left;
+    let down = (top..160).find(|&y| lit(&frame, left + 1, y)).unwrap() - top;
+    assert!(along > 15 && along.abs_diff(down) <= 1, "{along} {down}");
+    // A brush's dab is as high as it is wide.
+    let dab = MaskArt::Brush {
+        strokes: vec![BrushStroke {
+            points: vec![[0.0, 0.0]],
+            size: 0.8,
+            erase: false,
+        }],
+    };
+    let frame = draw("dab", Mask::new(MaskShape::Brush), Some(dab));
+    let wide = (0..size.0).filter(|&x| lit(&frame, x, 160)).count();
+    let high = (0..size.1).filter(|&y| lit(&frame, 90, y)).count();
+    assert!(wide > 20 && wide.abs_diff(high) <= 2, "{wide} by {high}");
+    for (name, shape) in [("heart", MaskShape::Heart), ("star", MaskShape::Star)] {
+        let soft = Mask {
+            rotation: 20.0,
+            feather: 0.1,
+            ..Mask::new(shape)
+        };
+        draw(name, soft, None);
+    }
+    let _ = std::fs::remove_dir_all(path.parent().expect("folder"));
+}

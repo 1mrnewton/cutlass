@@ -85,7 +85,10 @@ pub fn add_mask(
 /// with no `art` a drawn mask keeps what it was drawn from while its shape
 /// stays. A record another clip shares is left to that clip; this clip
 /// gets its own, named `material_id`, in the same place, and its keys come
-/// along.
+/// along. Whether the mask is worked out on the clip's real shape
+/// ([`Mask::true_shape`]) is its record's to say, not `mask`'s, so a change
+/// to a mask made before that was so does not bend it; and fields the
+/// record has that a mask does not know stay.
 pub fn edit_mask(
     draft: &mut Draft,
     segment_id: &SegmentId,
@@ -107,16 +110,23 @@ pub fn edit_mask(
     let Some(id) = listed.get(index).cloned() else {
         return Err(EditError::MaskList);
     };
-    let kept = art.cloned().or_else(|| {
-        draft
-            .materials
-            .common_mask
-            .iter()
-            .find(|raw| raw.id == id)
-            .and_then(|raw| MaskArt::from_fields(&raw.fields))
-            .filter(|art| art.shape() == mask.shape)
-    });
-    let written = fields(mask, kept.as_ref());
+    let before = draft
+        .materials
+        .common_mask
+        .iter()
+        .find(|raw| raw.id == id)
+        .map(|raw| raw.fields.clone())
+        .unwrap_or_default();
+    let kept = art
+        .cloned()
+        .or_else(|| MaskArt::from_fields(&before).filter(|art| art.shape() == mask.shape));
+    let mask = Mask {
+        true_shape: Mask::from_fields(&before).map_or(mask.true_shape, |was| was.true_shape),
+        ..*mask
+    };
+    let mut written = before;
+    written.remove("art");
+    written.extend(fields(&mask, kept.as_ref()));
     if !shared(draft, &id) {
         if let Some(raw) = draft
             .materials

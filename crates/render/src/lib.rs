@@ -1266,6 +1266,7 @@ fn scaled_mask(
     cutlass_effects::CanvasMasks {
         frame: scaled_frame(masks.frame, scale),
         masks: masks.masks.clone(),
+        aspect: masks.aspect,
     }
 }
 

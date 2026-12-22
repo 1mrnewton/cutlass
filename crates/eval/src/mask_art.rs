@@ -21,6 +21,8 @@ use cutlass_lottie::{Edge, LineCap, LineJoin, Outline, Pen, coverage, fill_edges
 pub(crate) const MAX_ART_EDGE: u32 = 1_024;
 /// The smallest.
 const MIN_ART_EDGE: u32 = 16;
+/// The thinnest the shorter side of a long, thin picture is.
+const MIN_THIN_EDGE: u32 = 4;
 /// Picture sizes go up in steps of this many pixels.
 const ART_STEP: u32 = 32;
 /// The most pictures kept; past it they all go.
@@ -33,9 +35,22 @@ fn kept() -> &'static Mutex<HashMap<u64, ArtPicture>> {
     KEPT.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// `art`'s picture for `mask` on a `canvas`-sized frame, the clip taken
-/// to fill the canvas. `None` when it draws nothing.
-pub(crate) fn art_picture(art: &MaskArt, mask: &Mask, canvas: (u32, u32)) -> Option<ArtPicture> {
+/// `art`'s picture for `mask` on a clip of `aspect` that fits a `canvas`.
+/// `None` when it draws nothing.
+///
+/// For a mask kept to the clip's real shape the picture has that shape, so
+/// a brush's dabs are round and the feather as wide each way. One made
+/// before masks were is drawn as it was: the clip taken to fill the canvas,
+/// each side of the picture sized by itself.
+pub(crate) fn art_picture(
+    art: &MaskArt,
+    mask: &Mask,
+    canvas: (u32, u32),
+    aspect: f32,
+) -> Option<ArtPicture> {
+    if mask.true_shape {
+        return true_picture(art, mask, canvas, aspect);
+    }
     // The feather in box parts, as a shape's feather is measured.
     let soft = (mask.feather * 0.5 / mask.width.min(mask.height).max(1e-3)).clamp(0.0, MAX_SOFT);
     let reach = 1.0 + soft;
@@ -50,10 +65,51 @@ pub(crate) fn art_picture(art: &MaskArt, mask: &Mask, canvas: (u32, u32)) -> Opt
             .clamp(MIN_ART_EDGE, MAX_ART_EDGE)
     };
     let (width, height) = (side(mask.width, canvas.0), side(mask.height, canvas.1));
+    // The feather's blur: about the width a shape's feather spreads.
+    #[allow(clippy::cast_precision_loss)]
+    let radius = soft * width as f32 * 0.5 / reach * 0.6;
+    kept_picture(art, (width, height), reach, radius)
+}
+
+/// As [`art_picture`], for a mask kept to the clip's real shape: the
+/// longer side is in steps, and the other keeps the box's shape.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn true_picture(art: &MaskArt, mask: &Mask, canvas: (u32, u32), aspect: f32) -> Option<ArtPicture> {
+    let (across, up) = mask.halves(aspect);
+    // Half the box, in the clip's shorter half.
+    let (half_w, half_h) = (mask.width.max(1e-4) * across, mask.height.max(1e-4) * up);
+    let soft = (mask.feather * 0.5 / half_w.min(half_h).max(1e-3)).clamp(0.0, MAX_SOFT);
+    let reach = 1.0 + soft;
+    // The clip's shorter side on the canvas, in pixels.
+    let shorter = (canvas.0 as f32 / across).min(canvas.1 as f32 / up);
+    let longest = half_w.max(half_h);
+    let pixels = (longest * shorter * reach).clamp(1.0, f32::from(u16::MAX));
+    let longer = (pixels.ceil() as u32)
+        .div_ceil(ART_STEP)
+        .saturating_mul(ART_STEP)
+        .clamp(MIN_ART_EDGE, MAX_ART_EDGE);
+    let side = |half: f32| ((longer as f32 * half / longest).round() as u32).max(MIN_THIN_EDGE);
+    let (width, height) = (side(half_w), side(half_h));
+    let radius = soft * half_w.min(half_h) / half_w * width as f32 * 0.5 / reach * 0.6;
+    kept_picture(art, (width, height), reach, radius)
+}
+
+/// `art` drawn `width` by `height`, its box reaching `reach` past itself,
+/// blurred by `radius` pixels: the one kept from before, or a new one.
+fn kept_picture(
+    art: &MaskArt,
+    (width, height): (u32, u32),
+    reach: f32,
+    radius: f32,
+) -> Option<ArtPicture> {
     let key = {
         let mut hasher = DefaultHasher::new();
         hash_art(art, &mut hasher);
-        (width, height, soft.to_bits()).hash(&mut hasher);
+        (width, height, reach.to_bits(), radius.to_bits()).hash(&mut hasher);
         hasher.finish()
     };
     if let Ok(kept) = kept().lock()
@@ -61,7 +117,7 @@ pub(crate) fn art_picture(art: &MaskArt, mask: &Mask, canvas: (u32, u32)) -> Opt
     {
         return Some(picture.clone());
     }
-    let picture = draw(art, width, height, reach, soft)?;
+    let picture = draw(art, width, height, reach, radius)?;
     if let Ok(mut kept) = kept().lock() {
         if kept.len() >= MAX_KEPT {
             kept.clear();
@@ -112,7 +168,7 @@ fn hash_art(art: &MaskArt, hasher: &mut DefaultHasher) {
     }
 }
 
-fn draw(art: &MaskArt, width: u32, height: u32, reach: f32, soft: f32) -> Option<ArtPicture> {
+fn draw(art: &MaskArt, width: u32, height: u32, reach: f32, radius: f32) -> Option<ArtPicture> {
     #[allow(clippy::cast_precision_loss)]
     let (w, h) = (width as f32, height as f32);
     // A box point, -1 to 1 with y up, as a picture pixel.
@@ -204,8 +260,7 @@ fn draw(art: &MaskArt, width: u32, height: u32, reach: f32, soft: f32) -> Option
             add(&fill_edges(&shapes), false);
         }
     }
-    // The feather's blur: about the width a shape's feather spreads.
-    let radius = soft * w * 0.5 / reach * 0.6;
+    // The feather's blur.
     let cover = if radius >= 0.5 {
         cutlass_picture::blur_mask(&cover, width as usize, height as usize, radius)
     } else {
@@ -283,7 +338,7 @@ mod tests {
     #[test]
     fn a_pen_outline_keeps_inside_and_not_outside() {
         let mask = Mask::new(MaskShape::Pen);
-        let picture = art_picture(&diamond(), &mask, (320, 320)).unwrap();
+        let picture = art_picture(&diamond(), &mask, (320, 320), 320.0 / 320.0).unwrap();
         assert!(picture.coverage(0.0, 0.0) > 0.99);
         assert!(picture.coverage(0.35, 0.35) > 0.9);
         assert!(picture.coverage(0.6, 0.6) < 0.01);
@@ -304,7 +359,13 @@ mod tests {
                 line(0.5, 0.1, false),
             ],
         };
-        let picture = art_picture(&art, &Mask::new(MaskShape::Brush), (400, 400)).unwrap();
+        let picture = art_picture(
+            &art,
+            &Mask::new(MaskShape::Brush),
+            (400, 400),
+            400.0 / 400.0,
+        )
+        .unwrap();
         // Painted either side of the rubbed-out middle.
         assert!(picture.coverage(0.0, 0.15) > 0.9);
         assert!(picture.coverage(0.0, -0.15) > 0.9);
@@ -319,7 +380,13 @@ mod tests {
                 erase: false,
             }],
         };
-        let spot = art_picture(&dab, &Mask::new(MaskShape::Brush), (400, 400)).unwrap();
+        let spot = art_picture(
+            &dab,
+            &Mask::new(MaskShape::Brush),
+            (400, 400),
+            400.0 / 400.0,
+        )
+        .unwrap();
         assert!(spot.coverage(0.0, 0.0) > 0.99);
         assert!(spot.coverage(0.2, 0.0) > 0.9);
         assert!(spot.coverage(0.2, 0.2) < 0.05);
@@ -332,8 +399,8 @@ mod tests {
             feather: 0.4,
             ..sharp
         };
-        let hard = art_picture(&diamond(), &sharp, (320, 320)).unwrap();
-        let blurred = art_picture(&diamond(), &soft, (320, 320)).unwrap();
+        let hard = art_picture(&diamond(), &sharp, (320, 320), 320.0 / 320.0).unwrap();
+        let blurred = art_picture(&diamond(), &soft, (320, 320), 320.0 / 320.0).unwrap();
         assert!(blurred.reach > hard.reach);
         // Just inside the edge is softer, just outside it is no longer bare.
         assert!(blurred.coverage(0.35, 0.35) < hard.coverage(0.35, 0.35));
@@ -363,7 +430,7 @@ mod tests {
                 },
             ],
         };
-        let first = art_picture(&art, &mask, (640, 360)).unwrap();
+        let first = art_picture(&art, &mask, (640, 360), 640.0 / 360.0).unwrap();
         // Moved and turned, the same picture serves; only its size or its
         // drawing draws it again.
         let moved = Mask {
@@ -372,11 +439,11 @@ mod tests {
             ..mask
         };
         for _ in 0..10 {
-            let again = art_picture(&art, &moved, (640, 360)).unwrap();
+            let again = art_picture(&art, &moved, (640, 360), 640.0 / 360.0).unwrap();
             assert!(Arc::ptr_eq(&again.alpha, &first.alpha));
         }
         let grown = Mask { width: 2.0, ..mask };
-        let larger = art_picture(&art, &grown, (640, 360)).unwrap();
+        let larger = art_picture(&art, &grown, (640, 360), 640.0 / 360.0).unwrap();
         assert!(larger.width > first.width);
         assert!(!Arc::ptr_eq(&larger.alpha, &first.alpha));
     }
@@ -400,7 +467,8 @@ mod tests {
         );
         assert!(points.clone().any(|[x, _]| *x < -0.99));
         assert!(points.clone().any(|[_, y]| *y > 0.99));
-        let picture = art_picture(&art, &Mask::new(MaskShape::Text), (640, 360)).unwrap();
+        let picture =
+            art_picture(&art, &Mask::new(MaskShape::Text), (640, 360), 640.0 / 360.0).unwrap();
         let covered = picture.alpha.iter().filter(|value| **value > 128).count();
         assert!(covered > picture.alpha.len() / 10, "{covered}");
         assert!(covered < picture.alpha.len() * 9 / 10, "{covered}");

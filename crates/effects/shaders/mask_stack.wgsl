@@ -33,11 +33,12 @@ fn stack_art(m: StackMask, pixel: vec2<f32>) -> f32 {
     let turn = radians(m.shape1.x);
     let s = sin(turn);
     let c = cos(turn);
-    let du = u - m.shape0.x;
-    let dv = v - m.shape0.y;
+    let halves = mask_halves(m.shape1.w);
+    let du = (u - m.shape0.x) * halves.x;
+    let dv = (v - m.shape0.y) * halves.y;
     let reach = m.art0.z;
-    let x = (c * du + s * dv) / max(m.shape0.z, 1e-4) / reach;
-    let y = (-s * du + c * dv) / max(m.shape0.w, 1e-4) / reach;
+    let x = (c * du + s * dv) / (max(m.shape0.z, 1e-4) * halves.x) / reach;
+    let y = (-s * du + c * dv) / (max(m.shape0.w, 1e-4) * halves.y) / reach;
     var keep = 0.0;
     if (x >= -1.0 && x <= 1.0 && y >= -1.0 && y <= 1.0) {
         let w = m.art1.x;

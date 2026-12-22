@@ -82,9 +82,9 @@ pub use mask::{
     ArtPicture, BrushStroke, CANVAS_MASK_FLOATS, COLOR_MASK, CanvasMask, CanvasMasks, DrawnMask,
     ListedMask, MASK, MASK_WGSL, MAX_ART_POINTS, MAX_MASK_TEXT, MAX_STACK, MAX_STROKES, Mask,
     MaskArt, MaskFrame, MaskMode, MaskShape, STACK_FLOATS, STACK_WGSL, apply_drawn, apply_masks,
-    art_fits, drawn_coverage, flat_frame, frame_point, limit_drawn, limit_masks, listed_mask,
-    listed_masks, masks_at, scaled_frame, segment_color_mask, segment_color_masks, segment_mask,
-    segment_masks, stack_coverage,
+    art_fits, clip_aspect, clip_halves, drawn_coverage, flat_frame, frame_point, limit_drawn,
+    limit_masks, listed_mask, listed_masks, masks_at, scaled_frame, segment_color_mask,
+    segment_color_masks, segment_mask, segment_masks, stack_coverage,
 };
 pub use matting::{
     Brush, MATTING, Matting, MattingMode, Pick, PickClick, Stroke, StrokeStyle, segment_matting,

@@ -1574,8 +1574,10 @@ mod tests {
             .flat_map(|track| &track.segments)
             .find(|segment| segment.id == clip)
             .unwrap();
-        let frame =
-            ClipFrame(crate::clip_frame(draft, segment, Micros(0), (320, 180)).expect("seen"));
+        let frame = ClipFrame(
+            crate::clip_frame(draft, segment, Micros(0), (320, 180)).expect("seen"),
+            cutlass_effects::clip_aspect(draft, segment, Micros(0)),
+        );
         // Seen in 3D, not flat.
         assert!(frame.0[6] != 0.0 || frame.0[7] != 0.0, "{:?}", frame.0);
         let handles = cutlass_editor::mask_handles(&mask, &frame).expect("handles");
@@ -2122,7 +2124,7 @@ mod tests {
                 // The circle's own coverage at this pixel's clip point.
                 let cover = frame_map
                     .apply(x as f64 + 0.5, y as f64 + 0.5)
-                    .map_or(0.0, |(u, v)| circle.coverage(u as f32, v as f32));
+                    .map_or(0.0, |(u, v)| circle.coverage(u as f32, v as f32, 1.0));
                 if cover > 0.99 {
                     assert_eq!(pixel, [255, 0, 0, 255], "{x} {y} inside");
                     inside += 1;

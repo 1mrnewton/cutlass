@@ -1,11 +1,12 @@
 {
-  "version": 1,
+  "version": 7,
   "id": "zoom-blur",
   "name": "Zoom Blur",
   "category": "Blur",
   "preview": "road",
   "controls": [
-    {"id": "blur", "name": "Blur", "default": 1, "min": 0, "max": 3, "unit": "percent", "scale": [[0, "amount"]]}
+    {"id": "blur", "name": "Blur", "default": 1, "min": 0, "max": 3, "unit": "percent", "scale": [[0, "amount"]]},
+    {"id": "clear", "name": "Clear Centre", "default": 0, "min": 0, "max": 0.5, "unit": "percent", "set": [[0, "clear"]]}
   ],
   "passes": [
     { "block": "zoom_blur", "params": {"amount": 0.15} }

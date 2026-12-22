@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "id": "focus-drop",
+  "name": "Focus Drop",
+  "category": "Blur",
+  "preview": "portrait",
+  "poster": 0.06,
+  "controls": [
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
+    {"id": "blur", "name": "Blur", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[1, "length"]]},
+    {"id": "angle", "name": "Angle", "default": 90, "min": -180, "max": 180, "unit": "degrees", "set": [[1, "angle"]]}
+  ],
+  "passes": [
+    {"block": "transform", "params": {"scale": {"keys": [[0, 1.12], [0.3, 1]], "ease": ["out"]}}},
+    {"block": "motion_blur", "params": {"length": {"keys": [[0, 0.1], [0.3, 0]], "ease": ["out"]}, "angle": 90}}
+  ]
+}

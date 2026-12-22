@@ -20,6 +20,8 @@ pub mod blend;
 pub mod catalog;
 pub mod chain;
 pub mod chroma;
+#[cfg(test)]
+mod control_tests;
 pub mod controls;
 pub mod correction;
 pub mod crossing;
@@ -53,7 +55,7 @@ pub use catalog::{
 };
 pub use chain::{MAX_JOINED, StackedEffect, join_effects};
 pub use chroma::{CHROMA, Chroma, parse_hex, segment_chroma};
-pub use controls::{keyed_controls, store_control, stored_controls};
+pub use controls::{keyed_controls, store_control, store_new_controls, stored_controls};
 pub use correction::{
     COLOR_CORRECTION, CORRECTION_START, Correction, correction_params, read_correction,
     segment_correction,
@@ -109,8 +111,8 @@ pub use recipe::{
     ControlUnit, Curve, EASE_VERSION, EFFECT_CATEGORIES, Ease, Jitter, LEFT, MAX_CONTROLS,
     MAX_JITTER_RATE, MAX_KEYS, MAX_PASSES, MAX_RECIPE_BYTES, MAX_SAVED, MAX_VALUES, NOISE_VERSION,
     ORIGINAL, PACKED_WHITE, PICTURE_VERSION, Param, Pass, RECIPE_PREFIX, RECIPE_VERSION, Recipe,
-    RecipeError, SUBJECT_FRAME, Step, Target, Wave, bundled, bundled_recipe, gap_ease,
-    steps_read_subject,
+    RecipeError, SUBJECT_FRAME, SWITCH_VERSION, Step, Target, Wave, bundled, bundled_recipe,
+    gap_ease, steps_read_subject,
 };
 pub use relight::{
     CUSTOM_COLOR, Light, Lighting, MAX_LIGHTS, RELIGHT_PRESETS, RELIGHT_UNIFORM_BYTES,

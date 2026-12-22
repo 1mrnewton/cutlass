@@ -29,8 +29,9 @@ use serde::{Deserialize, Serialize};
 /// version 3 kept pictures and [`Block::Blend`], version 4 the clock curve,
 /// version 5 the noise blocks ([`Block::Fractal`] and those that read a
 /// map), version 6 the blocks that lay copies ([`Block::Pattern`] and
-/// [`Block::Emitter`]) and colour controls.
-pub const RECIPE_VERSION: u32 = 6;
+/// [`Block::Emitter`]) and colour controls, version 7 switches, controls
+/// that play a recipe backwards, and colours that set separate channels.
+pub const RECIPE_VERSION: u32 = 7;
 /// The first version whose keys may name an [`Ease`].
 pub const EASE_VERSION: u32 = 2;
 /// The first version whose passes may save and blend pictures.
@@ -42,6 +43,10 @@ pub const NOISE_VERSION: u32 = 5;
 /// The first version whose passes may run the blocks that lay copies,
 /// and whose controls may be colours.
 pub const COPIES_VERSION: u32 = 6;
+/// The first version whose controls may be switches or play the recipe
+/// backwards, whose colour controls may set `red`, `green` and `blue`
+/// apart, and that has the parameters [`param_since`] names.
+pub const SWITCH_VERSION: u32 = 7;
 /// The most names one list of passes may save pictures under.
 pub const MAX_SAVED: usize = 3;
 /// The picture as it entered the effect, which a blend may always read.
@@ -124,7 +129,7 @@ pub enum Block {
     /// Darken all but a soft circle of light.
     Spotlight,
     /// Show the picture only on one side of a moving edge: a wipe, an iris
-    /// or blinds. The rest is black.
+    /// or blinds. The rest is clear.
     Reveal,
     /// Scale across and down apart, optionally black past the picture.
     Stretch,
@@ -337,11 +342,15 @@ const MIRROR: &[Param] = &[param("side", 0.0, 0.0, 3.0)];
 const PIXELATE: &[Param] = &[param("size", 0.0, 0.0, 0.25)];
 const INVERT: &[Param] = &[param("amount", 1.0, 0.0, 1.0)];
 /// `amount` is how far toward the point a pixel is smeared; `x` and `y`
-/// move the point from the middle.
+/// move the point from the middle. `clear` keeps a circle round the point
+/// sharp: its radius in shorter sides, the smear full at four times that.
+/// `fringe` pulls red and blue apart along the smear.
 const ZOOM_BLUR: &[Param] = &[
     param("amount", 0.0, 0.0, 0.5),
     param("x", 0.0, -0.5, 0.5),
     param("y", 0.0, -0.5, 0.5),
+    param("clear", 0.0, 0.0, 0.5),
+    param("fringe", 0.0, 0.0, 0.1),
 ];
 /// `length` is a fraction of the shorter side; `angle` 0 is across.
 const MOTION_BLUR: &[Param] = &[
@@ -387,7 +396,8 @@ const GLOW: &[Param] = &[
     param("blue", 1.0, 0.0, 1.0),
 ];
 /// `x` and `y` place the light from the middle, in frames; `size` is a
-/// fraction of the shorter side.
+/// fraction of the shorter side. `spare` holds the light back where the
+/// picture is bright already.
 const LIGHT_LEAK: &[Param] = &[
     param("amount", 0.0, 0.0, 1.0),
     param("x", 0.0, -1.5, 1.5),
@@ -396,6 +406,7 @@ const LIGHT_LEAK: &[Param] = &[
     param("red", 1.0, 0.0, 1.0),
     param("green", 0.5, 0.0, 1.0),
     param("blue", 0.2, 0.0, 1.0),
+    param("spare", 0.0, 0.0, 1.0),
 ];
 const HUE: &[Param] = &[param("degrees", 0.0, -180.0, 180.0)];
 /// Whole copies across and down.
@@ -585,7 +596,8 @@ pub const BLEND_PLAIN_MODES: f32 = 4.0;
 /// `time` moves the light; `side` is the edge it comes from, in turns (0
 /// right, 0.25 bottom, 0.5 left, 0.75 top), or under 0 to let the seed
 /// pick. `second` is how much of the second light shows, in its own
-/// colour (`red2`, `green2`, `blue2`).
+/// colour (`red2`, `green2`, `blue2`). `spare` holds the light back where
+/// the picture is bright already.
 const LEAK: &[Param] = &[
     param("amount", 0.0, 0.0, 2.0),
     param("time", 0.0, 0.0, 86_400.0),
@@ -598,6 +610,7 @@ const LEAK: &[Param] = &[
     param("red2", 1.0, 0.0, 1.0),
     param("green2", 0.16, 0.0, 1.0),
     param("blue2", 0.42, 0.0, 1.0),
+    param("spare", 0.0, 0.0, 1.0),
 ];
 
 /// `progress` 0 to 1 carries the light across: white at 0.5, gone at
@@ -936,7 +949,8 @@ const SUBJECT_AURA: &[Param] = &[
 ];
 
 /// `height` is how tall the flames grow, in shorter sides. `cool` 1 burns
-/// blue instead of orange.
+/// blue instead of orange. `red`, `green` and `blue`, once none is below 0,
+/// burn that colour instead of either.
 const SUBJECT_FLAMES: &[Param] = &[
     param("amount", 1.0, 0.0, 2.0),
     param("height", 0.12, 0.0, 0.4),
@@ -944,6 +958,9 @@ const SUBJECT_FLAMES: &[Param] = &[
     param("seed", 1.0, 0.0, 1000.0),
     param("wild", 1.0, 0.0, 2.0),
     param("cool", 0.0, 0.0, 1.0),
+    param("red", -1.0, -1.0, 1.0),
+    param("green", -1.0, -1.0, 1.0),
+    param("blue", -1.0, -1.0, 1.0),
 ];
 
 /// `spread` is how far from the edge sparks are born, in shorter sides.
@@ -1613,6 +1630,8 @@ pub enum ControlUnit {
     Degrees,
     /// A colour, `0xRRGGBB` as a whole number.
     Colour,
+    /// Off at 0 and on at 1, nothing between.
+    Switch,
 }
 
 /// A pass's parameter a control acts on: the pass's place in the recipe
@@ -1624,6 +1643,11 @@ pub struct Target(pub usize, pub String);
 /// Intensity. Its value plays the effect faster (`speed`), multiplies
 /// parameters as the recipe writes them (`scale`), or replaces them
 /// (`set`). A value is kept to the parameter's range.
+///
+/// A colour control that sets a pass's `red`, `green` or `blue` (or the
+/// second of them, `red2` and so on) gives each its own part of the colour,
+/// so one control paints several passes. At its default every pass keeps
+/// the colour the recipe writes for it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Control {
@@ -1639,6 +1663,15 @@ pub struct Control {
     /// The value multiplies the effect's own time.
     #[serde(default, skip_serializing_if = "is_false")]
     pub speed: bool,
+    /// On, the recipe's keyed values run backwards, from where its run ends
+    /// to where it starts, so what a reveal shows it takes away. Clocks,
+    /// waves and jitters still run forwards.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reverse: bool,
+    /// What an effect placed before it had this control plays, when that is
+    /// not the default: an old project keeps the look it was made with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unset: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scale: Vec<Target>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1653,10 +1686,10 @@ impl Control {
     /// multiplies the effect's own time, so a key on it would jump the
     /// effect back and forth rather than speed it up. Nor can a colour:
     /// between two colours packed as whole numbers a key would pass
-    /// through unrelated ones.
+    /// through unrelated ones. Nor a switch: it has nothing between.
     #[must_use]
     pub fn keyable(&self) -> bool {
-        !self.speed && self.unit != ControlUnit::Colour
+        !self.speed && !matches!(self.unit, ControlUnit::Colour | ControlUnit::Switch)
     }
 
     /// `value` kept inside this control's range; the default when it is
@@ -1667,12 +1700,70 @@ impl Control {
             return self.default;
         }
         let value = value.clamp(self.min, self.max);
-        // A colour is a whole number; one between is no colour.
-        if self.unit == ControlUnit::Colour {
+        // A colour is a whole number; one between is no colour. A switch is
+        // off or on.
+        if matches!(self.unit, ControlUnit::Colour | ControlUnit::Switch) {
             value.round()
         } else {
             value
         }
+    }
+
+    /// What `value` of this control sets the parameter `name` to: the value
+    /// itself, or a colour's own channel. `None` leaves what the recipe
+    /// writes: a colour at its default, where each pass has its own shade.
+    pub(crate) fn sets(&self, name: &str, value: f32) -> Option<f32> {
+        if self.unit != ControlUnit::Colour {
+            return Some(value);
+        }
+        let Some(shift) = channel_shift(name) else {
+            return Some(value);
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let packed = value as u32;
+        #[allow(clippy::cast_precision_loss)]
+        let channel = ((packed >> shift) & 0xff) as f32 / 255.0;
+        (value != self.default).then_some(channel)
+    }
+
+    /// The first recipe format that may hold this control.
+    fn since(&self, passes: &[Pass]) -> u32 {
+        let targets = || self.scale.iter().chain(&self.set);
+        let colour = self.unit == ControlUnit::Colour;
+        let channels = colour && targets().any(|Target(_, name)| channel_shift(name).is_some());
+        let named = targets()
+            .filter_map(|Target(pass, name)| Some(param_since(passes.get(*pass)?.block, name)))
+            .max()
+            .unwrap_or(1);
+        if channels || self.reverse || self.unset.is_some() || self.unit == ControlUnit::Switch {
+            SWITCH_VERSION
+        } else if colour {
+            COPIES_VERSION.max(named)
+        } else {
+            named
+        }
+    }
+}
+
+/// How far down a packed colour the channel a parameter names sits; `None`
+/// for one that is no channel, or that takes the whole colour.
+fn channel_shift(name: &str) -> Option<u32> {
+    match name {
+        "red" | "red2" => Some(16),
+        "green" | "green2" => Some(8),
+        "blue" | "blue2" => Some(0),
+        _ => None,
+    }
+}
+
+/// The first recipe format that may name `block`'s parameter `name`, when
+/// it came after the block did.
+fn param_since(block: Block, name: &str) -> u32 {
+    match (block, name) {
+        (Block::ZoomBlur, "clear" | "fringe")
+        | (Block::LightLeak | Block::Leak, "spare")
+        | (Block::SubjectFlames, "red" | "green" | "blue") => SWITCH_VERSION,
+        _ => 1,
     }
 }
 
@@ -1997,19 +2088,16 @@ impl Recipe {
         } else {
             1
         };
-        let colours = if self
+        let controls = self
             .controls
             .iter()
-            .any(|control| control.unit == ControlUnit::Colour)
-        {
-            COPIES_VERSION
-        } else {
-            1
-        };
+            .map(|control| control.since(&self.passes))
+            .max()
+            .unwrap_or(1);
         least_version(self.passes.iter().flat_map(|pass| pass.params.values()))
             .max(passes_version(&self.passes))
             .max(leaves)
-            .max(colours)
+            .max(controls)
     }
 
     /// The slot the picture it leaves is kept in, as [`Step::save`] counts
@@ -2063,7 +2151,23 @@ impl Recipe {
                     && control.default.fract() == 0.0
                     && control.scale.is_empty()
                     && !control.speed);
+            // A switch is 0 or 1. One that plays the recipe backwards does
+            // only that, and needs keys that read the same from the end.
+            let switch_ok = control.unit != ControlUnit::Switch
+                || (control.min == 0.0 && control.max == 1.0 && control.default.fract() == 0.0);
+            let reverse_ok = !control.reverse
+                || (control.unit == ControlUnit::Switch
+                    && !control.speed
+                    && control.scale.is_empty()
+                    && control.set.is_empty()
+                    && reversible(&self.passes));
+            let unset_ok = control
+                .unset
+                .is_none_or(|value| value.is_finite() && control.clamp(value) == value);
             if !id_ok
+                || !switch_ok
+                || !reverse_ok
+                || !unset_ok
                 || repeated
                 || !range_ok
                 || !name_ok
@@ -2168,22 +2272,21 @@ impl Recipe {
 
     /// The keyed part of [`Self::run`].
     fn keyed_run(&self) -> Option<f32> {
-        let mut run: Option<f32> = None;
-        for curve in self.passes.iter().flat_map(|pass| pass.params.values()) {
-            let Curve::Keys { keys, repeat, .. } = curve else {
-                continue;
-            };
-            let changes = keys
-                .windows(2)
-                .filter(|pair| pair[0][1] != pair[1][1])
-                .map(|pair| pair[1][0])
-                .fold(0.0_f32, f32::max);
-            let ends = repeat.map_or(changes, |period| changes.min(period));
-            if ends > 0.0 {
-                run = Some(run.map_or(ends, |run| run.max(ends)));
-            }
+        keyed_run(&self.passes)
+    }
+
+    /// The moment the keyed values are read at when the recipe's own clock
+    /// is at `seconds`: counted back from the end of the run while a
+    /// control plays it backwards.
+    fn keyed_seconds(&self, seconds: f32, controls: &BTreeMap<String, f32>) -> f32 {
+        let backwards = self
+            .controls
+            .iter()
+            .any(|control| control.reverse && control_value(control, controls) > 0.5);
+        match self.keyed_run() {
+            Some(run) if backwards => (run - seconds).max(0.0),
+            _ => seconds,
         }
-        run
     }
 
     /// Every pass at `time` from the start of an effect clip `length`
@@ -2210,6 +2313,7 @@ impl Recipe {
     /// already counted, with the controls set to `controls`.
     fn steps_in(&self, seconds: f32, controls: &BTreeMap<String, f32>) -> Vec<Step> {
         let value_of = |control: &Control| control_value(control, controls);
+        let keyed = self.keyed_seconds(seconds, controls);
         let mut kept = Kept::default();
         self.passes
             .iter()
@@ -2217,10 +2321,13 @@ impl Recipe {
             .map(|(index, pass)| {
                 let mut values = [0.0; MAX_VALUES];
                 for (slot, param) in values.iter_mut().zip(pass.block.params()) {
-                    let mut value = pass
-                        .params
-                        .get(param.name)
-                        .map_or(param.default, |curve| curve.at(seconds));
+                    let mut value =
+                        pass.params
+                            .get(param.name)
+                            .map_or(param.default, |curve| match curve {
+                                Curve::Keys { .. } => curve.at(keyed),
+                                curve => curve.at(seconds),
+                            });
                     let aims = |targets: &[Target]| {
                         targets
                             .iter()
@@ -2230,8 +2337,10 @@ impl Recipe {
                         if aims(&control.scale) {
                             value *= value_of(control);
                         }
-                        if aims(&control.set) {
-                            value = value_of(control);
+                        if aims(&control.set)
+                            && let Some(set) = control.sets(param.name, value_of(control))
+                        {
+                            value = set;
                         }
                     }
                     *slot = value.clamp(param.min, param.max);
@@ -2245,6 +2354,78 @@ impl Recipe {
                 }
             })
             .collect()
+    }
+}
+
+/// How long the keyed values of `passes` change for, in seconds, as
+/// [`Recipe::run`] counts it.
+pub(crate) fn keyed_run(passes: &[Pass]) -> Option<f32> {
+    let mut run: Option<f32> = None;
+    for curve in passes.iter().flat_map(|pass| pass.params.values()) {
+        let Curve::Keys { keys, repeat, .. } = curve else {
+            continue;
+        };
+        let changes = keys
+            .windows(2)
+            .filter(|pair| pair[0][1] != pair[1][1])
+            .map(|pair| pair[1][0])
+            .fold(0.0_f32, f32::max);
+        let ends = repeat.map_or(changes, |period| changes.min(period));
+        if ends > 0.0 {
+            run = Some(run.map_or(ends, |run| run.max(ends)));
+        }
+    }
+    run
+}
+
+/// Whether `passes` have a run, and one that [`backwards`] can write out:
+/// no loop, and no ease that has no mirror image.
+fn reversible(passes: &[Pass]) -> bool {
+    let plain = passes
+        .iter()
+        .flat_map(|pass| pass.params.values())
+        .all(|curve| match curve {
+            Curve::Keys { repeat, ease, .. } => {
+                repeat.is_none() && ease.iter().all(|ease| mirrored(*ease).is_some())
+            }
+            _ => true,
+        });
+    plain && keyed_run(passes).is_some()
+}
+
+/// The ease that crosses a gap as `ease` does when it is run backwards.
+fn mirrored(ease: Ease) -> Option<Ease> {
+    match ease {
+        Ease::Linear | Ease::InOut => Some(ease),
+        Ease::In => Some(Ease::Out),
+        Ease::Out => Some(Ease::In),
+        Ease::Hold | Ease::Overshoot | Ease::Bounce | Ease::Spring => None,
+    }
+}
+
+/// `curve` as it runs when a `run` seconds long recipe plays backwards;
+/// only its keys turn round.
+pub(crate) fn backwards(curve: &Curve, run: f32) -> Curve {
+    let Curve::Keys { keys, repeat, ease } = curve else {
+        return curve.clone();
+    };
+    let gaps = keys.len().saturating_sub(1);
+    let ease: Vec<Ease> = if ease.is_empty() {
+        Vec::new()
+    } else {
+        (0..gaps)
+            .rev()
+            .map(|gap| mirrored(gap_ease(ease, gap)).unwrap_or_default())
+            .collect()
+    };
+    Curve::Keys {
+        keys: keys
+            .iter()
+            .rev()
+            .map(|[time, value]| [(run - time).max(0.0), *value])
+            .collect(),
+        repeat: *repeat,
+        ease,
     }
 }
 
@@ -2369,8 +2550,15 @@ pub(crate) fn passes_version<'a>(passes: impl IntoIterator<Item = &'a Pass>) -> 
             } else {
                 1
             };
+            let named = pass
+                .params
+                .keys()
+                .map(|name| param_since(pass.block, name))
+                .max()
+                .unwrap_or(1);
             pass.block
                 .since()
+                .max(named)
                 .max(if kept { PICTURE_VERSION } else { 1 })
                 .max(left)
         })
@@ -2559,7 +2747,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 276] = [
+const BUNDLED_FILES: [&str; 280] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2836,6 +3024,10 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/burning-edge.json"),
     include_str!("../recipes/endless-scroll.json"),
     include_str!("../recipes/flow-warp.json"),
+    include_str!("../recipes/focus-drop.json"),
+    include_str!("../recipes/edge-rush.json"),
+    include_str!("../recipes/negative-stutter.json"),
+    include_str!("../recipes/color-flash.json"),
 ];
 
 /// The recipes that ship in the app, in picker order.

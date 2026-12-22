@@ -2816,7 +2816,7 @@ mod tests {
     fn a_reveal_shows_only_what_it_has_reached_and_a_stretch_can_leave_black() {
         let Some(renderer) = renderer() else { return };
         let white = solid((8, 1), [255, 255, 255, 255]);
-        let black = solid((8, 1), [0, 0, 0, 255]);
+        let clear = solid((8, 1), [0; 4]);
         close(
             &draw(
                 &renderer,
@@ -2824,7 +2824,7 @@ mod tests {
                 (8, 1),
                 &[step(Block::Reveal, &[(0, 0.0)])],
             ),
-            &black,
+            &clear,
         );
         let half = draw(
             &renderer,
@@ -2834,7 +2834,7 @@ mod tests {
         );
         close(
             &half,
-            &[solid((4, 1), [255; 4]), solid((4, 1), [0, 0, 0, 255])].concat(),
+            &[solid((4, 1), [255; 4]), solid((4, 1), [0; 4])].concat(),
         );
         let narrow = draw(
             &renderer,

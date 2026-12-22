@@ -116,7 +116,7 @@ mod tests {
             catalog_search("recipe/light-leak"),
             [
                 "effect recipe/light-leak Light Leak (controls: speed 0.25 to 3 default 1, \
-              intensity 0 to 2 default 1; runs 3 s, fits)"
+              intensity 0 to 2 default 1, spare 0 to 1 default 0; runs 3 s, fits)"
             ]
         );
         let shake = catalog_search("recipe/shake ");

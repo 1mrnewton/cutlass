@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "id": "negative-stutter",
+  "name": "Negative Stutter",
+  "category": "Glitch",
+  "preview": "street",
+  "poster": 0.05,
+  "controls": [
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+  ],
+  "passes": [
+    {"block": "grade", "params": {"saturation": {"keys": [[0, 1], [0.0333, 0], [0.0999, 1]], "repeat": 1, "ease": ["hold", "hold"]}}},
+    {"block": "invert", "params": {"amount": {"keys": [[0, 1], [0.0666, 0]], "repeat": 1, "ease": ["hold"]}}}
+  ]
+}

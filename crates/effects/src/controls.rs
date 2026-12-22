@@ -2,7 +2,9 @@
 //!
 //! They live in the material's `adjust_params` as a list of
 //! `{"name", "default_value", "value"}`, the shape the reference keeps an
-//! effect's settings in. A control with no entry is at its default.
+//! effect's settings in. A control with no entry is at its default, or at
+//! its `unset` value when it has one: the material is then older than the
+//! control.
 
 use std::collections::BTreeMap;
 
@@ -14,21 +16,40 @@ use serde_json::{Value, json};
 /// The control values stored on `effect`, by control id.
 #[must_use]
 pub fn stored_controls(effect: &MaterialVideoEffect) -> BTreeMap<String, f32> {
-    let Some(Value::Array(entries)) = &effect.adjust_params else {
-        return BTreeMap::new();
+    let mut stored: BTreeMap<String, f32> = match &effect.adjust_params {
+        Some(Value::Array(entries)) => entries
+            .iter()
+            .filter_map(|entry| {
+                let name = entry.get("name")?.as_str()?;
+                let value = entry.get("value")?.as_f64()?;
+                Some((name.to_owned(), value as f32))
+            })
+            .collect(),
+        _ => BTreeMap::new(),
     };
-    entries
-        .iter()
-        .filter_map(|entry| {
-            let name = entry.get("name")?.as_str()?;
-            let value = entry.get("value")?.as_f64()?;
-            Some((name.to_owned(), value as f32))
-        })
-        .collect()
+    for control in crate::recipe(&effect.effect_id)
+        .into_iter()
+        .flat_map(|recipe| &recipe.controls)
+    {
+        if let Some(unset) = control.unset {
+            stored.entry(control.id.clone()).or_insert(unset);
+        }
+    }
+    stored
+}
+
+/// Mark a newly placed `effect` as one that has `recipe`'s later controls,
+/// by storing the default of each that an older material reads otherwise.
+pub fn store_new_controls(effect: &mut MaterialVideoEffect, recipe: &Recipe) {
+    for control in &recipe.controls {
+        if control.unset.is_some() {
+            store_control(effect, &control.id, control.default, control.default);
+        }
+    }
 }
 
 /// `stored` with each control of `recipe` that `segment` keys set as keyed
-/// at timeline `time`. A speed control is never keyed. Keys that do not
+/// at timeline `time`. A speed, a colour or a switch is never keyed. Keys that do not
 /// read leave the stored value.
 #[must_use]
 pub fn keyed_controls(
@@ -99,7 +120,9 @@ mod tests {
             for control in &recipe.controls {
                 assert_eq!(
                     control.keyable(),
-                    !control.speed && control.unit != crate::ControlUnit::Colour,
+                    !control.speed
+                        && control.unit != crate::ControlUnit::Colour
+                        && control.unit != crate::ControlUnit::Switch,
                     "{}",
                     recipe.id
                 );

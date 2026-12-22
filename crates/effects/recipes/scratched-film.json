@@ -19,6 +19,117 @@
           "amount"
         ]
       ]
+    },
+    {
+      "id": "count",
+      "name": "Count",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "count"
+        ]
+      ]
+    },
+    {
+      "id": "hold",
+      "name": "Hold",
+      "default": 1,
+      "min": 1,
+      "max": 12,
+      "set": [
+        [
+          0,
+          "hold"
+        ]
+      ]
+    },
+    {
+      "id": "specks",
+      "name": "Specks",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "specks"
+        ]
+      ]
+    },
+    {
+      "id": "hairs",
+      "name": "Hairs",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "hairs"
+        ]
+      ]
+    },
+    {
+      "id": "scratches",
+      "name": "Scratches",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "scratches"
+        ]
+      ]
+    },
+    {
+      "id": "lines",
+      "name": "Lines",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "lines"
+        ]
+      ]
+    },
+    {
+      "id": "clumps",
+      "name": "Clumps",
+      "default": 0.6,
+      "min": 0,
+      "max": 1,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "clumps"
+        ]
+      ]
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "default": 1,
+      "min": 0.5,
+      "max": 4,
+      "unit": "times",
+      "set": [
+        [
+          0,
+          "size"
+        ]
+      ]
     }
   ],
   "passes": [

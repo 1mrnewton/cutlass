@@ -56,7 +56,7 @@ use cutlass_container::{
     SeekLanding, SeekTo, Stream, TrackId, Trim,
 };
 
-use crate::es::{Unit, unknown};
+use crate::es::{HeadScan, Unit, unknown};
 use crate::limits::{
     MAX_BUFFERED_BYTES, MAX_HELD_PACKETS, MAX_OPEN_SCAN_BYTES, MAX_PROBE_WINDOW_BYTES,
     MAX_RANDOM_ACCESS_SCAN_BYTES, MAX_SEEK_PROBES, MAX_SEEK_RESYNC_BYTES, MAX_SEEK_WIDENINGS,
@@ -160,6 +160,9 @@ pub struct SeekCost {
     /// Transport packets whose header alone was read looking for a random
     /// access point.
     pub headers: u64,
+    /// Payload bytes read to classify the pictures between a random access
+    /// point and the target.
+    pub head_bytes: u64,
 }
 
 /// What a packet read skips after a seek: the sought stream's units before
@@ -180,8 +183,6 @@ struct Walk {
     /// The last later PES packet whose first picture is a keyframe shown by
     /// the target, and the PES packets after it shown before the target.
     later_key: Option<(u64, u32)>,
-    /// Payload bytes read to classify picture heads.
-    head_bytes: u64,
 }
 
 impl Walk {
@@ -556,9 +557,8 @@ impl<R: Read + Seek> TsDemux<R> {
         );
         self.source.seek(landing).map_err(ReadError::from_packet)?;
         let mut walk = Walk::default();
-        // The PES packet whose start is being read: its position, and the
-        // payload so far.
-        let mut head: Option<(u64, Vec<u8>)> = None;
+        // The PES packet whose start is being read, and its position.
+        let mut head: Option<(u64, HeadScan)> = None;
         loop {
             if self.cancelled {
                 return Err(ReadError::Cancelled);
@@ -579,12 +579,10 @@ impl<R: Read + Seek> TsDemux<R> {
             };
             let payload = &bytes[parsed.payload_at.min(bytes.len())..];
             if !header.start {
-                if let Some((at, data)) = head.as_mut() {
-                    data.extend_from_slice(payload);
-                    let at = *at;
-                    if Self::read_head(kind, &mut head, &mut walk) {
-                        walk.mark_key(at);
-                    }
+                if let Some(&(at, _)) = head.as_ref()
+                    && Self::read_head(kind, &mut head, payload, cost)
+                {
+                    walk.mark_key(at);
                 }
                 continue;
             }
@@ -608,32 +606,30 @@ impl<R: Read + Seek> TsDemux<R> {
                 }
             }
             let body = crate::pes::pes_body(payload).unwrap_or_default();
-            head = Some((position, body.to_vec()));
-            if Self::read_head(kind, &mut head, &mut walk) {
+            head = Some((position, HeadScan::default()));
+            if Self::read_head(kind, &mut head, body, cost) {
                 walk.mark_key(position);
             }
         }
     }
 
-    /// Classifies the PES start in `head`. True when it is a keyframe; the
-    /// head is dropped once decided or too long to be worth reading on.
-    fn read_head(kind: Kind, head: &mut Option<(u64, Vec<u8>)>, walk: &mut Walk) -> bool {
-        let Some((_, data)) = head.as_ref() else {
+    /// Adds `more` to the PES start in `head`. True when it is a keyframe;
+    /// the head is dropped once decided or too long to be worth reading on.
+    fn read_head(
+        kind: Kind,
+        head: &mut Option<(u64, HeadScan)>,
+        more: &[u8],
+        cost: &mut SeekCost,
+    ) -> bool {
+        let Some((_, scan)) = head.as_mut() else {
             return false;
         };
-        walk.head_bytes = walk.head_bytes.saturating_add(data.len() as u64);
-        match crate::es::head_keyframe(kind, data) {
-            Some(key) => {
-                *head = None;
-                key
-            }
-            None => {
-                if data.len() > MAX_HEAD_BYTES {
-                    *head = None;
-                }
-                false
-            }
+        cost.head_bytes = cost.head_bytes.saturating_add(more.len() as u64);
+        let key = scan.push(kind, more);
+        if key.is_some() || scan.taken() > MAX_HEAD_BYTES {
+            *head = None;
         }
+        key.unwrap_or(false)
     }
 
     /// Frames the stream of `track` from `from` up to `target`. Returns the

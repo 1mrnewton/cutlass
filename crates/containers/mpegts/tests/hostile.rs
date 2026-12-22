@@ -2,7 +2,7 @@
 //! bounds the bytes read or held, not the time taken.
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -121,4 +121,106 @@ fn a_seek_does_not_read_a_long_run_of_garbage_at_every_probe() {
         packets += 1;
     }
     assert!(packets > 10);
+}
+
+/// Packets of one PID with a running continuity counter.
+struct Writer {
+    pid: u16,
+    count: u8,
+    out: Vec<u8>,
+}
+
+impl Writer {
+    const fn new(pid: u16) -> Self {
+        Self {
+            pid,
+            count: 0,
+            out: Vec::new(),
+        }
+    }
+
+    /// One PES packet of unstated length with a PTS. `random_access` marks
+    /// its first transport packet.
+    fn pes(&mut self, pts: u64, payload: &[u8], random_access: bool) {
+        let mut data = vec![0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5];
+        data.push(0x21 | ((pts >> 30) as u8 & 7) << 1);
+        data.push((pts >> 22) as u8);
+        data.push((pts >> 14) as u8 | 1);
+        data.push((pts >> 7) as u8);
+        data.push((pts << 1) as u8 | 1);
+        data.extend_from_slice(payload);
+        let mut rest = data.as_slice();
+        let mut first = true;
+        while !rest.is_empty() {
+            let flagged = first && random_access;
+            let room = if flagged { 182 } else { 184 };
+            let (now, later) = rest.split_at(rest.len().min(room));
+            let start = if first { 0x40 } else { 0 };
+            self.out.push(0x47);
+            self.out.push(start | (self.pid >> 8) as u8);
+            self.out.push(self.pid as u8);
+            let field = 184 - now.len();
+            if field == 0 {
+                self.out.push(0x10 | self.count);
+            } else {
+                self.out.push(0x30 | self.count);
+                self.out.push(u8::try_from(field - 1).unwrap());
+                if field > 1 {
+                    self.out.push(if flagged { 0x40 } else { 0 });
+                    self.out.resize(self.out.len() + field - 2, 0xFF);
+                }
+            }
+            self.out.extend_from_slice(now);
+            self.count = (self.count + 1) & 15;
+            rest = later;
+            first = false;
+        }
+    }
+}
+
+/// The tables of one program of H.264 streams on `pids`.
+fn tables(pids: &[u16]) -> Vec<u8> {
+    let mut out = table(0, 0, 1, &[0, 1, 0xF0, 0]);
+    let mut body = vec![0xE0 | (pids[0] >> 8) as u8, pids[0] as u8, 0xF0, 0];
+    for pid in pids {
+        body.extend_from_slice(&[0x1B, 0xE0 | (pid >> 8) as u8, *pid as u8, 0xF0, 0]);
+    }
+    out.extend(table(0x1000, 2, 1, &body));
+    out
+}
+
+fn open(bytes: Vec<u8>) -> TsDemux<Cursor<Vec<u8>>> {
+    let length = bytes.len() as u64;
+    TsDemux::open(Cursor::new(bytes), length).expect("open")
+}
+
+/// An IDR slice with some data after it.
+fn idr(len: usize) -> Vec<u8> {
+    let mut out = vec![0, 0, 0, 1, 0x65, 0x88];
+    out.resize(6 + len, 0x55);
+    out
+}
+
+#[test]
+fn a_seek_reads_the_start_of_each_picture_once() {
+    let mut video = Writer::new(0x100);
+    video.pes(90_000, &idr(100), true);
+    // Filler units only: nothing says whether a picture is a keyframe.
+    let filler = [0, 0, 1, 0x0C].repeat(16_400);
+    for index in 1..12 {
+        video.pes(90_000 + index * 3600, &filler, false);
+    }
+    let mut bytes = tables(&[0x100]);
+    bytes.extend(video.out);
+    let length = bytes.len() as u64;
+    let mut demux = open(bytes);
+    let landing = demux.seek(SeekTo {
+        track: 0x100,
+        time: 90_000 + 11 * 3600,
+        end: Some(i64::MAX),
+    });
+    assert!(landing.is_ok(), "{landing:?}");
+    let cost = demux.last_seek();
+    assert!(cost.head_bytes > 500_000, "{cost:?}");
+    assert!(cost.head_bytes <= length, "{cost:?}");
 }

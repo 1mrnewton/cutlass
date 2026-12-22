@@ -3,6 +3,7 @@ use cutlass_model::{
 };
 
 use super::{EditError, ensure_unlocked};
+use crate::request::Request;
 
 /// `segment` with the part of its media it plays. A clip of a video, a
 /// photo, a sound or a compound draws and sounds only what its source range
@@ -44,6 +45,60 @@ pub fn with_source(draft: &Draft, mut segment: Segment) -> Result<Segment, EditE
     }
     segment.source_range = Some(TimeRange::new(0, wanted));
     Ok(segment)
+}
+
+/// Whether `request` places a clip whose source range may not last its
+/// length: it is shorter than the clip at the speed the clip names, or the
+/// clip has a speed record that says otherwise. Read before the edit runs,
+/// so that only an edit with such a clip is looked at again after it.
+pub(crate) fn may_run_short(request: &Request) -> bool {
+    let Request::Place { segment, .. } = request else {
+        return false;
+    };
+    segment.source_range.as_ref().is_some_and(|source| {
+        !segment.extra_material_refs.is_empty()
+            || (source.duration.0 as f64) < segment.target.duration.0 as f64 * segment.speed
+    })
+}
+
+/// The first of `requests`, and its refusal, that placed a clip with less
+/// source than its length plays, on `draft` as those requests left it: past
+/// the end of its range the clip draws nothing and is silent. The finished
+/// edit is what counts, because a speed set after the clip is placed makes
+/// the length follow the range. Under half a frame is a rounding, not a
+/// gap, and a speed curve or a freeze never runs out.
+pub(crate) fn short_source(draft: &Draft, requests: &[Request]) -> Option<(usize, EditError)> {
+    requests.iter().enumerate().find_map(|(at, request)| {
+        let Request::Place { segment, .. } = request else {
+            return None;
+        };
+        // A clip placed without a range was given one that fits.
+        segment.source_range.as_ref()?;
+        let (track, index) = super::locate(draft, &segment.id).ok()?;
+        let segment = &draft.tracks[track].segments[index];
+        let source = segment.source_range.as_ref()?;
+        let frozen = match draft.materials.get(segment.material_id.as_str())? {
+            MaterialRef::Video(video) => video.freeze.is_some(),
+            MaterialRef::Audio(_) | MaterialRef::Draft(_) => false,
+            // Nothing else plays its range.
+            _ => return None,
+        };
+        if frozen || super::speed::curve_points(draft, segment).is_some() {
+            return None;
+        }
+        let speed = speed_of(draft, segment);
+        let needs = super::speed::map_timeline_to_source(segment.target.duration.0, speed).ok()?;
+        let short = needs.saturating_sub(source.duration.0);
+        let frames = short as f64 / speed * draft.fps / 1_000_000.0;
+        (short > 0 && frames >= 0.5).then(|| {
+            let refusal = EditError::ShortSource {
+                clip: segment.id.clone(),
+                plays: source.duration,
+                needs: Micros(needs),
+            };
+            (at, refusal)
+        })
+    })
 }
 
 /// The speed `segment` plays at: its speed material's, a curve's mean, or
@@ -117,6 +172,7 @@ mod tests {
 
     use crate::edit::{EditError, apply_request};
     use crate::request::Request;
+    use crate::session::Session;
 
     const SECOND: i64 = 1_000_000;
 
@@ -295,6 +351,61 @@ mod tests {
                 Ok(Some(TimeRange::new(0, plays * SECOND)))
             );
         }
+    }
+
+    /// The place of `segment` on `track`.
+    fn on(track: &str, segment: Segment) -> Request {
+        Request::Place {
+            track_id: track.into(),
+            segment: Box::new(segment),
+        }
+    }
+
+    #[test]
+    fn a_range_too_short_for_its_clip_is_named_once_the_edit_is_done() {
+        let ranged = |material: &str, length: i64, plays: i64| {
+            let mut segment = clip(material, length);
+            segment.source_range = Some(TimeRange::new(SECOND, plays));
+            segment
+        };
+        let session = Session::open(draft());
+        let refused = |requests: &[Request]| session.short_source(requests);
+        for (track, material) in [("v", "clip"), ("v", "still"), ("v", "nest"), ("a", "song")] {
+            assert_eq!(
+                refused(&[on(track, ranged(material, SECOND / 2, 40_000))]),
+                Some((
+                    0,
+                    EditError::ShortSource {
+                        clip: "s".into(),
+                        plays: Micros(40_000),
+                        needs: Micros(SECOND / 2),
+                    }
+                )),
+                "{material}"
+            );
+        }
+        // Long enough, longer than needed, and short by a rounding.
+        for plays in [SECOND, 2 * SECOND, SECOND - 16_666] {
+            assert_eq!(refused(&[on("v", ranged("clip", SECOND, plays))]), None);
+        }
+        assert!(refused(&[on("v", ranged("clip", SECOND, SECOND - 16_667))]).is_some());
+        // At twice the speed a second takes two of the source.
+        let mut fast = ranged("clip", SECOND, SECOND);
+        fast.speed = 2.0;
+        assert!(refused(&[on("v", fast)]).is_some());
+        // A speed set in the same edit makes the length fit the range: one
+        // second of source slowed to half fills the two-second clip.
+        let slowed = [
+            on("v", ranged("clip", 2 * SECOND, SECOND)),
+            Request::SetConstantSpeed {
+                segment_id: "s".into(),
+                speed: 0.5,
+            },
+        ];
+        assert!(refused(&slowed[..1]).is_some());
+        assert_eq!(refused(&slowed), None);
+        // An edit that is refused for another reason says that reason.
+        assert_eq!(refused(&[on("nowhere", ranged("clip", SECOND, 1))]), None);
     }
 
     #[test]

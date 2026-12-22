@@ -74,6 +74,7 @@ pub use layer::layer_stack;
 pub use lock::{LOCK_BLUR, MAX_FIT_ZOOM, unlocked};
 pub use move_segment::move_segment;
 pub use place::place;
+pub(crate) use place::{may_run_short, short_source};
 pub use text::{
     BOLD_WIDTH, ITALIC_DEGREE, MAX_CAPTION_STAGGER_MS, NEW_TEXT_SIZE, Pattern as TextPattern,
     text_range_color, text_range_pattern,
@@ -394,6 +395,14 @@ pub enum EditError {
     /// A clip would end past [`MAX_TIMELINE`], or its length or start
     /// does not fit a time at all.
     TooLong,
+    /// Clip `clip` was placed with a source range that plays `plays` of the
+    /// `needs` its length takes at its speed, so it would run out before it
+    /// ends and draw nothing.
+    ShortSource {
+        clip: SegmentId,
+        plays: Micros,
+        needs: Micros,
+    },
     /// A slip moves which part of the media a clip plays: a still, a
     /// title, an effect or any clip without a source range has none.
     NothingToSlip,
@@ -745,6 +754,16 @@ impl std::fmt::Display for EditError {
             Self::ColorSpace => "the color space is not one the project keeps",
             Self::Mastering => {
                 "the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS"
+            }
+            Self::ShortSource { clip, plays, needs } => {
+                return write!(
+                    formatter,
+                    "clip \"{clip}\" would run out of picture or sound before it ends: its source range is {} microseconds ({} s) and its length at its speed takes {} ({} s); give a range that long, or leave it out to play from the start, or send set_constant_speed in the same apply, which makes the clip as long as its range takes",
+                    plays.0,
+                    seconds(*plays),
+                    needs.0,
+                    seconds(*needs)
+                );
             }
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
         };

@@ -255,6 +255,9 @@ fn edit_cause(error: &EditError) -> String {
         EditError::Mastering => {
             "the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS".to_owned()
         }
+        EditError::ShortSource { .. } => {
+            "the clip's source range is shorter than the clip".to_owned()
+        }
         EditError::TooLong => "a clip would end past 24 hours".to_owned(),
         EditError::NothingToSlip => "that clip has no media to slip".to_owned(),
     }

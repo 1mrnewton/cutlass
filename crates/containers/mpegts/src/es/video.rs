@@ -127,6 +127,7 @@ impl Gathered {
 pub struct VideoFramer<S: Syntax> {
     syntax: S,
     cur: Gathered,
+    /// Where PES packets started in `cur`, in rising order.
     marks: Vec<Mark>,
     /// `cur` starts at a start code; until then bytes are dropped.
     aligned: bool,
@@ -184,7 +185,7 @@ impl<S: Syntax> VideoFramer<S> {
     }
 
     pub const fn buffered(&self) -> usize {
-        self.cur.held()
+        self.cur.held() + self.marks.len() * size_of::<Mark>()
     }
 
     pub fn reset(&mut self) {
@@ -211,12 +212,17 @@ impl<S: Syntax> VideoFramer<S> {
         if starts && !self.cur.is_empty() {
             self.close_last(out);
         }
-        self.marks.push(Mark {
+        let mark = Mark {
             at: self.cur.len() as i64,
             pts: pes.pts,
             dts: pes.dts,
             position: pes.position,
-        });
+        };
+        // Of two packets that start at one byte only the later is ever used.
+        match self.marks.last_mut() {
+            Some(last) if last.at == mark.at => *last = mark,
+            _ => self.marks.push(mark),
+        }
         if self.cur.is_empty() {
             self.cur = Gathered::new(incoming);
             self.last = None;
@@ -405,6 +411,10 @@ impl<S: Syntax> VideoFramer<S> {
         for mark in &mut self.marks {
             mark.at -= count as i64;
         }
+        // Of the packets that started at or before `cur` only the last one
+        // can still time an access unit.
+        let passed = self.marks.partition_point(|mark| mark.at <= 0);
+        self.marks.drain(..passed.saturating_sub(1));
         self.scan = self.scan.saturating_sub(count);
     }
 
@@ -437,7 +447,10 @@ impl<S: Syntax> VideoFramer<S> {
         self.last_whole = class.wants_whole();
         // A PES packet that starts at this start code keeps its leading
         // zero byte, if any, in the packet before.
-        let split = if self.marks.iter().any(|mark| mark.at == start as i64) {
+        let marked = self
+            .marks
+            .binary_search_by_key(&(start as i64), |mark| mark.at);
+        let split = if marked.is_ok() {
             start
         } else {
             split_point(&self.cur, start)
@@ -497,8 +510,8 @@ impl<S: Syntax> VideoFramer<S> {
         let shift = bytes.len();
         // The access unit takes the timestamp of the last PES packet that
         // started at or before it, unless an earlier unit took it.
-        let taken = self.marks.iter().rev().find(|mark| mark.at <= 0).copied();
-        self.marks.retain(|mark| mark.at > 0);
+        let passed = self.marks.partition_point(|mark| mark.at <= 0);
+        let taken = self.marks.drain(..passed).next_back();
         for mark in &mut self.marks {
             mark.at -= shift as i64;
         }
@@ -542,7 +555,7 @@ fn split_point(bytes: &[u8], start: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::VideoFramer;
+    use super::{Mark, VideoFramer};
     use crate::es::h264::H264;
     use crate::es::{FrameFault, MAX_UNITS_PER_PES, Pes, Unit};
 
@@ -843,6 +856,40 @@ mod tests {
         let (out, result) = framed(MAX_UNITS_PER_PES + 100);
         assert_eq!(result, Err(FrameFault::TooManyUnits));
         assert_eq!(out.len(), MAX_UNITS_PER_PES);
+    }
+
+    #[test]
+    fn packets_that_never_start_a_picture_leave_no_marks_behind() {
+        let mut framer = VideoFramer::<H264>::new(16 << 20);
+        let mut out = Vec::new();
+        for index in 0..1000 {
+            let pes = Pes {
+                payload: vec![0x55; 16],
+                pts: Some(index),
+                ..Pes::default()
+            };
+            framer.push(pes, &mut out).unwrap();
+            assert!(framer.marks.len() <= 2, "{} marks", framer.marks.len());
+        }
+        // Filler units keep the bytes, so their marks stay and are counted.
+        let mut unit = vec![0x55];
+        unit.extend(nal(0x0C, &[]));
+        for index in 0..1000 {
+            let pes = Pes {
+                payload: unit.clone(),
+                pts: Some(index),
+                ..Pes::default()
+            };
+            framer.push(pes, &mut out).unwrap();
+        }
+        assert!(framer.buffered() >= framer.cur.len() + framer.marks.len() * size_of::<Mark>());
+        // Packets with nothing in them add nothing.
+        let before = framer.marks.len();
+        for _ in 0..1000 {
+            framer.push(Pes::default(), &mut out).unwrap();
+        }
+        assert!(framer.marks.len() <= before + 1);
+        assert!(out.is_empty());
     }
 
     #[test]

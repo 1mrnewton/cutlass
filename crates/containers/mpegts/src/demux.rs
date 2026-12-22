@@ -724,6 +724,9 @@ impl<R: Read + Seek> TsDemux<R> {
                 }
                 Next::Packet(position, index) => {
                     pipeline.packet(position, self.source.packet(index), &mut out);
+                    if pipeline.buffered() > MAX_BUFFERED_BYTES {
+                        pipeline.shed();
+                    }
                     false
                 }
             };

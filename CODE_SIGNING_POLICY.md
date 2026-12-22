@@ -1,25 +1,24 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+**The Windows installers are not signed yet.** Windows may show a SmartScreen warning the first time you run one. Check the file against its SHA-256 checksum, which is beside it on the release page.
 
-This policy covers the Windows installers Cutlass publishes on its [GitHub releases](https://github.com/1mrnewton/cutlass/releases): `Cutlass-x86_64-setup.exe` and `Cutlass-aarch64-setup.exe`, and the `cutlass.exe` inside each. They are built from this public repository only, and nothing else is signed with the SignPath Foundation certificate. The macOS, iOS and Android packages are signed with the project's own Apple and Android keys, outside this policy.
+This policy covers the Windows installers Cutlass publishes on its [GitHub releases](https://github.com/1mrnewton/cutlass/releases): `Cutlass-x86_64-setup.exe` and `Cutlass-aarch64-setup.exe`, and the `cutlass.exe` inside each. They are built from this public repository only, and from nothing else. The macOS, iOS and Android packages are signed with the project's own Apple and Android keys.
 
-## How a release is built and signed
+## How a release is built
 
 - A release starts from a version tag `v<version>` on `main`. The release workflow, [`.github/workflows/release.yml`](.github/workflows/release.yml), refuses a tag whose commit is not on `main`, or on which the required `rust` check did not pass.
 - Every change reaches `main` through a pull request, with the checks green and the branch up to date with `main`.
-- The installers are built on GitHub-hosted runners from the tagged commit, smoke tested by installing them, and sent to SignPath from that same run. Nothing built on a personal machine is signed.
-- Each signing request is approved by hand in SignPath by an approver below.
-- The signed installers go up as a draft release with a SHA-256 checksum beside each. A check job downloads the draft and verifies every checksum before the draft is published by hand.
+- The installers are built on GitHub-hosted runners from the tagged commit and smoke tested by installing them.
+- The installers go up as a draft release with a SHA-256 checksum beside each. A check job downloads the draft and verifies every checksum before the draft is published by hand.
 
 ## Team roles
 
 | Role | Who |
 | --- | --- |
 | Committers and reviewers | [1mrnewton](https://github.com/1mrnewton) |
-| Approvers | [1mrnewton](https://github.com/1mrnewton) |
+| Release approver | [1mrnewton](https://github.com/1mrnewton) |
 
-Changes from other contributors arrive as pull requests and are reviewed by a committer before they are merged. Everyone in these roles uses multi-factor authentication on GitHub and on SignPath.
+Changes from other contributors arrive as pull requests and are reviewed by a committer before they are merged. Everyone in these roles uses multi-factor authentication on GitHub.
 
 ## Privacy
 

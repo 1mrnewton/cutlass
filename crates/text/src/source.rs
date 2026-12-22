@@ -430,7 +430,8 @@ impl TextSource {
 
     /// [`Self::open_cached`] for a title so large that only a part of it is
     /// drawn: its picture may be larger than a picture can be, and is not
-    /// drawn until [`Self::cut`] leaves a part that is not.
+    /// drawn until [`Self::cut`] leaves a part that is not. Its middle is the
+    /// middle of the words, not the nearest whole pixel to it.
     #[allow(clippy::too_many_arguments)]
     pub fn open_zoomed<'f>(
         bytes: &'f [u8],
@@ -573,7 +574,13 @@ impl TextSource {
         } else {
             ring_middle
         };
-        let (origin_x, origin_y, width, height, background) = picture_bounds(
+        let Bounds {
+            left: origin_x,
+            top: origin_y,
+            width,
+            height,
+            background,
+        } = picture_bounds(
             &mesh,
             &bends,
             &style,
@@ -1817,7 +1824,7 @@ fn picture_bounds(
     shadows: &[Shadow],
     middle: Option<(f32, f32)>,
     zoomed: bool,
-) -> Result<(f32, f32, u32, u32, Vec<Area>), TextError> {
+) -> Result<Bounds, TextError> {
     let mut min_x = f32::MAX;
     let mut min_y = f32::MAX;
     let mut max_x = f32::MIN;
@@ -1849,7 +1856,13 @@ fn picture_bounds(
         max_y = max_y.max(bottom);
     }
     if !any {
-        return Ok((0.0, 0.0, 1, 1, Vec::new()));
+        return Ok(Bounds {
+            left: 0.0,
+            top: 0.0,
+            width: 1,
+            height: 1,
+            background: Vec::new(),
+        });
     }
     let cells = Area {
         left: min_x,
@@ -1875,9 +1888,25 @@ fn picture_bounds(
         return Err(TextError::Limit);
     }
     // A picture too large once grown keeps its ink's box.
-    let (left, top, width, height) = middle
-        .and_then(|middle| about(middle, (left, top), (width, height), zoomed))
-        .unwrap_or((left, top, width, height));
+    let placed = middle.and_then(|middle| {
+        about(middle, (left, top), (width, height), zoomed).map(|bounds| (middle, bounds))
+    });
+    let (exact, (left, top, width, height)) = placed.unwrap_or((
+        (
+            f32::midpoint(area.left, area.right),
+            f32::midpoint(area.top, area.bottom),
+        ),
+        (left, top, width, height),
+    ));
+    // Edges on whole pixels put the box's middle up to a pixel off the
+    // words'. In a zoom that would come and go from step to step, so a
+    // picture for one is centred on the words themselves.
+    #[allow(clippy::cast_precision_loss)]
+    let (left, top) = if zoomed {
+        (exact.0 - width as f32 / 2.0, exact.1 - height as f32 / 2.0)
+    } else {
+        (left, top)
+    };
     let background = style.background.as_ref().map_or_else(Vec::new, |back| {
         let fronts = if back.lines {
             line_cells(mesh)
@@ -1897,7 +1926,22 @@ fn picture_bounds(
             })
             .collect()
     });
-    Ok((left, top, width, height, background))
+    Ok(Bounds {
+        left,
+        top,
+        width,
+        height,
+        background,
+    })
+}
+
+/// The box a title's picture covers, in whole pixels.
+struct Bounds {
+    left: f32,
+    top: f32,
+    width: u32,
+    height: u32,
+    background: Vec<Area>,
 }
 
 /// The box at `origin` of `size` grown until its middle is the whole pixel

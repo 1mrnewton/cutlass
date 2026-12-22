@@ -2178,6 +2178,73 @@ pub(crate) fn camera_stretch(
     most
 }
 
+/// [`camera_stretch`] where it shows: at the canvas's four corners rather
+/// than the picture's own, which may be far off the canvas. `None` when a
+/// corner sees past the card's horizon.
+pub(crate) fn seen_stretch(
+    transform: PictureTransform,
+    base: (u32, u32),
+    canvas: (u32, u32),
+) -> Option<f64> {
+    let map = gpu_place(transform.dense(1.0), base, canvas)?;
+    let (w, h) = (f64::from(canvas.0), f64::from(canvas.1));
+    let mut most = 0.0_f64;
+    for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+        let ((j00, j10), (j01, j11)) = map.slopes(x, y)?;
+        // One over the smaller singular value of canvas to picture.
+        let sum = j00 * j00 + j01 * j01 + j10 * j10 + j11 * j11;
+        let det = (j00 * j11 - j01 * j10).abs();
+        let longest = f64::midpoint(sum, (sum * sum - 4.0 * det * det).max(0.0).sqrt()).sqrt();
+        most = most.max(longest / det);
+    }
+    most.is_finite().then_some(most)
+}
+
+/// The part of a picture `size` wide and tall, drawn through `map`, that
+/// the canvas shows: left, top, right and bottom in its pixels. `None` when
+/// it shows none of it, or sees past its horizon.
+pub(crate) fn seen_part(map: Projective, size: (u32, u32), canvas: (u32, u32)) -> Option<[f64; 4]> {
+    let (w, h) = (f64::from(canvas.0), f64::from(canvas.1));
+    let mut seen = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+        let (u, v) = map.apply(x, y)?;
+        seen = [
+            seen[0].min(u),
+            seen[1].min(v),
+            seen[2].max(u),
+            seen[3].max(v),
+        ];
+    }
+    let seen = [
+        seen[0].max(0.0),
+        seen[1].max(0.0),
+        seen[2].min(f64::from(size.0)),
+        seen[3].min(f64::from(size.1)),
+    ];
+    (seen[0] < seen[2] && seen[1] < seen[3]).then_some(seen)
+}
+
+/// `map`, canvas to a picture's pixels, with those counted from `from`.
+pub(crate) fn counted_from(map: Projective, (u, v): (f64, f64)) -> Projective {
+    let [a, b, c, d, e, f, g, h, i] = map.0;
+    Projective([
+        a - u * g,
+        b - u * h,
+        c - u * i,
+        d - v * g,
+        e - v * h,
+        f - v * i,
+        g,
+        h,
+        i,
+    ])
+}
+
 /// The density a native picture is drawn at so its most enlarged pixel
 /// stays sharp: the `stretch` its camera gives it, up in quarter steps,
 /// when that is more than `wanted`, and at most `most`.
@@ -2677,6 +2744,28 @@ impl PictureTransform {
             1.0
         };
         self
+    }
+
+    /// A native picture `picture` wide and tall placed at its size over its
+    /// density as it is, not rounded to whole pixels as [`Self::drawn_size`]
+    /// does: scaled far up, that rounding shows.
+    pub(crate) fn unrounded(mut self, picture: (u32, u32)) -> Self {
+        let own = |edge: u32| {
+            let size = f64::from(edge) / self.density;
+            size / f64::from(round_edge(size).unwrap_or(1).max(1))
+        };
+        let (across, down) = (own(picture.0), own(picture.1));
+        self.scale_x *= across;
+        self.scale_y *= down;
+        self.pivot_x *= across;
+        self.pivot_y *= down;
+        self.geometry_identity = false;
+        self
+    }
+
+    /// Whether it is a card with a thickness, a bend or a wave.
+    pub(crate) fn is_solid(self) -> bool {
+        self.space.is_some_and(|depth| depth.solid.is_solid())
     }
 
     /// The size the picture is drawn at scale 1. Media fits inside the
@@ -3209,7 +3298,7 @@ pub(crate) fn mix_channel(channel: u8, opacity: u8) -> u8 {
 /// `picture` drawn on a clear canvas through `map`, canvas to picture, as
 /// the layer shader draws it: a canvas pixel whose point is off the
 /// picture or behind the camera stays clear.
-fn sample_projective(
+pub(crate) fn sample_projective(
     canvas_w: u32,
     canvas_h: u32,
     picture: &CpuBytes,

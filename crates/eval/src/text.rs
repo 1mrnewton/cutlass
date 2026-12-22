@@ -13,7 +13,7 @@ use cutlass_captions::{CaptionQuery, KeywordRange, RangeStyles, Rgba, sample_cap
 use cutlass_engine::DisplayQuarter;
 use std::collections::HashMap;
 
-use cutlass_gpu::{Affine, Placement};
+use cutlass_gpu::{Affine, Placement, Projective};
 use cutlass_model::{
     BloomParams, Clip, Draft, LetterPose, LetterStep, MaterialRef, MaterialText, Micros, Segment,
     SegmentId, TrackAttribute, UniformScale, WordColumns,
@@ -24,7 +24,7 @@ use cutlass_text::{FaceSource, GlyphLook, StyledFace, TextCache, TextSource, tex
 use crate::Fonts;
 use crate::gpu::{GpuLayer, GpuSource};
 use crate::media::solid::Placing;
-use crate::media::{place_with, posed_transform};
+use crate::media::{PictureTransform, place_with, posed_transform};
 
 pub(crate) struct TextLayer {
     pub(crate) paint_layer: i32,
@@ -36,13 +36,60 @@ pub(crate) struct TextLayer {
 pub(crate) struct PlacedText {
     /// The text drawn tight around its glyphs, before placement.
     raster: CpuBytes,
+    /// Which part of the text's picture `raster` is; `None` for all of it.
+    part: Option<Part>,
     width: u32,
     height: u32,
-    transform: crate::media::PictureTransform,
+    transform: PictureTransform,
+}
+
+/// The part of a text's picture that is drawn when the whole is too large.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Part {
+    /// Its top left in the whole picture's pixels.
+    from: (u32, u32),
+    /// The whole picture's size.
+    whole: (u32, u32),
+    /// How far past a pixel the letters still color it: a pixel nearer
+    /// than this to the part's edge may miss some of a shadow or a glow.
+    reach: u32,
+}
+
+impl Part {
+    /// Canvas pixel centre to this part's pixels, for the whole placed by
+    /// `transform`.
+    fn place(&self, transform: PictureTransform, canvas: (u32, u32)) -> Option<Projective> {
+        let map = crate::media::gpu_place(transform.unrounded(self.whole), self.whole, canvas)?;
+        let from = (f64::from(self.from.0), f64::from(self.from.1));
+        Some(crate::media::counted_from(map, from))
+    }
+
+    /// Whether the pixels `needed` of the whole picture are all in this
+    /// part, `size` wide and tall.
+    fn holds(&self, needed: [u32; 4], size: (u32, u32)) -> bool {
+        let [left, top, right, bottom] = needed;
+        self.from.0 <= left
+            && self.from.1 <= top
+            && right <= self.from.0 + size.0
+            && bottom <= self.from.1 + size.1
+    }
 }
 
 impl PictureSource for PlacedText {
     fn sample(&self, _time: Micros) -> Sample {
+        if let Some(part) = self.part {
+            let canvas = (self.width, self.height);
+            let Some(map) = part.place(self.transform, canvas) else {
+                return Sample::Miss;
+            };
+            return crate::media::sample_projective(
+                self.width,
+                self.height,
+                &self.raster,
+                map,
+                self.transform.opacity(),
+            );
+        }
         place_with(
             self.width,
             self.height,
@@ -58,10 +105,11 @@ impl PlacedText {
     pub(crate) const fn new(
         raster: CpuBytes,
         canvas: (u32, u32),
-        transform: crate::media::PictureTransform,
+        transform: PictureTransform,
     ) -> Self {
         Self {
             raster,
+            part: None,
             width: canvas.0,
             height: canvas.1,
             transform,
@@ -70,7 +118,10 @@ impl PlacedText {
 
     /// See [`crate::media::depth_row`].
     pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
-        let size = (self.raster.width(), self.raster.height());
+        let size = self.part.map_or_else(
+            || (self.raster.width(), self.raster.height()),
+            |part| part.whole,
+        );
         crate::media::depth_row(self.transform, size, (self.width, self.height))
     }
 
@@ -78,7 +129,11 @@ impl PlacedText {
     /// it, so the canvas-sized picture is never built.
     pub(crate) fn gpu(&self) -> Option<Vec<GpuLayer>> {
         let size = (self.raster.width(), self.raster.height());
-        let placing = Placing::of(self.transform, size, (self.width, self.height))?;
+        let canvas = (self.width, self.height);
+        let placing = match self.part {
+            Some(part) => Placing::Plane(part.place(self.transform, canvas)?),
+            None => Placing::of(self.transform, size, canvas)?,
+        };
         let placement = Placement {
             to_picture: placing.to_picture(),
             picture: size,
@@ -97,8 +152,8 @@ impl PlacedText {
 
 /// A still title's picture: the density asked for, the density it was
 /// drawn at, which is lower when the title is too large to draw at what
-/// was asked, and the picture.
-pub(crate) type KeptTitle = (f64, f64, CpuBytes);
+/// was asked, and the picture, with which part of the title's it is.
+pub(crate) type KeptTitle = (f64, f64, CpuBytes, Option<Part>);
 
 /// Text rasters kept from frame to frame within one revision of a draft.
 pub(crate) struct KeptText<'a> {
@@ -116,10 +171,23 @@ fn text_cache() -> &'static TextCache {
     CACHE.get_or_init(TextCache::new)
 }
 
-/// The most picture pixels a title draws to each pixel it is shown at.
+/// The most picture pixels a title drawn whole has to each pixel it would
+/// be shown at unscaled. Past it only the part on the canvas is drawn.
 const MAX_DENSITY: f64 = 8.0;
-/// The largest face, in pixels, a title is drawn with to keep it sharp.
+/// The largest face, in pixels, a title is drawn whole with to keep it
+/// sharp.
 const MAX_FACE_PX: f64 = 1_024.0;
+/// The most pixels the part of a title on the canvas is drawn with, when
+/// that is more than [`PART_CANVASES`] of the canvas.
+const PART_PIXELS: f64 = 8_000_000.0;
+/// The canvases of pixels the part may take: a canvas turned by an eighth
+/// reaches over a little more than two in the title's own rows.
+const PART_CANVASES: f64 = 2.5;
+/// The part drawn starts and ends on a multiple of this, so a title that
+/// creeps along is not drawn again at every frame.
+const PART_STEP: u32 = 64;
+/// Pixels drawn past the canvas's edge, which reading between pixels needs.
+const PART_MARGIN: f64 = 4.0;
 
 /// Text segments covering `time`, placed. A title is drawn at its scale, so
 /// one scaled up keeps sharp edges; its raster is kept in `rasters` for its
@@ -185,14 +253,14 @@ pub(crate) fn text_layers(
                 continue;
             };
             let Some(transform) = posed_transform(draft, time, &clip, &uniform, width, height)
-                .map(crate::media::PictureTransform::native)
+                .map(PictureTransform::native)
             else {
                 continue;
             };
             if transform.omitted() {
                 continue;
             }
-            let (raster, transform) = if words_present(material) {
+            let (raster, part, transform) = if words_present(material) {
                 let mut wanted = density(&clip, &uniform, material.font_size);
                 let most = most_density(material.font_size);
                 // A caption in 3D is drawn as large as its camera shows
@@ -239,20 +307,24 @@ pub(crate) fn text_layers(
                         (drawn, bytes) = again;
                     }
                 }
-                (bytes, transform.dense(drawn))
+                (bytes, None, transform.dense(drawn))
             } else {
-                let mut wanted = density(&clip, &uniform, material.font_size);
+                let mut wanted = shown_density(&clip, &uniform);
                 // A title in 3D is drawn as large as its camera shows it.
                 if transform.depth().is_some() {
+                    let canvas = (width, height);
                     let stretch =
                         title_size(draft, fonts, segment, material, time).and_then(|base| {
-                            crate::media::camera_stretch(transform, base, (width, height))
+                            let most = crate::media::camera_stretch(transform, base, canvas)?;
+                            let seen = crate::media::seen_stretch(transform, base, canvas);
+                            // No picture is drawn larger than whole ones are
+                            // for what is off the canvas.
+                            let whole = most_density(material.font_size);
+                            Some(seen.map_or(most, |seen| most.min(seen.max(whole))))
                         });
-                    wanted = crate::media::stretched_density(
-                        wanted,
-                        stretch,
-                        most_density(material.font_size),
-                    );
+                    if let Some(stretch) = stretch.filter(|stretch| *stretch > wanted) {
+                        wanted = stepped(stretch);
+                    }
                 }
                 let glow = glow(draft, segment, time);
                 // Letters on the move are drawn for each frame and not kept.
@@ -266,35 +338,26 @@ pub(crate) fn text_layers(
                         time,
                     ),
                 };
-                // A title too large to draw at the density asked for was
-                // drawn at a lower one: it is kept for what was asked, so
-                // it is not tried and drawn again at every frame.
-                let still = motion.steps.is_empty() && keyed.is_none() && motion.typed.is_none();
-                let kept = rasters
-                    .get(&segment.id)
-                    .filter(|(asked, _, _)| *asked == wanted && still)
-                    .map(|(_, drawn, bytes)| (*drawn, bytes.clone()));
-                let (drawn, bytes) = match kept {
-                    Some(kept) => kept,
-                    None => {
-                        let Some((drawn, bytes)) = title_picture(
-                            Faces { fonts, face },
-                            material,
-                            glow.as_ref(),
-                            segment,
-                            time,
-                            wanted,
-                            &motion,
-                        ) else {
-                            continue;
-                        };
-                        if still {
-                            rasters.insert(segment.id.clone(), (wanted, drawn, bytes.clone()));
-                        }
-                        (drawn, bytes)
-                    }
+                let title = Title {
+                    faces: Faces { fonts, face },
+                    material,
+                    glow: glow.as_ref(),
+                    segment,
+                    time,
+                    motion: &motion,
                 };
-                (bytes, transform.dense(drawn))
+                let still = motion.steps.is_empty() && keyed.is_none() && motion.typed.is_none();
+                let kept = rasters.get(&segment.id).filter(|_| still);
+                let Some((asked, drawn, bytes, part)) =
+                    title_picture(&title, wanted, transform, (width, height), kept)
+                else {
+                    continue;
+                };
+                if still {
+                    let kept = (asked, drawn, bytes.clone(), part);
+                    rasters.insert(segment.id.clone(), kept);
+                }
+                (bytes, part, transform.dense(drawn))
             };
             layers.push(TextLayer {
                 paint_layer: painted.at(track_index, segment_index),
@@ -302,6 +365,7 @@ pub(crate) fn text_layers(
                 segment_index,
                 placed: PlacedText {
                     raster,
+                    part,
                     width,
                     height,
                     transform,
@@ -330,37 +394,46 @@ fn recolor(material: &MaterialText, rgb: [f64; 3]) -> MaterialText {
     text
 }
 
-/// A title drawn with `density` pixels to each shown pixel, and that
-/// density; at 1 when it cannot be drawn larger. Its letters are posed by
-/// the letter animations at `time`, and only its typed characters show,
-/// with its caret when lit: its `motion`.
-fn title_picture(
-    faces: Faces<'_>,
-    material: &MaterialText,
-    glow: Option<&BloomParams>,
-    segment: &Segment,
+/// A title as one frame shows it.
+struct Title<'a> {
+    faces: Faces<'a>,
+    material: &'a MaterialText,
+    glow: Option<&'a BloomParams>,
+    segment: &'a Segment,
     time: Micros,
-    density: f64,
-    motion: &Motion,
-) -> Option<(f64, CpuBytes)> {
-    let steps = &motion.steps;
-    let draw = |density: f64| {
-        let mut larger = material.clone();
+    motion: &'a Motion,
+}
+
+impl Title<'_> {
+    /// The title laid out with `density` pixels to each shown pixel, its
+    /// letters posed by the letter animations at its time, and only its
+    /// typed characters showing, with its caret when lit. `zoomed` is for
+    /// one that is cut before it is drawn.
+    fn source(&self, density: f64, zoomed: bool) -> Option<TextSource> {
+        let mut larger = self.material.clone();
         larger.font_size *= density;
         larger.line_max_width *= density;
-        let mut source = logged(
-            "title",
-            segment,
-            TextSource::open_cached(
-                faces.face,
-                None,
-                &larger,
-                glow,
-                segment,
-                &faces,
-                text_cache(),
-            ),
-        )?;
+        let open = if zoomed {
+            TextSource::open_zoomed
+        } else {
+            TextSource::open_cached
+        };
+        let opened = open(
+            self.faces.face,
+            None,
+            &larger,
+            self.glow,
+            self.segment,
+            &self.faces,
+            text_cache(),
+        );
+        // One too large to draw this densely is drawn another way.
+        let mut source = if density > 1.0 {
+            opened.ok()?
+        } else {
+            logged("title", self.segment, opened)?
+        };
+        let steps = &self.motion.steps;
         if !steps.is_empty() {
             let poses = source
                 .letters()
@@ -373,24 +446,146 @@ fn title_picture(
                 .collect();
             source.set_poses(poses);
         }
-        if let Some(typed) = motion.typed {
+        if let Some(typed) = self.motion.typed {
             let caret = typed
                 .caret
-                .then(|| cutlass_text::text_caret(material))
+                .then(|| cutlass_text::text_caret(self.material))
                 .flatten();
             source.set_typing(Some(typed.shown), caret);
         }
-        match source.sample(time) {
-            Sample::Ready(Picture::Cpu(bytes)) => Some((density, bytes)),
-            _ => None,
-        }
-    };
-    if density > 1.0
-        && let Some(drawn) = draw(density)
-    {
-        return Some(drawn);
+        Some(source)
     }
-    draw(1.0)
+
+    /// All of it, drawn with `density` pixels to each shown pixel.
+    fn whole(&self, density: f64) -> Option<CpuBytes> {
+        drawn(&self.source(density, false)?, self.time)
+    }
+
+    /// The part of it a canvas shows, with `density` pixels to each shown
+    /// pixel, or the most past `least` that part can have, and that
+    /// density. `None` for a title that has to be drawn whole: a solid
+    /// card, one whose glow has rays, and one the canvas does not show.
+    fn part(
+        &self,
+        density: f64,
+        least: f64,
+        transform: PictureTransform,
+        canvas: (u32, u32),
+    ) -> Option<(f64, CpuBytes, Part)> {
+        if transform.is_solid() {
+            return None;
+        }
+        let most = PART_PIXELS.max(PART_CANVASES * f64::from(canvas.0) * f64::from(canvas.1));
+        let mut density = density;
+        for _ in 0..PART_TRIES {
+            if density <= least {
+                return None;
+            }
+            let Some(mut source) = self.source(density, true) else {
+                density /= 2.0;
+                continue;
+            };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let reach = source.soft_reach()?.ceil() as u32;
+            let whole = source.size();
+            let [left, top, right, bottom] =
+                part_needed(transform.dense(density), whole, reach, canvas)?;
+            let down = |edge: u32| edge / PART_STEP * PART_STEP;
+            let up = |edge: u32, most: u32| edge.next_multiple_of(PART_STEP).min(most);
+            let (left, top) = (down(left), down(top));
+            let (width, height) = (up(right, whole.0) - left, up(bottom, whole.1) - top);
+            let pixels = f64::from(width) * f64::from(height);
+            if pixels > most || width.max(height) > cutlass_gpu::MAX_EDGE {
+                let edge = f64::from(cutlass_gpu::MAX_EDGE) / f64::from(width.max(height));
+                density *= (most / pixels).sqrt().min(edge).min(1.0) * 0.95;
+                continue;
+            }
+            source.cut(left, top, width, height);
+            let part = Part {
+                from: (left, top),
+                whole,
+                reach,
+            };
+            return Some((density, drawn(&source, self.time)?, part));
+        }
+        None
+    }
+}
+
+/// How many densities [`Title::part`] tries.
+const PART_TRIES: usize = 8;
+
+fn drawn(source: &TextSource, time: Micros) -> Option<CpuBytes> {
+    match source.sample(time) {
+        Sample::Ready(Picture::Cpu(bytes)) => Some(bytes),
+        _ => None,
+    }
+}
+
+/// The pixels, left, top, right and bottom, of a title's picture `whole`
+/// wide and tall that have to be drawn for the canvas to show it right:
+/// what it shows, and what a shadow or a glow there reaches out from.
+fn part_needed(
+    transform: PictureTransform,
+    whole: (u32, u32),
+    reach: u32,
+    canvas: (u32, u32),
+) -> Option<[u32; 4]> {
+    let map = crate::media::gpu_place(transform.unrounded(whole), whole, canvas)?;
+    let [left, top, right, bottom] = crate::media::seen_part(map, whole, canvas)?;
+    let more = f64::from(reach) + PART_MARGIN;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let edge = |edge: f64, most: u32| edge.clamp(0.0, f64::from(most)) as u32;
+    Some([
+        edge((left - more).floor(), whole.0),
+        edge((top - more).floor(), whole.1),
+        edge((right + more).ceil(), whole.0),
+        edge((bottom + more).ceil(), whole.1),
+    ])
+}
+
+/// A title's picture with `wanted` pixels to each shown pixel, as it is
+/// kept. One too large to draw whole like that is drawn where the canvas
+/// shows it, and failing that whole with fewer pixels. `kept` is its last
+/// picture, given back when it still serves.
+fn title_picture(
+    title: &Title<'_>,
+    wanted: f64,
+    transform: PictureTransform,
+    canvas: (u32, u32),
+    kept: Option<&KeptTitle>,
+) -> Option<KeptTitle> {
+    let serves = |(asked, drawn, bytes, part): &&KeptTitle| {
+        *asked == wanted
+            && part.map_or(*drawn == wanted, |part| {
+                part_needed(transform.dense(*drawn), part.whole, part.reach, canvas)
+                    .is_some_and(|needed| part.holds(needed, (bytes.width(), bytes.height())))
+            })
+    };
+    if let Some(kept) = kept.filter(serves) {
+        return Some(kept.clone());
+    }
+    let most = most_density(title.material.font_size);
+    if wanted <= most
+        && let Some(bytes) = title.whole(wanted)
+    {
+        return Some((wanted, wanted, bytes, None));
+    }
+    let least = if wanted > most { most } else { 1.0 };
+    if let Some((drawn, bytes, part)) = title.part(wanted, least, transform, canvas) {
+        return Some((wanted, drawn, bytes, Some(part)));
+    }
+    // What is kept whole is kept for the most a whole one is drawn with:
+    // the part on the canvas is looked for again when it moves.
+    let asked = wanted.min(most);
+    if let Some(kept) = kept.filter(|(have, _, _, part)| *have == asked && part.is_none()) {
+        return Some(kept.clone());
+    }
+    let draw = |density: f64| Some((asked, density, title.whole(density)?, None));
+    (asked > 1.0)
+        .then(|| draw(asked))
+        .flatten()
+        .or_else(|| draw(1.0))
 }
 
 /// How a title's letters move at a moment: the letter animations' steps,
@@ -400,10 +595,16 @@ struct Motion {
     typed: Option<cutlass_model::Typed>,
 }
 
-/// Picture pixels per shown pixel for a title at this clip scale: the
-/// larger scale, up in quarter steps so a pinch does not redraw it at every
-/// move, from 1 up to [`MAX_DENSITY`], with the face kept to [`MAX_FACE_PX`].
+/// Picture pixels per shown pixel for a text drawn whole at this clip
+/// scale: [`shown_density`] up to [`MAX_DENSITY`], with the face kept to
+/// [`MAX_FACE_PX`].
 fn density(clip: &Clip, uniform: &UniformScale, font_size: f64) -> f64 {
+    shown_density(clip, uniform).min(most_density(font_size))
+}
+
+/// Picture pixels per shown pixel that leave a text at this clip scale
+/// sharp: the larger scale, [`stepped`], and at least 1.
+fn shown_density(clip: &Clip, uniform: &UniformScale) -> f64 {
     let scale = if uniform.on {
         uniform.value.abs()
     } else {
@@ -412,8 +613,21 @@ fn density(clip: &Clip, uniform: &UniformScale, font_size: f64) -> f64 {
     if !scale.is_finite() || scale <= 1.0 {
         return 1.0;
     }
-    ((scale * 4.0).ceil() / 4.0).min(most_density(font_size))
+    stepped(scale)
 }
+
+/// `scale` up to a quarter step, or past 8 to a step of a thirty-second
+/// to a sixteenth of itself, so a pinch does not redraw a title at every move.
+fn stepped(scale: f64) -> f64 {
+    let mut step = 0.25;
+    while step * 32.0 <= scale && step < MAX_STEP {
+        step *= 2.0;
+    }
+    (scale / step).ceil() * step
+}
+
+/// The largest step [`stepped`] takes; a text is not drawn that large.
+const MAX_STEP: f64 = 65_536.0;
 
 /// The most density a title with this face size is drawn at:
 /// [`MAX_DENSITY`], with the face kept to [`MAX_FACE_PX`].
@@ -1392,11 +1606,15 @@ mod tests {
         let dense = draw(&scaled, &[0, 40_000]);
         assert!(dense[1].shares(&dense[0]));
         assert_eq!(dense[0].width(), frames[0].width() * 2);
-        // A title too wide to draw at the density its scale asks for is
-        // drawn at 1, and that picture is kept too: it is not tried and
-        // drawn again at each frame.
+        // A title too wide to draw whole at the density its scale asks for
+        // is drawn where the canvas shows it, and that picture is kept too.
         let mut wide = text_segment(&"A".repeat(30), false);
         wide.tracks[0].segments[0].uniform_scale.value = 8.0;
+        let shown = draw(&wide, &[0, 40_000, 80_000]);
+        assert!(shown[0].width() < 512, "{}", shown[0].width());
+        assert!(shown.iter().all(|frame| frame.shares(&shown[0])));
+        // Off the canvas, it is drawn whole at 1, once.
+        wide.tracks[0].segments[0].clip.transform.y = 40.0;
         let plain = draw(&text_segment(&"A".repeat(30), false), &[0]);
         let shown = draw(&wide, &[0, 40_000, 80_000]);
         assert_eq!(shown[0].width(), plain[0].width());
@@ -1575,6 +1793,98 @@ mod tests {
         // four times; drawn large, it only grows with their outline.
         let (before, after) = (soft_edge(&pixels(&small, 0)), soft_edge(&pixels(&large, 0)));
         assert!(after < before * 3, "{before} {after}");
+    }
+
+    /// The same picture two ways: a letter of 16 pixels scaled 40 times,
+    /// and one of 640, which is drawn whole.
+    fn far_and_large(content: &str, change: &dyn Fn(&mut Draft)) -> (Draft, Draft) {
+        let draft = |font: f64, scale: f64| {
+            let mut draft = text_segment(content, false);
+            draft.materials.texts[0].font_size = font;
+            draft.tracks[0].segments[0].uniform_scale.value = scale;
+            change(&mut draft);
+            draft
+        };
+        (draft(16.0, 40.0), draft(640.0, 1.0))
+    }
+
+    /// The pixels whose cover is more than two thirds apart: an edge there
+    /// stands that much of a pixel off.
+    fn apart(a: &[u8], b: &[u8]) -> usize {
+        a.chunks(4)
+            .zip(b.chunks(4))
+            .filter(|(a, b)| a[3].abs_diff(b[3]) > 170)
+            .count()
+    }
+
+    #[test]
+    fn a_title_scaled_far_up_is_as_sharp_as_a_large_one() {
+        let change = |name: &str, draft: &mut Draft| {
+            let clip = &mut draft.tracks[0].segments[0].clip;
+            match name {
+                "turned" => clip.rotation = 30.0,
+                "moved" => clip.transform.x = 0.9,
+                "faded" => clip.alpha = 0.5,
+                _ => {}
+            }
+        };
+        for name in ["plain", "turned", "moved", "faded"] {
+            let (far, large) = far_and_large("AB", &|draft| change(name, draft));
+            let (far, large) = (pixels(&far, 0), pixels(&large, 0));
+            // Stretched from 8 times, the edge is five pixels wide; and a
+            // picture placed by whole pixels of 16 stands pixels off.
+            let (far_soft, large_soft) = (soft_edge(&far), soft_edge(&large));
+            if name != "faded" {
+                assert!(large_soft > 50, "{name}: {large_soft}");
+                assert!(
+                    far_soft <= large_soft * 2,
+                    "{name}: {far_soft} {large_soft}"
+                );
+            }
+            let off = apart(&far, &large);
+            assert!(off < 10, "{name}: {off}");
+        }
+    }
+
+    #[test]
+    fn a_zoom_into_a_title_moves_its_edges_evenly() {
+        // Where the right foot ends from the canvas's middle, in pixels,
+        // read between them from the soft edge.
+        let foot = |scale: f64| {
+            let mut draft = text_segment("A", false);
+            draft.canvas_config.width = 1_024;
+            draft.canvas_config.height = 1_024;
+            draft.materials.texts[0].font_size = 14.0;
+            draft.tracks[0].segments[0].uniform_scale.value = scale;
+            let rgba = pixels(&draft, 0);
+            let right = rgba
+                .chunks(1_024 * 4)
+                .map(|row| {
+                    let last = row.chunks(4).rposition(|pixel| pixel[3] == 255);
+                    last.map_or(0.0, |last| {
+                        let soft: f64 = row[(last + 1) * 4..]
+                            .chunks(4)
+                            .map(|pixel| f64::from(pixel[3]) / 255.0)
+                            .sum();
+                        f64::from(u32::try_from(last).expect("last")) + 1.0 + soft
+                    })
+                })
+                .fold(0.0, f64::max);
+            right - 512.0
+        };
+        let ends: Vec<(f64, f64)> = (0..70)
+            .map(|step| 5.0 * 1.03_f64.powi(step))
+            .map(|scale| (scale, foot(scale)))
+            .collect();
+        // Drawn whole its middle is on a whole pixel, and it is placed by
+        // its size in whole unscaled pixels; from 8 times on, by neither.
+        let zoomed = ends.iter().filter(|(scale, _)| *scale > 8.0);
+        let each = zoomed.clone().map(|(scale, at)| at / scale);
+        let mean = each.clone().sum::<f64>() / f64::from(u32::try_from(each.count()).expect("n"));
+        for (scale, at) in zoomed {
+            let off = at - mean * scale;
+            assert!(off.abs() < 0.1, "{scale}: {at} is {off} off");
+        }
     }
 
     #[test]

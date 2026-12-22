@@ -21,6 +21,7 @@ mod mcp;
 mod mcp_connection;
 mod mcp_server;
 mod model;
+mod notes;
 mod ops;
 mod picture;
 mod sandbox;

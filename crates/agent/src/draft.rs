@@ -11,6 +11,8 @@ use cutlass_model::{Draft, MaterialId, Micros, Segment, SegmentId, TimeRange, Tr
 use cutlass_session::{EditError, Request, Session};
 use serde_json::Value;
 
+use crate::notes::notes;
+
 /// A compact read of the open draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DraftQuery {
@@ -388,12 +390,30 @@ pub struct ApplyInput {
 }
 
 /// The revision after a combo and whether that combo was committed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplyResult {
     /// The revision the combo reached, or the current revision when nothing ran.
     pub revision: u64,
     /// Set when the combo was written onto the session.
     pub committed: bool,
+    /// What the combo did that the caller may not have meant, such as a
+    /// clip the main track moved to close a gap.
+    pub notes: Vec<String>,
+}
+
+impl fmt::Display for ApplyResult {
+    /// The revision and whether it is written, then a line for each note.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "revision={} committed={}",
+            self.revision, self.committed
+        )?;
+        for note in &self.notes {
+            write!(formatter, "\nnote: {note}")?;
+        }
+        Ok(())
+    }
 }
 
 /// Why a draft tool did not return a view or commit a combo.
@@ -613,7 +633,7 @@ impl DraftTools {
             && let Some(kept) = self.idempotent.get(key)
         {
             if kept.expected_revision == expected_revision && kept.requests == requests {
-                return Ok(kept.result);
+                return Ok(kept.result.clone());
             }
             return Err(DraftError::RequestIdReused { id: key.clone() });
         }
@@ -629,7 +649,7 @@ impl DraftTools {
                 Committed {
                     expected_revision,
                     requests,
-                    result,
+                    result: result.clone(),
                 },
             );
         }
@@ -701,6 +721,7 @@ impl DraftTools {
                 Ok(ApplyResult {
                     revision,
                     committed: !requests.is_empty(),
+                    notes: notes(self.session.draft(), requests),
                 })
             }
             Err(error) => Err(explain(&self.session, expected, requests, error)),
@@ -1322,17 +1343,19 @@ fn preview(
                 Some(follow) if !requests.is_empty() => (follow.0)(session.draft(), clone.draft()),
                 _ => Vec::new(),
             };
-            if more.is_empty() {
+            let revision = if more.is_empty() {
                 revision
             } else {
                 clone.fold(revision, &more).unwrap_or(revision)
-            }
+            };
+            (revision, notes(clone.draft(), requests))
         })
     };
     match outcome {
-        Ok(revision) => Ok(ApplyResult {
+        Ok((revision, notes)) => Ok(ApplyResult {
             revision,
             committed: false,
+            notes,
         }),
         Err(error) => Err(explain(session, expected, requests, error)),
     }
@@ -2289,6 +2312,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().revision(), 1);
@@ -2462,6 +2486,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: false,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().revision(), 0);
@@ -2482,6 +2507,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().draft().tracks[0].segments.len(), 1);
@@ -2500,6 +2526,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         // The same combo again, as after a lost answer: not written twice.
@@ -2559,6 +2586,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().draft().tracks[0].segments.len(), 1);
@@ -2613,6 +2641,7 @@ mod tests {
             ApplyResult {
                 revision: 0,
                 committed: false,
+                notes: Vec::new(),
             }
         );
         let preview = tools
@@ -2623,6 +2652,7 @@ mod tests {
             ApplyResult {
                 revision: 0,
                 committed: false,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().revision(), 0);

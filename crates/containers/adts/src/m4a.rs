@@ -662,6 +662,8 @@ fn size32_is_end(data: &[u8], offset: usize) -> bool {
         .is_some_and(|bytes| bytes == [0, 0, 0, 0])
 }
 
+/// The size and header length of the box at `offset`. `offset` plus the size
+/// is known to fit, so a caller can add them.
 fn read_box_size(data: &[u8], offset: usize) -> Result<Option<(usize, usize)>, CodecError> {
     if offset + 8 > data.len() {
         return Ok(None);
@@ -678,6 +680,9 @@ fn read_box_size(data: &[u8], offset: usize) -> Result<Option<(usize, usize)>, C
                 at_bit: 0,
                 what: "box",
             });
+        }
+        if offset.checked_add(size).is_none() {
+            return Err(CodecError::Limit { what: "file" });
         }
         Ok(Some((size, 16)))
     } else if size32 == 0 {
@@ -1538,6 +1543,21 @@ mod tests {
         demux.push_bytes(bytes).unwrap();
         demux.finish_bytes().unwrap();
         demux
+    }
+
+    #[test]
+    fn a_box_size_that_wraps_the_offset_is_refused() {
+        for size in [u64::MAX, u64::MAX - 7] {
+            let mut bytes = vec![0, 0, 0, 8];
+            bytes.extend(b"free\0\0\0\x01moov");
+            bytes.extend(size.to_be_bytes());
+            let mut demux = Mp4Demuxer::new();
+            assert_eq!(
+                demux.push_bytes(&bytes),
+                Err(CodecError::Limit { what: "file" }),
+                "{size:#x}"
+            );
+        }
     }
 
     #[test]

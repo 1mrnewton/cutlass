@@ -162,6 +162,24 @@ pub fn whole_frame_point(
     (a * u + b * v + c, d * u + e * v + f)
 }
 
+/// The reverse of [`whole_frame_point`]: a point on the media's whole frame
+/// in `segment`'s own picture, past -1 or 1 where a fill or crop cuts it
+/// off. `None` when the crop shows nothing.
+#[must_use]
+pub fn own_picture_point(
+    draft: &cutlass_model::Draft,
+    segment: &cutlass_model::Segment,
+    (u, v): (f64, f64),
+) -> Option<(f64, f64)> {
+    let [a, b, c, d, e, f] = media::crop_to_whole(draft, segment);
+    let det = a * e - b * d;
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let (u, v) = (u - c, v - f);
+    Some(((e * u - b * v) / det, (a * v - d * u) / det))
+}
+
 /// The map from a canvas pixel to `segment`'s own picture (-1 to 1 each
 /// way, y up) at `time`, as `((a·x + b·y + c) / w, (d·x + e·y + f) / w)`
 /// with `w = g·x + h·y + i`, positive in front of the camera: the frame a
@@ -297,5 +315,9 @@ mod tests {
         let corner = super::whole_frame_point(draft, segment, (-1.0, 1.0));
         assert!(near(right, (0.5, 0.0)), "{right:?}");
         assert!(near(corner, (-0.5, 1.0)), "{corner:?}");
+        // And back, past the edge for what the crop hides.
+        let own = |point| super::own_picture_point(draft, segment, point).unwrap();
+        assert!(near(own(corner), (-1.0, 1.0)));
+        assert!(near(own((1.0, 0.0)), (2.0, 0.0)));
     }
 }

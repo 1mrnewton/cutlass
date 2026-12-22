@@ -938,7 +938,7 @@ impl Tracking for Headless {
     fn select(
         &mut self,
         ask: &cutlass_agent::SelectAsk,
-    ) -> Result<cutlass_effects::Selection, String> {
+    ) -> Result<cutlass_agent::Selected, String> {
         let clicks: Vec<cutlass_picks::select::ClipClick> = ask
             .taps
             .iter()

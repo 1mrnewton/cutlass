@@ -271,7 +271,7 @@ impl Shell {
         clicks: &[ClipClick],
         area: Option<cutlass_picks::select::ClipBox>,
         snap: bool,
-    ) -> Result<cutlass_effects::Selection, ShellError> {
+    ) -> Result<cutlass_agent::Selected, ShellError> {
         if !vision_model_here() {
             let model = &cutlass_picks::models::SELECT_DOWNLOAD;
             let root = Shell::home().models();
@@ -302,9 +302,10 @@ impl Shell {
                 keep: click.keep,
             })
             .collect();
-        let area = area.map(|(low, high)| {
-            let (a, b) = (whole(low), whole(high));
-            ((a.0.min(b.0), a.1.max(b.1)), (a.0.max(b.0), a.1.min(b.1)))
+        let area = area.map(|(low, high)| boxed(whole(low), whole(high)));
+        let cropped = [(-1.0, 1.0), (1.0, -1.0)].into_iter().any(|(x, y)| {
+            let (u, v) = whole((x, y));
+            (u - x).abs().max((v - y).abs()) > 1e-6
         });
         let picking = self.picking_of(segment_id.clone(), time.unwrap_or(start))?;
         let mut model = match self.vision.take() {
@@ -313,7 +314,27 @@ impl Shell {
         };
         let found = model.select_in(&self.readers, &frame_key(&picking), &clicks, area, snap);
         self.vision = Some(model);
-        found.map_err(|refused| ShellError::Unavailable(refused.0))
+        let selection = found.map_err(|refused| ShellError::Unavailable(refused.0))?;
+        let draft = self.session_draft()?;
+        let found = selection
+            .alpha()
+            .and_then(|alpha| {
+                cutlass_picks::select::alpha_bounds(selection.width, selection.height, &alpha)
+            })
+            .zip(super::placed(draft, segment_id))
+            .and_then(|((low, high), (segment, _))| {
+                let own = |point| cutlass_eval::own_picture_point(draft, segment, point);
+                Some(boxed(own(low)?, own(high)?))
+            });
+        Ok(cutlass_agent::Selected {
+            selection,
+            found,
+            on_file: area.filter(|_| cropped),
+            taps: clicks
+                .iter()
+                .map(|click| (click.clip, click.keep))
+                .collect(),
+        })
     }
 }
 
@@ -401,6 +422,11 @@ impl Shell {
             landing
         })
     }
+}
+
+/// The box two opposite corners make: its left top, then its right bottom.
+fn boxed(a: (f64, f64), b: (f64, f64)) -> cutlass_picks::select::ClipBox {
+    ((a.0.min(b.0), a.1.max(b.1)), (a.0.max(b.0), a.1.min(b.1)))
 }
 
 /// The folder inside `Models` that holds the face, body and hand detectors.

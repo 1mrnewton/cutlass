@@ -459,9 +459,16 @@ pub fn source_clicks(clicks: &[ClipClick], width: u32, height: u32) -> Vec<Click
 /// low corner (left, top) then the high one (right, bottom).
 #[must_use]
 pub fn mask_bounds(mask: &Mask) -> Option<ClipBox> {
-    let (w, h) = (mask.width as usize, mask.height as usize);
+    alpha_bounds(mask.width, mask.height, &mask.alpha)
+}
+
+/// [`mask_bounds`] of `alpha`, a byte a pixel of a `width` by `height`
+/// picture, nonzero selected.
+#[must_use]
+pub fn alpha_bounds(width: u32, height: u32, alpha: &[u8]) -> Option<ClipBox> {
+    let (w, h) = (width as usize, height as usize);
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
-    for (i, &a) in mask.alpha.iter().enumerate().take(w * h) {
+    for (i, &a) in alpha.iter().enumerate().take(w * h) {
         if a != 0 {
             let (x, y) = (i % w, i / w);
             x0 = x0.min(x);

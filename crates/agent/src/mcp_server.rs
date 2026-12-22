@@ -365,7 +365,7 @@ pub(crate) fn input_schema(tool: &str) -> Value {
         });
     }
     if tool == "select.object" {
-        let unit = "in the clip's own picture: -1 to 1 across it, y up";
+        let unit = "in the clip's own picture as it shows, after its crop or fill: -1 to 1 across it, y up";
         return json!({
             "type": "object",
             "properties": {

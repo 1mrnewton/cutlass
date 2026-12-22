@@ -247,13 +247,32 @@ pub struct SelectAsk {
     /// The timeline time of the frame to select on; `None` for the clip's
     /// first frame.
     pub at_us: Option<i64>,
-    /// Taps in the clip's own picture (-1 to 1, y up), each keeping or
+    /// Taps in the clip's own picture, over what shows of it after its
+    /// crop or fill (-1 to 1, y up), each keeping or
     /// taking out what is under it.
     pub taps: Vec<((f64, f64), bool)>,
     /// A box around the object in the same units: two opposite corners.
     pub area: Option<((f64, f64), (f64, f64))>,
     /// Move the model's edge onto the object's own edge in the picture.
     pub snap: bool,
+}
+
+/// A box in a clip's picture: its left top corner, then its right bottom
+/// one, -1 to 1 each way, y up.
+pub type PictureBox = ((f64, f64), (f64, f64));
+
+/// What the host's selection model found for a [`SelectAsk`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Selected {
+    pub selection: cutlass_effects::Selection,
+    /// The box around what was found, in the clip's own picture as the
+    /// ask's box is; past -1 or 1 where a crop hides some of it.
+    pub found: Option<PictureBox>,
+    /// The ask's box on the media's whole frame, when a crop or a fill
+    /// makes that another box than the one asked.
+    pub on_file: Option<PictureBox>,
+    /// The ask's taps on the media's whole frame, where a pick is kept.
+    pub taps: Vec<((f64, f64), bool)>,
 }
 
 /// How a selection's edge is drawn and whether it follows its object.
@@ -298,7 +317,7 @@ pub trait Tracking {
     fn clip_path(&self, draft: &Draft, clip: &SegmentId, path: &TrackPath) -> Option<TrackPath>;
     /// The selection `ask`'s taps and box make on its clip's frame, from
     /// the host's selection model.
-    fn select(&mut self, ask: &SelectAsk) -> Result<cutlass_effects::Selection, String> {
+    fn select(&mut self, ask: &SelectAsk) -> Result<Selected, String> {
         let _ = ask;
         Err("this host has no selection model".to_owned())
     }
@@ -1237,11 +1256,15 @@ where
             )));
         }
         let revision = self.draft.session().revision();
-        let mut selection = self.tracking.select(ask).map_err(ToolError::Host)?;
+        let Selected {
+            mut selection,
+            found,
+            on_file,
+            taps,
+        } = self.tracking.select(ask).map_err(ToolError::Host)?;
         let id = &ask.segment_id;
         let (request, said) = if edge.follow {
-            let clicks = ask
-                .taps
+            let clicks = taps
                 .iter()
                 .map(|&((u, v), keep)| cutlass_effects::PickClick {
                     x: ((u + 1.0) * 0.5).clamp(0.0, 1.0),
@@ -1283,6 +1306,18 @@ where
             };
             (request, format!(" selected={share:.3} of the frame"))
         };
+        let boxed = |((x0, y0), (x1, y1)): PictureBox| format!("{x0:.3},{y0:.3},{x1:.3},{y1:.3}");
+        let mut said = said;
+        if let Some(found) = found {
+            said.push_str(&format!(" found={}", boxed(found)));
+        }
+        if let Some(on_file) = on_file {
+            said.push_str(&format!(
+                " box_on_file={} (the clip is cropped, and the box was read over what shows \
+                 after the crop)",
+                boxed(on_file)
+            ));
+        }
         let result = self
             .draft
             .apply(ApplyInput {
@@ -1475,7 +1510,8 @@ fn description(name: &str) -> &'static str {
              {\"segment_id\":\"<clip id>\", \"at_us\":N, \"taps\":[{\"x\":X, \"y\":Y, \
              \"keep\":true}], \"box\":[x0,y0,x1,y1], \"shrink\":N, \"feather\":N, \
              \"invert\":false, \"follow\":false, \"snap\":true}. Taps and the box are in the clip's own \
-             picture (-1 to 1 across it, y up), as masks are; keep false takes out what is under \
+             picture as it shows, after its crop or fill and not over the whole file (-1 to 1 \
+             across it, y up), as masks are; keep false takes out what is under \
              the tap. A box around the object is the surest prompt, and taps refine it. at_us is \
              the timeline time of the frame (the clip's first frame when left out). shrink pulls \
              the edge in by that many of the media's pixels, leaving the rim of background behind, \
@@ -1485,7 +1521,10 @@ fn description(name: &str) -> &'static str {
              outline over the whole clip, which suits a photo or a still object; for an object \
              that moves in a video, follow true follows the taps through the clip with Remove \
              BG's custom removal instead. A lifted copy is selected on its own id: it shows the \
-             same picture, so the cut-out lines up. The model (41 MB) downloads on first use."
+             same picture, so the cut-out lines up. It answers selected=, the share of the \
+             file's frame kept, and found=x0,y0,x1,y1, the box around what was kept in the same \
+             units as box: when that is not the object, aim again. On a cropped clip box_on_file= \
+             is where your box fell on the whole file. The model (41 MB) downloads on first use."
         }
         "track.start" => {
             "Follow a box on a video clip through it, then make clips follow it. JSON: \
@@ -3357,9 +3396,20 @@ mod tests {
         }
 
         /// The left half of a 2 by 1 frame, whatever is asked.
-        fn select(&mut self, _ask: &SelectAsk) -> Result<cutlass_effects::Selection, String> {
-            cutlass_effects::Selection::from_alpha(2, 1, &[255, 0], Micros(40_000))
-                .ok_or_else(|| "no selection".to_owned())
+        /// It is of a clip cropped to the file's left half.
+        fn select(&mut self, ask: &SelectAsk) -> Result<super::Selected, String> {
+            let on_file = |(x, y): (f64, f64)| ((x - 1.0) / 2.0, y);
+            Ok(super::Selected {
+                selection: cutlass_effects::Selection::from_alpha(2, 1, &[255, 0], Micros(40_000))
+                    .ok_or_else(|| "no selection".to_owned())?,
+                found: Some(((-1.0, 1.0), (1.0, -1.0))),
+                on_file: ask.area.map(|(low, high)| (on_file(low), on_file(high))),
+                taps: ask
+                    .taps
+                    .iter()
+                    .map(|&(tap, keep)| (on_file(tap), keep))
+                    .collect(),
+            })
         }
     }
 
@@ -5653,6 +5703,13 @@ mod tests {
         );
         assert!(!done.is_error, "{}", done.content);
         assert!(done.content.contains("selected=0.500"), "{}", done.content);
+        // Where it was found, and where the box fell on the cropped file.
+        for said in [
+            "found=-1.000,1.000,1.000,-1.000",
+            "box_on_file=-0.750,0.500,-0.250,-0.500",
+        ] {
+            assert!(done.content.contains(said), "{}", done.content);
+        }
         let draft = registry.draft.session().draft();
         let segment = draft
             .tracks
@@ -5680,7 +5737,8 @@ mod tests {
         assert_eq!(matting.mode, cutlass_effects::MattingMode::Custom);
         let pick = &matting.picks[0];
         assert_eq!(pick.frame, Micros(40_000));
-        assert!((pick.clicks[0].x - 0.75).abs() < 1e-9 && (pick.clicks[0].y - 0.25).abs() < 1e-9);
+        // The pick is kept on the whole file, where the clip is cropped.
+        assert!((pick.clicks[0].x - 0.375).abs() < 1e-9 && (pick.clicks[0].y - 0.25).abs() < 1e-9);
         for refused in [
             r#"{"segment_id":"v"}"#,
             r#"{"segment_id":"v","box":[0,0,0,0.5]}"#,

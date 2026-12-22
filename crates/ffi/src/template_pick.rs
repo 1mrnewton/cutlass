@@ -304,6 +304,7 @@ impl PhoneHost {
         self.fill_template(clip, |host, copied| {
             let mut media = Vec::new();
             let mut files: Vec<&Path> = Vec::new();
+            let mut read = Vec::new();
             for (_, file) in &picks {
                 if !files.contains(&file.as_path()) {
                     files.push(file);
@@ -311,11 +312,9 @@ impl PhoneHost {
             }
             for file in files {
                 let had = copied.len();
-                let material = match host.read_into(file, copied) {
-                    Ok(Read::Picture(mut material)) => {
-                        // The files before it are not on the draft yet, so
-                        // the id must differ from theirs as well.
-                        material.id = format!("{}-{had}", material.id).into();
+                let material = match host.read_into(clip, file, copied, &read) {
+                    Ok(Read::Picture(material)) => {
+                        read.push(material.id.clone());
                         Some(material)
                     }
                     Ok(Read::Sound(_)) => {

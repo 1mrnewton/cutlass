@@ -359,6 +359,30 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_can_be_replaced_again_and_again() {
+        let temp = Temp::new();
+        let mut host = used(&temp);
+        let clip = SegmentId::new("template-clip-1");
+        let file = |host: &PhoneHost, at: usize| {
+            let result = host.template_result(&clip).unwrap();
+            result.clips[at].file.clone().unwrap()
+        };
+        let photos = [(0, fixture("pattern.jpg")), (1, fixture("pattern.png"))];
+        for picks in [&photos[..], &photos[..1], &photos[..], &photos[1..]] {
+            let before = [file(&host, 0), file(&host, 1)];
+            assert!(host.fill_template_places(&clip, picks).unwrap().is_empty());
+            for (at, _) in picks {
+                assert_ne!(file(&host, *at), before[*at]);
+            }
+        }
+        let slot = host.template_result(&clip).unwrap().clips[0].slot.clone();
+        for _ in 0..2 {
+            host.fill_template_slot(&clip, &slot, &fixture("pattern.jpg"))
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn one_clip_is_trimmed_and_turned_down_without_those_linked_to_it() {
         let temp = Temp::new();
         let mut host = used(&temp);

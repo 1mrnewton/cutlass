@@ -1475,19 +1475,55 @@ impl Mask<'_> {
             ) else {
                 continue;
             };
-            for x in x0..x1 {
-                let u = (pixel(x) + 0.5 - lean - left) / record.width;
+            let mut x = x0;
+            while x < x1 {
+                let at = x;
+                x += 1;
+                let u = (pixel(at) + 0.5 - lean - left) / record.width;
                 if !(0.0..1.0).contains(&u) {
                     continue;
                 }
                 let Some(covers) = covers_at(image, u, v, texels, grows) else {
                     continue;
                 };
-                if let Ok(index) = usize::try_from(y * width + x) {
-                    put(index, covers.map(|cover| cover * alpha));
+                if tight && let Some(alike) = self.alike(u, v, texels, grows) {
+                    x = x.saturating_add(alike).min(x1);
+                }
+                // Outside the letter there is nothing to hand on.
+                if x > at + 1 && covers.iter().all(|cover| *cover <= 0.0) {
+                    continue;
+                }
+                for index in at..x {
+                    if let Ok(index) = usize::try_from(y * width + index) {
+                        put(index, covers.map(|cover| cover * alpha));
+                    }
                 }
             }
         }
+    }
+
+    /// How many pixels right of the one at `u`, `v` are covered as it is,
+    /// all or not at all, for every width of `grows`: a field says how far
+    /// the edge is, so a huge letter's inside is not read pixel by pixel.
+    /// Only a finer field is stepped through; the usual one is drawn small.
+    fn alike<const N: usize>(&self, u: f32, v: f32, texels: f32, grows: [f32; N]) -> Option<u32> {
+        if self.image.fine.is_empty() || !(texels.is_finite() && texels > 0.0) {
+            return None;
+        }
+        let inside = distance_at(self.image, u, v)?;
+        // Inside, the narrowest width covers all; outside, the widest none.
+        let spare = if inside > 0.0 {
+            let least = grows.iter().copied().fold(f32::INFINITY, f32::min);
+            inside - (0.5 - least) * texels
+        } else {
+            let most = grows.iter().copied().fold(0.0_f32, f32::max);
+            -inside - (most + 0.5) * texels
+        };
+        // Mixed between texels, a field may change by a little more than a
+        // texel for each one along it.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let alike = (spare / (1.5 * texels) - 1.0).clamp(0.0, 65_536.0) as u32;
+        Some(alike)
     }
 
     /// Hand each picture pixel the pen covers, tracing the first `trace`
@@ -3982,7 +4018,7 @@ mod tests {
             let image = if glyph % 2 == 0 {
                 atlas.glyph(&font, glyph).cloned()
             } else {
-                crate::atlas::title_glyph(&font, glyph, 2)
+                crate::atlas::title_glyph(&font, glyph, if glyph % 4 == 1 { 2 } else { 8 })
             };
             let Ok(image) = image else {
                 continue;
@@ -4026,7 +4062,7 @@ mod tests {
                         let mut visits = [0_u32; 2];
                         mask.each_in(grows, false, |_, _| visits[0] += 1);
                         mask.each_in(grows, true, |_, _| visits[1] += 1);
-                        assert!(visits[1] <= visits[0]);
+                        assert!(visits[1] <= visits[0], "{visits:?}");
                         spared += visits[0] - visits[1];
                         compared += 1;
                     }

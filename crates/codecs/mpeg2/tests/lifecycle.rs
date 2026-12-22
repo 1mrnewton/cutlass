@@ -210,6 +210,68 @@ mod lifecycle {
         }
     }
 
+    /// Appends the low `count` bits of `value` to a stream of `0`s and `1`s.
+    fn bits(out: &mut String, count: usize, value: u32) {
+        out.push_str(&format!("{value:0count$b}"));
+    }
+
+    /// The bytes of `bits`, whose last byte is filled with zeros.
+    fn bytes(bits: &str) -> Vec<u8> {
+        bits.as_bytes()
+            .chunks(8)
+            .map(|byte| (0..8).fold(0, |all, i| all << 1 | u8::from(byte.get(i) == Some(&b'1'))))
+            .collect()
+    }
+
+    /// An MPEG-1 packet of `frames` I pictures, each of one macroblock. The
+    /// others are left out, which MPEG-1 allows.
+    fn sparse_packet(edge: u32, frames: usize) -> Vec<u8> {
+        let mut head = String::new();
+        // Size, square samples, 25 Hz, bit rate, marker, VBV size, no matrices.
+        for (count, value) in [
+            (12, edge),
+            (12, edge),
+            (4, 1),
+            (4, 3),
+            (18, 1000),
+            (1, 1),
+            (10, 1),
+            (3, 0),
+        ] {
+            bits(&mut head, count, value);
+        }
+        let mut data = vec![0, 0, 1, 0xb3];
+        data.extend(bytes(&head));
+        // Quantiser 5, address 1, intra, then six blocks of one zero DC each.
+        let slice = format!("00001 0 1 1 {} 0010 0010", "10010".repeat(4)).replace(' ', "");
+        for _ in 0..frames {
+            // An I picture, then slice 1.
+            data.extend([0, 0, 1, 0, 0, 0b0000_1000, 0, 0, 0, 0, 1, 1]);
+            data.extend(bytes(&slice));
+        }
+        data
+    }
+
+    #[test]
+    fn a_small_packet_of_many_large_frames_is_refused() {
+        // Frames of 4096x4096 samples: four fill the budget of a packet.
+        let mut decoder = Mpeg2Decoder::default();
+        let out = decoder.push(&packet(sparse_packet(4095, 4), 0)).unwrap();
+        assert_eq!(out.len(), 3);
+        drop(out);
+        let refused = decoder.push(&packet(sparse_packet(4095, 5), 0));
+        assert!(
+            matches!(refused, Err(CodecError::Limit { .. })),
+            "{:?}",
+            refused.map(|out| out.len())
+        );
+        // The refused packet took nothing from the decoder.
+        assert_eq!(decoder.drain().unwrap().len(), 1);
+        // Small frames are not held to a count.
+        let out = decoder.push(&packet(sparse_packet(64, 40), 0)).unwrap();
+        assert_eq!(out.len(), 39);
+    }
+
     #[test]
     fn later_frames_of_a_packet_with_an_extreme_timestamp_saturate() {
         // A zero timescale steps each frame by the packet's duration.

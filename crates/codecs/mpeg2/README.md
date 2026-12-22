@@ -24,6 +24,7 @@ What is refused:
 
 - A scalable extension returns `CodecError::Unsupported` ("MPEG-2 scalable layers").
 - A coded picture above the pixel cap returns `CodecError::Limit`. The default cap is `DEFAULT_MAX_PIXELS`, 8192×8192 luma samples.
+- A packet may hold several frames, but together at most 67 108 864 luma samples (32 frames of 1080p). More returns `CodecError::Limit`, and the decoder stays as it was. The first frame of a packet always counts as within the limit.
 - A damaged unit returns `CodecError::Malformed` or `CodecError::Truncated`, and the decoder stays as it was. There is no error concealment.
 - An empty packet returns `CodecError::InvalidApi`.
 - The encoder returns `CodecError::Unsupported` for an odd width or height, a picture larger than 1920×1152, a bitrate above 80 Mb/s, a frame rate other than 23.976, 24, 25, 29.97, 30, 50, 59.94, or 60, and more luma samples a second than High level holds. That last rule rules out 1080p at 50 or 60 pictures a second. `main_profile_level` answers the same question before an export starts.

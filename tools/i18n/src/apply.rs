@@ -1,0 +1,278 @@
+//! Takes a filled sheet back into the language's files.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::judge::judge;
+use crate::pattern::{canonical, fingerprint, is_blank};
+use crate::plurals::forms;
+use crate::sheet::{LANGUAGE, written};
+use crate::tree::{Area, DIRECTION, Entry, FACTS, Fault, Locale, NAME, SAMPLE, Tree, mark};
+
+/// What a sheet did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Applied {
+    pub(crate) tag: String,
+    pub(crate) written: usize,
+    /// Entries that say what the files already said.
+    pub(crate) same: usize,
+    pub(crate) blank: usize,
+    /// Entries whose English changed after the sheet was made.
+    pub(crate) outdated: Vec<String>,
+    /// Messages dropped from the rewritten files, as English has none.
+    pub(crate) dropped: Vec<String>,
+}
+
+/// Checks the whole sheet and files it, or changes nothing. The inner error
+/// lists every line that must be put right.
+pub(crate) fn apply(locales: &Path, sheet: &Path) -> Result<Result<Applied, Vec<Fault>>, String> {
+    let tree = Tree::open(locales)?;
+    let filled = Area::open(sheet)?;
+    let locale = language(&tree, &filled)?;
+    for (language, name) in [(&tree.english, "The English"), (locale, "The language")] {
+        if let Some((path, fault)) = language.damage().into_iter().next() {
+            return Err(format!(
+                "{name} must be put right first. {}:{}: {} {}",
+                path.display(),
+                fault.line,
+                fault.id,
+                fault.what
+            ));
+        }
+    }
+    let mut applied = Applied {
+        tag: locale.tag.clone(),
+        ..Applied::default()
+    };
+    let (new, faults) = sort(&tree, locale, &filled, &mut applied)?;
+    if !faults.is_empty() {
+        return Ok(Err(faults));
+    }
+    let mut files = Vec::new();
+    for area in &tree.english.areas {
+        if new.keys().any(|id| area.entry(id).is_some()) {
+            files.push(file(area, locale, &new, &mut applied)?);
+        }
+    }
+    write(&files)?;
+    Ok(Ok(applied))
+}
+
+/// The language a sheet is for: what its top says, or else its name.
+fn language<'t>(tree: &'t Tree, sheet: &Area) -> Result<&'t Locale, String> {
+    let said = sheet
+        .remarks
+        .iter()
+        .find_map(|line| line.strip_prefix(LANGUAGE));
+    let tag = said.unwrap_or(&sheet.name).trim();
+    tree.locale(tag).ok_or_else(|| {
+        if said.is_some() {
+            format!("there is no {tag} to translate to: start it with new-language {tag}")
+        } else {
+            format!("it does not say its language: put \"### {LANGUAGE}ar\" at its top")
+        }
+    })
+}
+
+type New<'s> = HashMap<&'s str, &'s Entry>;
+
+/// Tells the entries to file from those to leave, and finds every fault.
+fn sort<'s>(
+    tree: &Tree,
+    locale: &Locale,
+    sheet: &'s Area,
+    applied: &mut Applied,
+) -> Result<(New<'s>, Vec<Fault>), String> {
+    let id = locale
+        .id
+        .as_ref()
+        .ok_or_else(|| format!("{} is not a language tag", locale.tag))?;
+    let forms = forms(id);
+    let have: New<'_> = locale
+        .entries()
+        .map(|(_, entry)| (entry.id(), entry))
+        .collect();
+    let english: HashMap<&str, (&Area, &Entry)> = tree
+        .english
+        .entries()
+        .map(|(area, entry)| (entry.id(), (area, entry)))
+        .collect();
+    let mut new = New::new();
+    let mut faults = sheet.faults.clone();
+    let mut lines: HashMap<&str, usize> = HashMap::new();
+    for entry in &sheet.entries {
+        let id = entry.id();
+        if let Some(first) = lines.insert(id, entry.line) {
+            faults.push(entry.fault(format!("is in the sheet twice, first on line {first}")));
+            continue;
+        }
+        let Some(&(area, english)) = english.get(id) else {
+            faults.push(entry.fault("is not a message: English has no such id"));
+            continue;
+        };
+        if area.name == SAMPLE {
+            faults.push(entry.fault("is only for tests and is not translated"));
+            continue;
+        }
+        if is_blank(&entry.message) {
+            applied.blank += 1;
+            continue;
+        }
+        let current = fingerprint(&english.message);
+        let fact = area.name == FACTS;
+        if !fact && entry.made_from().is_some_and(|from| from != current) {
+            applied.outdated.push(id.to_owned());
+            continue;
+        }
+        let mut wrong = judge(&english.message, &entry.message, &forms);
+        // One that could not be read is told of already, not as missing.
+        wrong.retain(|(attribute, _)| {
+            attribute.as_ref().is_none_or(|name| {
+                let told = format!("its .{name} ");
+                !sheet
+                    .faults
+                    .iter()
+                    .any(|fault| fault.id == id && fault.what.starts_with(&told))
+            })
+        });
+        let sound = wrong.is_empty();
+        faults.extend(wrong.into_iter().map(|(attribute, what)| Fault {
+            line: entry.line_of(attribute.as_deref()),
+            id: id.to_owned(),
+            what,
+        }));
+        if sound && id == DIRECTION {
+            faults.extend(direction(entry));
+        }
+        let same = have.get(id).is_some_and(|have| {
+            canonical(&have.message) == canonical(&entry.message)
+                && (fact || have.made_from() == Some(&current))
+        });
+        if same {
+            applied.same += 1;
+        } else {
+            new.insert(id, entry);
+        }
+    }
+    // A sheet for a new language has the direction filled in already. By
+    // itself that is no answer.
+    let named = have.contains_key(NAME) || new.contains_key(NAME);
+    if !named {
+        if new.keys().all(|id| *id == DIRECTION) {
+            new.clear();
+        } else {
+            faults.push(Fault {
+                line: lines.get(NAME).copied().unwrap_or(1),
+                id: NAME.to_owned(),
+                what: "must be filled in: the language has no name to be picked by".to_owned(),
+            });
+        }
+    } else if !have.contains_key(DIRECTION) && !new.contains_key(DIRECTION) && !new.is_empty() {
+        faults.push(Fault {
+            line: lines.get(DIRECTION).copied().unwrap_or(1),
+            id: DIRECTION.to_owned(),
+            what: "must be filled in: ltr or rtl".to_owned(),
+        });
+    }
+    faults.sort_by_key(|fault| fault.line);
+    applied.written = new.len();
+    Ok((new, faults))
+}
+
+/// A direction that is neither of the two.
+pub(crate) fn direction(entry: &Entry) -> Option<Fault> {
+    let said = entry.words();
+    (!matches!(said.as_deref(), Some("ltr" | "rtl"))).then(|| entry.fault("must be ltr or rtl"))
+}
+
+/// An area's file with the new entries in it, in the English order.
+fn file(
+    english: &Area,
+    locale: &Locale,
+    new: &New<'_>,
+    applied: &mut Applied,
+) -> Result<(PathBuf, String), String> {
+    let old = locale.area(&english.name);
+    let mut blocks = Vec::new();
+    if let Some(remarks) = old.map(|area| &area.remarks).filter(|all| !all.is_empty()) {
+        // With one # it would become the first message's own.
+        let lines = remarks
+            .iter()
+            .map(|line| format!("### {line}").trim_end().to_owned() + "\n");
+        blocks.push(lines.collect::<String>());
+    }
+    let mut expected = Vec::new();
+    for wanted in &english.entries {
+        let before = old.and_then(|area| area.entry(wanted.id()));
+        let fresh = new.get(wanted.id()).copied();
+        let Some(entry) = fresh.or(before) else {
+            continue;
+        };
+        let mut block = String::new();
+        for line in before.into_iter().flat_map(Entry::remarks) {
+            block.push_str(format!("# {line}").trim_end());
+            block.push('\n');
+        }
+        let made_from = if fresh.is_some() && english.name != FACTS {
+            Some(fingerprint(&wanted.message))
+        } else {
+            entry.made_from().map(str::to_owned)
+        };
+        if let Some(made_from) = &made_from {
+            block.push_str(&format!("# {}\n", mark(made_from)));
+        }
+        block.push_str(&written(&entry.message));
+        blocks.push(block);
+        expected.push((wanted.id(), made_from, canonical(&entry.message)));
+    }
+    if let Some(old) = old {
+        let gone = old
+            .entries
+            .iter()
+            .filter(|entry| english.entry(entry.id()).is_none());
+        applied
+            .dropped
+            .extend(gone.map(|entry| entry.id().to_owned()));
+    }
+    let path = locale.path.join(format!("{}.ftl", english.name));
+    let text = blocks.join("\n");
+    // Some words mean something else at the start of a line. Nothing is
+    // written that does not read back as it was handed in.
+    let back = Area::read(&english.name, &path, &text);
+    let lost = expected.iter().find(|(id, made_from, words)| {
+        back.entry(id).is_none_or(|entry| {
+            entry.made_from() != made_from.as_deref() || canonical(&entry.message) != *words
+        })
+    });
+    if let Some((id, ..)) = lost {
+        return Err(format!(
+            "{id} does not read back as it was written: put a line's first [ * or . in quotes, \
+             as in {{ \"[\" }}"
+        ));
+    }
+    Ok((path, text))
+}
+
+/// Writes all the files beside their places first, so that a full disk or a
+/// refused folder leaves the old ones as they were.
+fn write(files: &[(PathBuf, String)]) -> Result<(), String> {
+    let beside = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        path.with_file_name(format!(".{name}.new"))
+    };
+    let fail = |path: &Path, error: std::io::Error| {
+        for (path, _) in files {
+            // Those not made yet, or already in place, are not there.
+            let _ = fs::remove_file(beside(path));
+        }
+        format!("{}: {error}", path.display())
+    };
+    for (path, text) in files {
+        fs::write(beside(path), text).map_err(|error| fail(path, error))?;
+    }
+    for (path, _) in files {
+        fs::rename(beside(path), path).map_err(|error| fail(path, error))?;
+    }
+    Ok(())
+}

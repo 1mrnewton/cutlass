@@ -97,6 +97,7 @@ members = [
     "crates/voice",
     "crates/motion",
     "tools/h264-pgo",
+    "tools/i18n",
     "tools/icongen",
     "tools/licenses",
     "tools/media-bench",

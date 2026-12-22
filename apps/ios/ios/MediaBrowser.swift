@@ -19,6 +19,8 @@ struct MediaBrowser: View {
     let trims: Bool
     /// A template's places, filled by the taps instead of a numbered list.
     let places: TemplatePlaces?
+    /// How long a video must be, in microseconds; a shorter one is greyed.
+    let leastUs: Int64
     /// The picked items, in pick order. Empty for a template, whose places
     /// hold them.
     let add: ([PickedMedia]) -> Void
@@ -53,7 +55,7 @@ struct MediaBrowser: View {
     init(
         most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
         inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
-        places: TemplatePlaces? = nil,
+        places: TemplatePlaces? = nil, leastUs: Int64 = 0,
         add: @escaping ([PickedMedia]) -> Void, close: @escaping () -> Void,
         useSystemPicker: @escaping () -> Void
     ) {
@@ -62,6 +64,7 @@ struct MediaBrowser: View {
         self.inProject = inProject
         self.trims = trims
         self.places = places
+        self.leastUs = leastUs
         self.add = add
         self.close = close
         self.useSystemPicker = useSystemPicker
@@ -326,7 +329,7 @@ struct MediaBrowser: View {
                                 asset: asset, number: picks.isEmpty ? nil : pick.number(id: id),
                                 used: used.contains(id), part: parts[id],
                                 showsCircle: most != 1 && places == nil,
-                                places: places, thumbnails: library.thumbnails,
+                                places: places, leastUs: leastUs, thumbnails: library.thumbnails,
                                 tap: { tap(id) },
                                 preview: {
                                     previewing = asset
@@ -417,6 +420,10 @@ struct MediaBrowser: View {
             previewing = nil
             showing = nil
             answer(places.tap(asset))
+            return
+        }
+        if leastUs > 0, let asset = library.assets([id]).first, asset.isShorter(than: leastUs) {
+            say("This clip needs a video of at least \(placeLength(lengthUs: leastUs))")
             return
         }
         if pick.tap(id: id) == .full {
@@ -609,6 +616,8 @@ struct LibraryTile: View {
     /// A template's places, read by the tile itself: the grid does not make
     /// its tiles again when only these change.
     var places: TemplatePlaces?
+    /// How long a video must be to fit.
+    var leastUs: Int64 = 0
     /// The tile's width in points, for how sharp a picture to ask for.
     var side: CGFloat = 110
     let thumbnails: PHCachingImageManager
@@ -619,7 +628,7 @@ struct LibraryTile: View {
     /// In how many places of a template the item is.
     private var count: Int { places?.count(asset.localIdentifier) ?? 0 }
     /// Whether the template's chosen place takes the item.
-    private var fits: Bool { places?.takes(asset) ?? true }
+    private var fits: Bool { places?.takes(asset) ?? !asset.isShorter(than: leastUs) }
 
     var body: some View {
         Palette.lane
@@ -813,11 +822,19 @@ extension View {
     func mediaBrowser(
         isPresented: Binding<Bool>, most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
         inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
-        afterClosing: Bool = false, picked: @escaping ([PickedMedia]) -> Void
+        leastUs: Int64 = 0, afterClosing: Bool = false,
+        picked: @escaping ([PickedMedia]) -> Void
     ) -> some View {
         modifier(MediaBrowserPresenter(
             isPresented: isPresented, most: most, kinds: kinds, inProject: inProject,
-            trims: trims, afterClosing: afterClosing, picked: picked))
+            trims: trims, leastUs: leastUs, afterClosing: afterClosing, picked: picked))
+    }
+}
+
+private extension PHAsset {
+    /// A video shorter than `us`; a photo never is.
+    func isShorter(than us: Int64) -> Bool {
+        mediaType == .video && Int64(duration * 1_000_000) < us
     }
 }
 
@@ -827,6 +844,7 @@ private struct MediaBrowserPresenter: ViewModifier {
     let kinds: MediaLibrary.Kinds
     let inProject: () -> Set<String>
     let trims: Bool
+    let leastUs: Int64
     let afterClosing: Bool
     let picked: ([PickedMedia]) -> Void
 
@@ -871,7 +889,7 @@ private struct MediaBrowserPresenter: ViewModifier {
                 }
             }) {
                 MediaBrowser(
-                    most: most, kinds: kinds, inProject: inProject, trims: trims,
+                    most: most, kinds: kinds, inProject: inProject, trims: trims, leastUs: leastUs,
                     add: { items in
                         browsing = false
                         if afterClosing { waiting = items } else { picked(items) }

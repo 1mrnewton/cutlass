@@ -258,7 +258,7 @@ struct PlacesBar: View {
     }
 
     /// The color of a link's dots; they start again after six.
-    private static func dot(_ link: UInt32) -> Color {
+    static func dot(_ link: UInt32) -> Color {
         let colors: [Color] = [.red, .yellow, .green, .blue, .purple, .orange]
         return colors[Int(link) % colors.count]
     }
@@ -277,7 +277,9 @@ extension EditorModel {
         }
     }
 
-    private func fill(
+    /// Read each picked item once and put it in its places. The caller
+    /// has said an import began; this says when it ends.
+    func fill(
         _ clip: String, _ picks: [PlacePick], then done: @escaping (String) -> Void
     ) {
         Task {

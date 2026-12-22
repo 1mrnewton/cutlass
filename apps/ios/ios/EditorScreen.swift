@@ -72,6 +72,9 @@ struct EditorScreen: View {
     @State private var starting: QuickTool?
     /// Clips picked for the template's places, waiting for the project to open.
     @State private var places: [PlacePick]
+    /// A project just made from a template shows its result first; the
+    /// timeline opens from there.
+    @State private var showsResult: Bool
 
     init(
         project: ProjectSummary, bringing: [PickedMedia] = [], tool: QuickTool? = nil,
@@ -81,6 +84,7 @@ struct EditorScreen: View {
         _starting = State(initialValue: tool)
         _bringing = State(initialValue: bringing)
         _places = State(initialValue: places)
+        _showsResult = State(initialValue: !places.isEmpty)
         self.home = home
         _model = State(initialValue: EditorModel(project: project.path))
     }
@@ -96,10 +100,7 @@ struct EditorScreen: View {
                 if !places.isEmpty {
                     let picks = places
                     places = []
-                    model.fillTemplate(picks) { clip in
-                        model.selectedClip = clip
-                        panel = .template
-                    }
+                    model.fillTemplate(picks) { _ in }
                 }
                 guard !bringing.isEmpty else { return }
                 let items = bringing
@@ -164,34 +165,16 @@ struct EditorScreen: View {
     }
 
     private var workspace: some View {
-        VStack(spacing: 0) {
-            preview
-            transport
-            CompoundStrip(model: model)
-            grip
-            TimelineStrip(
-                model: model, addMedia: { pickingMain = true }, openCut: { _ in panel = .transitions },
-                openCover: {
+        Group {
+            if showsResult {
+                TemplateResultScreen(model: model) {
                     model.pause()
-                    covering = true
-                },
-                addAudio: {
-                    model.selectedClip = nil
-                    openBar = .audio
-                },
-                addText: {
-                    model.selectedClip = nil
-                    panel = .text(nil)
-                })
-                .frame(maxHeight: .infinity)
-                .background(Color(white: 0.09))
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { timelineShown = $0 }
-            bottom
+                    showsResult = false
+                }
+            } else {
+                timeline
+            }
         }
-        .animation(.easeOut(duration: 0.2), value: panel)
-        .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
-        .animation(.easeOut(duration: 0.15), value: openBar)
-        .animation(.easeOut(duration: 0.15), value: clipBar)
         .background(Color(white: 0.06))
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
@@ -301,6 +284,38 @@ struct EditorScreen: View {
         .fullScreenCover(isPresented: $fullScreen) {
             FullScreenPreview(model: model) { fullScreen = false }
         }
+    }
+
+    /// The preview, the timeline and its tools.
+    private var timeline: some View {
+        VStack(spacing: 0) {
+            preview
+            transport
+            CompoundStrip(model: model)
+            grip
+            TimelineStrip(
+                model: model, addMedia: { pickingMain = true }, openCut: { _ in panel = .transitions },
+                openCover: {
+                    model.pause()
+                    covering = true
+                },
+                addAudio: {
+                    model.selectedClip = nil
+                    openBar = .audio
+                },
+                addText: {
+                    model.selectedClip = nil
+                    panel = .text(nil)
+                })
+                .frame(maxHeight: .infinity)
+                .background(Color(white: 0.09))
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { timelineShown = $0 }
+            bottom
+        }
+        .animation(.easeOut(duration: 0.2), value: panel)
+        .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
+        .animation(.easeOut(duration: 0.15), value: openBar)
+        .animation(.easeOut(duration: 0.15), value: clipBar)
     }
 
     /// Export, top right as in the reference phone editor.
@@ -853,7 +868,7 @@ private struct PreviewBox: ViewModifier {
 /// A spinner shown once a wait that is still `busy` has lasted 0.3 s: a
 /// project opens in about 0.1 s, and a spinner shown for that long only
 /// flashes.
-private struct WaitSpinner: View {
+struct WaitSpinner: View {
     let busy: Bool
     @State private var waited = false
 

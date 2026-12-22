@@ -13,21 +13,51 @@
 use std::path::Path;
 
 use cutlass_ai::AiModel;
-use cutlass_eval::{RelightAsk, relight_ask};
+use cutlass_eval::{RelightAsk, missing_depths, relight_ask};
 use cutlass_model::{MaterialRef, Relight, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_relight;
 
 use super::enhance::ai_model_dir;
+use super::unmade::{Maker, stopped_or_why};
 use super::{KeyedSetting, Landing, Shell, ShellError};
+use crate::jobs::Progress;
 
 /// The job's label, which the inspector looks for to show its progress.
 pub(crate) const RELIGHT_JOB: &str = "Relight";
 
 /// The key a depth whose job failed is remembered by, so a sweep does not
 /// start it again.
-fn failure_key(ask: &RelightAsk) -> String {
+pub(super) fn failure_key(ask: &RelightAsk) -> String {
     format!("depth {:?} {:?}", ask.key(), ask.range)
+}
+
+/// Whether the model that guesses a clip's depth is on this machine.
+pub(super) fn depth_model_here() -> bool {
+    ai_model_dir(AiModel::Depth)
+        .join(AiModel::Depth.weights())
+        .is_file()
+}
+
+impl Maker {
+    /// Guess `ask`'s depth into the project. The GPU is used when this
+    /// build has one; the CPU is slower.
+    pub(super) fn depth(
+        &self,
+        ask: &RelightAsk,
+        progress: &Progress,
+    ) -> Result<(), Option<String>> {
+        cutlass_ai::depth::make_depth(
+            &self.readers,
+            &self.encoders,
+            &ai_model_dir,
+            crate::gpu_trust::compute(),
+            ask,
+            &self.root,
+            progress,
+        )
+        .map_err(stopped_or_why)
+    }
 }
 
 impl Shell {
@@ -49,22 +79,10 @@ impl Shell {
     /// The first relit clip's depth the project lacks, leaving out those
     /// that failed before.
     fn missing_depth(&self, root: &Path) -> Option<RelightAsk> {
-        let draft = self.draft()?;
-        draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .filter(|segment| {
-                matches!(
-                    draft.materials.get(segment.material_id.as_str()),
-                    Some(MaterialRef::Video(video)) if video.relight().is_some()
-                )
-            })
-            .filter_map(|segment| relight_ask(draft, Some(root), &segment.id).ok())
-            .find(|ask| {
-                find_relight(root, &ask.key(), &ask.range).is_none()
-                    && !self.matte_failed.contains(&failure_key(ask))
-            })
+        missing_depths(self.draft()?, root, None)
+            .into_iter()
+            .map(|missing| missing.ask)
+            .find(|ask| !self.matte_failed.contains(&failure_key(ask)))
     }
 
     /// The selected clip, when it is a movie that can be relit.
@@ -154,32 +172,15 @@ impl Shell {
     /// Guess `ask`'s depth on a job, which redraws the preview when it
     /// lands. The GPU is used when this build has one; the CPU is slower.
     fn start_depth(&mut self, root: std::path::PathBuf, ask: RelightAsk) -> Result<(), ShellError> {
-        if !ai_model_dir(AiModel::Depth)
-            .join(AiModel::Depth.weights())
-            .is_file()
-        {
+        if !depth_model_here() {
             return Err(ShellError::Unavailable(format!(
                 "the {RELIGHT_JOB} model is not on this machine"
             )));
         }
-        let readers = self.readers.clone();
-        let encoders = self.encoders.clone();
         let tried = failure_key(&ask);
+        let maker = self.maker(root);
         self.start_job(RELIGHT_JOB, move |progress| {
-            let compute = crate::gpu_trust::compute();
-            let made = cutlass_ai::depth::make_depth(
-                &readers,
-                &encoders,
-                &ai_model_dir,
-                compute,
-                &ask,
-                &root,
-                progress,
-            )
-            .map_err(|error| match error {
-                cutlass_ai::JobError::Stopped => None,
-                cutlass_ai::JobError::Failed(reason) => Some(reason),
-            });
+            let made = maker.depth(&ask, progress);
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
                     shell.redraw_preview();

@@ -19,11 +19,13 @@ use cutlass_eval::{FacesAsk, FacesFound, faces_ask, faces_found, kept_faces, mis
 use cutlass_model::{MaterialId, MaterialRef, SegmentId};
 use cutlass_picks::models::{FACE_DOWNLOAD, PickModel};
 use cutlass_session::Request;
-use cutlass_vision::Part;
+use cutlass_vision::{Detector, Part};
 
 use super::select::{detect_model_dir, load_detector};
 use super::speech_model::fetch_model;
+use super::unmade::Maker;
 use super::{KeyedSetting, Landing, Shell, ShellError};
+use crate::jobs::Progress;
 
 /// The job's label, which the Retouch page looks for to show its progress.
 pub(crate) const RETOUCH_JOB: &str = "Finding faces";
@@ -33,7 +35,7 @@ const FACE_MODEL_JOB: &str = "Download the face detector";
 
 /// The key a search whose job failed is remembered by, so a sweep does not
 /// start it again.
-fn failure_key(ask: &FacesAsk) -> String {
+pub(super) fn failure_key(ask: &FacesAsk) -> String {
     format!("faces {:?}", ask.key())
 }
 
@@ -57,6 +59,37 @@ pub fn face_model_question() -> Option<String> {
         &[PickModel::Detect(Part::Face)],
         &Shell::home().models(),
     )
+}
+
+/// The stage of a job that loads the detector.
+pub(super) const LOADING_DETECTOR: &str = "Loading the face detector";
+
+impl Maker {
+    /// Find `ask`'s faces with `detector` and keep them in the project.
+    pub(super) fn faces(
+        &self,
+        detector: &Detector,
+        ask: &FacesAsk,
+        progress: &Progress,
+    ) -> Result<(), Option<String>> {
+        progress.stage("Finding faces");
+        let started = std::time::Instant::now();
+        cutlass_vision::keep_faces(&self.readers, detector, ask, &self.root, &mut |done| {
+            progress.fraction(done);
+            !progress.cancelled()
+        })
+        .map(|faces| {
+            cutlass_logger::info!(
+                "{RETOUCH_JOB}: {} samples in {:.1?}",
+                faces.track.samples.len(),
+                started.elapsed()
+            );
+        })
+        .map_err(|error| match error {
+            cutlass_vision::EnhanceJobError::Stopped => None,
+            other => Some(other.to_string()),
+        })
+    }
 }
 
 impl Shell {
@@ -176,36 +209,19 @@ impl Shell {
             .iter()
             .position(|detector| detector.part() == Part::Face);
         let loaded = at.map(|at| self.detectors.swap_remove(at));
-        let readers = self.readers.clone();
         let tried = failure_key(&ask);
+        let maker = self.maker(root);
         self.start_job(RETOUCH_JOB, move |progress| {
             let detector = match loaded {
                 Some(detector) => Ok(detector),
                 None => {
-                    progress.stage("Loading the face detector");
+                    progress.stage(LOADING_DETECTOR);
                     load_detector(Part::Face)
                 }
             };
             let (detector, found) = match detector {
                 Ok(detector) => {
-                    progress.stage("Finding faces");
-                    let started = std::time::Instant::now();
-                    let found =
-                        cutlass_vision::keep_faces(&readers, &detector, &ask, &root, &mut |done| {
-                            progress.fraction(done);
-                            !progress.cancelled()
-                        })
-                        .map(|faces| {
-                            cutlass_logger::info!(
-                                "{RETOUCH_JOB}: {} samples in {:.1?}",
-                                faces.track.samples.len(),
-                                started.elapsed()
-                            );
-                        })
-                        .map_err(|error| match error {
-                            cutlass_vision::EnhanceJobError::Stopped => None,
-                            other => Some(other.to_string()),
-                        });
+                    let found = maker.faces(&detector, &ask, progress);
                     (Some(detector), found)
                 }
                 Err(error) => (None, Err(Some(error.to_string()))),
@@ -254,9 +270,10 @@ impl Shell {
         if !face_detector_here() {
             return None;
         }
-        missing_faces(self.draft()?, root, &|ask| {
-            self.matte_failed.contains(&failure_key(ask))
-        })
+        missing_faces(self.draft()?, root, None)
+            .into_iter()
+            .map(|missing| missing.ask)
+            .find(|ask| !self.matte_failed.contains(&failure_key(ask)))
     }
 
     /// What the selected clip's face search came to, for the Retouch page

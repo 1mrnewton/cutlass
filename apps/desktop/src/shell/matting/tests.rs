@@ -728,6 +728,27 @@ fn a_body_effect_asks_for_its_clips_subject_and_keeps_that_matte() {
 /// A project whose only clip is a compound holding a photo with Remove BG,
 /// on a small canvas.
 fn open_grouped(name: &str) -> (Shell, PathBuf) {
+    open_grouped_with(name, |inner| {
+        inner
+            .materials
+            .common_mask
+            .push(cutlass_model::RawMaterial {
+                id: "r".into(),
+                kind: cutlass_effects::MATTING.into(),
+                fields: Matting::auto().to_fields(),
+            });
+        inner.tracks[0].segments[0]
+            .extra_material_refs
+            .push("r".into());
+    })
+}
+
+/// A project whose only clip, `g`, is a compound holding a photo `p`, with
+/// what `edit` does to the compound's own draft.
+pub(in crate::shell) fn open_grouped_with(
+    name: &str,
+    edit: impl FnOnce(&mut Draft),
+) -> (Shell, PathBuf) {
     let temp = std::env::temp_dir().join(format!("cutlass-grouped-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);
     let mut inner = Draft::empty("inner");
@@ -744,18 +765,10 @@ fn open_grouped(name: &str) -> (Shell, PathBuf) {
         path: "pattern.png".into(),
         ..MaterialVideo::default()
     });
-    inner
-        .materials
-        .common_mask
-        .push(cutlass_model::RawMaterial {
-            id: "r".into(),
-            kind: cutlass_effects::MATTING.into(),
-            fields: Matting::auto().to_fields(),
-        });
     let mut photo = Segment::new("p", "still", TimeRange::new(0, 300_000));
     photo.source_range = Some(TimeRange::new(0, 300_000));
-    photo.extra_material_refs.push("r".into());
     inner.tracks[0].segments.push(photo);
+    edit(&mut inner);
     let mut draft = Draft::empty("draft");
     draft.fps = 10.0;
     draft.canvas_config = inner.canvas_config.clone();
@@ -826,7 +839,7 @@ fn an_export_or_a_look_that_shows_a_grouped_clip_uncut_names_it() {
     }
     shell.hold_matte(&ask);
     png(&mut shell, "out.png").unwrap();
-    assert_eq!(shell.export_uncut().clips, vec![SegmentId::new("p")]);
+    assert!(!shell.export_unmade().is_empty());
     let wrote = shell.export_wrote(&temp.join("out.png"));
     assert!(wrote.contains("the background is still in p"), "{wrote}");
     let still = temp.join("still.png");
@@ -846,30 +859,7 @@ fn an_export_or_a_look_that_shows_a_grouped_clip_uncut_names_it() {
     )
     .unwrap();
     png(&mut shell, "cut.png").unwrap();
-    assert!(shell.export_uncut().is_empty());
+    assert!(shell.export_unmade().is_empty());
     assert_eq!(shell.look(None, None).unwrap().missing, "");
-    let _ = std::fs::remove_dir_all(&temp);
-}
-
-#[test]
-fn an_export_makes_a_missing_matte_first_and_goes_on_when_it_cannot() {
-    let (mut shell, temp) = open_grouped("first");
-    let mut mattes = shell.export_mattes(shell.draft().unwrap(), &[&TimeRange::new(0, 100_000)]);
-    // Its file goes before the job reads it, so the matte cannot be made
-    // whether or not the model is here.
-    let wanted = grouped_ask(&shell, &temp);
-    mattes.wanted = vec![MissingMatte {
-        segment_id: "p".into(),
-        ask: wanted.clone(),
-        body: false,
-    }];
-    mattes.uncut = Uncut::default();
-    std::fs::remove_file(temp.join("pattern.png")).unwrap();
-    let progress = crate::jobs::Progress::default();
-    let (mattes, ready) = mattes.make(&progress);
-    assert!(ready.is_ok(), "the export goes on");
-    let uncut = mattes.land(&mut shell);
-    assert_eq!(uncut.clips, vec![SegmentId::new("p")]);
-    assert!(shell.matte_failed.contains(&failure_key(&wanted)));
     let _ = std::fs::remove_dir_all(&temp);
 }

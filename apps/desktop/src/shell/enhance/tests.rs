@@ -1,4 +1,4 @@
-use cutlass_eval::{copy_ask, enhance_ask};
+use cutlass_eval::{clip_copy_ask, copy_ask, enhance_ask};
 use cutlass_model::{
     Draft, MaterialAudio, MaterialVideo, Micros, MotionBlur, Segment, TimeRange, Track,
     TrackAttribute,

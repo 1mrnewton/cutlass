@@ -361,7 +361,7 @@ impl Shell {
         path: &std::path::Path,
         written: Result<&(), &super::ShellError>,
         left_out: Option<&crate::shell::LeftOut>,
-        uncut: &super::Uncut,
+        unmade: &super::Unmade,
     ) {
         let Some(export) = self.agent_export.as_mut() else {
             return;
@@ -370,7 +370,7 @@ impl Shell {
             return;
         }
         export.done = Some(match written {
-            Ok(()) => Ok(super::offscreen::wrote(&export.path, left_out, uncut)),
+            Ok(()) => Ok(super::offscreen::wrote(&export.path, left_out, unmade)),
             Err(error) => Err(error.to_string()),
         });
     }
@@ -467,20 +467,17 @@ impl Shell {
                 )
             })
             .unwrap_or_default();
-        // A clip still waiting for its matte is drawn whole: say so, or its
-        // background looks meant.
-        let (waiting, mut uncut) = self.mattes_wanted(draft, &[&at]);
-        for matte in &waiting {
-            uncut.add(
-                matte,
-                "its matte is still being made; look again in a while",
-            );
+        // A clip still waiting for a job is drawn as its file is: say so,
+        // or that looks meant.
+        let (waiting, mut unmade) = self.wanted(draft, &[&at], &[]);
+        for lacked in &waiting {
+            unmade.add(lacked, "it is still being made; look again in a while");
         }
-        if !uncut.is_empty() {
+        if !unmade.is_empty() {
             if !missing.is_empty() {
                 missing.push(' ');
             }
-            missing.push_str(&format!("In it {uncut}."));
+            missing.push_str(&format!("In it {unmade}."));
         }
         let (width, height, bytes) = cutlass_export::look_picture(
             &cutlass_export::MovieSources {

@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_ai::clean_voice::{
-    Isolated, due_sounds, failure_key, isolate, make_sounds, missing_sound,
+    Isolated, due_sounds, failure_key, fits, isolate, make_sounds, missing_sound,
 };
 use cutlass_ai::{AiModel, Device};
 use cutlass_editor::{IsolatedSounds, isolable, isolate_requests};
@@ -27,7 +27,9 @@ use cutlass_session::Request;
 
 use super::enhance::ai_model_dir;
 use super::speech_model::fetch_model;
+use super::unmade::{Maker, stopped_or_why};
 use super::{Landing, Shell, ShellError, placed};
+use crate::jobs::Progress;
 
 /// The jobs' labels, which the inspector looks for to show their progress.
 pub(crate) const VOICE_JOB: &str = "Clean voice";
@@ -42,10 +44,24 @@ pub(crate) fn voice_model_here() -> bool {
 
 /// The folder [`AiModel::ready`] and [`AiModel::dir`] read the voice
 /// model's folder in: `Models`, or a debug build's checkout copy.
-fn voice_models_root() -> PathBuf {
+pub(super) fn voice_models_root() -> PathBuf {
     ai_model_dir(AiModel::Voice)
         .parent()
         .map_or_else(|| Shell::home().models(), Path::to_path_buf)
+}
+
+impl Maker {
+    /// Make each of `asks`' sounds into the project, with the model under
+    /// `models`.
+    pub(super) fn voices(
+        &self,
+        asks: &[VoiceAsk],
+        models: &Path,
+        progress: &Progress,
+    ) -> Result<(), Option<String>> {
+        let dirs = |model: AiModel| model.dir(models);
+        make_sounds(&self.readers, &dirs, asks, &self.root, progress).map_err(stopped_or_why)
+    }
 }
 
 impl Shell {
@@ -177,14 +193,13 @@ impl Shell {
         asks: Vec<VoiceAsk>,
         models: PathBuf,
     ) -> Result<(), ShellError> {
-        let readers = self.readers.clone();
         let tried: Vec<String> = asks.iter().map(failure_key).collect();
+        let maker = self.maker(root);
         self.start_job(VOICE_JOB, move |progress| {
-            let dirs = |model: AiModel| model.dir(&models);
-            let made = make_sounds(&readers, &dirs, &asks, &root, progress);
+            let made = maker.voices(&asks, &models, progress);
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
-                Ok(()) | Err(cutlass_ai::JobError::Stopped) => Ok(()),
-                Err(cutlass_ai::JobError::Failed(reason)) => {
+                Ok(()) | Err(None) => Ok(()),
+                Err(Some(reason)) => {
                     shell.matte_failed.extend(tried);
                     Err(ShellError::Unavailable(format!(
                         "the clip's sound could not be cleaned: {reason}"
@@ -205,7 +220,11 @@ impl Shell {
         let Some(draft) = self.draft() else {
             return;
         };
-        let asks = due_sounds(draft, root, &self.matte_failed);
+        // One too long to clean would fail the job for the others.
+        let asks: Vec<VoiceAsk> = due_sounds(draft, root, &self.matte_failed)
+            .into_iter()
+            .filter(|ask| fits(ask).is_ok())
+            .collect();
         if asks.is_empty() {
             return;
         }

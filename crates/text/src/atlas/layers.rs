@@ -123,7 +123,9 @@ pub(super) fn paint(font: &Font<'_>, glyph: &ColorGlyph) -> Result<GlyphImage, T
         unit,
         pixels_per_em: em / unit,
         kind: GlyphKind::Color,
+        spread: super::SPREAD,
         sdf: Vec::new(),
+        fine: Vec::new(),
         color,
         strokes: Vec::new(),
     })

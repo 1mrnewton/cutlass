@@ -12,12 +12,14 @@
 //! drawn at rest, so a letter shifted past its edge is cut there. A color
 //! letter (an emoji) shows whole while its opacity is above nothing.
 
+use std::collections::HashMap;
+
 use cutlass_font::Font;
 use cutlass_model::{BloomParams, Letter, LetterPose, MaterialText, Micros, Segment, TimeRange};
 use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample, rgba_len};
 
 use crate::TextError;
-use crate::atlas::{Atlas, GlyphKind};
+use crate::atlas::{Atlas, GlyphKind, MOST_DETAIL, detail_for, title_glyph};
 use crate::cache::{TextCache, layout_key};
 use crate::curve::Bend;
 use crate::faces::{FaceSource, NoFaces, Wanted, gather};
@@ -188,6 +190,73 @@ impl Pattern {
             record.y + record.height + self.bold,
         );
     }
+}
+
+/// The most bytes of finer glyph images one title asks for. A title of
+/// more letters than that takes them with less detail.
+const MAX_DETAILED_BYTES: usize = 32 * 1024 * 1024;
+/// About what a letter painted with no more detail would take at two bytes
+/// a texel; twice the detail is four times that.
+const DETAILED_BYTES: usize = 80 * 80 * 2;
+
+/// The images of the glyphs in `laid`, one atlas for each face, each glyph
+/// painted with the detail its largest letter needs.
+fn glyph_images(
+    fonts: &[Font<'_>],
+    laid: &crate::layout::Layout,
+    cache: Option<&TextCache>,
+) -> Result<Vec<Atlas>, TextError> {
+    let mut details: HashMap<(usize, u16), u32> = HashMap::new();
+    for placed in laid.glyphs() {
+        let detail = details.entry((placed.face, placed.glyph_id)).or_insert(1);
+        *detail = (*detail).max(detail_for(laid.font_size * placed.size));
+    }
+    let most = most_detail(details.values().copied());
+    let mut atlases: Vec<Atlas> = fonts.iter().map(|_| Atlas::new()).collect();
+    for placed in laid.glyphs() {
+        let (Some(atlas), Some(font)) = (atlases.get_mut(placed.face), fonts.get(placed.face))
+        else {
+            return Err(TextError::Limit);
+        };
+        let glyph = placed.glyph_id;
+        if atlas.image(glyph).is_some() {
+            continue;
+        }
+        let detail = details
+            .get(&(placed.face, glyph))
+            .map_or(1, |detail| (*detail).min(most));
+        match cache {
+            // A glyph painted for an earlier title is taken as it is.
+            Some(cache) => {
+                let image = cache.glyph(font.fingerprint(), glyph, detail, || {
+                    title_glyph(font, glyph, detail)
+                })?;
+                atlas.adopt(glyph, image);
+            }
+            None => atlas.draw_detailed(font, glyph, detail)?,
+        }
+    }
+    Ok(atlases)
+}
+
+/// The most detail glyphs that want `details` can all have within
+/// [`MAX_DETAILED_BYTES`].
+fn most_detail(details: impl Iterator<Item = u32> + Clone) -> u32 {
+    let mut most = MOST_DETAIL;
+    while most > 1 {
+        let bytes = details
+            .clone()
+            .filter(|detail| *detail > 1)
+            .filter_map(|detail| usize::try_from(detail.min(most)).ok())
+            .fold(0_usize, |sum, detail| {
+                sum.saturating_add(DETAILED_BYTES * detail * detail)
+            });
+        if bytes <= MAX_DETAILED_BYTES {
+            break;
+        }
+        most /= 2;
+    }
+    most
 }
 
 struct Reach {
@@ -411,29 +480,7 @@ impl TextSource {
             })?,
             None => std::sync::Arc::new(layout_faces(fonts, material, pick)?),
         };
-        let mut atlases: Vec<Atlas> = fonts.iter().map(|_| Atlas::new()).collect();
-        for placed in laid.glyphs() {
-            let (Some(atlas), Some(font)) = (atlases.get_mut(placed.face), fonts.get(placed.face))
-            else {
-                return Err(TextError::Limit);
-            };
-            if atlas.image(placed.glyph_id).is_some() {
-                continue;
-            }
-            match cache {
-                // A glyph painted for an earlier title is taken as it is.
-                Some(cache) => {
-                    let image = cache.glyph(font.fingerprint(), placed.glyph_id, || {
-                        let mut alone = Atlas::new();
-                        alone.drawn(font, placed.glyph_id).cloned()
-                    })?;
-                    atlas.adopt(placed.glyph_id, &image);
-                }
-                None => {
-                    let _image = atlas.drawn(font, placed.glyph_id)?;
-                }
-            }
-        }
+        let atlases = glyph_images(fonts, &laid, cache)?;
         let mut mesh = build_faces(material.id.clone(), &laid, &atlases)?;
         let mut baselines: Vec<f32> = laid.glyphs().map(|placed| placed.y).collect();
         let pens: Vec<[f32; 4]> = laid
@@ -1240,7 +1287,7 @@ impl Mask<'_> {
     }
 
     /// [`Self::each_of`], over the whole of the glyph's quad when `tight`
-    /// is not set. A distance field has [`SPREAD`](crate::atlas::SPREAD)
+    /// is not set. A distance field has its `spread` in
     /// texels of room around the letter, which a letter grown by little
     /// leaves empty: `tight` steps over the pixels that far from the
     /// letter, which no width asked for covers.
@@ -1456,7 +1503,7 @@ impl Mask<'_> {
             return (0.0, 0.0);
         }
         let grow = grows.iter().copied().fold(0.0_f32, f32::max);
-        let spare = crate::atlas::SPREAD - ((grow + 1.0) * texels + 1.0);
+        let spare = self.image.spread - ((grow + 1.0) * texels + 1.0);
         let down = pixel(self.image.height) / self.record.height;
         if !(spare > 0.0 && down.is_finite() && down > 0.0) {
             return (0.0, 0.0);
@@ -1852,7 +1899,8 @@ fn straight(from: [f64; 2], to: [f64; 2]) -> [[f64; 2]; 4] {
 fn drawable(image: &crate::GlyphImage) -> bool {
     match image.kind {
         GlyphKind::Color => !image.color.is_empty(),
-        GlyphKind::Distance | GlyphKind::Coverage => !image.sdf.is_empty(),
+        GlyphKind::Distance => !(image.sdf.is_empty() && image.fine.is_empty()),
+        GlyphKind::Coverage => !image.sdf.is_empty(),
     }
 }
 
@@ -1947,10 +1995,26 @@ fn texel_offset(image: &crate::GlyphImage, col: u32, row: u32) -> Option<usize> 
     usize::try_from(offset).ok()
 }
 
-/// The distance field at `u`, `v`, mixed from the four nearest texels so a
-/// glyph drawn larger than its cell keeps smooth outlines: 0 far outside,
-/// 255 far inside.
-fn distance_at(image: &crate::GlyphImage, u: f32, v: f32) -> Option<f32> {
+/// How far `u`, `v` is inside the outline, in the field's texels, and
+/// below zero outside.
+pub(crate) fn distance_at(image: &crate::GlyphImage, u: f32, v: f32) -> Option<f32> {
+    // From 0 at the field's reach outside to 1 at its reach inside.
+    let share = if image.fine.is_empty() {
+        mixed(image, &image.sdf, u, v)? / 255.0
+    } else {
+        mixed(image, &image.fine, u, v)? / 65_535.0
+    };
+    Some((share - 0.5) * 2.0 * image.spread)
+}
+
+/// `field` at `u`, `v`, mixed from the four nearest texels so a glyph drawn
+/// larger than its cell keeps smooth outlines.
+fn mixed<T: Copy + Into<f32>>(
+    image: &crate::GlyphImage,
+    field: &[T],
+    u: f32,
+    v: f32,
+) -> Option<f32> {
     let x = (u * pixel(image.width) - 0.5).clamp(0.0, pixel(image.width - 1));
     let y = (v * pixel(image.height) - 0.5).clamp(0.0, pixel(image.height - 1));
     let (fx, fy) = (x.fract(), y.fract());
@@ -1958,27 +2022,18 @@ fn distance_at(image: &crate::GlyphImage, u: f32, v: f32) -> Option<f32> {
     let (col, row) = (x as u32, y as u32);
     let next_col = (col + 1).min(image.width - 1);
     let next_row = (row + 1).min(image.height - 1);
-    let at = |c: u32, r: u32| -> Option<f32> {
-        Some(f32::from(*image.sdf.get(texel_offset(image, c, r)?)?))
-    };
+    let at =
+        |c: u32, r: u32| -> Option<f32> { Some((*field.get(texel_offset(image, c, r)?)?).into()) };
     let top = at(col, row)? * (1.0 - fx) + at(next_col, row)? * fx;
     let bottom = at(col, next_row)? * (1.0 - fx) + at(next_col, next_row)? * fx;
     Some(top * (1.0 - fy) + bottom * fy)
 }
 
-/// How far `u`, `v` is from the edge the field of `image` draws, in its
-/// texels, and above zero inside.
-#[cfg(test)]
-pub(crate) fn distance_from_edge(image: &crate::GlyphImage, u: f32, v: f32) -> Option<f32> {
-    Some((distance_at(image, u, v)? / 255.0 - 0.5) * 2.0 * crate::atlas::SPREAD)
-}
-
 /// How much of a drawn pixel the glyph covers, with the outline mixed over
-/// one pixel. `texels` is distance field texels per drawn pixel, and
-/// `grow` widens the glyph by that many drawn pixels.
-fn coverage(sdf: f32, texels: f32, grow: f32) -> u8 {
-    // The field holds SPREAD texels each side of the outline.
-    let inside = (sdf / 255.0 - 0.5) * 2.0 * crate::atlas::SPREAD;
+/// one pixel. `inside` is how far in the pixel is and `texels` how many
+/// go to a drawn pixel, both in the field's texels, and `grow` widens the
+/// glyph by that many drawn pixels.
+fn coverage(inside: f32, texels: f32, grow: f32) -> u8 {
     let texels = if texels.is_finite() && texels > 0.0 {
         texels
     } else {
@@ -3493,6 +3548,8 @@ mod tests {
             unit: 1.0,
             pixels_per_em: 1.0,
             kind: crate::atlas::GlyphKind::Color,
+            spread: 8.0,
+            fine: Vec::new(),
             sdf: Vec::new(),
             color: vec![200, 50, 0, 255, 100, 50, 250, 255],
             strokes: Vec::new(),
@@ -3764,7 +3821,14 @@ mod tests {
         let mut atlas = crate::Atlas::new();
         let (mut compared, mut spared) = (0_u32, 0_u32);
         for glyph in (0..font.glyph_count()).step_by(every) {
-            let Ok(image) = atlas.glyph(&font, glyph).cloned() else {
+            // Every other glyph with more detail, whose field is read and
+            // reaches as the usual one is and does.
+            let image = if glyph % 2 == 0 {
+                atlas.glyph(&font, glyph).cloned()
+            } else {
+                crate::atlas::title_glyph(&font, glyph, 2)
+            };
+            let Ok(image) = image else {
                 continue;
             };
             if image.width == 0 || image.height == 0 {
@@ -3830,6 +3894,73 @@ mod tests {
         }
         assert!(compared > 500, "{compared} glyphs compared");
         assert!(spared > 0, "no pixel was stepped over");
+    }
+
+    /// Montserrat at its heaviest, set to say `content`.
+    fn heavy(content: &str, size: f64) -> (TextSource, Vec<u8>) {
+        let bytes = cutlass_fonts::files()
+            .find(|(name, _)| name.starts_with("Montserrat"))
+            .expect("Montserrat")
+            .1;
+        let mut text = material(content);
+        text.font_size = size;
+        text.font_variations = "wght=900".to_owned();
+        let source = TextSource::open(bytes, None, &text, &segment()).expect("title");
+        let rgba = cpu(source.sample(Micros(1_000)));
+        (source, rgba)
+    }
+
+    #[test]
+    fn a_huge_letters_corners_are_square() {
+        // An L stands on a square corner: its lowest leftmost pixel.
+        let (source, rgba) = heavy("L", 700.0);
+        let width = usize::try_from(source.size().0).expect("width");
+        let solid = |x: usize, y: usize| rgba[(y * width + x) * 4 + 3] == 255;
+        let rows = rgba.len() / 4 / width;
+        let bottom = (0..rows)
+            .rev()
+            .find(|y| (0..width).filter(|x| solid(*x, *y)).count() > 200)
+            .expect("foot");
+        let middle = bottom - 100;
+        let left = (0..width).find(|x| solid(*x, middle)).expect("stem");
+        // The usual field cuts seven pixels off it.
+        assert!(solid(left + 1, bottom - 1), "corner at {left}, {bottom}");
+    }
+
+    #[test]
+    fn a_huge_letter_whose_contours_cross_has_no_seam() {
+        // The face draws these as pieces laid over each other.
+        for letter in ["R", "6", "B", "&", "e"] {
+            let (source, rgba) = heavy(letter, 700.0);
+            let width = usize::try_from(source.size().0).expect("width");
+            let alpha = |index: usize| rgba[index * 4 + 3];
+            let seams = (width * 3..rgba.len() / 4 - width * 3)
+                .filter(|index| {
+                    alpha(*index) < 255
+                        && [index - 3, index + 3, index - 3 * width, index + 3 * width]
+                            .iter()
+                            .all(|beside| alpha(*beside) == 255)
+                })
+                .count();
+            assert_eq!(seams, 0, "{letter}");
+        }
+    }
+
+    #[test]
+    fn a_title_of_many_huge_letters_takes_them_with_less_detail() {
+        // Thirty letters may all have the most; a page of a thousand
+        // signs may not, and letters of the usual size cost nothing.
+        assert_eq!(super::most_detail([8; 30].into_iter()), 8);
+        assert_eq!(super::most_detail([8; 100].into_iter()), 4);
+        assert_eq!(super::most_detail([8; 1_000].into_iter()), 1);
+        assert_eq!(super::most_detail([1; 5_000].into_iter()), 8);
+        let bytes: usize = heavy("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&", 150.0)
+            .0
+            .atlases
+            .iter()
+            .flat_map(crate::Atlas::bytes)
+            .sum();
+        assert!(bytes < 3 * 1024 * 1024, "{bytes} bytes");
     }
 
     /// The same over the faces named in `CUTLASS_MASK_FACES`, each a path

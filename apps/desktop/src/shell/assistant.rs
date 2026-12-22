@@ -543,8 +543,9 @@ impl Shell {
             &self.settings,
             crate::sandbox::local_sandbox(crate::sandbox::this_program(), self.project_folder()),
         );
-        let mut draft =
-            DraftTools::new(session).with_follow_up(super::camera_follow_up(self.face()));
+        let mut draft = DraftTools::new(session)
+            .with_follow_up(super::camera_follow_up(self.face()))
+            .with_measure(super::text_measure(self.face()));
         draft.set_remembered(std::mem::take(&mut self.agent_request_ids));
         let next_export = self.agent_export_next();
         let window = RefCell::new(&mut *self);

@@ -35,6 +35,7 @@ mod segment;
 mod serde_util;
 mod shape_keys;
 mod template_mark;
+mod text_box;
 mod text_keys;
 mod time;
 mod track;
@@ -122,6 +123,7 @@ pub use template_mark::{
     template_group_mates, template_length, template_material, template_music, template_places,
     template_segment, template_slots, template_texts, template_unfilled,
 };
+pub use text_box::{TextBox, TextInk, text_box, text_fit};
 pub use text_keys::{
     GLOW_RANGE_KEYS, GLOW_STRENGTH_KEYS, MAX_TEXT_SIZE, TEXT_STYLE_KEYS, TextStyleKey, glow_at,
     glow_keyed, text_style_at,

@@ -1364,7 +1364,9 @@ fn description(name: &str) -> &'static str {
             "Read the open draft, with its revision. \"project\" lists the tracks; \"track <id>\" \
              its clips as id@start+length; \"segment <id>\" one clip: its track, what it stores \
              beyond a plain clip (position, scale, volume, speed, keys) and the records of its \
-             materials, such as a title's words, size and color; \"range <start_us> <end_us>\" \
+             materials, such as a title's words, size and color; \"text_box <id>\" where a \
+             title's letters are on the canvas, in pixels: the box their ink fills, its lines' \
+             baselines and its whole box; \"range <start_us> <end_us>\" \
              the clips playing then; \"materials\" the library (media files, texts, effects) and \
              \"material <id>\" one record. \"ops\" lists every request kind draft.apply takes; \
              \"ops add_text set_position\" shows their JSON."
@@ -2273,6 +2275,20 @@ fn parse_query(arguments: &str) -> Result<Invocation, ToolError> {
     if let Some(id) = headed(arguments, "segment") {
         return Ok(Invocation::DraftQuery(DraftQuery::Segment {
             segment_id: SegmentId::new(unquoted(id)),
+        }));
+    }
+    if let Some(rest) = headed(arguments, "text_box") {
+        // A number after the id is a time; an id alone may be one itself.
+        let timed = rest
+            .rsplit_once(char::is_whitespace)
+            .and_then(|(id, time)| {
+                let time = time.parse().ok()?;
+                Some((id, Micros(time)))
+            });
+        let (id, time) = timed.map_or((rest, None), |(id, time)| (id, Some(time)));
+        return Ok(Invocation::DraftQuery(DraftQuery::TextBox {
+            segment_id: SegmentId::new(unquoted(id)),
+            time,
         }));
     }
     if let Some(rest) = headed(arguments, "range") {

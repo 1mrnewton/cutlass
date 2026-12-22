@@ -427,6 +427,22 @@ pub enum Request {
         segment_id: SegmentId,
         fit: CanvasFit,
     },
+    /// Size and place a title so its letters' ink fills the box `left`,
+    /// `top`, `width`, `height`, in canvas pixels from the top left: as
+    /// large as fits in its own shape, or stretched to it both ways.
+    /// `measured` is what the title's letters measure, filled in by the
+    /// host, which holds the faces; without it nothing can be fitted.
+    FitText {
+        segment_id: SegmentId,
+        left: f64,
+        top: f64,
+        width: f64,
+        height: f64,
+        #[serde(default)]
+        stretch: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        measured: Option<Box<cutlass_model::TextInk>>,
+    },
     /// Steady a video clip at `level` (1 cuts least, 2 recommended, 3 most
     /// stable), or stop at 0 or below. The kept camera path stays.
     SetStable { segment_id: SegmentId, level: i64 },

@@ -347,6 +347,18 @@ mod tests {
         session
     }
 
+    /// `request` as a host hands it on: a title to fit is measured first.
+    fn measured(mut request: Request) -> Request {
+        if let Request::FitText { measured, .. } = &mut request {
+            *measured = Some(Box::new(cutlass_model::TextInk {
+                size: [200.0, 80.0],
+                ink: [-90.0, -30.0, 90.0, 30.0],
+                baselines: vec![24.0],
+            }));
+        }
+        request
+    }
+
     /// Every example is applied on its own copy of [`FIXTURE`], after its
     /// [`PRELUDES`], and must be taken and change the draft.
     #[test]
@@ -357,7 +369,7 @@ mod tests {
                 .iter()
                 .find(|op| op.name == name)
                 .unwrap_or_else(|| panic!("no entry {name}"));
-            serde_json::from_str(op.example).unwrap()
+            measured(serde_json::from_str(op.example).unwrap())
         };
         let base = fixture();
         let mut failed = Vec::new();

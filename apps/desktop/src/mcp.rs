@@ -274,9 +274,12 @@ impl Own {
             crate::sandbox::local_sandbox(crate::sandbox::this_program(), Some(path)),
         );
         let follow_up = crate::shell::camera_follow_up(shell.face());
+        let measure = crate::shell::text_measure(shell.face());
         let shell = Rc::new(RefCell::new(shell));
         let registry = Registry::new(
-            DraftTools::new(session).with_follow_up(follow_up),
+            DraftTools::new(session)
+                .with_follow_up(follow_up)
+                .with_measure(measure),
             settings,
             Headless(Rc::clone(&shell)),
             Probe,

@@ -10797,6 +10797,14 @@ pub(crate) fn camera_follow_up(face: Arc<FaceTable>) -> cutlass_agent::FollowUp 
     })
 }
 
+/// Where a title's letters are, for the assistant's and the MCP server's
+/// draft tools, which hold no faces.
+pub(crate) fn text_measure(face: Arc<FaceTable>) -> cutlass_agent::Measure {
+    cutlass_agent::Measure::new(move |draft, segment, time| {
+        cutlass_eval::text_ink_at(draft, &*face, segment, time)
+    })
+}
+
 /// A file copied into the project for an import, removed unless the import
 /// keeps it.
 struct CopyGuard(Option<PathBuf>);

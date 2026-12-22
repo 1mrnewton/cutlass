@@ -194,6 +194,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::AnimationSide => "that animation is for the other side of the clip".to_owned(),
         EditError::AnimationText => "that animation belongs on text".to_owned(),
         EditError::NotText => "a text style belongs on text".to_owned(),
+        EditError::TextFit(why) => (*why).to_owned(),
         EditError::NotShape => "a shape style belongs on a shape".to_owned(),
         EditError::ShapeStyle => {
             "that shape size, stroke, trim, corner, shadow, softness, frost or glass is out of range"

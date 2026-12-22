@@ -15,6 +15,7 @@ mod effect;
 mod enhance;
 mod extract;
 mod fade;
+mod fit_text;
 mod follow;
 mod frameless;
 mod freeze;
@@ -286,6 +287,8 @@ pub enum EditError {
     AnimationText,
     /// The segment is not a text clip.
     NotText,
+    /// The title cannot be fitted to that box, for this reason.
+    TextFit(&'static str),
     /// Text size is not finite, or it is outside zero to 512.
     TextSize,
     /// Text color is not empty and not a hex color.
@@ -634,6 +637,7 @@ impl std::fmt::Display for EditError {
                 "that animation is for a text clip only: it moves letters, or its kind is caption"
             }
             Self::NotText => "the clip is not a text clip",
+            Self::TextFit(why) => why,
             Self::TextSize => {
                 "the text size is outside 0 to 2048; for a larger word, add set_scale on top"
             }
@@ -930,6 +934,21 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             fade_out,
         } => fade::set_fade(draft, segment_id, fade_id, *fade_in, *fade_out),
         Request::SetCrop { segment_id, crop } => crop::set_crop(draft, segment_id, *crop),
+        Request::FitText {
+            segment_id,
+            left,
+            top,
+            width,
+            height,
+            stretch,
+            measured,
+        } => fit_text::fit_text(
+            draft,
+            segment_id,
+            [*left, *top, *width, *height],
+            *stretch,
+            measured.as_deref(),
+        ),
         Request::SetFit { segment_id, fit } => crop::set_fit(draft, segment_id, *fit),
         Request::SetStable { segment_id, level } => stable::set_stable(draft, segment_id, *level),
         Request::SetEnhance { segment_id, level } => {

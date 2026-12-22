@@ -781,6 +781,94 @@ fn title_size(
     Some(source.size())
 }
 
+/// A title's letters measured as they rest at `time`, from their pixels:
+/// bold, slant, curve and outline count, and shadows, glow and boxes do
+/// not. `None` for a caption, whose words change as it plays, for a title
+/// with no face, and for one with nothing to see.
+#[must_use]
+pub fn text_ink_at(
+    draft: &Draft,
+    fonts: &dyn Fonts,
+    segment: &Segment,
+    time: Micros,
+) -> Option<cutlass_model::TextInk> {
+    let Some(MaterialRef::Text(stored)) = draft.materials.get(segment.material_id.as_str()) else {
+        return None;
+    };
+    let styled = cutlass_model::text_style_at(stored, segment, &draft.keyframe_graph_list, time);
+    let material = styled.as_ref().unwrap_or(stored);
+    if words_present(material) {
+        return None;
+    }
+    let (width, height) = title_size(draft, fonts, segment, material, time)?;
+    let motion = Motion {
+        steps: Vec::new(),
+        typed: None,
+        streak: Streaking {
+            streak: cutlass_text::Streak {
+                away: 0.0,
+                from_left: false,
+            },
+            reach: 0.0,
+        },
+    };
+    let title = Title {
+        faces: Faces {
+            fonts,
+            face: fonts.face(&material.font_path)?,
+        },
+        material,
+        glow: None,
+        segment,
+        time,
+        motion: &motion,
+    };
+    // Small letters are measured from a larger picture, for less than a
+    // pixel between where they end and where they are said to.
+    let density = (INK_FACE_PX / material.font_size.max(1.0))
+        .clamp(1.0, most_density(material.font_size).max(1.0));
+    let (density, mut source) = match title.source(density, false) {
+        Some(source) => (density, source),
+        None => (1.0, title.source(1.0, false)?),
+    };
+    source.bare();
+    let drawn = drawn(&source, segment.target.start)?;
+    let across = usize::try_from(drawn.width()).ok()?;
+    let solid = drawn.rgba().iter().skip(3).step_by(4).copied().max()?;
+    let covered = drawn.rgba().as_chunks::<4>().0;
+    let mut edges: Option<[usize; 4]> = None;
+    for (at, pixel) in covered.iter().enumerate() {
+        // An edge is where a letter covers half a pixel.
+        if pixel[3] == 0 || pixel[3] < solid / 2 {
+            continue;
+        }
+        let (x, y) = (at % across, at / across);
+        let [left, top, right, bottom] = edges.unwrap_or([x, y, x, y]);
+        edges = Some([left.min(x), top.min(y), right.max(x), bottom.max(y)]);
+    }
+    let [left, top, right, bottom] = edges?;
+    let middle = [drawn.width(), drawn.height()].map(|edge| f64::from(edge) / 2.0);
+    #[allow(clippy::cast_precision_loss)]
+    let from = |edge: usize, middle: f64| (edge as f64 - middle) / density;
+    Some(cutlass_model::TextInk {
+        size: [f64::from(width), f64::from(height)],
+        ink: [
+            from(left, middle[0]),
+            from(top, middle[1]),
+            from(right + 1, middle[0]),
+            from(bottom + 1, middle[1]),
+        ],
+        baselines: source
+            .line_baselines()
+            .into_iter()
+            .map(|baseline| (f64::from(baseline) - middle[1]) / density)
+            .collect(),
+    })
+}
+
+/// How large a face, in pixels, a title's ink is measured at.
+const INK_FACE_PX: f64 = 400.0;
+
 /// How many draw failures are logged before the rest are only counted, so
 /// a title that fails on every frame does not fill the log.
 const LOGGED_FAILURES: usize = 64;
@@ -2040,6 +2128,58 @@ mod tests {
         let mut missing = draft.clone();
         missing.materials.texts[0].font_path = "other.ttf".to_owned();
         assert_eq!(super::text_size(&missing, &OneFont, segment), None);
+    }
+
+    #[test]
+    fn a_titles_ink_is_told_where_it_is_drawn_and_can_be_fitted_to_a_box() {
+        let mut draft = text_segment("AAA", false);
+        draft.canvas_config.width = 640;
+        draft.canvas_config.height = 360;
+        draft.materials.texts[0].has_shadow = true;
+        draft.materials.texts[0].slant = 15.0;
+        let ink_of = |draft: &Draft| {
+            let segment = &draft.tracks[0].segments[0];
+            super::text_ink_at(draft, &OneFont, segment, Micros(0)).unwrap()
+        };
+        // Where the pixels are, from the solid ones of the frame.
+        let drawn = |draft: &Draft| {
+            let mut edges = [f64::MAX, f64::MAX, 0.0_f64, 0.0_f64];
+            for (at, pixel) in pixels(draft, 0).as_chunks::<4>().0.iter().enumerate() {
+                if pixel[3] >= 128 && pixel[0] > 128 {
+                    let (x, y) = ((at % 640) as f64, (at / 640) as f64);
+                    edges = [
+                        edges[0].min(x),
+                        edges[1].min(y),
+                        edges[2].max(x + 1.0),
+                        edges[3].max(y + 1.0),
+                    ];
+                }
+            }
+            edges
+        };
+        let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0);
+        let measured = ink_of(&draft);
+        let said =
+            cutlass_model::text_box(&draft, &draft.tracks[0].segments[0], Micros(0), &measured)
+                .unwrap();
+        assert!(
+            near(said.ink, drawn(&draft)),
+            "{said:?} {:?}",
+            drawn(&draft)
+        );
+        let [_, _, _, foot] = said.ink;
+        assert!((said.baselines[0] - foot).abs() <= 1.0, "{said:?}");
+        let clip = draft.tracks[0].segments[0].clip.clone();
+        let [scale, place] =
+            cutlass_model::text_fit(&draft, &clip, &measured, [40.0, 60.0, 500.0, 220.0], true)
+                .unwrap();
+        let segment = &mut draft.tracks[0].segments[0];
+        segment.uniform_scale.on = false;
+        (segment.clip.scale.x, segment.clip.scale.y) = (scale[0], scale[1]);
+        (segment.clip.transform.x, segment.clip.transform.y) = (place[0], place[1]);
+        draft.materials.texts[0].has_shadow = false;
+        let shown = drawn(&draft);
+        assert!(near(shown, [40.0, 60.0, 540.0, 280.0]), "{shown:?}");
     }
 
     #[test]

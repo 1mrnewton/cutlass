@@ -842,6 +842,34 @@ impl TextSource {
         )
     }
 
+    /// Take off what lies round and behind the letters: shadows, the glow
+    /// and boxes. The picture keeps its size and the letters their places.
+    pub fn bare(&mut self) {
+        self.style.glow = None;
+        for look in &mut self.looks {
+            look.shadow = None;
+        }
+        self.background.clear();
+    }
+
+    /// Each line's baseline, in picture pixels from its top, for lines
+    /// that run straight across; none for bent lines and for columns.
+    #[must_use]
+    pub fn line_baselines(&self) -> Vec<f32> {
+        if self.turned || !self.bends.is_empty() || !self.columns.is_empty() {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        let mut last = None;
+        for (record, baseline) in self.mesh.glyphs.iter().zip(&self.baselines) {
+            if last != Some(record.line) {
+                last = Some(record.line);
+                lines.push(baseline - self.origin_y);
+            }
+        }
+        lines
+    }
+
     /// Leave of the picture only the part `width` by `height` pixels whose
     /// top left is `left`, `top`. A pixel at least [`Self::soft_reach`]
     /// inside the part is as it is in the whole; nearer its edges a shadow

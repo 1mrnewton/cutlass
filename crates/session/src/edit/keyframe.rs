@@ -433,9 +433,11 @@ fn key_range(property: &str) -> &'static str {
         || cutlass_model::SHAPE_FILL_COLOR_KEYS.contains(&property)
         || cutlass_model::MOTION_BLUR_LENGTH_KEYS.contains(&property)
         || cutlass_model::MOTION_BLUR_BLEND_KEYS.contains(&property)
-        || cutlass_model::GLOW_RANGE_KEYS.contains(&property)
     {
         return "0 to 1";
+    }
+    if cutlass_model::GLOW_RANGE_KEYS.contains(&property) {
+        return "0 to 3";
     }
     "a finite number"
 }
@@ -510,9 +512,11 @@ fn in_range(property: &str, value: f64) -> bool {
         || cutlass_model::SHAPE_FILL_COLOR_KEYS.contains(&property)
         || cutlass_model::MOTION_BLUR_LENGTH_KEYS.contains(&property)
         || cutlass_model::MOTION_BLUR_BLEND_KEYS.contains(&property)
-        || cutlass_model::GLOW_RANGE_KEYS.contains(&property)
     {
         return (0.0..=1.0).contains(&value);
+    }
+    if cutlass_model::GLOW_RANGE_KEYS.contains(&property) {
+        return (0.0..=cutlass_model::MAX_GLOW_RANGE).contains(&value);
     }
     if cutlass_model::TEXT_TYPED_KEYS.contains(&property) {
         return value >= 0.0;
@@ -931,7 +935,7 @@ mod tests {
             ("KFTypeShapeWidth", -1.0),
             ("KFTypeHslRedHue", 1.5),
             ("KFTypeWheelGainLuma", -2.0),
-            ("KFTypeTextGlowRange", 1.5),
+            ("KFTypeTextGlowRange", 3.5),
             ("KFTypeRelightColorG", -0.5),
             ("KFTypeCanvasColorB", 1.5),
             ("KFTypeMotionBlurBlend", -0.1),

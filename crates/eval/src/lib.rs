@@ -91,7 +91,7 @@ pub use stable::{
     StableAsk, StableError, camera_measured, measure_camera, stable_ask, stable_key, steady_clip,
 };
 pub use subject::{SUBJECT_READ_SIDE, SubjectFinder, set_subject_finder};
-pub use text::{text_size, text_size_at};
+pub use text::{text_ink_at, text_size, text_size_at};
 pub use track::{
     BoxFinder, COLOUR_SIDE, Finders, RgbFrame, TrackAsk, TrackError, TrackSpan, path_in_clip,
     track_clip,

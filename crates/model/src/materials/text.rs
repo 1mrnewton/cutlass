@@ -241,6 +241,11 @@ pub struct MaterialText {
         skip_serializing_if = "is_nothing"
     )]
     pub curve_radius: f64,
+    /// How far the letters lean, in degrees right of upright, up to
+    /// [`MAX_SLANT`] either way: on top of italic, and of the lean an
+    /// italic face is drawn with. The app's own.
+    #[serde(default, rename = "cutlass_slant", skip_serializing_if = "is_nothing")]
+    pub slant: f64,
     /// The letters drawn in the text color take a gradient in its place.
     /// The app's own.
     #[serde(
@@ -264,6 +269,10 @@ pub struct MaterialText {
 /// The most a title's lines bend, in degrees of arc either way: a whole
 /// circle.
 pub const MAX_CURVE: f64 = 360.0;
+
+/// The most a title's letters lean by [`MaterialText::slant`], in degrees
+/// either way.
+pub const MAX_SLANT: f64 = 45.0;
 
 /// A gradient over a title's letters: its colors at their places, across
 /// the box the letters stand in at an angle, or out from its middle.
@@ -536,6 +545,7 @@ impl Default for MaterialText {
             background_lines: false,
             background_offset_x: 0.0,
             background_offset_y: 0.0,
+            slant: 0.0,
             curve_on: false,
             curve: 0.0,
             curve_fit: false,

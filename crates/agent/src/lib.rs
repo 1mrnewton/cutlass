@@ -47,9 +47,10 @@ pub use delegate::{
     CHILD_TOOLS, DELEGATE, Delegating, definitions_with_delegate, delegate_definition,
 };
 pub use draft::{
-    ApplyInput, ApplyMode, ApplyResult, DraftError, DraftQuery, DraftTools, FollowUp, FullSnapshot,
-    MaterialSnapshot, MaterialsSnapshot, ProjectSnapshot, QueryView, RangeSnapshot, Remembered,
-    SegmentDetail, SegmentSnapshot, TrackSnapshot, request_name,
+    ApplyInput, ApplyMode, ApplyResult, DraftError, DraftQuery, DraftTools, FindFont, FollowUp,
+    FullSnapshot, MaterialSnapshot, MaterialsSnapshot, Measure, ProjectSnapshot, QueryView,
+    RangeSnapshot, Remembered, SegmentDetail, SegmentSnapshot, TextBoxSnapshot, TrackSnapshot,
+    request_name,
 };
 pub use forward::{Forward, Forwarded, ProjectSocket, Wake, YIELD};
 pub use r#loop::{LoopError, ToolOutcome, ToolSink, Turn, cap_from_settings, run, run_after};

@@ -273,10 +273,15 @@ impl Own {
             settings.settings(),
             crate::sandbox::local_sandbox(crate::sandbox::this_program(), Some(path)),
         );
-        let follow_up = crate::shell::camera_follow_up(shell.face());
+        let follow_up = crate::shell::camera_follow_up(shell.faces());
+        let measure = crate::shell::text_measure(shell.faces());
+        let find_font = crate::shell::find_font(shell.faces());
         let shell = Rc::new(RefCell::new(shell));
         let registry = Registry::new(
-            DraftTools::new(session).with_follow_up(follow_up),
+            DraftTools::new(session)
+                .with_follow_up(follow_up)
+                .with_measure(measure)
+                .with_fonts(find_font),
             settings,
             Headless(Rc::clone(&shell)),
             Probe,
@@ -689,7 +694,14 @@ impl Host {
                 "opened \"{name}\" ({id}); the Cutlass window has it open, so calls go to the \
                  window. Read it with draft_query."
             ),
-            _ => format!("opened \"{name}\" ({id}). Read it with draft_query."),
+            _ => {
+                let missing = match &self.place {
+                    Place::Own(own) => own.shell.borrow().missing_fonts_note(),
+                    _ => None,
+                };
+                let missing = missing.map(|note| format!(" {note}")).unwrap_or_default();
+                format!("opened \"{name}\" ({id}). Read it with draft_query.{missing}")
+            }
         })
     }
 }

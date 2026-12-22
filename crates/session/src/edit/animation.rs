@@ -1,6 +1,6 @@
 use cutlass_model::{
     ANIMATION_PRESETS, AnimType, Draft, MaterialAnimations, MaterialId, MaterialRef, Micros,
-    Motion, SegmentId, StickerAnimation,
+    SegmentId, StickerAnimation,
 };
 
 use super::locate;
@@ -59,7 +59,7 @@ pub fn set_animation(
     };
     let (track_index, segment_index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track_index].attribute)?;
-    let letters = preset.is_some_and(|preset| matches!(preset.motion, Motion::Letters(_)));
+    let letters = preset.is_some_and(|preset| preset.motion.is_for_text());
     if letters || kind == AnimType::Caption {
         let material_id = &draft.tracks[track_index].segments[segment_index].material_id;
         if !matches!(

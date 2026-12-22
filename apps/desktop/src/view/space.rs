@@ -30,6 +30,8 @@ const EASED: [(KeyedSetting, &str); 6] = [
 
 /// How far the depth slider reaches either way, in half canvas widths.
 const DEPTH_REACH: f64 = 4.0;
+/// The lens a clip's own camera starts with, in mm: a strong curl.
+const OWN_LENS_START: f64 = 24.0;
 /// How deep the thickness slider goes, in half canvas widths.
 const THICKNESS_REACH: f64 = 0.25;
 /// How long the wave length slider goes, in half canvas widths.
@@ -122,6 +124,25 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
             // Seen from behind: hidden, or its back mirrored.
             if switch_row(ui, "Hide back", space.hide_back, true).clicked() {
                 send(shell, |shell| shell.set_clip_hide_back(!space.hide_back));
+            }
+            // Seen by itself, it curls the same wherever it is put.
+            let own = space.own_lens > 0.0;
+            if switch_row(ui, "Own camera", own, true).clicked() {
+                let lens = if own { 0.0 } else { OWN_LENS_START };
+                send(shell, |shell| shell.set_clip_own_lens(lens));
+            }
+            if own
+                && let Some(lens) = slider(
+                    ui,
+                    state,
+                    "clip-own-lens",
+                    "Lens",
+                    space.own_lens.round(),
+                    cutlass_model::OWN_LENS.0..=cutlass_model::OWN_LENS.1,
+                    |mm| format!("{mm:.0} mm"),
+                )
+            {
+                send(shell, |shell| shell.set_clip_own_lens(lens));
             }
             body_rows(shell, ui, state, &space, half_width);
             ease_rows(shell, ui, state, &EASED);

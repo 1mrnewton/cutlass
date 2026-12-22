@@ -105,10 +105,20 @@ pub struct Space {
     /// Where the wave starts, in degrees; keying it runs the wave along.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub wave_phase: f64,
+    /// The lens, in mm, of a small camera of the clip's own that stands
+    /// square in front of its pivot and sees nothing else, so its bend and
+    /// tilts look the same wherever on the canvas it sits; shorter curls
+    /// it more strongly, and the clip keeps its size. 0 is the camera that
+    /// sees the canvas.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub own_lens: f64,
     /// Keys this model does not name.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
+
+/// The shortest and the longest lens of a clip's own camera, in mm.
+pub const OWN_LENS: (f64, f64) = (10.0, 200.0);
 
 fn is_zero(value: &f64) -> bool {
     *value == 0.0
@@ -123,6 +133,14 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Space {
+    /// The lens of the clip's own camera (see [`Self::own_lens`]), held to
+    /// what one can have; `None` when the canvas's camera sees it.
+    #[must_use]
+    pub fn lens(&self) -> Option<f64> {
+        (self.own_lens.is_finite() && self.own_lens > 0.0)
+            .then(|| self.own_lens.clamp(OWN_LENS.0, OWN_LENS.1))
+    }
+
     /// How far turning about a pivot off the card moves the card's own
     /// pivot, in half canvas widths along x (right), y (up) and z (toward
     /// the viewer): 0 with no tilt or turn, or with `pivot_z` 0.
@@ -165,6 +183,7 @@ impl Space {
             && self.rotation_y == 0.0
             && self.pivot_z == 0.0
             && !self.hide_back
+            && is_zero(&self.own_lens)
             && self.thickness == 0.0
             && self.edge.is_empty()
             && self.bend == 0.0
@@ -292,6 +311,7 @@ mod tests {
                 wave: 0.1,
                 wave_length: 0.75,
                 wave_phase: 90.0,
+                own_lens: 24.0,
                 rest: Map::new(),
             };
             clip.space.rest.insert("later".into(), Value::from(3));

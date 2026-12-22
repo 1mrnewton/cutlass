@@ -3582,8 +3582,11 @@ mod tests {
 
         let stage = host.stage(&title, Micros(0)).unwrap();
         assert!(stage.text);
-        // The test canvas is 16 pixels, so the title fits it.
-        assert!((stage.width - stage.canvas_width).abs() < 1e-6 && stage.height > 0.0);
+        // The test canvas is 16 pixels: the title runs past it, not shrunk.
+        assert!(
+            stage.width > stage.canvas_width && stage.height > 0.0,
+            "{stage:?}"
+        );
         let middle = (stage.canvas_width / 2.0, stage.canvas_height / 2.0);
         assert_eq!(
             host.stage_pick(Micros(0), middle.0, middle.1),

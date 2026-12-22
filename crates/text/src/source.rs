@@ -12,12 +12,14 @@
 //! drawn at rest, so a letter shifted past its edge is cut there. A color
 //! letter (an emoji) shows whole while its opacity is above nothing.
 
+use std::collections::HashMap;
+
 use cutlass_font::Font;
 use cutlass_model::{BloomParams, Letter, LetterPose, MaterialText, Micros, Segment, TimeRange};
 use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample, rgba_len};
 
 use crate::TextError;
-use crate::atlas::{Atlas, GlyphKind};
+use crate::atlas::{Atlas, GlyphKind, MOST_DETAIL, detail_for, title_glyph};
 use crate::cache::{TextCache, layout_key};
 use crate::curve::Bend;
 use crate::faces::{FaceSource, NoFaces, Wanted, gather};
@@ -96,8 +98,13 @@ struct Chosen<'c, 'f> {
 struct Pattern {
     /// How far each letter's edge grows outward.
     bold: f32,
-    /// Pixels a letter leans right for each pixel above its baseline.
+    /// Pixels a letter leans right for each pixel above its baseline, by
+    /// its italic and its slant together.
     shear: f32,
+    /// The lean of the title's italic alone, in degrees; zero when off.
+    italic: f32,
+    /// The lean every letter takes besides, italic or not, in degrees.
+    slant: f32,
     /// The bar under each line: its thickness and how far below the
     /// baseline its top sits.
     underline: Option<(f32, f32)>,
@@ -107,16 +114,24 @@ struct Pattern {
 const MOST_BOLD: f32 = 0.1;
 /// The steepest lean an italic takes, in degrees.
 const MOST_ITALIC: f32 = 45.0;
+/// The steepest lean an italic and a slant make together, in degrees.
+const MOST_LEAN: f32 = 60.0;
 /// An underline's thickness, as a share of the font size.
 const UNDERLINE_WIDTH: f32 = 0.06;
 /// How far under the baseline an underline's top sits, as a share of the
 /// font size.
 const UNDERLINE_OFFSET: f32 = 0.12;
 
+/// Pixels a letter leaning `degrees` goes right for each pixel up.
+fn lean(degrees: f32) -> f32 {
+    degrees.clamp(-MOST_LEAN, MOST_LEAN).to_radians().tan()
+}
+
 impl Pattern {
     /// The pattern `material` asks for at `font_size` pixels. `bold_width`
     /// is the edge's growth as a share of the font size; `italic_degree` is
-    /// the lean in degrees. Values that are not usable leave that part off.
+    /// the lean in degrees, and `slant` a lean on top of it. Values that are
+    /// not usable leave that part off.
     fn of(material: &MaterialText, font_size: f32) -> Self {
         #[allow(clippy::cast_possible_truncation)]
         let bold = material.bold_width as f32;
@@ -127,13 +142,21 @@ impl Pattern {
         };
         #[allow(clippy::cast_precision_loss)]
         let degrees = (material.italic_degree as f32).clamp(-MOST_ITALIC, MOST_ITALIC);
-        let shear = degrees.to_radians().tan();
+        #[allow(clippy::cast_possible_truncation)]
+        let slant = material.slant as f32;
+        let slant = if slant.is_finite() {
+            slant.clamp(-MOST_ITALIC, MOST_ITALIC)
+        } else {
+            0.0
+        };
         let underline = material
             .underline
             .then_some((UNDERLINE_WIDTH * font_size, UNDERLINE_OFFSET * font_size));
         Self {
             bold,
-            shear: if shear.is_finite() { shear } else { 0.0 },
+            shear: lean(degrees + slant),
+            italic: degrees,
+            slant,
             underline,
         }
     }
@@ -141,19 +164,23 @@ impl Pattern {
     /// This pattern, the title's, as one glyph takes it: with what its
     /// range turns on or off, at its letters' size (`size` times the
     /// title's `font_size`), and without the thickening or the lean its
-    /// face already has (`real`: bold, italic).
+    /// face already has (`real`: bold, italic). A slant leans every letter,
+    /// whatever its face.
     fn for_glyph(self, run: Option<&Run>, real: (bool, bool), font_size: f32, size: f32) -> Self {
         let wants = |own: Option<bool>, title: bool| own.unwrap_or(title);
         let bold = wants(run.and_then(|run| run.bold), self.bold > 0.0);
-        let italic = wants(run.and_then(|run| run.italic), self.shear != 0.0);
+        let italic = wants(run.and_then(|run| run.italic), self.italic != 0.0);
         let underline = wants(run.and_then(|run| run.underline), self.underline.is_some());
         // A range turned on in a title that is off takes the usual amounts.
         #[allow(clippy::cast_possible_truncation)]
         let usual_bold = cutlass_model::TEXT_BOLD_WIDTH as f32 * font_size;
         #[allow(clippy::cast_precision_loss)]
-        let usual_shear = (cutlass_model::TEXT_ITALIC_DEGREE as f32)
-            .to_radians()
-            .tan();
+        let usual_italic = cutlass_model::TEXT_ITALIC_DEGREE as f32;
+        let italic = match (italic && !real.1, self.italic != 0.0) {
+            (false, _) => 0.0,
+            (true, true) => self.italic,
+            (true, false) => usual_italic,
+        };
         Self {
             bold: if bold && !real.0 {
                 (if self.bold > 0.0 {
@@ -164,11 +191,9 @@ impl Pattern {
             } else {
                 0.0
             },
-            shear: match (italic && !real.1, self.shear != 0.0) {
-                (false, _) => 0.0,
-                (true, true) => self.shear,
-                (true, false) => usual_shear,
-            },
+            shear: lean(italic + self.slant),
+            italic,
+            slant: self.slant,
             underline: underline.then(|| {
                 self.underline
                     .unwrap_or((UNDERLINE_WIDTH * font_size, UNDERLINE_OFFSET * font_size))
@@ -188,6 +213,73 @@ impl Pattern {
             record.y + record.height + self.bold,
         );
     }
+}
+
+/// The most bytes of finer glyph images one title asks for. A title of
+/// more letters than that takes them with less detail.
+const MAX_DETAILED_BYTES: usize = 32 * 1024 * 1024;
+/// About what a letter painted with no more detail would take at two bytes
+/// a texel; twice the detail is four times that.
+const DETAILED_BYTES: usize = 80 * 80 * 2;
+
+/// The images of the glyphs in `laid`, one atlas for each face, each glyph
+/// painted with the detail its largest letter needs.
+fn glyph_images(
+    fonts: &[Font<'_>],
+    laid: &crate::layout::Layout,
+    cache: Option<&TextCache>,
+) -> Result<Vec<Atlas>, TextError> {
+    let mut details: HashMap<(usize, u16), u32> = HashMap::new();
+    for placed in laid.glyphs() {
+        let detail = details.entry((placed.face, placed.glyph_id)).or_insert(1);
+        *detail = (*detail).max(detail_for(laid.font_size * placed.size));
+    }
+    let most = most_detail(details.values().copied());
+    let mut atlases: Vec<Atlas> = fonts.iter().map(|_| Atlas::new()).collect();
+    for placed in laid.glyphs() {
+        let (Some(atlas), Some(font)) = (atlases.get_mut(placed.face), fonts.get(placed.face))
+        else {
+            return Err(TextError::Limit);
+        };
+        let glyph = placed.glyph_id;
+        if atlas.image(glyph).is_some() {
+            continue;
+        }
+        let detail = details
+            .get(&(placed.face, glyph))
+            .map_or(1, |detail| (*detail).min(most));
+        match cache {
+            // A glyph painted for an earlier title is taken as it is.
+            Some(cache) => {
+                let image = cache.glyph(font.fingerprint(), glyph, detail, || {
+                    title_glyph(font, glyph, detail)
+                })?;
+                atlas.adopt(glyph, image);
+            }
+            None => atlas.draw_detailed(font, glyph, detail)?,
+        }
+    }
+    Ok(atlases)
+}
+
+/// The most detail glyphs that want `details` can all have within
+/// [`MAX_DETAILED_BYTES`].
+fn most_detail(details: impl Iterator<Item = u32> + Clone) -> u32 {
+    let mut most = MOST_DETAIL;
+    while most > 1 {
+        let bytes = details
+            .clone()
+            .filter(|detail| *detail > 1)
+            .filter_map(|detail| usize::try_from(detail.min(most)).ok())
+            .fold(0_usize, |sum, detail| {
+                sum.saturating_add(DETAILED_BYTES * detail * detail)
+            });
+        if bytes <= MAX_DETAILED_BYTES {
+            break;
+        }
+        most /= 2;
+    }
+    most
 }
 
 struct Reach {
@@ -280,6 +372,8 @@ pub struct TextSource {
     typed: Option<usize>,
     /// The caret drawn where the next character goes.
     caret: Option<Caret>,
+    /// Opened to be cut: its picture may be larger than one can be.
+    zoomed: bool,
 }
 
 /// The bar drawn where a title's next typed character goes.
@@ -329,7 +423,7 @@ impl TextSource {
         segment: &Segment,
         faces: &'f dyn FaceSource,
     ) -> Result<Self, TextError> {
-        Self::open_any(bytes, face, material, glow, segment, faces, None)
+        Self::open_any(bytes, face, material, glow, segment, faces, None, false)
     }
 
     /// [`Self::open_with_faces`], keeping in `cache` what the next open of
@@ -345,7 +439,42 @@ impl TextSource {
         faces: &'f dyn FaceSource,
         cache: &TextCache,
     ) -> Result<Self, TextError> {
-        Self::open_any(bytes, face, material, glow, segment, faces, Some(cache))
+        Self::open_any(
+            bytes,
+            face,
+            material,
+            glow,
+            segment,
+            faces,
+            Some(cache),
+            false,
+        )
+    }
+
+    /// [`Self::open_cached`] for a title so large that only a part of it is
+    /// drawn: its picture may be larger than a picture can be, and is not
+    /// drawn until [`Self::cut`] leaves a part that is not. Its middle is the
+    /// middle of the words, not the nearest whole pixel to it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_zoomed<'f>(
+        bytes: &'f [u8],
+        face: Option<u32>,
+        material: &MaterialText,
+        glow: Option<&BloomParams>,
+        segment: &Segment,
+        faces: &'f dyn FaceSource,
+        cache: &TextCache,
+    ) -> Result<Self, TextError> {
+        Self::open_any(
+            bytes,
+            face,
+            material,
+            glow,
+            segment,
+            faces,
+            Some(cache),
+            true,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -357,6 +486,7 @@ impl TextSource {
         segment: &Segment,
         faces: &'f dyn FaceSource,
         cache: Option<&TextCache>,
+        zoomed: bool,
     ) -> Result<Self, TextError> {
         if segment.target.duration.0 > 0
             && segment
@@ -387,7 +517,7 @@ impl TextSource {
             text: &words.text,
             cache,
         };
-        Self::from_fonts(&chosen, &words.runs, material, glow, segment)
+        Self::from_fonts(&chosen, &words.runs, material, glow, segment, zoomed)
     }
 
     fn from_fonts(
@@ -396,6 +526,7 @@ impl TextSource {
         material: &MaterialText,
         glow: Option<&BloomParams>,
         segment: &Segment,
+        zoomed: bool,
     ) -> Result<Self, TextError> {
         let Chosen {
             fonts,
@@ -411,29 +542,7 @@ impl TextSource {
             })?,
             None => std::sync::Arc::new(layout_faces(fonts, material, pick)?),
         };
-        let mut atlases: Vec<Atlas> = fonts.iter().map(|_| Atlas::new()).collect();
-        for placed in laid.glyphs() {
-            let (Some(atlas), Some(font)) = (atlases.get_mut(placed.face), fonts.get(placed.face))
-            else {
-                return Err(TextError::Limit);
-            };
-            if atlas.image(placed.glyph_id).is_some() {
-                continue;
-            }
-            match cache {
-                // A glyph painted for an earlier title is taken as it is.
-                Some(cache) => {
-                    let image = cache.glyph(font.fingerprint(), placed.glyph_id, || {
-                        let mut alone = Atlas::new();
-                        alone.drawn(font, placed.glyph_id).cloned()
-                    })?;
-                    atlas.adopt(placed.glyph_id, &image);
-                }
-                None => {
-                    let _image = atlas.drawn(font, placed.glyph_id)?;
-                }
-            }
-        }
+        let atlases = glyph_images(fonts, &laid, cache)?;
         let mut mesh = build_faces(material.id.clone(), &laid, &atlases)?;
         let mut baselines: Vec<f32> = laid.glyphs().map(|placed| placed.y).collect();
         let pens: Vec<[f32; 4]> = laid
@@ -488,8 +597,21 @@ impl TextSource {
         } else {
             ring_middle
         };
-        let (origin_x, origin_y, width, height, background) =
-            picture_bounds(&mesh, &bends, &style, laid.font_size, &shadows, middle)?;
+        let Bounds {
+            left: origin_x,
+            top: origin_y,
+            width,
+            height,
+            background,
+        } = picture_bounds(
+            &mesh,
+            &bends,
+            &style,
+            laid.font_size,
+            &shadows,
+            middle,
+            zoomed,
+        )?;
         let letters = letters_of(&crate::richtext::read(material)?.text, &mesh.glyphs);
         let title = Pattern::of(material, laid.font_size);
         // Each glyph's own bold, lean and underline: its range's, or the
@@ -554,6 +676,7 @@ impl TextSource {
             pens,
             typed: None,
             caret: None,
+            zoomed,
         };
         // A caret may stand after any character: the picture holds it
         // wherever it goes.
@@ -696,6 +819,80 @@ impl TextSource {
         } else {
             (self.width, self.height)
         }
+    }
+
+    /// How far past a pixel the letters still color it, in picture pixels:
+    /// a shadow's throw and blur, and a glow's. `None` for a glow with rays,
+    /// which reach it from anywhere.
+    #[must_use]
+    pub fn soft_reach(&self) -> Option<f32> {
+        // The masks are blurred a few pixels at a time.
+        let blurred = |blur: f32| blur * 2.0 + 16.0;
+        let glow = match &self.style.glow {
+            Some(glow) if glow.rays.is_some() => return None,
+            Some(glow) => blurred(glow.blur),
+            None => 0.0,
+        };
+        Some(
+            self.looks
+                .iter()
+                .filter_map(|look| look.shadow.as_ref())
+                .map(|shadow| shadow.dx.abs().max(shadow.dy.abs()) + blurred(shadow.blur))
+                .fold(glow, f32::max),
+        )
+    }
+
+    /// Take off what lies round and behind the letters: shadows, the glow
+    /// and boxes. The picture keeps its size and the letters their places.
+    pub fn bare(&mut self) {
+        self.style.glow = None;
+        for look in &mut self.looks {
+            look.shadow = None;
+        }
+        self.background.clear();
+    }
+
+    /// Each line's baseline, in picture pixels from its top, for lines
+    /// that run straight across; none for bent lines and for columns.
+    #[must_use]
+    pub fn line_baselines(&self) -> Vec<f32> {
+        if self.turned || !self.bends.is_empty() || !self.columns.is_empty() {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        let mut last = None;
+        for (record, baseline) in self.mesh.glyphs.iter().zip(&self.baselines) {
+            if last != Some(record.line) {
+                last = Some(record.line);
+                lines.push(baseline - self.origin_y);
+            }
+        }
+        lines
+    }
+
+    /// Leave of the picture only the part `width` by `height` pixels whose
+    /// top left is `left`, `top`. A pixel at least [`Self::soft_reach`]
+    /// inside the part is as it is in the whole; nearer its edges a shadow
+    /// or a glow of letters outside may be missing.
+    pub fn cut(&mut self, left: u32, top: u32, width: u32, height: u32) {
+        // A turned picture is cut before it is turned: across it is down
+        // here, and down it is across from the other end.
+        let [left, top, width, height] = if self.turned {
+            let from = self.height.saturating_sub(left.saturating_add(width));
+            [top, from, height, width]
+        } else {
+            [left, top, width, height]
+        };
+        self.origin_x += pixel(left);
+        self.origin_y += pixel(top);
+        for area in &mut self.background {
+            area.left -= pixel(left);
+            area.right -= pixel(left);
+            area.top -= pixel(top);
+            area.bottom -= pixel(top);
+        }
+        self.width = width;
+        self.height = height;
     }
 
     #[must_use]
@@ -844,13 +1041,14 @@ impl TextSource {
             .max((reach.bottom + room) - bottom)
             .max(0.0)
             .ceil();
-        if !more_x.is_finite() || !more_y.is_finite() || more_x > 4_096.0 || more_y > 4_096.0 {
+        let most = if self.zoomed { ZOOMED_EDGE } else { 4_096.0 };
+        if !more_x.is_finite() || !more_y.is_finite() || more_x > most || more_y > most {
             return;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let (grow_x, grow_y) = (more_x as u32, more_y as u32);
         let (width, height) = (self.width + 2 * grow_x, self.height + 2 * grow_y);
-        if rgba_len(width, height).is_none() {
+        if !self.zoomed && rgba_len(width, height).is_none() {
             return;
         }
         self.origin_x -= more_x;
@@ -1240,7 +1438,7 @@ impl Mask<'_> {
     }
 
     /// [`Self::each_of`], over the whole of the glyph's quad when `tight`
-    /// is not set. A distance field has [`SPREAD`](crate::atlas::SPREAD)
+    /// is not set. A distance field has its `spread` in
     /// texels of room around the letter, which a letter grown by little
     /// leaves empty: `tight` steps over the pixels that far from the
     /// letter, which no width asked for covers.
@@ -1328,19 +1526,55 @@ impl Mask<'_> {
             ) else {
                 continue;
             };
-            for x in x0..x1 {
-                let u = (pixel(x) + 0.5 - lean - left) / record.width;
+            let mut x = x0;
+            while x < x1 {
+                let at = x;
+                x += 1;
+                let u = (pixel(at) + 0.5 - lean - left) / record.width;
                 if !(0.0..1.0).contains(&u) {
                     continue;
                 }
                 let Some(covers) = covers_at(image, u, v, texels, grows) else {
                     continue;
                 };
-                if let Ok(index) = usize::try_from(y * width + x) {
-                    put(index, covers.map(|cover| cover * alpha));
+                if tight && let Some(alike) = self.alike(u, v, texels, grows) {
+                    x = x.saturating_add(alike).min(x1);
+                }
+                // Outside the letter there is nothing to hand on.
+                if x > at + 1 && covers.iter().all(|cover| *cover <= 0.0) {
+                    continue;
+                }
+                for index in at..x {
+                    if let Ok(index) = usize::try_from(y * width + index) {
+                        put(index, covers.map(|cover| cover * alpha));
+                    }
                 }
             }
         }
+    }
+
+    /// How many pixels right of the one at `u`, `v` are covered as it is,
+    /// all or not at all, for every width of `grows`: a field says how far
+    /// the edge is, so a huge letter's inside is not read pixel by pixel.
+    /// Only a finer field is stepped through; the usual one is drawn small.
+    fn alike<const N: usize>(&self, u: f32, v: f32, texels: f32, grows: [f32; N]) -> Option<u32> {
+        if self.image.fine.is_empty() || !(texels.is_finite() && texels > 0.0) {
+            return None;
+        }
+        let inside = distance_at(self.image, u, v)?;
+        // Inside, the narrowest width covers all; outside, the widest none.
+        let spare = if inside > 0.0 {
+            let least = grows.iter().copied().fold(f32::INFINITY, f32::min);
+            inside - (0.5 - least) * texels
+        } else {
+            let most = grows.iter().copied().fold(0.0_f32, f32::max);
+            -inside - (most + 0.5) * texels
+        };
+        // Mixed between texels, a field may change by a little more than a
+        // texel for each one along it.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let alike = (spare / (1.5 * texels) - 1.0).clamp(0.0, 65_536.0) as u32;
+        Some(alike)
     }
 
     /// Hand each picture pixel the pen covers, tracing the first `trace`
@@ -1456,7 +1690,7 @@ impl Mask<'_> {
             return (0.0, 0.0);
         }
         let grow = grows.iter().copied().fold(0.0_f32, f32::max);
-        let spare = crate::atlas::SPREAD - ((grow + 1.0) * texels + 1.0);
+        let spare = self.image.spread - ((grow + 1.0) * texels + 1.0);
         let down = pixel(self.image.height) / self.record.height;
         if !(spare > 0.0 && down.is_finite() && down > 0.0) {
             return (0.0, 0.0);
@@ -1676,7 +1910,8 @@ fn picture_bounds(
     font_size: f32,
     shadows: &[Shadow],
     middle: Option<(f32, f32)>,
-) -> Result<(f32, f32, u32, u32, Vec<Area>), TextError> {
+    zoomed: bool,
+) -> Result<Bounds, TextError> {
     let mut min_x = f32::MAX;
     let mut min_y = f32::MAX;
     let mut max_x = f32::MIN;
@@ -1708,7 +1943,13 @@ fn picture_bounds(
         max_y = max_y.max(bottom);
     }
     if !any {
-        return Ok((0.0, 0.0, 1, 1, Vec::new()));
+        return Ok(Bounds {
+            left: 0.0,
+            top: 0.0,
+            width: 1,
+            height: 1,
+            background: Vec::new(),
+        });
     }
     let cells = Area {
         left: min_x,
@@ -1728,15 +1969,31 @@ fn picture_bounds(
     // Even edges keep the picture's centre on a pixel corner, so a title
     // drawn at whole multiples of its size lands on whole pixels.
     let even = |edge: u32| edge + edge % 2;
-    let width = even(edge(area.right - left)?);
-    let height = even(edge(area.bottom - top)?);
-    if rgba_len(width, height).is_none() {
+    let width = even(edge(area.right - left, zoomed)?);
+    let height = even(edge(area.bottom - top, zoomed)?);
+    if !zoomed && rgba_len(width, height).is_none() {
         return Err(TextError::Limit);
     }
     // A picture too large once grown keeps its ink's box.
-    let (left, top, width, height) = middle
-        .and_then(|middle| about(middle, (left, top), (width, height)))
-        .unwrap_or((left, top, width, height));
+    let placed = middle.and_then(|middle| {
+        about(middle, (left, top), (width, height), zoomed).map(|bounds| (middle, bounds))
+    });
+    let (exact, (left, top, width, height)) = placed.unwrap_or((
+        (
+            f32::midpoint(area.left, area.right),
+            f32::midpoint(area.top, area.bottom),
+        ),
+        (left, top, width, height),
+    ));
+    // Edges on whole pixels put the box's middle up to a pixel off the
+    // words'. In a zoom that would come and go from step to step, so a
+    // picture for one is centred on the words themselves.
+    #[allow(clippy::cast_precision_loss)]
+    let (left, top) = if zoomed {
+        (exact.0 - width as f32 / 2.0, exact.1 - height as f32 / 2.0)
+    } else {
+        (left, top)
+    };
     let background = style.background.as_ref().map_or_else(Vec::new, |back| {
         let fronts = if back.lines {
             line_cells(mesh)
@@ -1756,24 +2013,46 @@ fn picture_bounds(
             })
             .collect()
     });
-    Ok((left, top, width, height, background))
+    Ok(Bounds {
+        left,
+        top,
+        width,
+        height,
+        background,
+    })
+}
+
+/// The box a title's picture covers, in whole pixels.
+struct Bounds {
+    left: f32,
+    top: f32,
+    width: u32,
+    height: u32,
+    background: Vec<Area>,
 }
 
 /// The box at `origin` of `size` grown until its middle is the whole pixel
 /// nearest `middle`, or `None` when that is past what a picture may be.
 /// Both sides stay even, as [`picture_bounds`] leaves them.
-fn about(middle: (f32, f32), origin: (f32, f32), size: (u32, u32)) -> Option<(f32, f32, u32, u32)> {
+fn about(
+    middle: (f32, f32),
+    origin: (f32, f32),
+    size: (u32, u32),
+    zoomed: bool,
+) -> Option<(f32, f32, u32, u32)> {
     let side = |middle: f32, low: f32, size: u32| -> Option<(f32, u32)> {
         let middle = middle.round();
         #[allow(clippy::cast_precision_loss)]
         let high = low + size as f32;
         let reach = (middle - low).max(high - middle).ceil();
-        let grown = edge(2.0 * reach).ok()?;
+        let grown = edge(2.0 * reach, zoomed).ok()?;
         Some((middle - reach, grown))
     };
     let (left, width) = side(middle.0, origin.0, size.0)?;
     let (top, height) = side(middle.1, origin.1, size.1)?;
-    rgba_len(width, height)?;
+    if !zoomed {
+        rgba_len(width, height)?;
+    }
     Some((left, top, width, height))
 }
 
@@ -1799,8 +2078,13 @@ fn line_cells(mesh: &TextMesh) -> Vec<Area> {
     lines.into_iter().map(|(_, area)| area).collect()
 }
 
-fn edge(value: f32) -> Result<u32, TextError> {
-    if !value.is_finite() || value <= 0.0 || value > 8_192.0 {
+/// The longest edge of a picture only a part of is drawn: to here a pixel
+/// is placed within an eighth of itself.
+const ZOOMED_EDGE: f32 = 1_048_576.0;
+
+fn edge(value: f32, zoomed: bool) -> Result<u32, TextError> {
+    let most = if zoomed { ZOOMED_EDGE } else { 8_192.0 };
+    if !value.is_finite() || value <= 0.0 || value > most {
         return Err(TextError::Limit);
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1852,7 +2136,8 @@ fn straight(from: [f64; 2], to: [f64; 2]) -> [[f64; 2]; 4] {
 fn drawable(image: &crate::GlyphImage) -> bool {
     match image.kind {
         GlyphKind::Color => !image.color.is_empty(),
-        GlyphKind::Distance | GlyphKind::Coverage => !image.sdf.is_empty(),
+        GlyphKind::Distance => !(image.sdf.is_empty() && image.fine.is_empty()),
+        GlyphKind::Coverage => !image.sdf.is_empty(),
     }
 }
 
@@ -1947,10 +2232,26 @@ fn texel_offset(image: &crate::GlyphImage, col: u32, row: u32) -> Option<usize> 
     usize::try_from(offset).ok()
 }
 
-/// The distance field at `u`, `v`, mixed from the four nearest texels so a
-/// glyph drawn larger than its cell keeps smooth outlines: 0 far outside,
-/// 255 far inside.
-fn distance_at(image: &crate::GlyphImage, u: f32, v: f32) -> Option<f32> {
+/// How far `u`, `v` is inside the outline, in the field's texels, and
+/// below zero outside.
+pub(crate) fn distance_at(image: &crate::GlyphImage, u: f32, v: f32) -> Option<f32> {
+    // From 0 at the field's reach outside to 1 at its reach inside.
+    let share = if image.fine.is_empty() {
+        mixed(image, &image.sdf, u, v)? / 255.0
+    } else {
+        mixed(image, &image.fine, u, v)? / 65_535.0
+    };
+    Some((share - 0.5) * 2.0 * image.spread)
+}
+
+/// `field` at `u`, `v`, mixed from the four nearest texels so a glyph drawn
+/// larger than its cell keeps smooth outlines.
+fn mixed<T: Copy + Into<f32>>(
+    image: &crate::GlyphImage,
+    field: &[T],
+    u: f32,
+    v: f32,
+) -> Option<f32> {
     let x = (u * pixel(image.width) - 0.5).clamp(0.0, pixel(image.width - 1));
     let y = (v * pixel(image.height) - 0.5).clamp(0.0, pixel(image.height - 1));
     let (fx, fy) = (x.fract(), y.fract());
@@ -1958,20 +2259,18 @@ fn distance_at(image: &crate::GlyphImage, u: f32, v: f32) -> Option<f32> {
     let (col, row) = (x as u32, y as u32);
     let next_col = (col + 1).min(image.width - 1);
     let next_row = (row + 1).min(image.height - 1);
-    let at = |c: u32, r: u32| -> Option<f32> {
-        Some(f32::from(*image.sdf.get(texel_offset(image, c, r)?)?))
-    };
+    let at =
+        |c: u32, r: u32| -> Option<f32> { Some((*field.get(texel_offset(image, c, r)?)?).into()) };
     let top = at(col, row)? * (1.0 - fx) + at(next_col, row)? * fx;
     let bottom = at(col, next_row)? * (1.0 - fx) + at(next_col, next_row)? * fx;
     Some(top * (1.0 - fy) + bottom * fy)
 }
 
 /// How much of a drawn pixel the glyph covers, with the outline mixed over
-/// one pixel. `texels` is distance field texels per drawn pixel, and
-/// `grow` widens the glyph by that many drawn pixels.
-fn coverage(sdf: f32, texels: f32, grow: f32) -> u8 {
-    // The field holds SPREAD texels each side of the outline.
-    let inside = (sdf / 255.0 - 0.5) * 2.0 * crate::atlas::SPREAD;
+/// one pixel. `inside` is how far in the pixel is and `texels` how many
+/// go to a drawn pixel, both in the field's texels, and `grow` widens the
+/// glyph by that many drawn pixels.
+fn coverage(inside: f32, texels: f32, grow: f32) -> u8 {
     let texels = if texels.is_finite() && texels > 0.0 {
         texels
     } else {
@@ -2117,22 +2416,28 @@ mod tests {
         // Ink from 20 to 50 down, the lines' middle at 50: thirty more
         // rows below put it halfway. Across it is halfway already.
         assert_eq!(
-            super::about((30.0, 50.0), (10.0, 20.0), (40, 30)),
+            super::about((30.0, 50.0), (10.0, 20.0), (40, 30), false),
             Some((10.0, 20.0, 40, 60))
         );
         // A middle between pixels takes the nearest whole one, and both
         // sides stay even.
         assert_eq!(
-            super::about((30.4, 34.6), (10.0, 20.0), (40, 30)),
+            super::about((30.4, 34.6), (10.0, 20.0), (40, 30), false),
             Some((10.0, 20.0, 40, 30))
         );
         assert_eq!(
-            super::about((33.0, 35.0), (10.0, 20.0), (40, 30)),
+            super::about((33.0, 35.0), (10.0, 20.0), (40, 30), false),
             Some((10.0, 20.0, 46, 30))
         );
         // Past what a picture may be, the ink's box is kept.
-        assert_eq!(super::about((9_000.0, 35.0), (10.0, 20.0), (40, 30)), None);
-        assert_eq!(super::about((f32::NAN, 35.0), (10.0, 20.0), (40, 30)), None);
+        assert_eq!(
+            super::about((9_000.0, 35.0), (10.0, 20.0), (40, 30), false),
+            None
+        );
+        assert_eq!(
+            super::about((f32::NAN, 35.0), (10.0, 20.0), (40, 30), false),
+            None
+        );
     }
 
     /// Inter, which ships with the program.
@@ -2346,6 +2651,68 @@ mod tests {
         let steepest = super::MOST_ITALIC as i32;
         most.italic_degree = steepest;
         assert_eq!(picture(&italic), picture(&most));
+    }
+
+    #[test]
+    fn a_slant_leans_every_letter_and_an_italic_face_keeps_its_own_lean() {
+        /// A family whose italic is a face of its own.
+        struct Family;
+        impl crate::FaceSource for Family {
+            fn named(&self, _path: &str) -> Option<&[u8]> {
+                None
+            }
+
+            fn fallback(&self, _character: char, _emoji: bool) -> Option<&[u8]> {
+                None
+            }
+
+            fn styled(
+                &self,
+                _path: &str,
+                _bold: bool,
+                italic: bool,
+            ) -> Option<crate::StyledFace<'_>> {
+                italic.then_some(crate::StyledFace {
+                    bytes: TTF,
+                    bold: false,
+                    italic: true,
+                })
+            }
+        }
+        let leaned = |slant: f64, italic: i32| {
+            let mut text = material("A");
+            text.slant = slant;
+            text.italic_degree = italic;
+            text
+        };
+        // A slant leans the letters as far as an italic of that many
+        // degrees does, and the two add.
+        assert_eq!(picture(&leaned(15.0, 0)), picture(&leaned(0.0, 15)));
+        assert_eq!(picture(&leaned(-30.0, 0)), picture(&leaned(0.0, -30)));
+        assert_eq!(picture(&leaned(8.0, 12)), picture(&leaned(20.0, 0)));
+        assert_ne!(picture(&leaned(15.0, 0)), picture(&leaned(15.5, 0)));
+        // Past the most, or not a number, it is held.
+        assert_eq!(picture(&leaned(80.0, 0)), picture(&leaned(45.0, 0)));
+        assert_eq!(picture(&leaned(f64::NAN, 0)), picture(&leaned(0.0, 0)));
+
+        // The family's italic face already leans: italic leaves it as it
+        // is, and a slant leans it as it leans an upright one.
+        let real = |text: &MaterialText| {
+            let source =
+                TextSource::open_with_faces(TTF, None, text, None, &segment(), &Family).unwrap();
+            source.patterns.iter().map(|p| p.shear).collect::<Vec<_>>()
+        };
+        assert_eq!(real(&leaned(0.0, 12)), [0.0]);
+        assert_eq!(real(&leaned(15.0, 12)), [super::lean(15.0)]);
+        assert_eq!(real(&leaned(15.0, 0)), [super::lean(15.0)]);
+
+        // A range made italic takes the usual italic on top of the slant,
+        // and one made upright keeps the slant.
+        let mut text = rich(r#"{"range":[0,1],"italic":true},{"range":[1,2],"italic":false}"#);
+        text.slant = 10.0;
+        let source = TextSource::open(TTF, None, &text, &segment()).unwrap();
+        let shears: Vec<f32> = source.patterns.iter().map(|p| p.shear).collect();
+        assert_eq!(shears[..2], [super::lean(22.0), super::lean(10.0)]);
     }
 
     #[test]
@@ -3486,6 +3853,8 @@ mod tests {
             unit: 1.0,
             pixels_per_em: 1.0,
             kind: crate::atlas::GlyphKind::Color,
+            spread: 8.0,
+            fine: Vec::new(),
             sdf: Vec::new(),
             color: vec![200, 50, 0, 255, 100, 50, 250, 255],
             strokes: Vec::new(),
@@ -3757,7 +4126,14 @@ mod tests {
         let mut atlas = crate::Atlas::new();
         let (mut compared, mut spared) = (0_u32, 0_u32);
         for glyph in (0..font.glyph_count()).step_by(every) {
-            let Ok(image) = atlas.glyph(&font, glyph).cloned() else {
+            // Every other glyph with more detail, whose field is read and
+            // reaches as the usual one is and does.
+            let image = if glyph % 2 == 0 {
+                atlas.glyph(&font, glyph).cloned()
+            } else {
+                crate::atlas::title_glyph(&font, glyph, if glyph % 4 == 1 { 2 } else { 8 })
+            };
+            let Ok(image) = image else {
                 continue;
             };
             if image.width == 0 || image.height == 0 {
@@ -3799,7 +4175,7 @@ mod tests {
                         let mut visits = [0_u32; 2];
                         mask.each_in(grows, false, |_, _| visits[0] += 1);
                         mask.each_in(grows, true, |_, _| visits[1] += 1);
-                        assert!(visits[1] <= visits[0]);
+                        assert!(visits[1] <= visits[0], "{visits:?}");
                         spared += visits[0] - visits[1];
                         compared += 1;
                     }
@@ -3823,6 +4199,206 @@ mod tests {
         }
         assert!(compared > 500, "{compared} glyphs compared");
         assert!(spared > 0, "no pixel was stepped over");
+    }
+
+    #[test]
+    fn a_part_cut_from_a_title_is_that_part_of_the_whole() {
+        use cutlass_model::{GradientStop, TextGradient};
+        let words = |style: &dyn Fn(&mut MaterialText)| {
+            let mut text = material("AB fie\nBA");
+            text.font_size = 210.0;
+            style(&mut text);
+            text
+        };
+        let mut plain = [
+            words(&|_| {}),
+            words(&|text| {
+                text.border_color = "#FF0000".to_owned();
+                text.border_width = 0.06;
+                text.border_alpha = 1.0;
+            }),
+            words(&|text| {
+                text.bold_width = 0.03;
+                text.italic_degree = 12;
+                text.underline = true;
+            }),
+            words(&|text| {
+                text.background_style = 1;
+                text.background_round_radius = 0.5;
+            }),
+            words(&|text| {
+                text.fill_gradient = Some(TextGradient::new(
+                    vec![
+                        GradientStop::new("#FF0000", 0.0),
+                        GradientStop::new("#0000FF", 1.0),
+                    ],
+                    0.0,
+                    false,
+                ));
+            }),
+            words(&|text| {
+                text.curve_on = true;
+                text.curve = 0.5;
+            }),
+            words(&|text| text.typesetting = 1),
+        ]
+        .map(|text| (text, None, 0))
+        .to_vec();
+        // Softened masks are made a half to an eighth the size, which a
+        // cut starts at another pixel: a step or two apart.
+        plain.push((
+            words(&|text| {
+                text.has_shadow = true;
+                text.shadow_color = "#0000FF".to_owned();
+                text.shadow_alpha = 1.0;
+                text.shadow_distance = 9.0;
+                text.shadow_angle = -30.0;
+                text.shadow_smoothing = 0.2;
+            }),
+            None,
+            6,
+        ));
+        let glow = BloomParams {
+            color: "#FFCC00".to_owned(),
+            strength: 0.8,
+            range: 0.3,
+            ..BloomParams::default()
+        };
+        plain.push((words(&|_| {}), Some(&glow), 6));
+        for (at, (text, glow, off)) in plain.into_iter().enumerate() {
+            let cache = crate::TextCache::new();
+            let open = || {
+                TextSource::open_zoomed(TTF, None, &text, glow, &segment(), &crate::NoFaces, &cache)
+                    .expect("title")
+            };
+            let whole = open();
+            let (wide, tall) = whole.size();
+            let rgba = cpu(whole.sample(Micros(1_000)));
+            let reach = whole.soft_reach().expect("no rays");
+            let mut part = open();
+            let (left, top) = (wide / 5, tall / 7);
+            let (width, height) = (wide * 3 / 5, tall * 4 / 7);
+            part.cut(left, top, width, height);
+            assert_eq!(part.size(), (width, height));
+            let cut = cpu(part.sample(Micros(1_000)));
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let inset = reach as u32;
+            assert!(inset * 2 + 40 < width.min(height), "style {at}: {inset}");
+            let mut inked = 0;
+            for y in inset..height - inset {
+                for x in inset..width - inset {
+                    let from = usize::try_from((y + top) * wide + x + left).expect("from") * 4;
+                    let to = usize::try_from(y * width + x).expect("to") * 4;
+                    let (a, b) = (&rgba[from..from + 4], &cut[to..to + 4]);
+                    assert!(
+                        a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= off),
+                        "style {at} at {x}, {y}: {a:?} is {b:?}"
+                    );
+                    inked += u32::from(b[3] > 0);
+                }
+            }
+            assert!(inked > 1_000, "style {at}: {inked}");
+        }
+        let rays = BloomParams {
+            rays: true,
+            ..glow.clone()
+        };
+        let lit = TextSource::open_with_glow(TTF, None, &words(&|_| {}), Some(&rays), &segment());
+        assert_eq!(lit.expect("title").soft_reach(), None);
+    }
+
+    #[test]
+    fn a_title_larger_than_a_picture_is_drawn_a_part_at_a_time() {
+        let mut text = material("ABBA");
+        text.font_size = 30_000.0;
+        let cache = crate::TextCache::new();
+        let refused = TextSource::open(TTF, None, &text, &segment());
+        assert_eq!(refused.err(), Some(TextError::Limit));
+        let open = || {
+            TextSource::open_zoomed(TTF, None, &text, None, &segment(), &crate::NoFaces, &cache)
+                .expect("title")
+        };
+        let mut part = open();
+        let (wide, tall) = part.size();
+        assert!(wide > 60_000 && tall > 20_000, "{wide} by {tall}");
+        // The whole of it is past what a picture may be, and is a miss.
+        assert!(matches!(part.sample(Micros(1_000)), Sample::Miss));
+        part.cut(wide / 2 - 200, tall / 2 - 100, 400, 200);
+        assert_eq!(cpu(part.sample(Micros(1_000))).len(), 400 * 200 * 4);
+        // Past even that, it is refused.
+        text.font_size = 3.0e6;
+        let refused =
+            TextSource::open_zoomed(TTF, None, &text, None, &segment(), &crate::NoFaces, &cache);
+        assert!(refused.is_err());
+    }
+
+    /// Montserrat at its heaviest, set to say `content`.
+    fn heavy(content: &str, size: f64) -> (TextSource, Vec<u8>) {
+        let bytes = cutlass_fonts::files()
+            .find(|(name, _)| name.starts_with("Montserrat"))
+            .expect("Montserrat")
+            .1;
+        let mut text = material(content);
+        text.font_size = size;
+        text.font_variations = "wght=900".to_owned();
+        let source = TextSource::open(bytes, None, &text, &segment()).expect("title");
+        let rgba = cpu(source.sample(Micros(1_000)));
+        (source, rgba)
+    }
+
+    #[test]
+    fn a_huge_letters_corners_are_square() {
+        // An L stands on a square corner: its lowest leftmost pixel.
+        let (source, rgba) = heavy("L", 700.0);
+        let width = usize::try_from(source.size().0).expect("width");
+        let solid = |x: usize, y: usize| rgba[(y * width + x) * 4 + 3] == 255;
+        let rows = rgba.len() / 4 / width;
+        let bottom = (0..rows)
+            .rev()
+            .find(|y| (0..width).filter(|x| solid(*x, *y)).count() > 200)
+            .expect("foot");
+        let middle = bottom - 100;
+        let left = (0..width).find(|x| solid(*x, middle)).expect("stem");
+        // The usual field cuts seven pixels off it.
+        assert!(solid(left + 1, bottom - 1), "corner at {left}, {bottom}");
+    }
+
+    #[test]
+    fn a_huge_letter_whose_contours_cross_has_no_seam() {
+        // The face draws these as pieces laid over each other.
+        for letter in ["R", "6", "B", "&", "e"] {
+            let (source, rgba) = heavy(letter, 700.0);
+            let width = usize::try_from(source.size().0).expect("width");
+            let alpha = |index: usize| rgba[index * 4 + 3];
+            let seams = (width * 3..rgba.len() / 4 - width * 3)
+                .filter(|index| {
+                    alpha(*index) < 255
+                        && [index - 3, index + 3, index - 3 * width, index + 3 * width]
+                            .iter()
+                            .all(|beside| alpha(*beside) == 255)
+                })
+                .count();
+            assert_eq!(seams, 0, "{letter}");
+        }
+    }
+
+    #[test]
+    fn a_title_of_many_huge_letters_takes_them_with_less_detail() {
+        // Ten letters may all have the most and thirty nearly; a page of a
+        // thousand signs may not, and the usual size costs nothing.
+        assert_eq!(super::most_detail([16; 10].into_iter()), 16);
+        assert_eq!(super::most_detail([16; 30].into_iter()), 8);
+        assert_eq!(super::most_detail([8; 30].into_iter()), 16);
+        assert_eq!(super::most_detail([8; 100].into_iter()), 4);
+        assert_eq!(super::most_detail([8; 1_000].into_iter()), 1);
+        assert_eq!(super::most_detail([1; 5_000].into_iter()), 16);
+        let bytes: usize = heavy("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&", 150.0)
+            .0
+            .atlases
+            .iter()
+            .flat_map(crate::Atlas::bytes)
+            .sum();
+        assert!(bytes < 3 * 1024 * 1024, "{bytes} bytes");
     }
 
     /// The same over the faces named in `CUTLASS_MASK_FACES`, each a path

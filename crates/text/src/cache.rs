@@ -4,8 +4,8 @@
 //! A title that moves, and every caption, is opened again for each frame.
 //! Two parts of that are the same from frame to frame: the image of each
 //! glyph, and the title's layout while its words, faces and sizes do not
-//! change. A [`TextCache`] keeps both. Glyph images are kept by face and
-//! glyph, so two titles in one face share them; a layout is kept by
+//! change. A [`TextCache`] keeps both. Glyph images are kept by face,
+//! glyph and detail, so two titles in one face share them; a layout is kept by
 //! everything that goes into it. The cache holds a bounded amount and
 //! forgets everything when it is full.
 
@@ -28,7 +28,7 @@ const MAX_LAYOUTS: usize = 256;
 
 #[derive(Default)]
 struct Kept {
-    glyphs: HashMap<(u64, u16), Arc<GlyphImage>>,
+    glyphs: HashMap<(u64, u16, u32), Arc<GlyphImage>>,
     glyph_bytes: usize,
     layouts: HashMap<u64, Arc<Layout>>,
     /// How many glyph images were asked for and not found.
@@ -81,30 +81,30 @@ impl TextCache {
     }
 
     /// The image of glyph `glyph` of the face with fingerprint `face`,
-    /// painted by `paint` the first time it is asked for.
+    /// painted with `detail` by `paint` the first time it is asked for.
     pub(crate) fn glyph(
         &self,
         face: u64,
         glyph: u16,
+        detail: u32,
         paint: impl FnOnce() -> Result<GlyphImage, TextError>,
     ) -> Result<Arc<GlyphImage>, TextError> {
         if let Ok(kept) = self.kept.lock()
-            && let Some(image) = kept.glyphs.get(&(face, glyph))
+            && let Some(image) = kept.glyphs.get(&(face, glyph, detail))
         {
             return Ok(Arc::clone(image));
         }
         let image = Arc::new(paint()?);
         if let Ok(mut kept) = self.kept.lock() {
-            let points: usize = image.strokes.iter().map(Vec::len).sum();
-            let bytes =
-                image.sdf.len() + image.color.len() + points.saturating_mul(size_of::<[f32; 2]>());
+            let bytes = image.bytes();
             if kept.glyph_bytes + bytes > MAX_GLYPH_BYTES {
                 kept.glyphs.clear();
                 kept.glyph_bytes = 0;
             }
             kept.painted += 1;
             kept.glyph_bytes += bytes;
-            kept.glyphs.insert((face, glyph), Arc::clone(&image));
+            kept.glyphs
+                .insert((face, glyph, detail), Arc::clone(&image));
         }
         Ok(image)
     }
@@ -184,7 +184,9 @@ mod tests {
             unit: 1.0,
             pixels_per_em: 64.0,
             kind: GlyphKind::Distance,
+            spread: 8.0,
             sdf: vec![0; bytes],
+            fine: Vec::new(),
             color: Vec::new(),
             strokes: Vec::new(),
         }
@@ -193,29 +195,33 @@ mod tests {
     #[test]
     fn a_glyph_is_painted_once_for_its_face() {
         let cache = TextCache::new();
-        let first = cache.glyph(7, 2, || Ok(image(4))).expect("painted");
+        let first = cache.glyph(7, 2, 1, || Ok(image(4))).expect("painted");
         let again = cache
-            .glyph(7, 2, || Err(TextError::Limit))
+            .glyph(7, 2, 1, || Err(TextError::Limit))
             .expect("kept, so not painted");
         assert!(std::sync::Arc::ptr_eq(&first, &again));
         // Another face's glyph of the same number is its own.
-        let other = cache.glyph(8, 2, || Ok(image(4))).expect("other face");
+        let other = cache.glyph(8, 2, 1, || Ok(image(4))).expect("other face");
         assert!(!std::sync::Arc::ptr_eq(&first, &other));
         assert_eq!((cache.glyphs(), cache.misses().0), (2, 2));
+        // And so is the same glyph painted with more detail.
+        let finer = cache.glyph(7, 2, 4, || Ok(image(4))).expect("finer");
+        assert!(!std::sync::Arc::ptr_eq(&first, &finer));
+        assert_eq!((cache.glyphs(), cache.misses().0), (3, 3));
         // A glyph that fails to paint is not kept, and is tried again.
         assert_eq!(
-            cache.glyph(7, 3, || Err(TextError::Limit)).err(),
+            cache.glyph(7, 3, 1, || Err(TextError::Limit)).err(),
             Some(TextError::Limit)
         );
-        assert!(cache.glyph(7, 3, || Ok(image(1))).is_ok());
+        assert!(cache.glyph(7, 3, 1, || Ok(image(1))).is_ok());
     }
 
     #[test]
     fn a_full_cache_forgets_and_starts_again() {
         let cache = TextCache::new();
         let big = super::MAX_GLYPH_BYTES / 2 + 1;
-        cache.glyph(1, 1, || Ok(image(big))).expect("first");
-        cache.glyph(1, 2, || Ok(image(big))).expect("second");
+        cache.glyph(1, 1, 1, || Ok(image(big))).expect("first");
+        cache.glyph(1, 2, 1, || Ok(image(big))).expect("second");
         // The second did not fit beside the first.
         assert_eq!(cache.glyphs(), 1);
         for key in 0..=u64::try_from(super::MAX_LAYOUTS).expect("count") {

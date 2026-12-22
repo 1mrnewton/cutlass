@@ -1089,6 +1089,19 @@ impl Shell {
         self.apply_text_requests(requests)
     }
 
+    /// Lean the selected title's letters `degrees` right of upright, keyed
+    /// here when it keys them. One undo restores it.
+    pub fn set_text_slant(&mut self, degrees: f64) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        let mut requests = vec![Request::SetTextSlant {
+            segment_id,
+            degrees,
+        }];
+        requests.extend(self.style_keys(&[(cutlass_model::TextStyleKey::Slant, degrees)]));
+        self.apply_text_requests(requests)
+    }
+
     /// Bend the selected title's lines along an arc `degrees` wide, or
     /// draw them straight keeping the degrees; keyed here when it keys
     /// them. One undo restores it.
@@ -1348,7 +1361,7 @@ impl Shell {
     ) -> Result<(), ShellError> {
         let strength = starting(color, strength, GLOW_STRENGTH_START);
         let range = starting(color, range, GLOW_RANGE_START);
-        self.glow(color, [strength, range], None, None)
+        self.glow(color, [strength, range], None, None, None)
     }
 
     /// Draw the title's glow as rays of light, or soft. Each starts at its
@@ -1369,7 +1382,20 @@ impl Shell {
         } else {
             [GLOW_STRENGTH_START, GLOW_RANGE_START]
         };
-        self.glow(color, amounts, Some(rays), Some([0.0, 0.0]))
+        self.glow(color, amounts, Some(rays), Some([0.0, 0.0]), None)
+    }
+
+    /// Light the title's thin letters as brightly as heavy ones, or by how
+    /// much ink they have.
+    pub fn set_text_glow_even(&mut self, even: bool) -> Result<(), ShellError> {
+        let now = self.text_look().unwrap_or_default();
+        self.glow(
+            &now.glow_color,
+            [now.glow_strength, now.glow_range],
+            None,
+            None,
+            Some(even),
+        )
     }
 
     /// Lean the title's rays `x` degrees right and `y` up, each at most
@@ -1381,6 +1407,7 @@ impl Shell {
             [now.glow_strength, now.glow_range],
             None,
             Some([x, y]),
+            None,
         )
     }
 
@@ -1391,6 +1418,7 @@ impl Shell {
         [strength, range]: [f64; 2],
         rays: Option<bool>,
         lean: Option<[f64; 2]>,
+        even: Option<bool>,
     ) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;
         self.refuse_locked(&segment_id)?;
@@ -1407,6 +1435,7 @@ impl Shell {
                 range,
                 rays,
                 lean,
+                even,
             })
             .collect();
         // A keyed Intensity or Range plays its keys, so a change keys it here.
@@ -1453,6 +1482,20 @@ impl Shell {
     #[must_use]
     pub fn text_face_labels(&self) -> Vec<(String, String)> {
         self.face.labelled()
+    }
+
+    /// Add the font file at `path` to Cutlass's fonts, and set the
+    /// selected title in it.
+    pub fn add_text_font(&mut self, path: &std::path::Path) -> Result<(), ShellError> {
+        let name = self
+            .faces
+            .add(path, true)
+            .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+        self.follow_faces();
+        if self.text_segment().is_ok() {
+            self.set_text_face(&name)?;
+        }
+        Ok(())
     }
 
     /// Set the selected title in `face`. The same face is not an undo step.
@@ -2975,6 +3018,31 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_title_slant_is_set_keyed_and_undone() {
+        let temp = Temp::new();
+        let mut desktop = every_kind(&temp);
+        pick(&mut desktop, "words");
+        let start = desktop.selected_segment().unwrap().target.start;
+        desktop.seek(start);
+        let before = desktop.draft().unwrap().clone();
+        desktop.set_text_slant(-20.0).unwrap();
+        assert_eq!(desktop.text_look().unwrap().slant, -20.0);
+        assert!(desktop.set_text_slant(60.0).is_err());
+        desktop
+            .toggle_setting_key(crate::shell::KeyedSetting::TextStyle(
+                cutlass_model::TextStyleKey::Slant,
+            ))
+            .unwrap();
+        // A keyed slant takes a key where the playhead is.
+        desktop.set_text_slant(10.0).unwrap();
+        assert_eq!(desktop.text_look().unwrap().slant, 10.0);
+        for _ in 0..3 {
+            desktop.undo().unwrap();
+        }
+        assert_eq!(desktop.draft().unwrap(), &before);
+    }
+
+    #[test]
     fn a_title_curve_bends_straightens_and_keeps_its_degrees() {
         let temp = Temp::new();
         let mut desktop = every_kind(&temp);
@@ -3000,6 +3068,14 @@ pub(super) mod tests {
         let mut desktop = every_kind(&temp);
         pick(&mut desktop, "words");
         let before = desktop.draft().unwrap().clone();
+
+        // Even is kept through a change of range, which goes past 100 %.
+        desktop.set_text_glow("#FFFFFF", 0.6, 1.0).unwrap();
+        desktop.set_text_glow_even(true).unwrap();
+        desktop.set_text_glow("#FFFFFF", 0.6, 2.5).unwrap();
+        let look = desktop.text_look().unwrap();
+        assert!(look.glow_even && look.glow_range == 2.5);
+        desktop.set_text_glow("", 0.0, 0.0).unwrap();
 
         // Picking rays on a title with no glow gives it a white one.
         desktop.set_text_glow_rays(true).unwrap();
@@ -3029,10 +3105,77 @@ pub(super) mod tests {
         assert_eq!(look.glow_strength, super::GLOW_STRENGTH_START);
         assert_eq!((look.glow_lean_x, look.glow_lean_y), (0.0, 0.0));
 
-        for _ in 0..4 {
+        for _ in 0..8 {
             desktop.undo().unwrap();
         }
         assert_eq!(desktop.draft().unwrap(), &before);
+    }
+
+    #[test]
+    fn a_font_file_is_added_and_the_title_is_set_in_it() {
+        const SAMPLE: &[u8] = include_bytes!("../../../../crates/font/fixtures/sample.ttf");
+        let temp = Temp::new();
+        let mut desktop = every_kind(&temp);
+        let fonts = temp.path.join("Fonts");
+        desktop.keep_fonts_folder(fonts.clone());
+        pick(&mut desktop, "words");
+        let bad = temp.path.join("bad.ttf");
+        std::fs::write(&bad, b"no font").unwrap();
+        let said = desktop.add_text_font(&bad).unwrap_err().to_string();
+        assert!(said.contains("not a font"), "{said}");
+        assert!(!fonts.exists());
+        let mine = temp.path.join("Zz Mine.ttf");
+        std::fs::write(&mine, SAMPLE).unwrap();
+        desktop.add_text_font(&mine).unwrap();
+        assert_eq!(std::fs::read(fonts.join("Zz Mine.ttf")).unwrap(), SAMPLE);
+        assert!(
+            desktop
+                .text_faces()
+                .iter()
+                .any(|face| face == "Zz Mine.ttf")
+        );
+        let set = |desktop: &Shell| {
+            let draft = desktop.draft().unwrap();
+            draft
+                .materials
+                .texts
+                .iter()
+                .any(|text| text.font_path == "Zz Mine.ttf")
+        };
+        assert!(set(&desktop));
+        // A window without that font says which it lacks.
+        let missing = |desktop: &Shell| {
+            desktop
+                .missing_fonts_note()
+                .is_some_and(|note| note.contains("Zz Mine.ttf"))
+        };
+        assert!(!missing(&desktop));
+        desktop.keep_fonts_folder(temp.path.join("Other"));
+        desktop.follow_faces();
+        assert!(missing(&desktop));
+
+        // The assistant and MCP add one by its path in the same way.
+        desktop.undo().unwrap();
+        assert!(!set(&desktop));
+        let add = |desktop: &mut Shell, face: &str| {
+            let revision = desktop.session().unwrap().revision();
+            let call = cutlass_agent::ToolCall {
+                id: "1".to_owned(),
+                name: "draft.apply".to_owned(),
+                arguments: serde_json::json!({
+                    "expected_revision": revision,
+                    "requests": [{"op": "set_text_font", "segment_id": "words", "face": face}],
+                })
+                .to_string(),
+            };
+            desktop.run_agent_tool(&call, &[]).outcome
+        };
+        let refused = add(&mut desktop, "Zz Mine.ttf");
+        assert!(refused.is_error, "{}", refused.content);
+        assert!(refused.content.contains("Zz Mine.ttf"));
+        let added = add(&mut desktop, &mine.display().to_string());
+        assert!(!added.is_error, "{}", added.content);
+        assert!(set(&desktop) && !missing(&desktop));
     }
 
     #[test]

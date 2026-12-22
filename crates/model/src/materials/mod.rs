@@ -34,8 +34,8 @@ pub use caption::{CaptionTemplateInfo, Kept, SubtitleKeywords, TextRange, keywor
 pub use color::{CanvasPattern, MaterialCanvas, MaterialColorConfig};
 pub use draft::{COMBINATION_KIND, MaterialDraft};
 pub use effect::{
-    BloomParams, MAX_GLOW_LEAN, MaterialAnimations, MaterialEffect, MaterialPluginEffect,
-    MaterialVideoEffect, StickerAnimation, segment_bloom,
+    BloomParams, MAX_GLOW_LEAN, MAX_GLOW_RANGE, MaterialAnimations, MaterialEffect,
+    MaterialPluginEffect, MaterialVideoEffect, StickerAnimation, segment_bloom,
 };
 pub use mark::{
     TimeMarkItem, VisibleMark, clip_mark_time, new_time_mark, referenced_time_marks,
@@ -58,9 +58,9 @@ pub use speed::{
 };
 pub use text::{
     Bubble, CAPTION_STYLE_KEYS, CARET_WIDTH, MAX_CARET_BLINK, MAX_CARET_WIDTH, MAX_CURVE,
-    MAX_CURVE_RADIUS, MAX_FONT_AXES, MAX_FONT_FEATURES, MAX_TEXT_GRADIENT_STOPS, MAX_TYPING_RATE,
-    MaterialText, TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE, TextCaret, TextGradient, TextTyping,
-    read_font_axes, read_font_features, write_font_axes, write_font_features,
+    MAX_CURVE_RADIUS, MAX_FONT_AXES, MAX_FONT_FEATURES, MAX_SLANT, MAX_TEXT_GRADIENT_STOPS,
+    MAX_TYPING_RATE, MaterialText, TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE, TextCaret, TextGradient,
+    TextTyping, read_font_axes, read_font_features, write_font_axes, write_font_features,
 };
 pub use transition::{MaterialTransition, blend_extents, blend_window};
 pub use video::{

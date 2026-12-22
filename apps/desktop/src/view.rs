@@ -466,6 +466,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     if std::mem::take(&mut view.inspector.wants_lut) {
         view.dialogs.lut(parent);
     }
+    if std::mem::take(&mut view.inspector.wants_font) {
+        view.dialogs.font(parent);
+    }
     if std::mem::take(&mut view.wants_import) {
         view.dialogs.import(parent);
     }
@@ -12101,6 +12104,7 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
             Ok(())
         }
         Picker::Lut => shell.load_lut(&path),
+        Picker::Font => shell.add_text_font(&path),
         Picker::Replace => shell.start_replace(&path),
         Picker::Link => shell.start_link(&path),
         Picker::Cover => {

@@ -1,7 +1,7 @@
 //! A clip's in and out animations, as the Animation panels show them.
 
 use cutlass_model::{
-    ANIMATION_PRESETS, AnimType, AnimationPreset, Draft, Motion, TrackType, animation_preset,
+    ANIMATION_PRESETS, AnimType, AnimationPreset, Draft, TrackType, animation_preset,
     segment_animations,
 };
 use cutlass_session::{Micros, SegmentId};
@@ -41,7 +41,7 @@ pub fn animation_choices(kind: AnimType, title: bool) -> Vec<&'static AnimationP
     ANIMATION_PRESETS
         .iter()
         .filter(|preset| preset.kind == kind)
-        .filter(|preset| title || !matches!(preset.motion, Motion::Letters(_)))
+        .filter(|preset| title || !preset.motion.is_for_text())
         .collect()
 }
 
@@ -89,11 +89,8 @@ mod tests {
 
     #[test]
     fn a_title_alone_gets_loops_and_letters() {
-        let letters = |presets: &[&AnimationPreset]| {
-            presets
-                .iter()
-                .any(|preset| matches!(preset.motion, Motion::Letters(_)))
-        };
+        let letters =
+            |presets: &[&AnimationPreset]| presets.iter().any(|preset| preset.motion.is_for_text());
         let picture_in = animation_choices(AnimType::In, false);
         let title_in = animation_choices(AnimType::In, true);
         assert!(!picture_in.is_empty() && !letters(&picture_in));
@@ -112,5 +109,8 @@ mod tests {
         assert!(named(AnimType::In, true, "Write On"));
         assert!(named(AnimType::Out, true, "Write Off"));
         assert!(!named(AnimType::In, false, "Write On"));
+        // Nor does it streak.
+        assert!(named(AnimType::Out, true, "Streak Left"));
+        assert!(!named(AnimType::Out, false, "Streak Left"));
     }
 }

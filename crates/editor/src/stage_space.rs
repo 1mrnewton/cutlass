@@ -24,7 +24,9 @@ struct Lens {
     at: [f64; 3],
     view: [[f64; 3]; 3],
     focal: f64,
-    canvas: (f64, f64),
+    /// Where it draws what is straight ahead, from the top left: the
+    /// canvas middle but for a clip's own camera.
+    ahead: (f64, f64),
 }
 
 impl Lens {
@@ -48,7 +50,19 @@ impl Lens {
             ],
             view,
             focal: cw * camera.lens / CAMERA_FRAME_MM,
-            canvas,
+            ahead: (cw / 2.0, ch / 2.0),
+        }
+    }
+
+    /// A clip's own camera of `mm`, square in front of the flat point
+    /// `pivot`, in canvas pixels from the top left ([`Space::own_lens`]).
+    fn own(mm: f64, pivot: (f64, f64), (cw, ch): (f64, f64)) -> Self {
+        let focal = cw * mm / CAMERA_FRAME_MM;
+        Self {
+            at: [pivot.0 - cw / 2.0, ch / 2.0 - pivot.1, focal],
+            view: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            focal,
+            ahead: pivot,
         }
     }
 
@@ -65,8 +79,8 @@ impl Lens {
         let ahead = -q[2];
         (ahead >= NEAR * 0.999).then(|| {
             (
-                self.canvas.0 / 2.0 + self.focal * q[0] / ahead,
-                self.canvas.1 / 2.0 - self.focal * q[1] / ahead,
+                self.ahead.0 + self.focal * q[0] / ahead,
+                self.ahead.1 - self.focal * q[1] / ahead,
             )
         })
     }
@@ -74,8 +88,8 @@ impl Lens {
     /// The direction in space through canvas point `(x, y)`.
     fn ray(&self, (x, y): (f64, f64)) -> [f64; 3] {
         let d = [
-            (x - self.canvas.0 / 2.0) / self.focal,
-            -(y - self.canvas.1 / 2.0) / self.focal,
+            (x - self.ahead.0) / self.focal,
+            -(y - self.ahead.1) / self.focal,
             -1.0,
         ];
         // The view's rows are orthonormal, so its transpose turns back.
@@ -131,7 +145,10 @@ impl Seen {
         canvas: (f64, f64),
     ) -> Option<Self> {
         let (cw, ch) = canvas;
-        let lens = Lens::of(camera, canvas);
+        let lens = space.lens().map_or_else(
+            || Lens::of(camera, canvas),
+            |mm| Lens::own(mm, pivot, canvas),
+        );
         let (sin_x, cos_x) = space.rotation_x.to_radians().sin_cos();
         let (sin_y, cos_y) = space.rotation_y.to_radians().sin_cos();
         // Swung round the point it turns about when that is off the card.
@@ -333,6 +350,37 @@ mod tests {
 
     fn near(a: (f64, f64), b: (f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    }
+
+    #[test]
+    fn a_card_with_its_own_camera_has_the_same_box_wherever_it_sits() {
+        let mut turned = space(0.0, 10.0, 40.0);
+        turned.own_lens = 20.0;
+        let boxed = |x: f64, y: f64| {
+            let corners = [
+                (-240.0, -90.0),
+                (240.0, -90.0),
+                (240.0, 90.0),
+                (-240.0, 90.0),
+            ]
+            .map(|(dx, dy)| (x + dx, y + dy));
+            let scene = CameraAt {
+                x: 0.4,
+                pan: 20.0,
+                ..CameraAt::DEFAULT
+            };
+            Seen::of(corners, (x, y), (x, y), &turned, scene, CANVAS).expect("seen")
+        };
+        let (middle, corner) = (boxed(960.0, 540.0), boxed(1600.0, 200.0));
+        assert!(near(middle.middle, (960.0, 540.0)));
+        for (a, b) in middle.outline.iter().zip(&corner.outline) {
+            assert!(near(*a, (b.0 - 640.0, b.1 + 340.0)), "{a:?} {b:?}");
+        }
+        // A press reads the point of the card under it.
+        let flat = corner
+            .flat(corner.corners.expect("ahead")[1])
+            .expect("on it");
+        assert!(near(flat, (1840.0, 110.0)), "{flat:?}");
     }
 
     #[test]

@@ -514,6 +514,7 @@ fn styled_clip(request: &Request) -> Option<&SegmentId> {
         | Request::SetTextColor { segment_id, .. }
         | Request::SetTextAlign { segment_id, .. }
         | Request::SetTextPattern { segment_id, .. }
+        | Request::SetTextSlant { segment_id, .. }
         | Request::SetLetterSpacing { segment_id, .. }
         | Request::SetLineSpacing { segment_id, .. }
         | Request::SetLineWidth { segment_id, .. }
@@ -543,6 +544,7 @@ fn with_clip(request: &Request, clip: &SegmentId) -> Request {
         | Request::SetTextColor { segment_id, .. }
         | Request::SetTextAlign { segment_id, .. }
         | Request::SetTextPattern { segment_id, .. }
+        | Request::SetTextSlant { segment_id, .. }
         | Request::SetLetterSpacing { segment_id, .. }
         | Request::SetLineSpacing { segment_id, .. }
         | Request::SetLineWidth { segment_id, .. }

@@ -234,7 +234,8 @@ pub fn text_mask_art(bytes: &[u8], font: &str, text: &str) -> Option<MaskArt> {
     if text.chars().count() > cutlass_effects::MAX_MASK_TEXT {
         return None;
     }
-    let (polygons, [x0, y0, x1, y1]) = cutlass_text::text_outlines(bytes, text).ok()?;
+    let (polygons, [x0, y0, x1, y1]) =
+        cutlass_text::text_outlines(bytes, text, cutlass_effects::MAX_ART_POINTS).ok()?;
     let (across, up) = ((x1 - x0).max(1e-3), (y1 - y0).max(1e-3));
     let (mid_x, mid_y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     // Four places are finer than a pixel on any screen, and keep the

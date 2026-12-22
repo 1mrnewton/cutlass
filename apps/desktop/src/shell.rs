@@ -1126,6 +1126,8 @@ pub struct Shell {
     card_waves: std::collections::HashMap<String, CardWave>,
     /// Shared so an export job reads the same faces.
     face: Arc<FaceTable>,
+    /// Those faces, where fonts are added; `face` follows it.
+    faces: crate::face::Faces,
     /// The preview canvas on eframe's GPU device, once the window has one.
     gpu: Option<crate::gpu::Preview>,
     /// Where exports draw when the preview has no device.
@@ -1275,6 +1277,7 @@ impl Shell {
             wave_asks: Vec::new(),
             card_waves: std::collections::HashMap::new(),
             face: crate::face::installed(),
+            faces: crate::face::Faces::installed(),
             gpu: None,
             offscreen: offscreen::Offscreen::Off,
             export_left_out: None,
@@ -1952,6 +1955,7 @@ impl Shell {
             return Err(ShellError::NoProject);
         }
         self.session = Some(session);
+        self.follow_faces();
         self.lanes_cache.replace(None);
         self.bars_cache.replace(None);
         Ok(())
@@ -2085,6 +2089,10 @@ impl Shell {
                 path.display()
             );
             self.set_notice(RECOVERED_NOTICE.to_owned());
+        }
+        if let Some(note) = self.missing_fonts_note() {
+            cutlass_logger::warn!("{}: {note}", path.display());
+            self.set_notice(note);
         }
         self.transport.forget_files();
         self.silence();
@@ -7205,9 +7213,28 @@ impl Shell {
         cutlass_editor::stage_pick(draft, self.playhead, (x, y), &sizes)
     }
 
-    /// The fonts titles are drawn with.
-    pub(crate) fn face(&self) -> Arc<FaceTable> {
-        Arc::clone(&self.face)
+    /// The fonts titles are drawn with, and where more are added.
+    pub(crate) fn faces(&self) -> crate::face::Faces {
+        self.faces.clone()
+    }
+
+    /// Add fonts to `folder` and not to the person's own.
+    #[cfg(test)]
+    pub(crate) fn keep_fonts_folder(&mut self, folder: PathBuf) {
+        self.faces = crate::face::Faces::kept_in(folder);
+    }
+
+    /// Take up the fonts added since the faces were last read.
+    pub(crate) fn follow_faces(&mut self) {
+        self.face = self.faces.now();
+    }
+
+    /// The fonts the open project's text is set in that are not here, in
+    /// words; `None` when every one is.
+    #[must_use]
+    pub fn missing_fonts_note(&self) -> Option<String> {
+        let missing = cutlass_playback::missing_fonts(self.draft()?, &*self.face);
+        cutlass_playback::missing_fonts_note(&missing)
     }
 
     /// Where picture or title `segment_id` sits on the canvas at the
@@ -8351,17 +8378,19 @@ impl Shell {
     /// on a font file outside the repo.
     #[cfg(test)]
     pub fn use_face(&mut self, name: &str, bytes: Vec<u8>) {
-        self.face = Arc::new(FaceTable::named(name, bytes));
+        self.faces.use_now(FaceTable::named(name, bytes));
+        self.follow_faces();
     }
 
     #[cfg(test)]
     pub fn use_faces(&mut self, faces: Vec<(&str, Vec<u8>)>) {
-        self.face = Arc::new(FaceTable::from_pairs(
+        self.faces.use_now(FaceTable::from_pairs(
             faces
                 .into_iter()
                 .map(|(name, bytes)| (name.to_owned(), bytes))
                 .collect(),
         ));
+        self.follow_faces();
     }
 
     pub fn remove_selected(&mut self) -> Result<(), ShellError> {
@@ -10787,14 +10816,29 @@ impl cutlass_editor::TextSizes for FaceSizes<'_> {
 /// What the assistant's and the MCP server's draft tools add to a combo:
 /// each camera it adds or changes keeps the pictures filling the frame
 /// filling it, as the desktop's own edits do.
-pub(crate) fn camera_follow_up(face: Arc<FaceTable>) -> cutlass_agent::FollowUp {
+pub(crate) fn camera_follow_up(faces: crate::face::Faces) -> cutlass_agent::FollowUp {
     cutlass_agent::FollowUp::new(move |before, after| {
+        let face = faces.now();
         let sizes = FaceSizes {
             draft: after,
             fonts: &*face,
         };
         cutlass_editor::camera_covers(&cutlass_editor::camera_shots(before), after, &sizes)
     })
+}
+
+/// Where a title's letters are, for the assistant's and the MCP server's
+/// draft tools, which hold no faces.
+pub(crate) fn text_measure(faces: crate::face::Faces) -> cutlass_agent::Measure {
+    cutlass_agent::Measure::new(move |draft, segment, time| {
+        cutlass_eval::text_ink_at(draft, &*faces.now(), segment, time)
+    })
+}
+
+/// The fonts the draft tools' requests name, a font file added when one
+/// is asked for by its path.
+pub(crate) fn find_font(faces: crate::face::Faces) -> cutlass_agent::FindFont {
+    cutlass_agent::FindFont::new(move |asked, keep| faces.find(asked, keep))
 }
 
 /// A file copied into the project for an import, removed unless the import
@@ -18430,6 +18474,11 @@ mod tests {
         assert!(stored(&desktop).hide_back && desktop.clip_space().unwrap().hide_back);
         desktop.undo().unwrap();
         assert!(!stored(&desktop).hide_back);
+        desktop.set_clip_own_lens(24.0).unwrap();
+        assert_eq!(desktop.clip_space().unwrap().own_lens, 24.0);
+        assert!(desktop.set_clip_own_lens(5.0).is_err());
+        desktop.undo().unwrap();
+        assert_eq!(stored(&desktop).own_lens, 0.0);
         desktop.redo().unwrap();
         // Reset: back on the canvas plane facing on and turning about its
         // own pivot, the tilt keyed back to 0 here, one undo step; still

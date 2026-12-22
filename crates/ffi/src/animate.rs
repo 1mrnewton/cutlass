@@ -1,6 +1,6 @@
 //! The Animations panel: a clip's in and out animation and the presets.
 
-use cutlass_model::{ANIMATION_PRESETS, AnimType, Motion};
+use cutlass_model::{ANIMATION_PRESETS, AnimType};
 use cutlass_session::Micros;
 
 /// One side of a clip's animations: the preset's resource id and length.
@@ -26,7 +26,7 @@ pub fn animation_presets() -> Vec<PhoneAnimationPreset> {
     ANIMATION_PRESETS
         .iter()
         .filter(|preset| matches!(preset.kind, AnimType::In | AnimType::Out))
-        .filter(|preset| !matches!(preset.motion, Motion::Letters(_)))
+        .filter(|preset| !preset.motion.is_for_text())
         .map(|preset| PhoneAnimationPreset {
             name: preset.name.to_owned(),
             enter: preset.kind == AnimType::In,

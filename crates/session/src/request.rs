@@ -438,6 +438,22 @@ pub enum Request {
         segment_id: SegmentId,
         fit: CanvasFit,
     },
+    /// Size and place a title so its letters' ink fills the box `left`,
+    /// `top`, `width`, `height`, in canvas pixels from the top left: as
+    /// large as fits in its own shape, or stretched to it both ways.
+    /// `measured` is what the title's letters measure, filled in by the
+    /// host, which holds the faces; without it nothing can be fitted.
+    FitText {
+        segment_id: SegmentId,
+        left: f64,
+        top: f64,
+        width: f64,
+        height: f64,
+        #[serde(default)]
+        stretch: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        measured: Option<Box<cutlass_model::TextInk>>,
+    },
     /// Steady a video clip at `level` (1 cuts least, 2 recommended, 3 most
     /// stable), or stop at 0 or below. The kept camera path stays.
     SetStable { segment_id: SegmentId, level: i64 },
@@ -531,6 +547,10 @@ pub enum Request {
         #[serde(default)]
         face: String,
     },
+    /// Lean a text clip's letters `degrees` right of upright, -45 to 45,
+    /// each about its line's baseline; 0 stands them up. It adds to
+    /// italic, and to the lean an italic face is drawn with.
+    SetTextSlant { segment_id: SegmentId, degrees: f64 },
     /// Turn bold, italic or underline on or off for the letters from
     /// `start` up to `end`, which count characters of the words; a part
     /// that is `None` stays as it is. A plain title becomes a rich one.
@@ -686,6 +706,9 @@ pub enum Request {
         rays: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lean: Option<[f64; 2]>,
+        /// As bright round thin letters as round heavy ones.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        even: Option<bool>,
     },
     /// Fill a box behind the letters in `color` at `alpha`, its corners
     /// rounded by `round` from 0 to 1. An empty color takes the box off.
@@ -1035,6 +1058,11 @@ pub enum Request {
         #[serde(default)]
         wave_phase: f64,
     },
+    /// See a clip in 3D through a small camera of its own with a `lens` in
+    /// mm (10 to 200, shorter for a stronger curl), square in front of its
+    /// pivot, so its bend and tilts look the same wherever on the canvas it
+    /// sits; 0 is the canvas's camera again. Not on a camera.
+    SetOwnCamera { segment_id: SegmentId, lens: f64 },
     /// Leave a clip in 3D out while the camera sees its back (`hide`), or
     /// draw its back mirrored as before. Not on a camera.
     SetHideBack { segment_id: SegmentId, hide: bool },

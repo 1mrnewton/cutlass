@@ -505,7 +505,7 @@ pub(crate) fn input_schema(tool: &str) -> Value {
 pub(crate) fn input_hint(tool: &str) -> &'static str {
     match tool {
         "draft.query" => {
-            "project | full | track <id> | segment <id> | range <start_us> <end_us> | materials | material <id> | ops | ops <kind> ..."
+            "project | full | track <id> | segment <id> | text_box <id> [<time_us>] | range <start_us> <end_us> | materials | material <id> | ops | ops <kind> ..."
         }
         "draft.undo" | "draft.redo" | "draft.clear_history" => {
             "<revision>: the revision draft_query returned"

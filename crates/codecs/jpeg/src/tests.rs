@@ -16,7 +16,7 @@ use cutlass_encode::{EncodeFactory, Encoder, PictureInput};
 use crate::compress::{Coefficients, Planes, Sampling, WriteSettings};
 use crate::decode::{JpegDecoder, decode_jpeg, read_jpeg_info};
 use crate::encode::{JpegEncoder, encode_jpeg};
-use crate::image::{Tables, decode_image, read_tables};
+use crate::image::{Tables, decode_image, decode_within, read_tables};
 use crate::tables::{AC_LUMA_COUNTS, AC_LUMA_SYMBOLS, DC_LUMA_COUNTS, DC_LUMA_SYMBOLS};
 
 fn params(extra: &[u8]) -> CodecParams {
@@ -196,6 +196,31 @@ fn successive_ac_correction_adds_the_low_bit() {
     for y in 0..8 {
         assert_eq!(&image.samples[y * 8..y * 8 + 8], &row);
     }
+}
+
+#[test]
+fn progressive_scans_are_held_to_a_count_of_blocks() {
+    // 16 by 16 in 4:2:0: six blocks in the DC scan, then a scan of one Cb
+    // coefficient after another, each one block and a byte long.
+    let comps = [(1, 0x22, 0), (2, 0x11, 0), (3, 0x11, 0)];
+    let mut file = vec![0xff, 0xd8];
+    file.extend(dqt(&[1u8; 64]));
+    file.extend(sof(0xc2, 16, 16, &comps));
+    file.extend(dht(0x00, &DC_LUMA_COUNTS, &DC_LUMA_SYMBOLS));
+    file.extend(dht(0x10, &AC_LUMA_COUNTS, &AC_LUMA_SYMBOLS));
+    file.extend(sos(&[(1, 0), (2, 0), (3, 0)], 0, 0, 0, 0));
+    file.extend_from_slice(&[0x00, 0x0f]);
+    for coefficient in 1..=10 {
+        file.extend(sos(&[(2, 0)], coefficient, coefficient, 0, 0));
+        file.push(0xaf);
+    }
+    file.extend_from_slice(&[0xff, 0xd9]);
+    assert_flat(&decode(&file).expect("eleven scans"), 128);
+    assert!(decode_within(&file, &mut Tables::new(), 16).is_ok());
+    assert_eq!(
+        decode_within(&file, &mut Tables::new(), 15).unwrap_err(),
+        CodecError::Limit { what: "jpeg scans" }
+    );
 }
 
 #[test]

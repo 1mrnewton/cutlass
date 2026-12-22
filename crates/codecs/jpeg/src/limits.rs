@@ -21,6 +21,13 @@ pub const MAX_INPUT: usize = 64 * 1024 * 1024;
 /// Most marker segments in one image. Each segment is at most 65 533 bytes.
 pub(crate) const MAX_MARKERS: usize = 4_096;
 
+/// Most blocks the progressive scans of one image may visit in all, counting a
+/// block once for each scan and component. A scan visits every block however
+/// few bytes it has. At [`MAX_PIXELS`] in 4:4:4 this is 21 passes over the
+/// whole picture, where the usual ten-scan script makes about 5. A smaller
+/// picture may have more.
+pub(crate) const MAX_SCAN_BLOCKS: usize = 64 * 1024 * 1024;
+
 /// Successive-approximation low bit. ITU-T T.81 limits the point transform.
 pub(crate) const MAX_AL: u8 = 13;
 

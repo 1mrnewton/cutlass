@@ -11,7 +11,7 @@ use cutlass_decode::CodecError;
 use crate::bits::Cursor;
 use crate::dct::{idct_block, idct_dc};
 use crate::huffman::{HuffDecode, decode_symbol, decode_table};
-use crate::limits::{MAX_AL, MAX_INPUT, MAX_MARKERS, dimensions_ok};
+use crate::limits::{MAX_AL, MAX_INPUT, MAX_MARKERS, MAX_SCAN_BLOCKS, dimensions_ok};
 use crate::tables::{
     AC_CHROMA_COUNTS, AC_CHROMA_SYMBOLS, AC_LUMA_COUNTS, AC_LUMA_SYMBOLS, DC_CHROMA_COUNTS,
     DC_CHROMA_SYMBOLS, DC_LUMA_COUNTS, DC_LUMA_SYMBOLS, ZIGZAG,
@@ -180,7 +180,16 @@ pub(crate) struct Header {
 /// must keep its tables on failure passes a clone. Bytes after EOI are not
 /// read; [`Decoded::len`] says where they start.
 pub fn decode_image(bytes: &[u8], tables: &mut Tables) -> Result<Decoded, CodecError> {
-    match walk(bytes, tables, false)? {
+    decode_within(bytes, tables, MAX_SCAN_BLOCKS)
+}
+
+/// [`decode_image`] whose progressive scans may visit `scan_blocks` blocks.
+pub(crate) fn decode_within(
+    bytes: &[u8],
+    tables: &mut Tables,
+    scan_blocks: usize,
+) -> Result<Decoded, CodecError> {
+    match walk(bytes, tables, false, scan_blocks)? {
         Walked::Image(decoded) => Ok(decoded),
         Walked::Header(_) => Err(CodecError::Malformed {
             at_bit: 0,
@@ -230,7 +239,7 @@ pub fn read_tables(bytes: &[u8], tables: &mut Tables) -> Result<usize, CodecErro
 /// by a broken segment still reports its size.
 pub(crate) fn read_header(bytes: &[u8]) -> Result<Header, CodecError> {
     let mut tables = Tables::new();
-    match walk(bytes, &mut tables, true)? {
+    match walk(bytes, &mut tables, true, MAX_SCAN_BLOCKS)? {
         Walked::Header(header) => Ok(header),
         Walked::Image(decoded) => Ok(Header {
             width: decoded.image.width,
@@ -307,7 +316,12 @@ struct Scan {
     al: u8,
 }
 
-fn walk(bytes: &[u8], tables: &mut Tables, header_only: bool) -> Result<Walked, CodecError> {
+fn walk(
+    bytes: &[u8],
+    tables: &mut Tables,
+    header_only: bool,
+    mut scan_blocks: usize,
+) -> Result<Walked, CodecError> {
     if bytes.len() > MAX_INPUT {
         return Err(CodecError::Limit { what: "jpeg bytes" });
     }
@@ -374,6 +388,9 @@ fn walk(bytes: &[u8], tables: &mut Tables, header_only: bool) -> Result<Walked, 
                 allocate(frame)?;
                 let scan = parse_sos(frame, body, input.at())?;
                 if frame.progressive {
+                    scan_blocks = scan_blocks
+                        .checked_sub(blocks_visited(frame, &scan))
+                        .ok_or(CodecError::Limit { what: "jpeg scans" })?;
                     progressive_scan(&mut input, frame, &scan, tables, restart)?;
                 } else {
                     sequential_scan(&mut input, frame, &scan, tables, restart)?;
@@ -853,6 +870,21 @@ fn scan_grid(frame: &Frame, scan: &Scan) -> (usize, usize, bool) {
     }
     let comp = &frame.comps[scan.comps[0].index];
     (comp.blocks_w, comp.blocks_h, false)
+}
+
+/// The blocks `scan` visits, over all its components.
+fn blocks_visited(frame: &Frame, scan: &Scan) -> usize {
+    let (cols, rows, interleaved) = scan_grid(frame, scan);
+    let in_mcu: usize = if interleaved {
+        scan.comps
+            .iter()
+            .map(|spec| &frame.comps[spec.index])
+            .map(|comp| usize::from(comp.h) * usize::from(comp.v))
+            .sum()
+    } else {
+        1
+    };
+    cols * rows * in_mcu
 }
 
 /// Read the restart marker that must follow every `interval` MCUs.

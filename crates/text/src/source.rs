@@ -1966,6 +1966,13 @@ fn distance_at(image: &crate::GlyphImage, u: f32, v: f32) -> Option<f32> {
     Some(top * (1.0 - fy) + bottom * fy)
 }
 
+/// How far `u`, `v` is from the edge the field of `image` draws, in its
+/// texels, and above zero inside.
+#[cfg(test)]
+pub(crate) fn distance_from_edge(image: &crate::GlyphImage, u: f32, v: f32) -> Option<f32> {
+    Some((distance_at(image, u, v)? / 255.0 - 0.5) * 2.0 * crate::atlas::SPREAD)
+}
+
 /// How much of a drawn pixel the glyph covers, with the outline mixed over
 /// one pixel. `texels` is distance field texels per drawn pixel, and
 /// `grow` widens the glyph by that many drawn pixels.

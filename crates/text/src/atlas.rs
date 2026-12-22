@@ -30,7 +30,14 @@ pub(crate) const SPREAD: f32 = 8.0;
 const MAX_CELL: u16 = 256;
 const MAX_SEGMENTS: usize = 4_096;
 const MAX_DEPTH: u8 = 8;
-const FLAT: f32 = 0.35;
+/// How far a curve's handle may lie from the straight piece drawn in its
+/// place, in texels: the piece itself is within half to three quarters of
+/// that of the curve. Letters are drawn many times larger than their
+/// field, and a piece a sixth of a texel off showed as a flat side there.
+const FLAT: f32 = 0.05;
+/// The same for a glyph of so many curves that [`FLAT`] takes it past
+/// [`MAX_SEGMENTS`].
+const COARSE_FLAT: f32 = 0.35;
 
 /// Where a face's glyphs are drawn from when they have no color image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,15 +244,12 @@ fn paint_outline(font: &Font<'_>, glyph_id: u16) -> Result<GlyphImage, TextError
     let pad = SPREAD * unit;
     let left = bounds.min_x - pad;
     let top = bounds.max_y + pad;
-    let segments = flatten(&outline, left, top, unit)?;
-    let sdf = raster(width, height, &segments)?;
-    let mut strokes = Vec::with_capacity(outline.contours.len());
-    for contour in &outline.contours {
-        let points = contour_points(contour, left, top, unit)?;
-        if points.len() >= 2 {
-            strokes.push(points.iter().map(|point| [point.x, point.y]).collect());
-        }
-    }
+    let lines = polylines(&outline, left, top, unit)?;
+    let sdf = raster(width, height, &edges_of(&lines))?;
+    let strokes = lines
+        .iter()
+        .map(|points| points.iter().map(|point| [point.x, point.y]).collect())
+        .collect();
     Ok(GlyphImage {
         width,
         height,
@@ -445,24 +449,56 @@ struct Edge {
     end: Point,
 }
 
+/// The edges of `outline`'s contours, its curves cut into straight pieces.
 fn flatten(outline: &Outline, left: f32, top: f32, unit: f32) -> Result<Vec<Edge>, TextError> {
-    let mut edges = Vec::new();
+    Ok(edges_of(&polylines(outline, left, top, unit)?))
+}
+
+fn edges_of(lines: &[Vec<Point>]) -> Vec<Edge> {
+    lines
+        .iter()
+        .flat_map(|points| points.windows(2))
+        .map(|pair| Edge {
+            start: pair[0],
+            end: pair[1],
+        })
+        .collect()
+}
+
+/// Each contour of `outline` that has a length as a line of points, its
+/// curves cut finely, or less so when that is more than [`MAX_SEGMENTS`]
+/// pieces.
+fn polylines(
+    outline: &Outline,
+    left: f32,
+    top: f32,
+    unit: f32,
+) -> Result<Vec<Vec<Point>>, TextError> {
+    polylines_within(outline, left, top, unit, FLAT)
+        .or_else(|_| polylines_within(outline, left, top, unit, COARSE_FLAT))
+}
+
+fn polylines_within(
+    outline: &Outline,
+    left: f32,
+    top: f32,
+    unit: f32,
+    flat: f32,
+) -> Result<Vec<Vec<Point>>, TextError> {
+    let mut lines = Vec::with_capacity(outline.contours.len());
+    let mut pieces = 0;
     for contour in &outline.contours {
-        let points = contour_points(contour, left, top, unit)?;
+        let points = contour_points(contour, left, top, unit, flat)?;
         if points.len() < 2 {
             continue;
         }
-        for pair in points.windows(2) {
-            if edges.len() >= MAX_SEGMENTS {
-                return Err(TextError::Limit);
-            }
-            edges.push(Edge {
-                start: pair[0],
-                end: pair[1],
-            });
+        pieces += points.len() - 1;
+        if pieces > MAX_SEGMENTS {
+            return Err(TextError::Limit);
         }
+        lines.push(points);
     }
-    Ok(edges)
+    Ok(lines)
 }
 
 fn contour_points(
@@ -470,6 +506,7 @@ fn contour_points(
     left: f32,
     top: f32,
     unit: f32,
+    flat: f32,
 ) -> Result<Vec<Point>, TextError> {
     let mut points = vec![map_point(contour.x, contour.y, left, top, unit)?];
     let mut x = contour.x;
@@ -493,7 +530,7 @@ fn contour_points(
                 let start = map_point(x, y, left, top, unit)?;
                 let control = map_point(cx, cy, left, top, unit)?;
                 let end = map_point(x1, y1, left, top, unit)?;
-                flatten_quad(&mut points, start, control, end, MAX_DEPTH)?;
+                flatten_quad(&mut points, start, control, end, flat, MAX_DEPTH)?;
                 x = x1;
                 y = y1;
             }
@@ -509,7 +546,15 @@ fn contour_points(
                 let control_a = map_point(c1x, c1y, left, top, unit)?;
                 let control_b = map_point(c2x, c2y, left, top, unit)?;
                 let end = map_point(x1, y1, left, top, unit)?;
-                flatten_cubic(&mut points, start, control_a, control_b, end, MAX_DEPTH)?;
+                flatten_cubic(
+                    &mut points,
+                    start,
+                    control_a,
+                    control_b,
+                    end,
+                    flat,
+                    MAX_DEPTH,
+                )?;
                 x = x1;
                 y = y1;
             }
@@ -535,20 +580,21 @@ fn flatten_quad(
     start: Point,
     control: Point,
     end: Point,
+    flat: f32,
     depth: u8,
 ) -> Result<(), TextError> {
     if points.len() > MAX_SEGMENTS {
         return Err(TextError::Limit);
     }
-    if depth == 0 || flat(start, control, end) {
+    if depth == 0 || is_flat(start, control, end, flat) {
         points.push(end);
         return Ok(());
     }
     let left = mid(start, control);
     let right = mid(control, end);
     let center = mid(left, right);
-    flatten_quad(points, start, left, center, depth - 1)?;
-    flatten_quad(points, center, right, end, depth - 1)
+    flatten_quad(points, start, left, center, flat, depth - 1)?;
+    flatten_quad(points, center, right, end, flat, depth - 1)
 }
 
 fn flatten_cubic(
@@ -557,12 +603,14 @@ fn flatten_cubic(
     control_a: Point,
     control_b: Point,
     end: Point,
+    flat: f32,
     depth: u8,
 ) -> Result<(), TextError> {
     if points.len() > MAX_SEGMENTS {
         return Err(TextError::Limit);
     }
-    if depth == 0 || (flat(start, control_a, end) && flat(start, control_b, end)) {
+    if depth == 0 || (is_flat(start, control_a, end, flat) && is_flat(start, control_b, end, flat))
+    {
         points.push(end);
         return Ok(());
     }
@@ -572,8 +620,8 @@ fn flatten_cubic(
     let abc = mid(ab, bc);
     let bcd = mid(bc, cd);
     let center = mid(abc, bcd);
-    flatten_cubic(points, start, ab, abc, center, depth - 1)?;
-    flatten_cubic(points, center, bcd, cd, end, depth - 1)
+    flatten_cubic(points, start, ab, abc, center, flat, depth - 1)?;
+    flatten_cubic(points, center, bcd, cd, end, flat, depth - 1)
 }
 
 fn mid(left: Point, right: Point) -> Point {
@@ -583,15 +631,15 @@ fn mid(left: Point, right: Point) -> Point {
     }
 }
 
-fn flat(start: Point, control: Point, end: Point) -> bool {
+fn is_flat(start: Point, control: Point, end: Point, flat: f32) -> bool {
     let dx = end.x - start.x;
     let dy = end.y - start.y;
     let len = dx.hypot(dy);
     let cross = (control.x - start.x) * dy - (control.y - start.y) * dx;
     if len <= 1.0e-4 {
-        (control.x - start.x).hypot(control.y - start.y) <= FLAT
+        (control.x - start.x).hypot(control.y - start.y) <= flat
     } else {
-        cross.abs() / len <= FLAT
+        cross.abs() / len <= flat
     }
 }
 
@@ -845,6 +893,117 @@ mod tests {
         let otf = read(OTF).expect("otf");
         assert_eq!(route(&otf), AtlasRoute::SignedDistance);
         assert!(paint_bytes(OTF, 2).expect("otf") > 0);
+    }
+
+    /// How far a drawn edge is from the outline the font gives, in ems: the
+    /// field of each of `letters` read at places all along its curves,
+    /// which lie on the edge, so what it reads there is the miss. The
+    /// average and the largest.
+    fn miss(font: &cutlass_font::Font<'_>, letters: &str) -> (f32, f32) {
+        let (mut sum, mut most, mut count) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for letter in letters.chars() {
+            let glyph = font.glyph_id(letter).expect("map").expect("letter");
+            let mut atlas = Atlas::new();
+            let image = atlas.glyph(font, glyph).expect("glyph");
+            for (x, y) in on_the_outline(&font.outline(glyph).expect("outline")) {
+                let u = (x - image.left) / image.unit / super::pixel(image.width);
+                let v = (image.top - y) / image.unit / super::pixel(image.height);
+                let off = crate::source::distance_from_edge(image, u, v).expect("inside")
+                    / image.pixels_per_em;
+                sum += off.abs();
+                most = most.max(off.abs());
+                count += 1.0;
+            }
+        }
+        (sum / count, most)
+    }
+
+    /// Places along the curves of `outline`, in font units, worked out
+    /// from the curves themselves and not from straight pieces.
+    fn on_the_outline(outline: &cutlass_font::Outline) -> Vec<(f32, f32)> {
+        use cutlass_font::Segment;
+        let mut places = Vec::new();
+        for contour in &outline.contours {
+            let mut from = (contour.x, contour.y);
+            for segment in &contour.segments {
+                // Ends are left out: a corner is rounded by any field.
+                for step in 4..=60 {
+                    let t = super::pixel(step) / 64.0;
+                    let s = 1.0 - t;
+                    places.push(match *segment {
+                        Segment::Line { .. } => continue,
+                        Segment::Quad { cx, cy, x, y } => (
+                            s * s * from.0 + 2.0 * s * t * cx + t * t * x,
+                            s * s * from.1 + 2.0 * s * t * cy + t * t * y,
+                        ),
+                        Segment::Cubic {
+                            c1x,
+                            c1y,
+                            c2x,
+                            c2y,
+                            x,
+                            y,
+                        } => {
+                            let part = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+                            (
+                                part[0] * from.0 + part[1] * c1x + part[2] * c2x + part[3] * x,
+                                part[0] * from.1 + part[1] * c1y + part[2] * c2y + part[3] * y,
+                            )
+                        }
+                    });
+                }
+                from = match *segment {
+                    Segment::Line { x, y }
+                    | Segment::Quad { x, y, .. }
+                    | Segment::Cubic { x, y, .. } => (x, y),
+                };
+            }
+        }
+        places
+    }
+
+    #[test]
+    fn a_curve_is_drawn_where_the_outline_bends() {
+        let bytes = cutlass_fonts::files()
+            .find(|(name, _)| name.starts_with("Montserrat"))
+            .expect("Montserrat")
+            .1;
+        let mut heavy = read(bytes).expect("face");
+        heavy.set_variations(&[(*b"wght", 900.0)]).expect("heavy");
+        // Letters of round sides whose contours do not cross: at 700
+        // pixels to the em an average miss of a third of a pixel. Curves
+        // cut to a third of a texel missed by 0.77 and up to 2.1 there.
+        let (average, _) = miss(&heavy, "025OSC");
+        assert!(average * 700.0 < 0.3, "{} pixels", average * 700.0);
+    }
+
+    #[test]
+    fn a_glyph_of_too_many_fine_pieces_is_cut_coarser_and_not_left_blank() {
+        use cutlass_font::{Contour, Outline, Segment};
+        // Small arches, each one or two pieces cut coarsely and more
+        // cut finely, as many as take only the fine cut past the limit.
+        let arches: u16 = 1_500;
+        let arch = |at: u16| {
+            let x = f32::from(at);
+            Segment::Quad {
+                cx: x + 0.5,
+                cy: 1.2,
+                x: x + 1.0,
+                y: 0.0,
+            }
+        };
+        let outline = |count: u16| Outline {
+            contours: vec![Contour {
+                x: 0.0,
+                y: 0.0,
+                segments: (0..count).map(arch).collect(),
+            }],
+        };
+        assert!(super::polylines_within(&outline(arches), 0.0, 0.0, 1.0, super::FLAT).is_err());
+        let pieces = super::flatten(&outline(arches), 0.0, 0.0, 1.0).expect("coarser");
+        assert!(pieces.len() <= super::MAX_SEGMENTS);
+        // Too many either way is still refused.
+        assert!(super::flatten(&outline(u16::MAX), 0.0, 0.0, 1.0).is_err());
     }
 
     #[test]

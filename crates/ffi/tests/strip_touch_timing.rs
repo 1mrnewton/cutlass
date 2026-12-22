@@ -3,11 +3,13 @@
 //! The printed times are for a release build:
 //! `cargo test --release -p cutlass-ffi --test strip_touch_timing -- --ignored --nocapture`
 
+#![cfg(test)]
+
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use cutlass_editor::{MoveGesture, Pointer, TimelineScale, plan_move, plan_move_between};
-use cutlass_ffi::{DragSnap, SnapLook};
+use cutlass_ffi::{Drag, DragSnap, SnapLook, Spot};
 use cutlass_model::{
     Draft, MaterialAudio, MaterialId, MaterialSpeed, MaterialText, MaterialVideo, Micros,
     RawMaterial, Segment, SegmentId, TimeRange, Track, TrackFlag, TrackType,
@@ -77,6 +79,21 @@ fn large(refs: usize) -> Draft {
     draft
 }
 
+/// `draft` with an effect of its own on every overlay clip, on one more row.
+/// Working out the rows looks up the clip each effect rides on.
+fn with_effects(mut draft: Draft) -> Draft {
+    let mut effects = Track::main("effects");
+    effects.kind = TrackType::Effect;
+    for clip in &draft.tracks[1].segments {
+        let name = format!("effect-{}", clip.id.as_str());
+        let mut effect = Segment::new(name.as_str(), "look", clip.target.clone());
+        effect.bind_to(Some(&clip.id));
+        effects.segments.push(effect);
+    }
+    draft.tracks.insert(0, effects);
+    draft
+}
+
 /// An overlay clip in the middle of the project.
 fn held() -> SegmentId {
     SegmentId::new("1-125")
@@ -104,6 +121,19 @@ fn gesture(step: usize, row: u32) -> MoveGesture {
     }
 }
 
+/// One finger move of a held clip: where it snaps, and where it would land.
+fn move_and_land(snap: &DragSnap, step: usize, spot: Spot) {
+    let playhead = Micros(9_000_000);
+    black_box(snap.at(finger(step), playhead));
+    let drag = Drag {
+        row: 1,
+        time: finger(step),
+        snap: SNAP,
+        playhead,
+    };
+    black_box(snap.landing(drag, spot).unwrap());
+}
+
 /// The median and the fastest of `rounds` calls.
 fn timed(rounds: usize, mut call: impl FnMut(usize)) -> (Duration, Duration) {
     let mut times: Vec<Duration> = (0..rounds)
@@ -117,20 +147,42 @@ fn timed(rounds: usize, mut call: impl FnMut(usize)) -> (Duration, Duration) {
     (times[rounds / 2], times[0])
 }
 
-fn line(refs: usize, what: &str, (median, fastest): (Duration, Duration)) {
+fn line(refs: &str, what: &str, (median, fastest): (Duration, Duration)) {
     println!(
-        "STRIPTOUCH refs={refs} {what:<28} median {:>9.1} us  fastest {:>9.1} us",
+        "STRIPTOUCH refs={refs:<10} {what:<28} median {:>9.1} us  fastest {:>9.1} us",
         median.as_secs_f64() * 1e6,
         fastest.as_secs_f64() * 1e6
     );
+}
+
+/// Looking up every clip's materials on each move took over 40 ms in a
+/// release build and far longer in a debug one. The fastest of several moves
+/// is what counts, so a busy machine does not fail this.
+#[test]
+fn a_finger_move_does_not_search_the_whole_project_again() {
+    let draft = with_effects(large(3));
+    for edge in [None, Some(true), Some(false)] {
+        let snap = DragSnap::new(&draft, &held(), edge, SNAP).unwrap();
+        for spot in [Spot::On, Spot::Between] {
+            let (_, fastest) = timed(9, |step| move_and_land(&snap, step, spot));
+            assert!(
+                fastest < Duration::from_millis(10),
+                "{edge:?} {spot:?}: {fastest:?}"
+            );
+        }
+    }
 }
 
 #[test]
 #[ignore = "prints times; run it in release"]
 fn the_time_a_finger_move_takes_on_a_large_project() {
     let playhead = Micros(9_000_000);
-    for refs in [0, 1, 3] {
-        let draft = large(refs);
+    for (refs, draft) in [
+        ("0", large(0)),
+        ("1", large(1)),
+        ("3", large(3)),
+        ("3, effects", with_effects(large(3))),
+    ] {
         let id = held();
         line(
             refs,
@@ -151,6 +203,17 @@ fn the_time_a_finger_move_takes_on_a_large_project() {
                 timed(201, |step| {
                     black_box::<SnapLook>(snap.at(finger(step), playhead));
                 }),
+            );
+        }
+        let snap = DragSnap::new(&draft, &id, None, SNAP).unwrap();
+        for (spot, what) in [
+            (Spot::On, "snap and landing, on a row"),
+            (Spot::Between, "snap and landing, in a gap"),
+        ] {
+            line(
+                refs,
+                what,
+                timed(201, |step| move_and_land(&snap, step, spot)),
             );
         }
         line(

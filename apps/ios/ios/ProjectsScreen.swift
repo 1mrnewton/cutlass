@@ -76,9 +76,13 @@ struct ProjectsScreen: View {
     @State private var newName = ""
     /// The project waiting for its delete to be confirmed.
     @State private var deleting: ProjectSummary?
-    /// The project being saved as a template, and the name typed so far.
-    @State private var templating: ProjectSummary?
-    @State private var templateName = ""
+    /// The project being made into a template.
+    @State private var templating: Templating?
+
+    private struct Templating: Identifiable {
+        let project: ProjectSummary
+        var id: String { project.path }
+    }
 
     private let columns = [GridItem(.adaptive(minimum: 160), spacing: 12)]
 
@@ -153,16 +157,15 @@ struct ProjectsScreen: View {
         } message: { _ in
             Text("The project and its imported media are removed from this phone.")
         }
-        .alert(
-            "Save as template",
-            isPresented: Binding(get: { templating != nil }, set: { if !$0 { templating = nil } }),
-            presenting: templating
-        ) { project in
-            TextField("Name", text: $templateName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { saveTemplate(project) }
-        } message: { _ in
-            Text("Clips marked Replaceable become the places to fill.")
+        .fullScreenCover(item: $templating) { made in
+            TemplateMakeCover(project: made.project) {
+                templating = nil
+                reload()
+            } saved: {
+                templating = nil
+                reload()
+                onTemplate()
+            }
         }
     }
 
@@ -175,8 +178,7 @@ struct ProjectsScreen: View {
             Label("Duplicate", image: HugeIcon.asset("duplicate"))
         }
         Button {
-            templateName = project.name
-            templating = project
+            templating = Templating(project: project)
         } label: { Label("Save as template", image: HugeIcon.asset("templates")) }
         Button(role: .destructive) { deleting = project } label: {
             Label("Delete", image: HugeIcon.asset("delete"))
@@ -211,15 +213,6 @@ struct ProjectsScreen: View {
 
     private func reload() {
         projects = listProjects(root: Places.root)
-    }
-
-    private func saveTemplate(_ project: ProjectSummary) {
-        let name = templateName
-        change {
-            _ = try saveAsTemplate(
-                root: Places.root, project: project.path, name: name, category: "Mine")
-        }
-        if failure == nil { onTemplate() }
     }
 
     private func newProject(ratio: String) {

@@ -73,8 +73,8 @@ struct TemplatesScreen: View {
             Label("No templates yet", image: HugeIcon.asset("templates"))
         } description: {
             Text("""
-                Reuse an edit with new clips. In a project, tap a clip, then Template mark, \
-                then Replaceable. Then choose Save as template from the project's menu.
+                Reuse an edit with new clips. Choose Save as template from a project's menu, \
+                then tap the clips people can replace.
                 """)
         } actions: {
             Button("Go to projects", action: toProjects)

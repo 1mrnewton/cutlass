@@ -2565,6 +2565,47 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func templateView(clipId: String) throws  -> TemplateView?
     
     /**
+     * Link the clips, so one photo or video fills them all.
+     */
+    func linkReplaceable(clipIds: [String]) throws 
+    
+    /**
+     * The picture of photo or video clip `clip_id` as it starts, `side`
+     * pixels on its long side; nil when its file cannot be read.
+     */
+    func makingPoster(clipId: String, side: UInt32) throws  -> Frame?
+    
+    /**
+     * Save the open project, then save it as a template named `name`, its
+     * card drawn at `cover_us`, and return the template's folder.
+     * `sound` lets the videos put in it play their own sound, and
+     * `flexible` lets clips be added and taken out. A project with no
+     * replaceable clip is refused.
+     */
+    func saveTemplate(name: String, coverUs: Int64, sound: Bool, flexible: Bool) throws  -> String
+    
+    /**
+     * [`Self::set_replaceable`] for every clip, as one undo step.
+     */
+    func setAllReplaceable(on: Bool) throws 
+    
+    /**
+     * Let the person using the template replace the clip, or not. A clip
+     * that shows the same thing as a replaceable one is linked to it.
+     */
+    func setReplaceable(clipId: String, on: Bool) throws 
+    
+    /**
+     * What of the open project a template can let a person change.
+     */
+    func templateMaking() throws  -> TemplateMaking
+    
+    /**
+     * Take each of the clips out of the clips it is linked to.
+     */
+    func unlinkReplaceable(clipIds: [String]) throws 
+    
+    /**
      * Put each file in its place of the template clip, and in no other,
      * as one undo step. A file that cannot be read or does not fit leaves
      * its place with the sample; the reasons are returned.
@@ -6407,6 +6448,103 @@ nonisolated open func templateView(clipId: String)throws  -> TemplateView?  {
         FfiConverterString.lower(clipId),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Link the clips, so one photo or video fills them all.
+     */
+nonisolated open func linkReplaceable(clipIds: [String])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_link_replaceable(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(clipIds),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The picture of photo or video clip `clip_id` as it starts, `side`
+     * pixels on its long side; nil when its file cannot be read.
+     */
+nonisolated open func makingPoster(clipId: String, side: UInt32)throws  -> Frame?  {
+    return try  FfiConverterOptionTypeFrame.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_making_poster(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterUInt32.lower(side),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Save the open project, then save it as a template named `name`, its
+     * card drawn at `cover_us`, and return the template's folder.
+     * `sound` lets the videos put in it play their own sound, and
+     * `flexible` lets clips be added and taken out. A project with no
+     * replaceable clip is refused.
+     */
+nonisolated open func saveTemplate(name: String, coverUs: Int64, sound: Bool, flexible: Bool)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_save_template(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(name),
+        FfiConverterInt64.lower(coverUs),
+        FfiConverterBool.lower(sound),
+        FfiConverterBool.lower(flexible),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`Self::set_replaceable`] for every clip, as one undo step.
+     */
+nonisolated open func setAllReplaceable(on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_all_replaceable(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Let the person using the template replace the clip, or not. A clip
+     * that shows the same thing as a replaceable one is linked to it.
+     */
+nonisolated open func setReplaceable(clipId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_replaceable(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * What of the open project a template can let a person change.
+     */
+nonisolated open func templateMaking()throws  -> TemplateMaking  {
+    return try  FfiConverterTypeTemplateMaking_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_template_making(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take each of the clips out of the clips it is linked to.
+     */
+nonisolated open func unlinkReplaceable(clipIds: [String])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_unlink_replaceable(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(clipIds),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -11980,6 +12118,261 @@ nonisolated public func FfiConverterTypeLineSpan_lower(_ value: LineSpan) -> Rus
 
 
 /**
+ * A photo or video clip of the project.
+ */
+nonisolated public struct MakeClip: Equatable, Hashable {
+    public var clipId: String
+    /**
+     * The person using the template puts their own media here.
+     */
+    public var replaceable: Bool
+    /**
+     * Linked clips share a number, from 0; nil for a clip alone.
+     */
+    public var link: UInt32?
+    /**
+     * The other clips linked to it, by their place from 0.
+     */
+    public var linked: [UInt32]
+    public var startUs: Int64
+    /**
+     * The seconds it plays, as its tile says them, such as `3.9s`.
+     */
+    public var length: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(clipId: String, 
+        /**
+         * The person using the template puts their own media here.
+         */replaceable: Bool, 
+        /**
+         * Linked clips share a number, from 0; nil for a clip alone.
+         */link: UInt32?, 
+        /**
+         * The other clips linked to it, by their place from 0.
+         */linked: [UInt32], startUs: Int64, 
+        /**
+         * The seconds it plays, as its tile says them, such as `3.9s`.
+         */length: String) {
+        self.clipId = clipId
+        self.replaceable = replaceable
+        self.link = link
+        self.linked = linked
+        self.startUs = startUs
+        self.length = length
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension MakeClip: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeMakeClip: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MakeClip {
+        return
+            try MakeClip(
+                clipId: FfiConverterString.read(from: &buf), 
+                replaceable: FfiConverterBool.read(from: &buf), 
+                link: FfiConverterOptionUInt32.read(from: &buf), 
+                linked: FfiConverterSequenceUInt32.read(from: &buf), 
+                startUs: FfiConverterInt64.read(from: &buf), 
+                length: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MakeClip, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.clipId, into: &buf)
+        FfiConverterBool.write(value.replaceable, into: &buf)
+        FfiConverterOptionUInt32.write(value.link, into: &buf)
+        FfiConverterSequenceUInt32.write(value.linked, into: &buf)
+        FfiConverterInt64.write(value.startUs, into: &buf)
+        FfiConverterString.write(value.length, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMakeClip_lift(_ buf: RustBuffer) throws -> MakeClip {
+    return try FfiConverterTypeMakeClip.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMakeClip_lower(_ value: MakeClip) -> RustBuffer {
+    return FfiConverterTypeMakeClip.lower(value)
+}
+
+
+/**
+ * A sound clip of the project.
+ */
+nonisolated public struct MakeSound: Equatable, Hashable {
+    public var clipId: String
+    public var name: String
+    /**
+     * The person using the template may swap it: one sound at most.
+     */
+    public var swappable: Bool
+    public var startUs: Int64
+    /**
+     * The seconds it plays, such as `3.9s`.
+     */
+    public var length: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(clipId: String, name: String, 
+        /**
+         * The person using the template may swap it: one sound at most.
+         */swappable: Bool, startUs: Int64, 
+        /**
+         * The seconds it plays, such as `3.9s`.
+         */length: String) {
+        self.clipId = clipId
+        self.name = name
+        self.swappable = swappable
+        self.startUs = startUs
+        self.length = length
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension MakeSound: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeMakeSound: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MakeSound {
+        return
+            try MakeSound(
+                clipId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                swappable: FfiConverterBool.read(from: &buf), 
+                startUs: FfiConverterInt64.read(from: &buf), 
+                length: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MakeSound, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.clipId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.swappable, into: &buf)
+        FfiConverterInt64.write(value.startUs, into: &buf)
+        FfiConverterString.write(value.length, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMakeSound_lift(_ buf: RustBuffer) throws -> MakeSound {
+    return try FfiConverterTypeMakeSound.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMakeSound_lower(_ value: MakeSound) -> RustBuffer {
+    return FfiConverterTypeMakeSound.lower(value)
+}
+
+
+/**
+ * A text clip of the project.
+ */
+nonisolated public struct MakeText: Equatable, Hashable {
+    public var clipId: String
+    public var words: String
+    /**
+     * The person using the template may change its words.
+     */
+    public var editable: Bool
+    /**
+     * The middle of it, where it shows in full.
+     */
+    public var middleUs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(clipId: String, words: String, 
+        /**
+         * The person using the template may change its words.
+         */editable: Bool, 
+        /**
+         * The middle of it, where it shows in full.
+         */middleUs: Int64) {
+        self.clipId = clipId
+        self.words = words
+        self.editable = editable
+        self.middleUs = middleUs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension MakeText: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeMakeText: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MakeText {
+        return
+            try MakeText(
+                clipId: FfiConverterString.read(from: &buf), 
+                words: FfiConverterString.read(from: &buf), 
+                editable: FfiConverterBool.read(from: &buf), 
+                middleUs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MakeText, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.clipId, into: &buf)
+        FfiConverterString.write(value.words, into: &buf)
+        FfiConverterBool.write(value.editable, into: &buf)
+        FfiConverterInt64.write(value.middleUs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMakeText_lift(_ buf: RustBuffer) throws -> MakeText {
+    return try FfiConverterTypeMakeText.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMakeText_lower(_ value: MakeText) -> RustBuffer {
+    return FfiConverterTypeMakeText.lower(value)
+}
+
+
+/**
  * A mask's handles on the canvas, in canvas pixels with y down. `corners`
  * and `line` are x, y pairs; `line` is empty unless the mask is a line or
  * a mirror. `reach` is how far from a knob a finger still takes it.
@@ -14888,6 +15281,67 @@ nonisolated public func FfiConverterTypeStickerSetCard_lift(_ buf: RustBuffer) t
 #endif
 nonisolated public func FfiConverterTypeStickerSetCard_lower(_ value: StickerSetCard) -> RustBuffer {
     return FfiConverterTypeStickerSetCard.lower(value)
+}
+
+
+/**
+ * What of the open project a template can let a person change.
+ */
+nonisolated public struct TemplateMaking: Equatable, Hashable {
+    public var clips: [MakeClip]
+    public var texts: [MakeText]
+    public var sounds: [MakeSound]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(clips: [MakeClip], texts: [MakeText], sounds: [MakeSound]) {
+        self.clips = clips
+        self.texts = texts
+        self.sounds = sounds
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension TemplateMaking: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeTemplateMaking: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TemplateMaking {
+        return
+            try TemplateMaking(
+                clips: FfiConverterSequenceTypeMakeClip.read(from: &buf), 
+                texts: FfiConverterSequenceTypeMakeText.read(from: &buf), 
+                sounds: FfiConverterSequenceTypeMakeSound.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TemplateMaking, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeMakeClip.write(value.clips, into: &buf)
+        FfiConverterSequenceTypeMakeText.write(value.texts, into: &buf)
+        FfiConverterSequenceTypeMakeSound.write(value.sounds, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTemplateMaking_lift(_ buf: RustBuffer) throws -> TemplateMaking {
+    return try FfiConverterTypeTemplateMaking.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTemplateMaking_lower(_ value: TemplateMaking) -> RustBuffer {
+    return FfiConverterTypeTemplateMaking.lower(value)
 }
 
 
@@ -21989,6 +22443,81 @@ nonisolated fileprivate struct FfiConverterSequenceTypeLineSpan: FfiConverterRus
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeMakeClip: FfiConverterRustBuffer {
+    typealias SwiftType = [MakeClip]
+
+    public static func write(_ value: [MakeClip], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMakeClip.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MakeClip] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MakeClip]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMakeClip.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeMakeSound: FfiConverterRustBuffer {
+    typealias SwiftType = [MakeSound]
+
+    public static func write(_ value: [MakeSound], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMakeSound.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MakeSound] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MakeSound]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMakeSound.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeMakeText: FfiConverterRustBuffer {
+    typealias SwiftType = [MakeText]
+
+    public static func write(_ value: [MakeText], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMakeText.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MakeText] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MakeText]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMakeText.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeMaskShapeChoice: FfiConverterRustBuffer {
     typealias SwiftType = [MaskShapeChoice]
 
@@ -25480,6 +26009,27 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_template_view() != 28307) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_link_replaceable() != 52635) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_making_poster() != 688) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save_template() != 53791) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_all_replaceable() != 15028) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_replaceable() != 61788) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_template_making() != 39962) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_unlink_replaceable() != 58469) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_fill_template_places() != 45697) {

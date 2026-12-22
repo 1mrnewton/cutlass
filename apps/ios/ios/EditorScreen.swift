@@ -31,6 +31,12 @@ struct EditorScreen: View {
     @State private var pickingExtract = false
     /// The preview fills the screen.
     @State private var fullScreen = false
+    /// The project is being made into a template, or will be once the
+    /// export sheet is gone.
+    @State private var templating = false
+    @State private var templatingNext = false
+    /// A template was saved, to say so once its screen is gone.
+    @State private var templated = false
     /// The Cover sheet is open.
     @State private var covering = false
     /// The preview's height while the user has dragged the timeline's
@@ -275,8 +281,28 @@ struct EditorScreen: View {
                 model.inBackground(false)
             }
         }
-        .sheet(isPresented: $exporting) {
-            ExportSheet(model: model, name: name)
+        .sheet(isPresented: $exporting, onDismiss: {
+            templating = templatingNext
+            templatingNext = false
+        }) {
+            // A template is made of the whole project, not of a compound
+            // clip opened in it, nor of another template just used.
+            let whole = model.compoundDepth == 0 && !showsResult
+            ExportSheet(model: model, name: name, makeTemplate: !whole ? nil : {
+                templatingNext = true
+                exporting = false
+            })
+        }
+        .fullScreenCover(isPresented: $templating, onDismiss: {
+            if templated { model.say("Saved to Templates") }
+            templated = false
+        }) {
+            TemplateMakeScreen(model: model, name: name) {
+                templating = false
+            } saved: {
+                templated = true
+                templating = false
+            }
         }
         .sheet(isPresented: $covering) {
             CoverSheet(model: model) { covering = false }

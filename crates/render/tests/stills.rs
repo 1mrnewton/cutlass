@@ -155,6 +155,10 @@ fn both(renderer: &Renderer, draft: &Draft) -> (Vec<u8>, Vec<u8>, Vec<GpuSource>
     let snapshot = Snapshot::new(draft);
     let mut device = SoftwareDevice::new();
     let mut clips = OpenClips::new();
+    let (width, height) = (
+        draft.canvas_config.width.cast_unsigned(),
+        draft.canvas_config.height.cast_unsigned(),
+    );
     let cpu = cutlass_eval::frame(&snapshot, Micros(0), &mut device, &media, &mut clips, 0)
         .expect("cpu frame");
     let layers = cutlass_eval::layers_in(
@@ -167,7 +171,7 @@ fn both(renderer: &Renderer, draft: &Draft) -> (Vec<u8>, Vec<u8>, Vec<GpuSource>
         None,
     )
     .expect("layers");
-    let canvas = renderer.canvas(WIDTH, HEIGHT).expect("canvas");
+    let canvas = renderer.canvas(width, height).expect("canvas");
     renderer.draw_frame(&canvas, &layers).expect("draw");
     let sources = layers
         .layers
@@ -218,4 +222,44 @@ fn a_placed_photo_matches_on_the_gpu_at_any_size() {
         agree(label, &gpu, &cpu);
         let _ = std::fs::remove_dir_all(path.parent().expect("folder"));
     }
+}
+
+/// A photo filled over a white canvas leaves none of it showing down an
+/// edge, though its crop rounds to a size a hair narrower than the
+/// canvas's shape: 263 rows of a 3 to 4 crop are 197.25 columns.
+#[test]
+fn a_filled_photo_leaves_no_line_of_the_canvas_at_an_edge() {
+    let Some(renderer) = renderer() else { return };
+    let (width, height) = (198_u32, 263_u32);
+    let path = photo("edge", width, height);
+    let mut draft = placed(&path);
+    draft.canvas_config.width = 300;
+    draft.canvas_config.height = 400;
+    draft.canvas_config.background = Some("#ffffff".to_owned());
+    draft.materials.videos[0].width = 198;
+    draft.materials.videos[0].height = 263;
+    draft.tracks[0].segments[0].clip = cutlass_model::Clip::default();
+    let mut session = cutlass_session::Session::open(draft);
+    session
+        .apply(
+            0,
+            &[cutlass_session::Request::SetFit {
+                segment_id: "photo".into(),
+                fit: cutlass_session::CanvasFit::Fill,
+            }],
+        )
+        .expect("filled");
+    let (gpu, cpu, _) = both(&renderer, session.draft());
+    // The photo is at most 220, the canvas 255.
+    for (way, frame) in [("GPU", &gpu), ("CPU", &cpu)] {
+        for (index, pixel) in frame.as_chunks::<4>().0.iter().enumerate() {
+            assert!(
+                pixel[0] < 230,
+                "{way}: canvas at {}, {}",
+                index % 300,
+                index / 300
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(path.parent().expect("folder"));
 }

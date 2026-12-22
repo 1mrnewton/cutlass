@@ -75,6 +75,7 @@ impl Batch<'_> {
     /// When a layer's picture or size is refused.
     pub fn draw(&mut self, canvas: &Canvas, layers: &[Layer<'_>]) -> Result<(), RenderError> {
         let size = canvas.size();
+        self.renderer.pool.begin();
         self.renderer
             .draw_into(&mut self.encoder, canvas.view(), size, layers, size)
     }
@@ -426,6 +427,7 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("cutlass-render scaled frame"),
             });
+        self.pool.begin();
         self.draw_into(&mut encoder, canvas.view(), canvas.size(), layers, full)?;
         self.submit(encoder.finish());
         self.pool.recycle();
@@ -454,7 +456,17 @@ impl Renderer {
         for layer in layers {
             match layer {
                 Layer::Rgba(rgba, placement) => {
-                    let uploaded = layer::Pipelines::upload_rgba(&self.pool, device, queue, rgba)?;
+                    let view = self.pool.once(rgba.bytes, (rgba.width, rgba.height), || {
+                        layer::Pipelines::upload_rgba(&self.pool, device, queue, rgba)
+                            .map(|uploaded| uploaded.views[0].clone())
+                    })?;
+                    let uploaded = layer::Uploaded {
+                        views: [view.clone(), view.clone(), view],
+                        size: (rgba.width, rgba.height),
+                        yuv: false,
+                        tone: cutlass_gpu::YuvTone::NONE,
+                        interleaved: false,
+                    };
                     bound.push(self.layers.bind(
                         &self.pool,
                         device,
@@ -1421,6 +1433,49 @@ mod tests {
             .unwrap();
         assert_eq!(renderer.read(&one).unwrap(), small);
         assert!(renderer.pool.created() > first);
+    }
+
+    /// A picture drawn in two places of a frame, one of them in a compound,
+    /// is uploaded once; another of the same size is not taken for it.
+    #[test]
+    fn a_picture_drawn_twice_in_a_frame_is_uploaded_once() {
+        let Some(renderer) = renderer() else { return };
+        let canvas = renderer.canvas(4, 4).unwrap();
+        let fill = |pixel: [u8; 4]| pixel.repeat(64 * 64);
+        let (red, blue) = (fill([255, 0, 0, 255]), fill([0, 0, 255, 255]));
+        fn picture(bytes: &[u8]) -> Layer<'_> {
+            let picture = Rgba {
+                width: 64,
+                height: 64,
+                bytes,
+            };
+            Layer::Rgba(picture, Placement::canvas(4, 4))
+        }
+        fn nested(bytes: &[u8]) -> Layer<'_> {
+            Layer::Nested {
+                layers: vec![picture(bytes)],
+                size: (4, 4),
+                placement: Placement::canvas(4, 4),
+                blur: None,
+            }
+        }
+        let drawn = |layers: &[Layer<'_>]| {
+            renderer.draw(&canvas, layers).unwrap();
+            (
+                renderer.texture_bytes(),
+                renderer.read(&canvas).unwrap()[..4].to_vec(),
+            )
+        };
+        let (same, top) = drawn(&[picture(&red), nested(&red)]);
+        assert_eq!(top, [255, 0, 0, 255]);
+        let (other, top) = drawn(&[picture(&red), nested(&blue)]);
+        assert_eq!(top, [0, 0, 255, 255]);
+        assert_eq!(other - same, 64 * 64 * 4);
+        // The next frame takes no picture for one of the last frame's.
+        let mut reused = red;
+        drawn(&[picture(&reused)]);
+        reused.copy_from_slice(&fill([0, 255, 0, 255]));
+        assert_eq!(drawn(&[picture(&reused)]).1, [0, 255, 0, 255]);
     }
 
     /// The working textures a frame used are counted, kept at that, and

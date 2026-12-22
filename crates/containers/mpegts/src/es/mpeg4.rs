@@ -113,6 +113,10 @@ impl Syntax for Mpeg4 {
         })
     }
 
+    fn has_facts(&self) -> bool {
+        self.size.is_some()
+    }
+
     fn reset(&mut self) {}
 }
 

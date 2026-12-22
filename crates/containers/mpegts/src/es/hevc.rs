@@ -138,6 +138,10 @@ impl Syntax for Hevc {
         })
     }
 
+    fn has_facts(&self) -> bool {
+        self.size.is_some()
+    }
+
     fn reset(&mut self) {}
 }
 

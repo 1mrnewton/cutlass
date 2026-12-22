@@ -55,6 +55,8 @@ pub trait Syntax: Default {
     /// wanting it.
     fn whole(&mut self, unit: &[u8]);
     fn facts(&self) -> Option<Facts>;
+    /// Whether [`Self::facts`] gives any, without building them.
+    fn has_facts(&self) -> bool;
     /// Forgets the picture in progress. Parameter sets stay.
     fn reset(&mut self);
 }
@@ -182,6 +184,10 @@ impl<S: Syntax> VideoFramer<S> {
 
     pub fn facts(&self) -> Option<Facts> {
         self.syntax.facts()
+    }
+
+    pub fn has_facts(&self) -> bool {
+        self.syntax.has_facts()
     }
 
     pub const fn buffered(&self) -> usize {

@@ -245,6 +245,26 @@ impl Framer {
         }
     }
 
+    /// Whether [`Self::facts`] gives any. Cheap enough to ask at every
+    /// transport packet: a video stream's parameter sets, up to 1 MiB, are
+    /// not copied for it.
+    #[must_use]
+    pub fn has_facts(&self) -> bool {
+        match self {
+            Self::H264(framer) => framer.has_facts(),
+            Self::Hevc(framer) => framer.has_facts(),
+            Self::Mpeg2(framer) => framer.has_facts(),
+            Self::Mpeg4(framer) => framer.has_facts(),
+            // Audio parameters are a few bytes.
+            Self::Adts(_)
+            | Self::Ac3(_)
+            | Self::MpegAudio(_)
+            | Self::Latm(_)
+            | Self::Opus(_)
+            | Self::Whole => self.facts().is_some(),
+        }
+    }
+
     /// Whether this stream's parameters come from its bitstream at all.
     #[must_use]
     pub const fn learns_facts(&self) -> bool {
@@ -283,5 +303,49 @@ fn head<S: video::Syntax>(bytes: &[u8]) -> Option<bool> {
             video::Class::Inside { .. } => {}
         }
         at = next?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Framer, Pes};
+    use crate::psi::Kind;
+
+    #[test]
+    fn a_framer_has_facts_exactly_when_it_gives_them() {
+        let h264_sps: &[u8] = &[
+            0, 0, 1, 0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9, 0x40, 0x78, 0x02, 0x27, 0xE5, 0xC0, 0x44,
+            0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xC8, 0x3C, 0x60, 0xC6, 0x58,
+        ];
+        let hevc_sps: &[u8] = &[
+            0, 0, 1, 0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03,
+            0x00, 0x00, 0x03, 0x00, 0x78, 0xA0, 0x03, 0xC0, 0x80, 0x10, 0xE5, 0x96, 0x56, 0x69,
+            0x24, 0xCA, 0xF0, 0x16, 0x80, 0x80, 0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x0C,
+            0x84,
+        ];
+        let mpeg2_sequence: &[u8] = &[
+            0, 0, 1, 0xB3, 0x2D, 0x02, 0x40, 0x33, 0xFF, 0xFF, 0xE0, 0x18,
+        ];
+        let mpeg4_layer: &[u8] = &[
+            0, 0, 1, 0x20, 0x00, 0xC4, 0x8D, 0x88, 0x00, 0xCD, 0x03, 0x04, 0x08, 0x14, 0x43,
+        ];
+        for (kind, unit) in [
+            (Kind::H264, h264_sps),
+            (Kind::Hevc, hevc_sps),
+            (Kind::Mpeg2Video, mpeg2_sequence),
+            (Kind::Mpeg4Video, mpeg4_layer),
+        ] {
+            let mut framer = Framer::new(kind, None, 1 << 20);
+            assert!(!framer.has_facts() && framer.facts().is_none(), "{kind:?}");
+            let mut payload = unit.to_vec();
+            // The next start code ends the unit.
+            payload.extend_from_slice(&[0, 0, 1, 0x0C, 0, 0, 1, 0x0C, 0]);
+            let pes = Pes {
+                payload,
+                ..Pes::default()
+            };
+            framer.push(pes, &mut Vec::new()).expect("push");
+            assert!(framer.has_facts() && framer.facts().is_some(), "{kind:?}");
+        }
     }
 }

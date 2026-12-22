@@ -1278,7 +1278,7 @@ fn learn<R: Read>(
         let learned = pipeline
             .tracks
             .iter()
-            .all(|track| !track.framer.learns_facts() || track.framer.facts().is_some());
+            .all(|track| !track.framer.learns_facts() || track.framer.has_facts());
         if learned && start.is_some() {
             let settled = *settled_at.get_or_insert(position);
             let enough = units

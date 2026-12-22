@@ -250,6 +250,10 @@ impl Syntax for H264 {
         })
     }
 
+    fn has_facts(&self) -> bool {
+        !self.sps.is_empty()
+    }
+
     fn reset(&mut self) {
         self.last = None;
         self.lone_field = None;

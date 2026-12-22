@@ -12,7 +12,7 @@
 //!
 //! [`Meter`] measures a mix's loudness and peaks.
 //!
-//! [`align`] lines two recordings of the same moment up by their sound.
+//! [`match_sound`] lines two recordings of the same moment up by their sound.
 //!
 //! [`voice`] takes noise out of speech with DeepFilterNet3 on
 //! `cutlass-ml`, for Reduce noise, Enhance voice and Isolate voice.
@@ -32,6 +32,7 @@ mod limit;
 mod meter;
 mod resample;
 mod stretch;
+mod sync;
 mod voice;
 
 pub use align::{Alignment, ENVELOPE_RATE, Envelope, align};
@@ -42,6 +43,7 @@ pub use limit::{LOSSY_HEADROOM_DB, Limiter, MAX_CEILING_DB, MIN_CEILING_DB, limi
 pub use meter::{Levels, Meter, channel_weight};
 pub use resample::resample;
 pub use stretch::stretch;
+pub use sync::{Listener, NoMatch, Recording, SoundMatch, match_sound};
 pub use voice::{
     VOICE_CHARACTERS, VOICE_FILTERS, VOICE_LEAD_SECONDS, Voice, VoicePreset, voice_preset,
 };

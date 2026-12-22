@@ -230,7 +230,11 @@ impl Project {
         }
         let canvas = renderer.canvas(WIDTH, HEIGHT).expect("canvas");
         renderer.draw_frame(&canvas, &layers).expect("draw");
-        agree(label, &renderer.read(&canvas).expect("read"), &cpu);
+        // The CPU rounds a faded photo's bytes once more, so one is a step
+        // off more often, and two on an adapter that samples coarsely.
+        let faded = draft.tracks[0].segments[0].clip.alpha < 1.0;
+        let near = if faded { 95 } else { 98 };
+        agree(label, &renderer.read(&canvas).expect("read"), &cpu, near);
     }
 }
 
@@ -261,8 +265,9 @@ fn pictures(frame: &FrameLayers) -> Vec<CpuBytes> {
     out
 }
 
-/// Every byte within two of the CPU's and nearly all within one.
-fn agree(label: &str, gpu: &[u8], cpu: &[u8]) {
+/// Every byte within two of the CPU's, and at least `share` percent of
+/// them within one.
+fn agree(label: &str, gpu: &[u8], cpu: &[u8], share: usize) {
     assert_eq!(gpu.len(), cpu.len(), "{label}");
     let mut near = 0;
     for (index, (a, b)) in gpu.iter().zip(cpu).enumerate() {
@@ -276,7 +281,7 @@ fn agree(label: &str, gpu: &[u8], cpu: &[u8]) {
         near += usize::from(off <= 1);
     }
     assert!(
-        near * 100 >= gpu.len() * 98,
+        near * 100 >= gpu.len() * share,
         "{label}: {near} bytes within one"
     );
     let first = &cpu[..4];

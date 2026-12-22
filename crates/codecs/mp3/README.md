@@ -20,7 +20,7 @@ The encoder has a polyphase analysis filter and MDCT with block switching on att
 
 Gapless playback:
 
-- The decoder adds `DECODER_DELAY` (529) samples. With `SideData::Gapless` on a packet, output times count from the first valid sample: the encoder delay plus 529 samples are marked `skip_leading`, and the last `padding - 529` samples are held back and returned by `drain` marked `skip_trailing`. Without that side data every sample is returned and `drain` is empty.
+- The decoder adds `DECODER_DELAY` (529) samples. With `SideData::Gapless` on a packet, output times count from the first valid sample: the encoder delay plus 529 samples are marked `skip_leading`, and the last `padding - 529` samples are held back and returned by `drain` marked `skip_trailing`. At most 9216 samples are held, so a file that claims a longer padding is trimmed only that far. Without that side data every sample is returned and `drain` is empty.
 - The encoder puts `SideData::Gapless` on every packet with `ENCODER_DELAY` (528). The last packet carries the trailing padding. Pass these to `Mp3Mux::set_trim` so the file records them.
 
 After `open` or `reset`, a frame whose main data starts in bytes the decoder never saw decodes its missing granules as silence and marks them in `skip_leading`.

@@ -50,6 +50,13 @@ impl PhoneHost {
         })
     }
 
+    /// Every slot of template clip `clip` on its own, in fill order.
+    pub(crate) fn template_slot_views(&self, clip: &SegmentId) -> Vec<cutlass_editor::SlotView> {
+        cutlass_editor::template_slot_views(self.draft(), clip, &|stored| {
+            self.media_file(stored).ok()
+        })
+    }
+
     /// The picture of place `slot` of template clip `clip`: the frame
     /// that stands for it, no more than `side` pixels on its long side.
     #[must_use]
@@ -59,11 +66,8 @@ impl PhoneHost {
         slot: &SegmentId,
         side: u32,
     ) -> Option<crate::preview::Picture> {
-        let view = self.template_view(clip)?;
-        let place = view
-            .slots
-            .iter()
-            .find(|place| &place.slot.segment_id == slot)?;
+        let places = self.template_slot_views(clip);
+        let place = places.iter().find(|place| &place.slot.segment_id == slot)?;
         let file = place.file.as_ref()?;
         let (width, height, rgba) =
             cutlass_eval::media_poster(self.preview.readers(), file, place.poster_at, side)?;
@@ -279,7 +283,11 @@ impl PhoneHost {
         Ok(())
     }
 
-    fn inside_edit(&mut self, clip: &SegmentId, changes: &[Request]) -> Result<(), FfiError> {
+    pub(crate) fn inside_edit(
+        &mut self,
+        clip: &SegmentId,
+        changes: &[Request],
+    ) -> Result<(), FfiError> {
         clip::unlocked(self.draft(), clip)?;
         let requests = template_inside_requests(self.draft(), clip, changes)
             .map_err(|error| refused(&error.to_string()))?;

@@ -57,6 +57,7 @@ mod stage;
 mod strip;
 mod template;
 mod template_pick;
+mod template_result;
 mod text;
 mod text_catalog;
 mod tile;
@@ -195,6 +196,9 @@ pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
 pub use template::PhoneTemplateMark;
 pub use template_pick::{PickItem, PickPlace, PlaceTap, TemplatePick, place_length};
+pub use template_result::{
+    PhoneTemplateMusic, PhoneTemplateResult, PhoneTemplateWords, ResultClip, ResultTrim,
+};
 pub use text::{
     NEW_TEXT_LENGTH, PhoneFont, PhoneFontAxis, PhonePattern, PhoneText, PhoneTextStyle,
     TEXT_COLORS, TEXT_STYLE_RANGES, TextStyleChange, TextStyleRanges,

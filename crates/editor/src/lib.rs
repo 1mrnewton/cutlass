@@ -215,7 +215,9 @@ pub use template_freeze::{FreezeFollow, follow_freeze, template_freeze_follows};
 pub use template_places::{
     template_add_place_requests, template_flexible, template_remove_place_requests,
 };
-pub use template_view::{SlotView, TemplateClip, TemplateText, template_badge, template_view};
+pub use template_view::{
+    SlotView, TemplateClip, TemplateText, template_badge, template_slot_views, template_view,
+};
 pub use text_catalog::{
     BUBBLE_CATEGORIES, BUBBLE_LOOKS, BubbleLook, CatalogTile, TILE_SIDE, bubble_look_of,
     bubble_look_requests, catalog_shows, tile_session,

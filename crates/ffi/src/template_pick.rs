@@ -67,19 +67,13 @@ impl TemplatePick {
     /// Nothing picked yet for `slots`, in fill order.
     #[must_use]
     pub fn new(slots: &[TemplateSlot]) -> Self {
-        let mut groups: Vec<u32> = Vec::new();
-        for slot in slots {
-            let linked = slots.iter().filter(|other| other.group == slot.group);
-            if slot.group > 0 && !groups.contains(&slot.group) && linked.count() > 1 {
-                groups.push(slot.group);
-            }
-        }
         let places: Vec<PickPlace> = slots
             .iter()
-            .map(|slot| PickPlace {
+            .zip(links(slots))
+            .map(|(slot, link)| PickPlace {
                 takes: slot.takes,
                 needs: slot.needs,
-                link: groups.iter().position(|group| *group == slot.group),
+                link,
                 item: None,
             })
             .collect();
@@ -241,6 +235,22 @@ impl TemplatePick {
             .map(|step| (from + step) % count)
             .find(|at| self.places[*at].item.is_none());
     }
+}
+
+/// The number, from 0, each slot shares with those linked to it; `None`
+/// for a slot alone.
+pub(crate) fn links(slots: &[TemplateSlot]) -> Vec<Option<usize>> {
+    let mut groups: Vec<u32> = Vec::new();
+    for slot in slots {
+        let linked = slots.iter().filter(|other| other.group == slot.group);
+        if slot.group > 0 && !groups.contains(&slot.group) && linked.count() > 1 {
+            groups.push(slot.group);
+        }
+    }
+    slots
+        .iter()
+        .map(|slot| groups.iter().position(|group| *group == slot.group))
+        .collect()
 }
 
 fn fits(place: &PickPlace, item: &PickItem) -> Result<(), String> {

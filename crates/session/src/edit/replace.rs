@@ -113,7 +113,7 @@ impl File {
         let mut made = new.clone();
         made.crop_ratio.clone_from(&old.crop_ratio);
         made.crop_scale = old.crop_scale;
-        made.crop = old.crop.clone();
+        made.crop = old.crop;
         made.has_sound_separated = old.has_sound_separated;
         made.freeze = old.freeze.clone().map(|freeze| FreezeInfo {
             source_material_id: new.id.as_str().to_owned(),
@@ -485,7 +485,7 @@ mod tests {
         // The cropped copy keeps its crop.
         let crop_of = |draft: &Draft, id: &str| {
             let find = draft.materials.videos.iter().find(|v| v.id.as_str() == id);
-            find.unwrap().crop.clone()
+            find.unwrap().crop
         };
         let was = plays(&before, "b").0;
         assert_eq!(crop_of(draft, "b:new"), crop_of(&before, &was));

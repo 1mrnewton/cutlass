@@ -41,6 +41,7 @@ mod speed;
 mod stable;
 mod sticker_sets;
 mod template;
+mod template_pick;
 mod text_catalog;
 mod undo;
 mod voice;

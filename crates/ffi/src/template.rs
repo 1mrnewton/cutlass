@@ -30,13 +30,13 @@ pub enum PhoneTemplateMark {
     Music,
 }
 
-fn refused(reason: &str) -> FfiError {
+pub(crate) fn refused(reason: &str) -> FfiError {
     FfiError::Refused {
         reason: reason.to_owned(),
     }
 }
 
-enum Read {
+pub(crate) enum Read {
     Picture(Box<MaterialVideo>),
     Sound(Box<cutlass_model::MaterialAudio>),
 }
@@ -290,7 +290,7 @@ impl PhoneHost {
     /// Build a fill with `build`, which may copy files in, draw again the
     /// freeze frames that follow it, and store it as one undo step. On any
     /// failure the copied files are taken back out.
-    fn fill_template(
+    pub(crate) fn fill_template(
         &mut self,
         clip: &SegmentId,
         build: impl FnOnce(&mut Self, &mut Vec<PathBuf>) -> Result<TemplateFill, FfiError>,
@@ -351,7 +351,11 @@ impl PhoneHost {
 
     /// Probe `source`, copy it into the project and build its library
     /// record without adding it.
-    fn read_into(&mut self, source: &Path, copied: &mut Vec<PathBuf>) -> Result<Read, FfiError> {
+    pub(crate) fn read_into(
+        &mut self,
+        source: &Path,
+        copied: &mut Vec<PathBuf>,
+    ) -> Result<Read, FfiError> {
         let probed: Probed =
             cutlass_probe::probe(source).map_err(|error| refused(&error.to_string()))?;
         media::check(&probed)?;

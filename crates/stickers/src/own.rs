@@ -289,18 +289,28 @@ pub fn import_own(folder: &Path, source: &Path) -> Result<OwnSticker, String> {
         .extension()
         .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    let path = (1_u32..)
-        .map(|count| {
+    // Making the file is what claims its name: another Cutlass keeping a
+    // sticker of the same name at the same moment gets the next one.
+    let (path, mut file) = (1_u32..)
+        .find_map(|count| {
             let name = if count == 1 {
                 format!("{stem}.{extension}")
             } else {
                 format!("{stem} {count}.{extension}")
             };
-            folder.join(name)
+            let path = folder.join(name);
+            match std::fs::File::create_new(&path) {
+                Ok(file) => Some(Ok((path, file))),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(error) => Some(Err(error.to_string())),
+            }
         })
-        .find(|path| !path.exists())
-        .ok_or_else(|| "no free name is left".to_owned())?;
-    std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+        .ok_or_else(|| "no free name is left".to_owned())??;
+    if let Err(error) = std::io::Write::write_all(&mut file, &bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(error.to_string());
+    }
     OwnSticker::at(path).ok_or_else(|| "the sticker's name does not read".to_owned())
 }
 
@@ -402,6 +412,35 @@ mod tests {
         remove_own(&folder, "My Heart 2.png").unwrap();
         assert_eq!(own_stickers(&folder).len(), 2);
         assert!(remove_own(&folder, "My Heart 2.png").is_err());
+    }
+
+    #[test]
+    fn stickers_of_one_name_imported_at_once_are_all_kept() {
+        let temp = Temp::new("at-once");
+        let folder = temp.0.join("Stickers");
+        let sources: Vec<PathBuf> = ["heart", "star"]
+            .iter()
+            .map(|name| {
+                let source = temp.0.join(name).join("Mine.png");
+                std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+                std::fs::write(&source, crate::sticker(name).unwrap().bytes().unwrap()).unwrap();
+                source
+            })
+            .collect();
+        for _ in 0..40 {
+            let _ = std::fs::remove_dir_all(&folder);
+            let gate = std::sync::Barrier::new(sources.len());
+            std::thread::scope(|scope| {
+                for source in &sources {
+                    let (folder, gate) = (&folder, &gate);
+                    scope.spawn(move || {
+                        gate.wait();
+                        import_own(folder, source).unwrap();
+                    });
+                }
+            });
+            assert_eq!(own_stickers(&folder).len(), 2);
+        }
     }
 
     #[test]

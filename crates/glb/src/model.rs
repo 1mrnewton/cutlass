@@ -164,6 +164,8 @@ pub struct Primitive {
     /// exactly when the material has a normal map this primitive has
     /// coordinates for; worked out when the file has none.
     pub tangents: Option<Vec<[f32; 4]>>,
+    /// A material may name a set that is not there; that texture then has
+    /// no place on this primitive.
     pub uvs: [Option<Vec<[f32; 2]>>; 2],
     /// Linear light, straight alpha.
     pub colors: Option<Vec<[f32; 4]>>,

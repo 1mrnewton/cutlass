@@ -2695,7 +2695,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 276] = [
+const BUNDLED_FILES: [&str; 283] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2758,6 +2758,7 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/clock-wipe.json"),
     include_str!("../recipes/diamond.json"),
     include_str!("../recipes/checkerboard.json"),
+    include_str!("../recipes/quarters.json"),
     include_str!("../recipes/dissolve.json"),
     include_str!("../recipes/wipe-down.json"),
     include_str!("../recipes/wipe-left.json"),
@@ -2778,6 +2779,8 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/tilt-shift.json"),
     include_str!("../recipes/lens-blur.json"),
     include_str!("../recipes/spin-blur.json"),
+    include_str!("../recipes/spectral-zoom.json"),
+    include_str!("../recipes/strip-focus.json"),
     include_str!("../recipes/blur-out.json"),
     include_str!("../recipes/focus-pulse.json"),
     include_str!("../recipes/dream-zoom.json"),
@@ -2821,6 +2824,7 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/comic.json"),
     include_str!("../recipes/sketch.json"),
     include_str!("../recipes/tv-off.json"),
+    include_str!("../recipes/scan-out.json"),
     include_str!("../recipes/tv-on.json"),
     include_str!("../recipes/thermal.json"),
     include_str!("../recipes/night-vision.json"),
@@ -2906,6 +2910,8 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/watercolor.json"),
     include_str!("../recipes/film-leak.json"),
     include_str!("../recipes/leak-wash.json"),
+    include_str!("../recipes/film-end.json"),
+    include_str!("../recipes/light-panels.json"),
     include_str!("../recipes/burn-through.json"),
     include_str!("../recipes/bokeh-lights.json"),
     include_str!("../recipes/color-bokeh.json"),
@@ -2934,6 +2940,7 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/worn-print.json"),
     include_str!("../recipes/tape-tracking.json"),
     include_str!("../recipes/band-tear.json"),
+    include_str!("../recipes/streak-tear.json"),
     include_str!("../recipes/paper-print.json"),
     include_str!("../recipes/old-paper.json"),
     include_str!("../recipes/crumpled-paper.json"),

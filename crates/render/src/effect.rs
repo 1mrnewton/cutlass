@@ -1301,6 +1301,8 @@ impl Effects {
 
 #[cfg(test)]
 mod noise_tests;
+#[cfg(test)]
+mod soft_tests;
 
 #[cfg(test)]
 mod tests {

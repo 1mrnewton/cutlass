@@ -8063,6 +8063,75 @@ nonisolated public func FfiConverterTypeAnimationPreset_lower(_ value: Animation
 
 
 /**
+ * A drawn background the picker offers.
+ */
+nonisolated public struct BackgroundDesign: Equatable, Hashable {
+    /**
+     * What [`Background::Pattern`] takes, and the tile's label.
+     */
+    public var name: String
+    /**
+     * The picker section it sits in.
+     */
+    public var group: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * What [`Background::Pattern`] takes, and the tile's label.
+         */name: String, 
+        /**
+         * The picker section it sits in.
+         */group: String) {
+        self.name = name
+        self.group = group
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension BackgroundDesign: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeBackgroundDesign: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BackgroundDesign {
+        return
+            try BackgroundDesign(
+                name: FfiConverterString.read(from: &buf), 
+                group: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BackgroundDesign, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.group, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeBackgroundDesign_lift(_ buf: RustBuffer) throws -> BackgroundDesign {
+    return try FfiConverterTypeBackgroundDesign.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeBackgroundDesign_lower(_ value: BackgroundDesign) -> RustBuffer {
+    return FfiConverterTypeBackgroundDesign.lower(value)
+}
+
+
+/**
  * A point on the canvas, in canvas pixels from the top left, y down.
  */
 nonisolated public struct CanvasPoint: Equatable, Hashable {
@@ -12449,14 +12518,24 @@ nonisolated public struct ProjectSummary: Equatable, Hashable {
     public var name: String
     public var durationUs: Int64
     public var modifiedMs: Int64
+    /**
+     * The canvas in pixels, for the shape of the card's picture.
+     */
+    public var width: Int32
+    public var height: Int32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(path: String, name: String, durationUs: Int64, modifiedMs: Int64) {
+    public init(path: String, name: String, durationUs: Int64, modifiedMs: Int64, 
+        /**
+         * The canvas in pixels, for the shape of the card's picture.
+         */width: Int32, height: Int32) {
         self.path = path
         self.name = name
         self.durationUs = durationUs
         self.modifiedMs = modifiedMs
+        self.width = width
+        self.height = height
     }
 
     
@@ -12478,7 +12557,9 @@ nonisolated public struct FfiConverterTypeProjectSummary: FfiConverterRustBuffer
                 path: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 durationUs: FfiConverterInt64.read(from: &buf), 
-                modifiedMs: FfiConverterInt64.read(from: &buf)
+                modifiedMs: FfiConverterInt64.read(from: &buf), 
+                width: FfiConverterInt32.read(from: &buf), 
+                height: FfiConverterInt32.read(from: &buf)
         )
     }
 
@@ -12487,6 +12568,8 @@ nonisolated public struct FfiConverterTypeProjectSummary: FfiConverterRustBuffer
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterInt64.write(value.durationUs, into: &buf)
         FfiConverterInt64.write(value.modifiedMs, into: &buf)
+        FfiConverterInt32.write(value.width, into: &buf)
+        FfiConverterInt32.write(value.height, into: &buf)
     }
 }
 
@@ -15848,6 +15931,12 @@ nonisolated public enum Background: Equatable, Hashable {
      */
     case blur(blur: Double
     )
+    /**
+     * Every main picture over the drawn background `name`, one of
+     * [`background_designs`].
+     */
+    case pattern(name: String
+    )
 
 
 
@@ -15877,6 +15966,9 @@ nonisolated public struct FfiConverterTypeBackground: FfiConverterRustBuffer {
         case 3: return .blur(blur: try FfiConverterDouble.read(from: &buf)
         )
         
+        case 4: return .pattern(name: try FfiConverterString.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -15897,6 +15989,11 @@ nonisolated public struct FfiConverterTypeBackground: FfiConverterRustBuffer {
         case let .blur(blur):
             writeInt(&buf, Int32(3))
             FfiConverterDouble.write(blur, into: &buf)
+            
+        
+        case let .pattern(name):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(name, into: &buf)
             
         }
     }
@@ -20113,6 +20210,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeAnimationPreset: FfiConve
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeBackgroundDesign: FfiConverterRustBuffer {
+    typealias SwiftType = [BackgroundDesign]
+
+    public static func write(_ value: [BackgroundDesign], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBackgroundDesign.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BackgroundDesign] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BackgroundDesign]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBackgroundDesign.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeCanvasPoint: FfiConverterRustBuffer {
     typealias SwiftType = [CanvasPoint]
 
@@ -21453,6 +21575,30 @@ nonisolated public func backgroundColors() -> [String]  {
 })
 }
 /**
+ * The drawn background `name`, `width` by `height`, for its picker tile.
+ * `None` for a name the app does not ship.
+ */
+nonisolated public func backgroundDesignPoster(name: String, width: UInt32, height: UInt32) -> Frame?  {
+    return try!  FfiConverterOptionTypeFrame.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_background_design_poster(
+        FfiConverterString.lower(name),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),uniffiCallStatus
+    )
+})
+}
+/**
+ * Every drawn background, in picker order.
+ */
+nonisolated public func backgroundDesigns() -> [BackgroundDesign]  {
+    return try!  FfiConverterSequenceTypeBackgroundDesign.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_background_designs(uniffiCallStatus
+    )
+})
+}
+/**
  * Draw every bundled effect's card live on this device's GPU, and play
  * grids of them at the preview rate, and say what it cost, one
  * `PREVIEWBENCH` line each. It waits for the GPU: call it off the main
@@ -21486,6 +21632,19 @@ nonisolated public func createProject(root: String)throws  -> String  {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_create_project(
         FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
+ * [`create_project`] with the canvas in `ratio`, one of
+ * [`new_project_ratios`].
+ */
+nonisolated public func createProjectIn(root: String, ratio: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_create_project_in(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(ratio),uniffiCallStatus
     )
 })
 }
@@ -21722,6 +21881,17 @@ nonisolated public func maskShapes() -> [MaskShapeChoice]  {
     return try!  FfiConverterSequenceTypeMaskShapeChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(uniffiCallStatus
+    )
+})
+}
+/**
+ * The ratios a new project can start in: the ones the editor offers,
+ * Original first, none chosen.
+ */
+nonisolated public func newProjectRatios() -> [CanvasRatio]  {
+    return try!  FfiConverterSequenceTypeCanvasRatio.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_new_project_ratios(uniffiCallStatus
     )
 })
 }
@@ -22261,6 +22431,35 @@ nonisolated public func hslColorNames() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(uniffiCallStatus
+    )
+})
+}
+/**
+ * How long ago a project saved at `modified_ms` was edited, as its card
+ * says it at `now_ms`, both milliseconds since 1970.
+ */
+nonisolated public func editedLabel(modifiedMs: Int64, nowMs: Int64) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_edited_label(
+        FfiConverterInt64.lower(modifiedMs),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+/**
+ * The soft color behind the top of the home screen, from the last project's
+ * card picture as `rgba`, `width` by `height` opaque sRGB pixels; a small
+ * copy is enough. The answer is a tiny picture to stretch over the screen,
+ * or `None` when the picture is too dark or gray to give one.
+ */
+nonisolated public func projectGlow(width: UInt32, height: UInt32, rgba: Data) -> Frame?  {
+    return try!  FfiConverterOptionTypeFrame.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_project_glow(
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),
+        FfiConverterData.lower(rgba),uniffiCallStatus
     )
 })
 }
@@ -22884,6 +23083,12 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_background_colors() != 63200) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_background_design_poster() != 41616) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_background_designs() != 32017) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews() != 24905) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22891,6 +23096,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_create_project() != 16508) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_create_project_in() != 48959) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_crop_ratios() != 30681) {
@@ -22951,6 +23159,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes() != 62227) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_new_project_ratios() != 61154) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_notice_text() != 58668) {
@@ -23086,6 +23297,12 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() != 4597) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_edited_label() != 13360) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_project_glow() != 24094) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_media_length() != 1690) {

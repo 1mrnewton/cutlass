@@ -377,6 +377,9 @@ pub enum EditError {
     Letterbox,
     /// A letterbox blur is not a fraction from 0 through 1.
     LetterboxBlur,
+    /// A pattern backdrop has a color that is not `#RRGGBB`, more than six
+    /// colors, or a setting that is not a finite number.
+    LetterboxPattern,
     /// The frame rate is not a clock the draft can step.
     FrameRate,
     /// The color space is not one the player keeps.
@@ -720,6 +723,9 @@ impl std::fmt::Display for EditError {
             Self::FreeLayer => "arrange moves picture clips, and only with free layer on",
             Self::Letterbox => "a letterbox belongs on a video or compound clip",
             Self::LetterboxBlur => "the letterbox blur is outside 0 to 1",
+            Self::LetterboxPattern => {
+                "the background pattern needs up to six #RRGGBB colors and finite settings"
+            }
             Self::FrameRate => "the frame rate is not one the project can use",
             Self::ColorSpace => "the color space is not one the project keeps",
             Self::Mastering => {
@@ -1788,6 +1794,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             blur,
             canvas_id,
         } => canvas::set_letterbox_blur(draft, segment_id, *blur, canvas_id),
+        Request::SetLetterboxPattern {
+            segment_id,
+            pattern,
+            canvas_id,
+        } => canvas::set_letterbox_pattern(draft, segment_id, pattern.as_ref(), canvas_id),
         Request::SetFrameRate { fps, drop_frame } => rate::set_frame_rate(draft, *fps, *drop_frame),
         Request::SetDropFrame { on } => rate::set_drop_frame(draft, *on),
         Request::SetColorSpace { space } => color::set_color_space(draft, *space),

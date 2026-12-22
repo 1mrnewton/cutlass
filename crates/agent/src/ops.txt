@@ -525,6 +525,9 @@ set_letterbox: Fill the canvas around a fitted video or compound clip with color
 set_letterbox_blur: Fill the canvas behind a video or compound clip with a blurred copy of it, blur 0 to 1 as a fraction of the short side, or null to remove the backdrop; canvas_id names the new canvas material when the clip has none.
 {"op":"set_letterbox_blur","segment_id":"a","blur":0.5,"canvas_id":"a-canvas"}
 
+set_letterbox_pattern: Fill the canvas behind a video or compound clip with a drawn background, or null to remove the backdrop; pattern is the whole recipe (kind 0 is a gradient whose a[0] is its angle, up to six "#RRGGBB" colors, seed picks the arrangement); canvas_id names the new canvas material when the clip has none.
+{"op":"set_letterbox_pattern","segment_id":"a","pattern":{"name":"Sunset","kind":0,"colors":["#FF7A59","#6C3CE1"],"a":[90,0,0,0],"b":[0,0],"grain":0.02,"seed":1},"canvas_id":"a-canvas"}
+
 set_frame_rate: Set the project frame rate, a whole number such as 24, 25, 30 or 60, or 23.976, 29.97 or 59.94; drop_frame (optional, false) is only the timecode label.
 {"op":"set_frame_rate","fps":29.97,"drop_frame":true}
 

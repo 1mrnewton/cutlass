@@ -55,6 +55,39 @@ pub struct MaterialCanvas {
     pub source_platform: i32,
     #[serde(default)]
     pub team_id: String,
+    /// The drawn background of a canvas of kind `canvas_pattern`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<CanvasPattern>,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// A background drawn from numbers alone: which pattern, its colors, its
+/// settings and its seed. The whole recipe is stored, not only the preset's
+/// name, so a project draws the same background after the preset list
+/// changes.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct CanvasPattern {
+    /// The preset it was made from, for the picker to show it chosen.
+    #[serde(default)]
+    pub name: String,
+    /// Which pattern draws it.
+    #[serde(default)]
+    pub kind: u32,
+    /// Up to six colors, `#RRGGBB`.
+    #[serde(default)]
+    pub colors: Vec<String>,
+    /// The pattern's own settings.
+    #[serde(default)]
+    pub a: [f64; 4],
+    #[serde(default)]
+    pub b: [f64; 2],
+    /// Film grain, 0 for none.
+    #[serde(default)]
+    pub grain: f64,
+    /// Picks the random placement; another seed gives another arrangement.
+    #[serde(default)]
+    pub seed: f64,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }

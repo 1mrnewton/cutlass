@@ -173,7 +173,7 @@ private struct AnimationGlyph: View {
         } else if none {
             HugeIcon("close", size: 20)
         } else {
-            Image(systemName: looped ? "repeat" : "sparkles").font(.system(size: 18))
+            HugeIcon(looped ? "repeat" : "effects", size: 20)
         }
     }
 

@@ -1,10 +1,12 @@
 //! The canvas ratios and backgrounds the phone offers.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use cutlass_model::{Draft, MaterialId, MaterialRef, SegmentId};
 use cutlass_session::{CANVAS_SHAPES, Request, canvas_for};
 
+use crate::FfiError;
 use crate::media::fresh;
 
 /// The swatches the background picker shows, as `#RRGGBB`.
@@ -26,6 +28,38 @@ pub enum PhoneBackground {
     Color(String),
     /// Every main picture over a blurred copy of itself.
     Blur(f64),
+    /// Every main picture over the drawn background of this name, one of
+    /// [`background_designs`].
+    Pattern(String),
+}
+
+/// A drawn background the picker offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundDesign {
+    /// What [`PhoneBackground::Pattern`] takes, and the tile's label.
+    pub name: String,
+    /// The picker section it sits in, such as Gradients or Holiday.
+    pub group: String,
+}
+
+/// Every drawn background, in picker order.
+pub fn background_designs() -> Vec<BackgroundDesign> {
+    cutlass_backgrounds::presets()
+        .iter()
+        .map(|preset| BackgroundDesign {
+            name: preset.name.clone(),
+            group: preset.group.clone(),
+        })
+        .collect()
+}
+
+/// The drawn background `name` as opaque RGBA, `width` by `height`, for
+/// its picker tile. `None` for a name the app does not ship.
+pub fn background_design_poster(name: &str, width: u32, height: u32) -> Option<Vec<u8>> {
+    let preset = cutlass_backgrounds::presets()
+        .iter()
+        .find(|preset| preset.name == name)?;
+    Some(cutlass_backgrounds::draw(&preset.pattern, width, height))
 }
 
 /// One ratio in the picker and the frame it gives this project.
@@ -72,6 +106,30 @@ pub fn phone_ratios(draft: &Draft) -> Vec<PhoneRatio> {
         .collect()
 }
 
+/// The ratios a new project can start in: the editor's own list, sized for
+/// a project with nothing in it, none of them chosen yet.
+pub fn new_project_ratios() -> Vec<PhoneRatio> {
+    phone_ratios(&Draft::empty("new"))
+        .into_iter()
+        .map(|ratio| PhoneRatio {
+            chosen: false,
+            ..ratio
+        })
+        .collect()
+}
+
+/// Write a new empty project under `root` whose canvas has `ratio`, one of
+/// [`new_project_ratios`], and return its folder.
+pub fn create_project_in(root: &Path, ratio: &str) -> Result<PathBuf, FfiError> {
+    let shape = canvas_for(&Draft::empty("new"), ratio)?;
+    Ok(cutlass_store::create_project_sized(
+        root,
+        shape.width,
+        shape.height,
+        shape.ratio,
+    )?)
+}
+
 /// The background the panel shows as chosen: a blur when every main
 /// picture has the same one, else the project color.
 pub fn phone_background(draft: &Draft) -> PhoneBackground {
@@ -84,6 +142,15 @@ pub fn phone_background(draft: &Draft) -> PhoneBackground {
     {
         return PhoneBackground::Blur(*first);
     }
+    let patterns: Vec<Option<String>> = main_pictures(draft)
+        .iter()
+        .map(|segment_id| pattern_of(draft, segment_id))
+        .collect();
+    if let Some(Some(first)) = patterns.first()
+        && patterns.iter().all(|name| name.as_ref() == Some(first))
+    {
+        return PhoneBackground::Pattern(first.clone());
+    }
     match draft.canvas_config.background.as_deref() {
         Some(color) if !color.is_empty() => PhoneBackground::Color(color.to_owned()),
         _ => PhoneBackground::None,
@@ -93,8 +160,9 @@ pub fn phone_background(draft: &Draft) -> PhoneBackground {
 /// The requests that give the canvas `background`, as one step.
 ///
 /// A color is the project color, and the main pictures lose their own
-/// backdrops so it shows. A blur goes on every main picture; with none
-/// there, it is refused.
+/// backdrops so it shows. A blur or a drawn background goes on every main
+/// picture; with none there, or a name the app does not ship, it is
+/// refused.
 pub(crate) fn background_requests(
     draft: &Draft,
     background: &PhoneBackground,
@@ -116,6 +184,29 @@ pub(crate) fn background_requests(
                         Request::SetLetterboxBlur {
                             segment_id,
                             blur: Some(*blur),
+                            canvas_id: MaterialId::new(canvas_id),
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        PhoneBackground::Pattern(name) => {
+            let preset = cutlass_backgrounds::presets()
+                .iter()
+                .find(|preset| preset.name == *name)?;
+            if pictures.is_empty() {
+                return None;
+            }
+            let mut taken = taken.clone();
+            Some(
+                pictures
+                    .into_iter()
+                    .map(|segment_id| {
+                        let canvas_id = fresh(&taken, "canvas");
+                        taken.insert(canvas_id.clone());
+                        Request::SetLetterboxPattern {
+                            segment_id,
+                            pattern: Some(preset.pattern.clone()),
                             canvas_id: MaterialId::new(canvas_id),
                         }
                     })
@@ -157,6 +248,25 @@ fn main_pictures(draft: &Draft) -> Vec<SegmentId> {
         })
         .map(|segment| segment.id.clone())
         .collect()
+}
+
+/// The name of the drawn background behind a segment's picture, if its
+/// canvas is one.
+fn pattern_of(draft: &Draft, segment_id: &SegmentId) -> Option<String> {
+    let segment = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .find(|segment| segment.id == *segment_id)?;
+    segment
+        .extra_material_refs
+        .iter()
+        .find_map(|id| match draft.materials.get(id.as_str()) {
+            Some(MaterialRef::Canvas(canvas)) if canvas.kind == "canvas_pattern" => {
+                canvas.pattern.as_ref().map(|pattern| pattern.name.clone())
+            }
+            _ => None,
+        })
 }
 
 /// The blur behind a segment's picture, if its canvas is a blur.

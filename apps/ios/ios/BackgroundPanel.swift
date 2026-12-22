@@ -1,29 +1,43 @@
 import SwiftUI
 
 /// What fills the canvas around the main clips. Color sets the project
-/// color; Blur puts every main clip over a blurred copy of itself. A tap
-/// applies at once, as one undo step.
+/// color; Blur puts every main clip over a blurred copy of itself; Designs
+/// puts every main clip over a drawn background. A tap applies at once, as
+/// one undo step.
 struct BackgroundPanel: View {
     let model: EditorModel
     let close: () -> Void
     @State private var tab: Tab
+    @State private var group: String
 
     enum Tab: String, CaseIterable {
         case color = "Color"
         case blur = "Blur"
+        case designs = "Designs"
     }
 
     private static let colors = backgroundColors()
     private static let blurs = backgroundBlurs()
+    private static let designs = backgroundDesigns()
+    /// The design sections in picker order.
+    private static let groups: [String] = designs.reduce(into: []) { groups, design in
+        if !groups.contains(design.group) { groups.append(design.group) }
+    }
 
     init(model: EditorModel, close: @escaping () -> Void) {
         self.model = model
         self.close = close
-        if case .blur = model.background {
+        var group = Self.groups.first ?? ""
+        switch model.background {
+        case .blur:
             _tab = State(initialValue: .blur)
-        } else {
+        case .pattern(let name):
+            _tab = State(initialValue: .designs)
+            group = Self.designs.first { $0.name == name }?.group ?? group
+        default:
             _tab = State(initialValue: .color)
         }
+        _group = State(initialValue: group)
     }
 
     var body: some View {
@@ -32,6 +46,20 @@ struct BackgroundPanel: View {
                 ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
+            if tab == .designs {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Self.groups, id: \.self) { name in
+                            Button(name) { group = name }
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.small)
+                                .tint(group == name ? Palette.accent : nil)
+                                .accessibilityAddTraits(group == name ? .isSelected : [])
+                        }
+                    }
+                }
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
                     NoneTile(chosen: model.background == .none) {
@@ -53,6 +81,16 @@ struct BackgroundPanel: View {
                                 chosen: model.background == .blur(blur: blur)
                             ) {
                                 model.setBackground(.blur(blur: blur))
+                            }
+                        }
+                    case .designs:
+                        ForEach(Self.designs.filter { $0.group == group }, id: \.name) { design in
+                            DesignTile(
+                                name: design.name,
+                                picture: model.designPoster(design.name),
+                                chosen: model.background == .pattern(name: design.name)
+                            ) {
+                                model.setBackground(.pattern(name: design.name))
                             }
                         }
                     }
@@ -77,8 +115,7 @@ struct NoneTile: View {
 
     var body: some View {
         Button(action: tap) {
-            Image(systemName: "nosign")
-                .font(.system(size: 22))
+            HugeIcon("unavailable", size: 24)
                 .foregroundStyle(Palette.muted)
                 .frame(width: size, height: size)
                 .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 8))
@@ -135,6 +172,32 @@ private struct BlurTile: View {
             .overlay(ChosenRing(chosen: chosen))
         }
         .accessibilityLabel("Blur \(level)")
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+/// A drawn background, as Rust draws it.
+private struct DesignTile: View {
+    let name: String
+    let picture: CGImage?
+    let chosen: Bool
+    let tap: () -> Void
+
+    var body: some View {
+        Button(action: tap) {
+            ZStack {
+                Color(white: 0.17)
+                if let picture {
+                    Image(decorative: picture, scale: 1)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                }
+            }
+            .frame(width: tile, height: tile)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(ChosenRing(chosen: chosen))
+        }
+        .accessibilityLabel(name)
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }

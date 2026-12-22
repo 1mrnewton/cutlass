@@ -27,6 +27,7 @@ mod compound;
 mod cover;
 mod effect;
 mod grade;
+mod home;
 mod library_pick;
 mod mastering;
 mod picks;
@@ -860,6 +861,44 @@ pub enum Background {
     Color { color: String },
     /// Every main picture over a blurred copy of itself.
     Blur { blur: f64 },
+    /// Every main picture over the drawn background `name`, one of
+    /// [`background_designs`].
+    Pattern { name: String },
+}
+
+/// A drawn background the picker offers.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BackgroundDesign {
+    /// What [`Background::Pattern`] takes, and the tile's label.
+    pub name: String,
+    /// The picker section it sits in.
+    pub group: String,
+}
+
+/// Every drawn background, in picker order.
+#[uniffi::export]
+#[must_use]
+pub fn background_designs() -> Vec<BackgroundDesign> {
+    cutlass_ffi::background_designs()
+        .into_iter()
+        .map(|design| BackgroundDesign {
+            name: design.name,
+            group: design.group,
+        })
+        .collect()
+}
+
+/// The drawn background `name`, `width` by `height`, for its picker tile.
+/// `None` for a name the app does not ship.
+#[uniffi::export]
+#[must_use]
+pub fn background_design_poster(name: String, width: u32, height: u32) -> Option<Frame> {
+    let (width, height) = (width.clamp(1, 512), height.clamp(1, 512));
+    Some(Frame {
+        width,
+        height,
+        rgba: cutlass_ffi::background_design_poster(&name, width, height)?,
+    })
 }
 
 impl From<cutlass_ffi::PhoneBackground> for Background {
@@ -868,6 +907,7 @@ impl From<cutlass_ffi::PhoneBackground> for Background {
             cutlass_ffi::PhoneBackground::None => Self::None,
             cutlass_ffi::PhoneBackground::Color(color) => Self::Color { color },
             cutlass_ffi::PhoneBackground::Blur(blur) => Self::Blur { blur },
+            cutlass_ffi::PhoneBackground::Pattern(name) => Self::Pattern { name },
         }
     }
 }
@@ -878,6 +918,7 @@ impl From<Background> for cutlass_ffi::PhoneBackground {
             Background::None => Self::None,
             Background::Color { color } => Self::Color(color),
             Background::Blur { blur } => Self::Blur(blur),
+            Background::Pattern { name } => Self::Pattern(name),
         }
     }
 }
@@ -1852,6 +1893,9 @@ pub struct ProjectSummary {
     pub name: String,
     pub duration_us: i64,
     pub modified_ms: i64,
+    /// The canvas in pixels, for the shape of the card's picture.
+    pub width: i32,
+    pub height: i32,
 }
 
 /// Lay out the Cutlass folder under `root` and open the process log in it.
@@ -1993,6 +2037,8 @@ pub fn list_projects(root: String) -> Vec<ProjectSummary> {
                 .map_or(0, |since| {
                     i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
                 }),
+            width: project.width,
+            height: project.height,
         })
         .collect()
 }
@@ -2007,6 +2053,27 @@ pub fn list_projects(root: String) -> Vec<ProjectSummary> {
 pub fn project_card(project: String, font_folders: Vec<String>) -> Option<String> {
     let folders: Vec<PathBuf> = font_folders.into_iter().map(Into::into).collect();
     cutlass_ffi::project_card(Path::new(&project), &folders).map(|file| file.display().to_string())
+}
+
+/// The ratios a new project can start in: the ones the editor offers,
+/// Original first, none chosen.
+#[uniffi::export]
+#[must_use]
+pub fn new_project_ratios() -> Vec<CanvasRatio> {
+    cutlass_ffi::new_project_ratios()
+        .into_iter()
+        .map(canvas_ratio)
+        .collect()
+}
+
+/// [`create_project`] with the canvas in `ratio`, one of
+/// [`new_project_ratios`].
+#[uniffi::export]
+pub fn create_project_in(root: String, ratio: String) -> Result<String, EditorError> {
+    let home = open_home(&root)?;
+    cutlass_ffi::create_project_in(&home.projects(), &ratio)
+        .map(|path| path.display().to_string())
+        .map_err(EditorError::from)
 }
 
 /// Write a new empty project in the Cutlass folder at `root`, named like the
@@ -3928,16 +3995,17 @@ fn cuts_of(host: &PhoneHost) -> Vec<Cut> {
 }
 
 fn ratios_of(host: &PhoneHost) -> Vec<CanvasRatio> {
-    host.ratios()
-        .into_iter()
-        .map(|ratio| CanvasRatio {
-            ratio: ratio.ratio,
-            label: ratio.label,
-            width: ratio.width,
-            height: ratio.height,
-            chosen: ratio.chosen,
-        })
-        .collect()
+    host.ratios().into_iter().map(canvas_ratio).collect()
+}
+
+fn canvas_ratio(ratio: cutlass_ffi::PhoneRatio) -> CanvasRatio {
+    CanvasRatio {
+        ratio: ratio.ratio,
+        label: ratio.label,
+        width: ratio.width,
+        height: ratio.height,
+        chosen: ratio.chosen,
+    }
 }
 
 fn lane_kind(kind: cutlass_ffi::TrackType) -> LaneKind {
@@ -4558,6 +4626,36 @@ mod tests {
         let editor = Editor::open(root, temp.bundle(), made).unwrap();
         assert_eq!(editor.duration_us().unwrap(), 0);
         assert!(temp.0.join("Cutlass/Cache/index.json").is_file());
+    }
+
+    #[test]
+    fn a_project_starts_in_each_ratio_the_editor_offers() {
+        let temp = Temp::new();
+        let root = temp.root();
+        let offered = super::new_project_ratios();
+        assert_eq!(offered[0].ratio, "original");
+        assert!(offered.iter().all(|ratio| !ratio.chosen));
+        for ratio in &offered {
+            let made = super::create_project_in(root.clone(), ratio.ratio.clone()).unwrap();
+            let editor = Editor::open(root.clone(), temp.bundle(), made).unwrap();
+            let shown = editor.ratios().unwrap();
+            let names = |ratios: &[super::CanvasRatio]| {
+                ratios
+                    .iter()
+                    .map(|ratio| (ratio.ratio.clone(), ratio.label.clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(names(&shown), names(&offered));
+            let chosen: Vec<_> = shown.iter().filter(|ratio| ratio.chosen).collect();
+            assert_eq!(chosen.len(), 1);
+            assert_eq!(
+                (&chosen[0].ratio, chosen[0].width, chosen[0].height),
+                (&ratio.ratio, ratio.width, ratio.height)
+            );
+        }
+        let count = list_projects(root.clone()).len();
+        assert!(super::create_project_in(root.clone(), "7:3".to_owned()).is_err());
+        assert_eq!(list_projects(root).len(), count);
     }
 
     #[test]

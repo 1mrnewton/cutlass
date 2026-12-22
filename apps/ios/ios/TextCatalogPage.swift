@@ -114,7 +114,7 @@ struct TextCatalogPage: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.17))
                     if id == "none" {
-                        Image(systemName: "nosign").foregroundStyle(.white.opacity(0.6))
+                        HugeIcon("unavailable").foregroundStyle(.white.opacity(0.6))
                     } else if let picture = model.textTile(catalog, id) {
                         Image(decorative: picture, scale: 1)
                             .resizable()
@@ -174,7 +174,7 @@ struct TextPresetRow: View {
                         ZStack {
                             RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.17))
                             VStack(spacing: 2) {
-                                Image(systemName: "plus")
+                                HugeIcon("plus", size: 18)
                                 Text("Save").font(.caption2)
                             }
                             .foregroundStyle(.white.opacity(0.8))
@@ -209,7 +209,7 @@ private struct PresetTile: View {
         ZStack {
             RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.17))
             if none {
-                Image(systemName: "nosign").foregroundStyle(.white.opacity(0.6))
+                HugeIcon("unavailable").foregroundStyle(.white.opacity(0.6))
             } else {
                 let letters = Text("Aa").font(.system(size: 20, weight: .heavy))
                 ZStack {

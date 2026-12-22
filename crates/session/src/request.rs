@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use cutlass_model::{
-    AnimType, CommonKeyframeGroup, Cover, Crop, FillChannel, FreezeInfo, MaterialAudio,
-    MaterialDraft, MaterialId, MaterialTransition, MaterialVideo, MatteMode, Micros, Normalize,
-    Segment, SegmentId, ShapeKind, ShapePoint, SpeedPoint, TemplateMark, TimeRange, TrackId,
-    TrackType, VoiceChange, WordColumns,
+    AnimType, CanvasPattern, CommonKeyframeGroup, Cover, Crop, FillChannel, FreezeInfo,
+    MaterialAudio, MaterialDraft, MaterialId, MaterialTransition, MaterialVideo, MatteMode, Micros,
+    Normalize, Segment, SegmentId, ShapeKind, ShapePoint, SpeedPoint, TemplateMark, TimeRange,
+    TrackId, TrackType, VoiceChange, WordColumns,
 };
 
 /// A media record stored in the library. A segment places it later.
@@ -1538,6 +1538,14 @@ pub enum Request {
     SetLetterboxBlur {
         segment_id: SegmentId,
         blur: Option<f64>,
+        canvas_id: MaterialId,
+    },
+    /// Cover the canvas behind a picture with a drawn background, or with
+    /// `None` remove the backdrop, so the project color shows. The whole
+    /// recipe is stored, so it draws the same after the preset list changes.
+    SetLetterboxPattern {
+        segment_id: SegmentId,
+        pattern: Option<CanvasPattern>,
         canvas_id: MaterialId,
     },
     /// Store the project frame rate. `drop_frame` is a timecode label.

@@ -20,6 +20,9 @@ pub struct ListedProject {
     pub name: String,
     pub duration: Micros,
     pub modified: SystemTime,
+    /// The canvas in pixels, for the shape of the project's picture.
+    pub width: i32,
+    pub height: i32,
 }
 
 /// When the project at `path` was last saved: its draft file's time. Other
@@ -50,6 +53,8 @@ pub fn listed_project(path: &Path) -> Option<ListedProject> {
         name,
         duration: folder.draft.duration,
         modified,
+        width: folder.draft.canvas_config.width,
+        height: folder.draft.canvas_config.height,
     })
 }
 
@@ -79,6 +84,25 @@ pub fn list_projects(root: &Path) -> Vec<ListedProject> {
 ///
 /// The first free name of "Project", "Project 2", … is taken. Linkage starts on.
 pub fn create_project(root: &Path) -> Result<PathBuf, StoreError> {
+    create(root, |_| {})
+}
+
+/// [`create_project`] with a canvas of `width` by `height` named `ratio`,
+/// such as `9:16`. It is the project's start, not an undo step.
+pub fn create_project_sized(
+    root: &Path,
+    width: i32,
+    height: i32,
+    ratio: &str,
+) -> Result<PathBuf, StoreError> {
+    create(root, |draft| {
+        draft.canvas_config.width = width;
+        draft.canvas_config.height = height;
+        draft.canvas_config.ratio = ratio.to_owned();
+    })
+}
+
+fn create(root: &Path, shape: impl FnOnce(&mut Draft)) -> Result<PathBuf, StoreError> {
     fs::create_dir_all(root).map_err(|error| StoreError::Io {
         path: root.to_path_buf(),
         message: error.to_string(),
@@ -89,6 +113,7 @@ pub fn create_project(root: &Path) -> Result<PathBuf, StoreError> {
     let now = unix_millis();
     draft.create_time = now;
     draft.update_time = now;
+    shape(&mut draft);
     let mut folder = Folder::new(draft);
     folder.set_linkage_enabled(true);
     folder.save(&path)?;
@@ -377,5 +402,17 @@ mod tests {
         fs::create_dir(&notes).unwrap();
         assert!(delete_project(&notes).is_err());
         assert!(notes.exists());
+    }
+
+    #[test]
+    fn a_listed_project_has_the_shape_of_its_canvas() {
+        let root = Temp::new();
+        let path = create_project(&root.path).unwrap();
+        let mut folder = Folder::read(&path).unwrap();
+        folder.draft.canvas_config.width = 1080;
+        folder.draft.canvas_config.height = 1920;
+        folder.save(&path).unwrap();
+        let listed = listed_project(&path).unwrap();
+        assert_eq!((listed.width, listed.height), (1080, 1920));
     }
 }

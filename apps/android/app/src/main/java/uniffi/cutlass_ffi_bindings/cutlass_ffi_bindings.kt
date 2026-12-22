@@ -817,11 +817,17 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_background_colors(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_background_design_poster(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_background_designs(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_clock(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_create_project(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_create_project_in(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_crop_ratios(
     ): Int
@@ -862,6 +868,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_log_warning(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_new_project_ratios(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_notice_text(
     ): Int
@@ -952,6 +960,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_grade_remove_point(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_edited_label(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_project_glow(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_media_length(
     ): Int
@@ -2266,11 +2278,17 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_background_colors(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_background_design_poster(`name`: RustBuffer.ByValue,`width`: Int,`height`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_background_designs(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_bench_live_previews(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_clock(`timeUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_create_project(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_create_project_in(`root`: RustBuffer.ByValue,`ratio`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_crop_ratios(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2311,6 +2329,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_func_log_warning(`message`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_new_project_ratios(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_notice_text(`index`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2401,6 +2421,10 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_func_grade_remove_point(`points`: RustBuffer.ByValue,`index`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_edited_label(`modifiedMs`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_project_glow(`width`: Int,`height`: Int,`rgba`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_media_length(`lengthUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2631,6 +2655,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_background_colors() and 0xFFFF) != 63200) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_background_design_poster() and 0xFFFF) != 41616) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_background_designs() and 0xFFFF) != 32017) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews() and 0xFFFF) != 24905) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2638,6 +2668,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_create_project() and 0xFFFF) != 16508) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_create_project_in() and 0xFFFF) != 48959) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_crop_ratios() and 0xFFFF) != 30681) {
@@ -2698,6 +2731,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes() and 0xFFFF) != 62227) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_new_project_ratios() and 0xFFFF) != 61154) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_notice_text() and 0xFFFF) != 58668) {
@@ -2833,6 +2869,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() and 0xFFFF) != 4597) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_edited_label() and 0xFFFF) != 13360) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_project_glow() and 0xFFFF) != 24094) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_media_length() and 0xFFFF) != 1690) {
@@ -13917,6 +13959,53 @@ public object FfiConverterTypeAnimationPreset: FfiConverterRustBuffer<AnimationP
 
 
 /**
+ * A drawn background the picker offers.
+ */
+data class BackgroundDesign (
+    /**
+     * What [`Background::Pattern`] takes, and the tile's label.
+     */
+    var `name`: kotlin.String
+    , 
+    /**
+     * The picker section it sits in.
+     */
+    var `group`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBackgroundDesign: FfiConverterRustBuffer<BackgroundDesign> {
+    override fun read(buf: ByteBuffer): BackgroundDesign {
+        return BackgroundDesign(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BackgroundDesign) = (
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`group`)
+    )
+
+    override fun write(value: BackgroundDesign, buf: ByteBuffer) {
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`group`, buf)
+    }
+}
+
+
+
+/**
  * A point on the canvas, in canvas pixels from the top left, y down.
  */
 data class CanvasPoint (
@@ -17254,6 +17343,13 @@ data class ProjectSummary (
     var `durationUs`: kotlin.Long
     , 
     var `modifiedMs`: kotlin.Long
+    , 
+    /**
+     * The canvas in pixels, for the shape of the card's picture.
+     */
+    var `width`: kotlin.Int
+    , 
+    var `height`: kotlin.Int
     
 ){
     
@@ -17274,6 +17370,8 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterString.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterLong.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
         )
     }
 
@@ -17281,7 +17379,9 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterString.allocationSize(value.`path`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterLong.allocationSize(value.`durationUs`) +
-            FfiConverterLong.allocationSize(value.`modifiedMs`)
+            FfiConverterLong.allocationSize(value.`modifiedMs`) +
+            FfiConverterInt.allocationSize(value.`width`) +
+            FfiConverterInt.allocationSize(value.`height`)
     )
 
     override fun write(value: ProjectSummary, buf: ByteBuffer) {
@@ -17289,6 +17389,8 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterString.write(value.`name`, buf)
             FfiConverterLong.write(value.`durationUs`, buf)
             FfiConverterLong.write(value.`modifiedMs`, buf)
+            FfiConverterInt.write(value.`width`, buf)
+            FfiConverterInt.write(value.`height`, buf)
     }
 }
 
@@ -19879,6 +19981,19 @@ sealed class Background {
         companion object
     }
     
+    /**
+     * Every main picture over the drawn background `name`, one of
+     * [`background_designs`].
+     */
+    data class Pattern(
+        val `name`: kotlin.String) : Background()
+        
+    {
+        
+
+        companion object
+    }
+    
 
     
 
@@ -19901,6 +20016,9 @@ public object FfiConverterTypeBackground : FfiConverterRustBuffer<Background>{
                 )
             3 -> Background.Blur(
                 FfiConverterDouble.read(buf),
+                )
+            4 -> Background.Pattern(
+                FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
@@ -19927,6 +20045,13 @@ public object FfiConverterTypeBackground : FfiConverterRustBuffer<Background>{
                 + FfiConverterDouble.allocationSize(value.`blur`)
             )
         }
+        is Background.Pattern -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`name`)
+            )
+        }
     }
 
     override fun write(value: Background, buf: ByteBuffer) {
@@ -19943,6 +20068,11 @@ public object FfiConverterTypeBackground : FfiConverterRustBuffer<Background>{
             is Background.Blur -> {
                 buf.putInt(3)
                 FfiConverterDouble.write(value.`blur`, buf)
+                Unit
+            }
+            is Background.Pattern -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`name`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -23493,6 +23623,34 @@ public object FfiConverterSequenceTypeAnimationPreset: FfiConverterRustBuffer<Li
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeBackgroundDesign: FfiConverterRustBuffer<List<BackgroundDesign>> {
+    override fun read(buf: ByteBuffer): List<BackgroundDesign> {
+        val len = buf.getInt()
+        return List<BackgroundDesign>(len) {
+            FfiConverterTypeBackgroundDesign.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<BackgroundDesign>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeBackgroundDesign.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<BackgroundDesign>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeBackgroundDesign.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeCanvasPoint: FfiConverterRustBuffer<List<CanvasPoint>> {
     override fun read(buf: ByteBuffer): List<CanvasPoint> {
         val len = buf.getInt()
@@ -24998,6 +25156,36 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
+         * The drawn background `name`, `width` by `height`, for its picker tile.
+         * `None` for a name the app does not ship.
+         */ fun `backgroundDesignPoster`(`name`: kotlin.String, `width`: kotlin.UInt, `height`: kotlin.UInt): Frame? {
+            return FfiConverterOptionalTypeFrame.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_background_design_poster(
+    
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterUInt.lower(`width`),
+        FfiConverterUInt.lower(`height`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Every drawn background, in picker order.
+         */ fun `backgroundDesigns`(): List<BackgroundDesign> {
+            return FfiConverterSequenceTypeBackgroundDesign.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_background_designs(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
          * Draw every bundled effect's card live on this device's GPU, and play
          * grids of them at the preview rate, and say what it cost, one
          * `PREVIEWBENCH` line each. It waits for the GPU: call it off the main
@@ -25039,6 +25227,23 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
         
         FfiConverterString.lower(`root`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * [`create_project`] with the canvas in `ratio`, one of
+         * [`new_project_ratios`].
+         */
+    @Throws(EditorException::class) fun `createProjectIn`(`root`: kotlin.String, `ratio`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_create_project_in(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`ratio`),_status)
 }
     )
     }
@@ -25337,6 +25542,20 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterSequenceTypeMaskShapeChoice.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The ratios a new project can start in: the ones the editor offers,
+         * Original first, none chosen.
+         */ fun `newProjectRatios`(): List<CanvasRatio> {
+            return FfiConverterSequenceTypeCanvasRatio.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_new_project_ratios(
     
         _status)
 }
@@ -26020,6 +26239,41 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * How long ago a project saved at `modified_ms` was edited, as its card
+         * says it at `now_ms`, both milliseconds since 1970.
+         */ fun `editedLabel`(`modifiedMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_edited_label(
+    
+        
+        FfiConverterLong.lower(`modifiedMs`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The soft color behind the top of the home screen, from the last project's
+         * card picture as `rgba`, `width` by `height` opaque sRGB pixels; a small
+         * copy is enough. The answer is a tiny picture to stretch over the screen,
+         * or `None` when the picture is too dark or gray to give one.
+         */ fun `projectGlow`(`width`: kotlin.UInt, `height`: kotlin.UInt, `rgba`: kotlin.ByteArray): Frame? {
+            return FfiConverterOptionalTypeFrame.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_project_glow(
+    
+        
+        FfiConverterUInt.lower(`width`),
+        FfiConverterUInt.lower(`height`),
+        FfiConverterByteArray.lower(`rgba`),_status)
 }
     )
     }

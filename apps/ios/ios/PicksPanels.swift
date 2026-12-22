@@ -119,7 +119,7 @@ private struct PickRows: View {
                         Button {
                             model.removePick(clip, target, frameUs: row.frameUs)
                         } label: {
-                            Image(systemName: "xmark").font(.caption2)
+                            HugeIcon("close", size: 14)
                         }
                         .accessibilityLabel("Take this pick out")
                     }

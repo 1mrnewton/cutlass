@@ -311,7 +311,7 @@ private struct CurvePage: View {
                                 with: .color(.yellow), lineWidth: 1.5)
                         }
                     } else {
-                        Image(systemName: "nosign").foregroundStyle(.white.opacity(0.6))
+                        HugeIcon("unavailable").foregroundStyle(.white.opacity(0.6))
                     }
                 }
                 .frame(width: 56, height: 44)

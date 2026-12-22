@@ -66,14 +66,41 @@ struct EditorScreen: View {
         case text(String?)
     }
 
-    init(project: ProjectSummary, home: @escaping () -> Void) {
+    /// Clips picked at home, waiting for the project to open.
+    @State private var bringing: [PickedMedia]
+    /// The tool tapped on the Tools tab, waiting for its clip or its words.
+    @State private var starting: QuickTool?
+
+    init(
+        project: ProjectSummary, bringing: [PickedMedia] = [], tool: QuickTool? = nil,
+        home: @escaping () -> Void
+    ) {
         name = project.name
+        _starting = State(initialValue: tool)
+        _bringing = State(initialValue: bringing)
         self.home = home
         _model = State(initialValue: EditorModel(project: project.path))
     }
 
     var body: some View {
         editor
+            .onChange(of: model.isOpening, initial: true) { _, opening in
+                guard !opening else { return }
+                if starting?.kind == .textToSpeech {
+                    model.say("Type the words to say, then tap the check")
+                    panel = .text(nil)
+                }
+                guard !bringing.isEmpty else { return }
+                let items = bringing
+                bringing = []
+                // A new cut starts at its beginning with nothing selected.
+                importEach(items, inPlace: .main, then: {
+                    model.selectedClip = nil
+                    startTool()
+                }) {
+                    model.importFile(at: $0, libraryId: $1)
+                }
+            }
             .task { if PicksBench.steps != nil { await PicksBench.run(model) } }
         #if DEBUG
             .task {
@@ -84,21 +111,49 @@ struct EditorScreen: View {
         #endif
     }
 
+    /// Open the tool picked on the Tools tab on the clip just brought in. A
+    /// clip that did not come in has said why already.
+    private func startTool() {
+        guard let tool = starting else { return }
+        starting = nil
+        guard let clip = model.lanes.first(where: \.main)?.clips.first else { return }
+        model.selectedClip = clip.id
+        if tool.kind == .captions {
+            model.autoCaptions()
+        } else {
+            use(ToolItem(kind: tool.kind, label: tool.name, ready: true, opens: nil))
+        }
+    }
+
+    /// The words are in: go on to the voice when that is what they are for.
+    private func closeText() {
+        let says = starting?.kind == .textToSpeech
+        starting = nil
+        panel = says && model.selectedClip != nil ? .textToSpeech : nil
+    }
+
+    /// The system's bar over the editor: Home, the project's name, Export.
     private var editor: some View {
-        VStack(spacing: 0) {
-            TitleBar(title: name, background: Color(white: 0.06)) {
-                Button {
-                    model.pause()
-                    home()
-                } label: {
-                    HugeIcon("home")
-                        .foregroundStyle(Palette.text)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+        NavigationStack {
+            workspace
+                .navigationTitle(name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            model.pause()
+                            home()
+                        } label: { HugeIcon("home") }
+                            .tint(.white)
+                            .accessibilityLabel("Home")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) { exportButton }
                 }
-                .accessibilityLabel("Home")
-            }
-            .overlay(alignment: .trailing) { exportButton }
+        }
+    }
+
+    private var workspace: some View {
+        VStack(spacing: 0) {
             preview
             transport
             CompoundStrip(model: model)
@@ -239,20 +294,19 @@ struct EditorScreen: View {
 
     /// Export, top right as in the reference phone editor.
     private var exportButton: some View {
-        Button {
+        let ready = model.hasClips && !model.isOpening
+        return Button {
             model.pause()
             exporting = true
         } label: {
             Text("Export")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Palette.exportInk)
-                .padding(.horizontal, 12)
-                .frame(height: 30)
-                .background(Palette.export, in: Capsule())
-                .opacity(model.hasClips ? 1 : 0.4)
+                .fontWeight(.semibold)
+                .foregroundStyle(ready ? Palette.exportInk : Palette.muted)
         }
-        .disabled(!model.hasClips || model.isOpening)
-        .padding(.trailing, 12)
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .tint(Palette.export)
+        .disabled(!ready)
     }
 
     private var preview: some View {
@@ -535,7 +589,7 @@ struct EditorScreen: View {
             TransitionsPanel(model: model) { self.panel = nil }
                 .transition(.move(edge: .bottom))
         } else if case let .text(clip) = panel {
-            TextPanel(model: model, clip: clip) { self.panel = nil }
+            TextPanel(model: model, clip: clip, close: closeText)
                 .id(clip ?? "new")
                 .transition(.move(edge: .bottom))
         } else if let panel, let clip = model.selection {
@@ -740,6 +794,7 @@ struct EditorScreen: View {
     /// placed there, with no copy.
     private func importEach(
         _ items: [PickedMedia], inPlace: EditorModel.Placement? = nil,
+        then done: @escaping () -> Void = {},
         use: @escaping (URL, String?) -> Void
     ) {
         guard !items.isEmpty else { return }
@@ -763,7 +818,10 @@ struct EditorScreen: View {
                     model.show(error)
                 }
             }
-            model.afterSent { model.endImport() }
+            model.afterSent {
+                model.endImport()
+                done()
+            }
         }
     }
 }

@@ -40,9 +40,8 @@ struct MediaBrowser: View {
     @State private var scrollTarget: String?
     /// The Files picker is open.
     @State private var importingFiles = false
-
-    /// The browser's coordinate space, which tiles report their frames in.
-    static let space = "mediaBrowser"
+    /// The list of albums is open.
+    @State private var showsSources = false
 
     init(
         most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
@@ -85,7 +84,6 @@ struct MediaBrowser: View {
                 .id(previewing.localIdentifier)
             }
         }
-        .coordinateSpace(.named(Self.space))
         .overlay(alignment: .bottom) {
             if let notice {
                 Text(notice)
@@ -99,6 +97,15 @@ struct MediaBrowser: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: notice)
+        .sheet(isPresented: $showsSources) {
+            LibrarySourceSheet(
+                title: "Show from", library: library, kinds: Array(kinds.tabs.prefix(1))
+            ) { tab, album in
+                library.tab = tab
+                library.album = album
+                showsSources = false
+            }
+        }
         .fileImporter(
             isPresented: $importingFiles, allowedContentTypes: fileTypes,
             allowsMultipleSelection: most != 1
@@ -131,96 +138,80 @@ struct MediaBrowser: View {
     }
 
     private var browser: some View {
-        VStack(spacing: 0) {
-            header
-            switch library.access {
-            case .notAsked: askFirst
-            case .none: Color.clear.onAppear(perform: useSystemPicker)
-            case .all, .some:
-                if kinds.tabs.count > 1 { tabs }
-                if library.access == .some { someBanner }
-                if library.tab == .albums && library.album == nil {
-                    albumList
-                } else {
+        NavigationStack {
+            VStack(spacing: 0) {
+                switch library.access {
+                case .notAsked: askFirst
+                case .none: Color.clear.onAppear(perform: useSystemPicker)
+                case .all, .some:
                     grid
+                    if !picks.isEmpty { addBar }
                 }
-                if !picks.isEmpty { addBar }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(white: 0.06))
+            .animation(.easeOut(duration: 0.15), value: picks.isEmpty)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { header }
         }
-        .background(Color(white: 0.06))
-        .animation(.easeOut(duration: 0.15), value: picks.isEmpty)
     }
 
-    private var header: some View {
-        ZStack {
-            Text(library.album?.title ?? title)
-                .font(.headline)
-                .foregroundStyle(Palette.text)
-                .lineLimit(1)
-                .padding(.horizontal, 52)
-            HStack {
-                if library.album != nil {
-                    Button { library.album = nil } label: {
-                        HugeIcon("chevronLeft")
-                            .foregroundStyle(Palette.text)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Albums")
-                } else {
-                    Button(action: close) {
-                        HugeIcon("close")
-                            .foregroundStyle(Palette.text)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Close")
-                }
-                Spacer()
-                Button { importingFiles = true } label: {
-                    HugeIcon("folder")
-                        .foregroundStyle(Palette.text)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
+    /// Close, what the grid shows, and Files, in the system's bar, which
+    /// draws the glass and the blur the grid scrolls into.
+    @ToolbarContentBuilder private var header: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button(action: close) { HugeIcon("close") }
+                .tint(.white)
+                .accessibilityLabel("Close")
+        }
+        ToolbarItem(placement: .principal) {
+            if library.access == .all || library.access == .some { tabs }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { importingFiles = true } label: { HugeIcon("folder") }
+                .tint(.white)
                 .accessibilityLabel("Files")
                 .accessibilityHint("Pick from the Files app")
-            }
-        }
-        .padding(.horizontal, 6)
-        .frame(height: 48)
-    }
-
-    private var title: String {
-        switch kinds {
-        case .all: "Add media"
-        case .videos: "Choose a video"
-        case .photos: "Choose a photo"
         }
     }
 
+    /// The first kind also stands for the albums: its name is the open
+    /// album's, and a tap while it shows opens the list of them.
     private var tabs: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 20) {
             ForEach(kinds.tabs) { tab in
-                let on = library.tab == tab
+                let first = tab == kinds.tabs.first
+                let on = library.tab == tab || (first && library.tab == .albums)
                 Button {
-                    library.tab = tab
+                    if first && on { showsSources = true } else { library.tab = tab }
                 } label: {
-                    VStack(spacing: 6) {
-                        Text(tab.rawValue)
-                            .font(.subheadline.weight(on ? .semibold : .regular))
-                            .foregroundStyle(on ? Palette.text : Palette.muted)
+                    HStack(spacing: 4) {
+                        AtMost(width: kinds.tabs.count > 1 ? 84 : 200) {
+                            Text(first ? library.album?.title ?? tab.rawValue : tab.rawValue)
+                                .font(.subheadline.weight(on ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
+                        if first {
+                            HugeIcon("chevron", size: 14)
+                                .rotationEffect(.degrees(90))
+                        }
+                    }
+                    .foregroundStyle(on ? Palette.text : Palette.onGlow)
+                    .frame(height: 44)
+                    .overlay(alignment: .bottom) {
                         Capsule()
                             .fill(on ? Palette.text : .clear)
                             .frame(width: 18, height: 2.5)
+                            .padding(.bottom, 4)
                     }
+                    .contentShape(Rectangle())
                 }
                 .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityHint(first && on ? "Shows your albums" : "")
             }
-            Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        // The bar has one height at every text size.
+        .dynamicTypeSize(.large)
     }
 
     /// Limited access: say so, and offer to change the chosen items.
@@ -281,6 +272,7 @@ struct MediaBrowser: View {
             } else {
                 ScrollViewReader { scroller in
                 ScrollView {
+                    if library.access == .some { someBanner }
                     LazyVGrid(
                         columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 4),
                         spacing: 2
@@ -300,7 +292,7 @@ struct MediaBrowser: View {
                             )
                             .opacity(showing == id ? 0 : 1)
                             .onGeometryChange(for: CGRect.self) { proxy in
-                                proxy.frame(in: .named(Self.space))
+                                proxy.frame(in: .global)
                             } action: { frame in
                                 frames.frames[id] = frame
                             }
@@ -311,58 +303,20 @@ struct MediaBrowser: View {
                     .padding(.bottom, picks.isEmpty ? 0 : 8)
                 }
                 .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .named(Self.space))
+                    proxy.frame(in: .global)
                 } action: { frame in
                     frames.grid = frame
                 }
+                .softTitleEdge()
+                // Another kind or album starts at its newest item.
+                .id(library.album?.id ?? library.tab.rawValue)
                 .onChange(of: scrollTarget) { _, target in
                     guard let target else { return }
-                    scroller.scrollTo(target, anchor: .center)
+                    // Only as far as it takes: centering a tile near the top
+                    // leaves a gap under the bar on iOS 27.
+                    scroller.scrollTo(target)
                     scrollTarget = nil
                 }
-                }
-            }
-        }
-        .frame(maxHeight: .infinity)
-    }
-
-    /// The albums, each with its newest picture, name and count.
-    private var albumList: some View {
-        Group {
-            if library.albums.isEmpty {
-                Text("No albums")
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.muted)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(library.albums) { album in
-                            Button { library.album = album } label: {
-                                HStack(spacing: 12) {
-                                    AssetThumbnail(asset: album.cover, side: 64, thumbnails: library.thumbnails)
-                                        .frame(width: 64, height: 64)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(album.title)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(Palette.text)
-                                            .lineLimit(1)
-                                        Text("\(album.count)")
-                                            .font(.footnote.monospacedDigit())
-                                            .foregroundStyle(Palette.muted)
-                                    }
-                                    Spacer()
-                                    HugeIcon("chevron", size: 16)
-                                        .foregroundStyle(Palette.faint)
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(album.title), \(album.count) items")
-                        }
-                    }
                 }
             }
         }
@@ -440,9 +394,146 @@ struct MediaBrowser: View {
     }
 }
 
+/// Its content's own width up to a limit. The bar gives its middle all the
+/// width it asks for, so a long album name would run under the buttons.
+private struct AtMost: Layout {
+    let width: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let own = content.sizeThatFits(.unspecified)
+        return own.width <= width ? own : content.sizeThatFits(.init(width: width, height: nil))
+    }
+
+    func placeSubviews(
+        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+        subviews.first?.place(at: bounds.origin, proposal: .init(bounds.size))
+    }
+}
+
+/// Which items a screen shows: a kind, the Files app, or an album. The
+/// system's own sheet, bar and list, so it looks and closes like every other
+/// sheet on the phone; it floats at half height and stays there.
+struct LibrarySourceSheet: View {
+    let title: String
+    let library: MediaLibrary
+    let kinds: [MediaLibrary.Tab]
+    /// Open the Files app; nil where the screen has its own button for it.
+    var files: (() -> Void)?
+    let choose: (MediaLibrary.Tab, MediaLibrary.Album?) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(kinds) { kindRow($0) }
+                    if let files {
+                        Button(action: files) { label("Files", icon: "folder", chosen: false) }
+                    }
+                }
+                if !library.albums.isEmpty {
+                    Section("Albums") {
+                        ForEach(library.albums) { albumRow($0) }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if #available(iOS 26, *) {
+                        Button(role: .close) { dismiss() }
+                    } else {
+                        Button("Close") { dismiss() }
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear { library.readAlbums() }
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func kindRow(_ tab: MediaLibrary.Tab) -> some View {
+        let chosen = library.album == nil && library.tab == tab
+        let icon = switch tab {
+        case .recents: "clock"
+        case .videos: "video"
+        case .photos: "photo"
+        case .albums: "rectangle.stack"
+        }
+        return Button { choose(tab, nil) } label: {
+            label(tab.rawValue, icon: icon, chosen: chosen)
+        }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func albumRow(_ album: MediaLibrary.Album) -> some View {
+        let chosen = library.album?.id == album.id
+        return Button { choose(.albums, album) } label: {
+            AlbumRow(album: album, thumbnails: library.thumbnails) {
+                if chosen { chosenMark }
+            }
+        }
+        .accessibilityLabel("\(album.title), \(album.count) items")
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func label(_ title: String, icon: String, chosen: Bool) -> some View {
+        HStack {
+            Label {
+                Text(title).foregroundStyle(Palette.text)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(Palette.onGlow)
+            }
+            Spacer()
+            if chosen { chosenMark }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var chosenMark: some View {
+        Image(systemName: "checkmark")
+            .fontWeight(.semibold)
+            .foregroundStyle(Palette.accent)
+            .accessibilityHidden(true)
+    }
+}
+
+/// An album's newest picture, name and count, and what follows them.
+struct AlbumRow<Trailing: View>: View {
+    let album: MediaLibrary.Album
+    let thumbnails: PHCachingImageManager
+    @ViewBuilder let trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AssetThumbnail(asset: album.cover, side: 64, thumbnails: thumbnails)
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(album.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                Text("\(album.count)")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(Palette.onGlow)
+            }
+            Spacer()
+            trailing
+        }
+        .contentShape(Rectangle())
+    }
+}
+
 /// One library item: its picture, its length when it is a video, and its
 /// pick number.
-private struct LibraryTile: View {
+struct LibraryTile: View {
     let asset: PHAsset
     let number: UInt32?
     /// A clip in the project plays this item already.
@@ -450,6 +541,8 @@ private struct LibraryTile: View {
     /// The trimmed part of a video, when it has one.
     let part: ClipPart?
     let showsCircle: Bool
+    /// The tile's width in points, for how sharp a picture to ask for.
+    var side: CGFloat = 110
     let thumbnails: PHCachingImageManager
     let tap: () -> Void
     /// Open the item in the previewer.
@@ -458,7 +551,7 @@ private struct LibraryTile: View {
     var body: some View {
         Palette.lane
                 .aspectRatio(1, contentMode: .fit)
-                .overlay { AssetThumbnail(asset: asset, side: 110, thumbnails: thumbnails) }
+                .overlay { AssetThumbnail(asset: asset, side: side, thumbnails: thumbnails) }
                 .clipped()
                 .overlay {
                     if number != nil { Color.black.opacity(0.35) }
@@ -547,7 +640,7 @@ private struct LibraryTile: View {
 
 /// A library item's picture, filled to its frame; `side` is the frame's
 /// width in points. Nothing is drawn for no item.
-private struct AssetThumbnail: View {
+struct AssetThumbnail: View {
     let asset: PHAsset?
     let side: CGFloat
     let thumbnails: PHCachingImageManager
@@ -625,15 +718,16 @@ enum PickedMedia {
 extension View {
     /// Open Cutlass's media browser while `isPresented` is set, or the
     /// system picker when the library is closed to Cutlass. `picked` gets
-    /// the items in the order they were picked.
+    /// the items in the order they were picked; with `afterClosing`, once
+    /// the browser is gone, for a screen that then opens a cover of its own.
     func mediaBrowser(
         isPresented: Binding<Bool>, most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
         inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
-        picked: @escaping ([PickedMedia]) -> Void
+        afterClosing: Bool = false, picked: @escaping ([PickedMedia]) -> Void
     ) -> some View {
         modifier(MediaBrowserPresenter(
             isPresented: isPresented, most: most, kinds: kinds, inProject: inProject,
-            trims: trims, picked: picked))
+            trims: trims, afterClosing: afterClosing, picked: picked))
     }
 }
 
@@ -643,8 +737,11 @@ private struct MediaBrowserPresenter: ViewModifier {
     let kinds: MediaLibrary.Kinds
     let inProject: () -> Set<String>
     let trims: Bool
+    let afterClosing: Bool
     let picked: ([PickedMedia]) -> Void
 
+    /// The items picked, kept until the browser is gone.
+    @State private var waiting: [PickedMedia] = []
     @State private var browsing = false
     @State private var system = false
     /// The browser closed because access was refused: open the system
@@ -673,6 +770,11 @@ private struct MediaBrowserPresenter: ViewModifier {
                 picked(items.map(PickedMedia.system))
             }
             .fullScreenCover(isPresented: $browsing, onDismiss: {
+                if !waiting.isEmpty {
+                    let items = waiting
+                    waiting = []
+                    picked(items)
+                }
                 if systemAfterBrowser {
                     systemAfterBrowser = false
                     system = true
@@ -682,7 +784,7 @@ private struct MediaBrowserPresenter: ViewModifier {
                     most: most, kinds: kinds, inProject: inProject, trims: trims,
                     add: { items in
                         browsing = false
-                        picked(items)
+                        if afterClosing { waiting = items } else { picked(items) }
                     },
                     close: { browsing = false },
                     useSystemPicker: {

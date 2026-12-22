@@ -567,6 +567,7 @@ dependencies = [
  "cutlass-audio",
  "cutlass-av1",
  "cutlass-avi",
+ "cutlass-backgrounds",
  "cutlass-caf",
  "cutlass-captions",
  "cutlass-codec",
@@ -769,6 +770,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-backgrounds"
+version = "0.9.1"
+dependencies = [
+ "cutlass-decode",
+ "cutlass-encode",
+ "cutlass-model",
+ "cutlass-png",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cutlass-caf"
 version = "0.9.1"
 dependencies = [
@@ -906,6 +919,7 @@ name = "cutlass-eval"
 version = "0.9.1"
 dependencies = [
  "cutlass-audio",
+ "cutlass-backgrounds",
  "cutlass-captions",
  "cutlass-codec",
  "cutlass-color",
@@ -995,6 +1009,7 @@ dependencies = [
  "cutlass-audio",
  "cutlass-av1",
  "cutlass-avi",
+ "cutlass-backgrounds",
  "cutlass-caf",
  "cutlass-codec",
  "cutlass-container",

@@ -47,11 +47,12 @@ final class MediaLibrary {
     enum Kinds {
         case all, videos, photos
 
+        /// The kinds to switch between; albums are chosen from a sheet.
         var tabs: [Tab] {
             switch self {
-            case .all: [.recents, .videos, .photos, .albums]
-            case .videos: [.videos, .albums]
-            case .photos: [.photos, .albums]
+            case .all: [.recents, .videos, .photos]
+            case .videos: [.videos]
+            case .photos: [.photos]
             }
         }
     }
@@ -111,6 +112,12 @@ final class MediaLibrary {
         var byId: [String: PHAsset] = [:]
         found.enumerateObjects { asset, _, _ in byId[asset.localIdentifier] = asset }
         return ids.compactMap { byId[$0] }
+    }
+
+    /// Read the albums for a list shown apart from the Albums tab.
+    func readAlbums() {
+        guard access == .all || access == .some else { return }
+        albums = findAlbums()
     }
 
     private func start() {

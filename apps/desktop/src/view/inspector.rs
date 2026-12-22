@@ -1633,7 +1633,10 @@ fn canvas(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection
         later_row(ui, "Canvas");
         return;
     }
-    let on = !inspection.letterbox.is_empty();
+    let design = shell
+        .letterbox_pattern()
+        .map(|pattern| pattern.name.clone());
+    let on = design.is_some() || !inspection.letterbox.is_empty();
     let header = section(ui, state, "canvas", "Canvas", Some((on, true)), false);
     if header.toggled {
         let color = if on { "" } else { "#000000" };
@@ -1641,16 +1644,27 @@ fn canvas(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection
     }
     if header.open {
         body(ui, |ui| {
-            let picked = setting_row(shell, ui, KeyedSetting::CanvasColor, on, |ui| {
-                color_row(ui, state, "canvas-color", "Color", &inspection.letterbox)
-            });
-            if let Some(color) = picked {
-                send(shell, |shell| shell.set_letterbox(&color));
+            if super::backgrounds::designs_shown(ui, state, design.is_some()) {
+                super::backgrounds::designs(shell, ui, state, design.as_deref());
+            } else {
+                // A color kept under a design is not the one on screen.
+                let color = if design.is_some() {
+                    ""
+                } else {
+                    &inspection.letterbox
+                };
+                let keyed = on && design.is_none();
+                let picked = setting_row(shell, ui, KeyedSetting::CanvasColor, keyed, |ui| {
+                    color_row(ui, state, "canvas-color", "Color", color)
+                });
+                if let Some(color) = picked {
+                    send(shell, |shell| shell.set_letterbox(&color));
+                }
             }
             ui.add_space(6.0);
             let button = ui::Button::new("Apply to all")
                 .text_size(12.0)
-                .tip("Give every movie clip on this row this canvas colour");
+                .tip("Give every movie clip on this row this canvas");
             if ui.add(button).clicked() {
                 send(shell, Shell::apply_letterbox_to_all);
             }
@@ -4407,7 +4421,7 @@ struct CatalogPage {
 
 /// The side of a catalog tile, and the gap between two.
 pub(super) const CATALOG_TILE: f32 = 60.0;
-const CATALOG_GAP: f32 = 6.0;
+pub(super) const CATALOG_GAP: f32 = 6.0;
 /// Tile pictures drawn in one frame; the rest follow in the next.
 const TILES_PER_FRAME: usize = 4;
 

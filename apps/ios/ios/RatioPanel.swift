@@ -32,7 +32,7 @@ struct RatioPanel: View {
 }
 
 /// One ratio: its frame outlined inside a square, and its name under it.
-private struct RatioTile: View {
+struct RatioTile: View {
     let ratio: CanvasRatio
 
     private static let box: CGFloat = 34
@@ -50,10 +50,6 @@ private struct RatioTile: View {
         }
         .foregroundStyle(ratio.chosen ? Palette.accent : Palette.text)
         .frame(width: 60, height: 64)
-        .background(
-            Color(white: ratio.chosen ? 0.2 : 0.15),
-            in: RoundedRectangle(cornerRadius: 6)
-        )
         .contentShape(Rectangle())
     }
 
@@ -63,5 +59,68 @@ private struct RatioTile: View {
         let height = CGFloat(max(ratio.height, 1))
         let scale = Self.box / max(width, height)
         return CGSize(width: max(width * scale, 6), height: max(height * scale, 6))
+    }
+}
+
+extension View {
+    /// The short sheet that asks for a new project's shape. `start` runs
+    /// with the tapped ratio once the sheet is gone, as the editor cannot
+    /// cover a sheet that is up.
+    func newProjectRatio(
+        isPresented: Binding<Bool>, start: @escaping (String) -> Void
+    ) -> some View {
+        modifier(NewProjectRatio(isPresented: isPresented, start: start))
+    }
+}
+
+private struct NewProjectRatio: ViewModifier {
+    @Binding var isPresented: Bool
+    let start: (String) -> Void
+    @State private var tapped: String?
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented) {
+            if let ratio = tapped {
+                tapped = nil
+                start(ratio)
+            }
+        } content: { sheet }
+    }
+
+    /// The editor's own ratios and tiles. A tap starts the project.
+    private var sheet: some View {
+        NavigationStack {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(newProjectRatios(), id: \.ratio) { ratio in
+                        Button {
+                            tapped = ratio.ratio
+                            isPresented = false
+                        } label: { RatioTile(ratio: ratio) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(ratio.label)
+                            .accessibilityHint("Starts a new project")
+                    }
+                }
+            }
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .scrollIndicators(.hidden)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .padding(.top, 8)
+            .navigationTitle("Aspect ratio")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if #available(iOS 26, *) {
+                        Button(role: .close) { isPresented = false }
+                    } else {
+                        Button("Close") { isPresented = false }
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.height(152)])
+        .presentationDragIndicator(.visible)
     }
 }

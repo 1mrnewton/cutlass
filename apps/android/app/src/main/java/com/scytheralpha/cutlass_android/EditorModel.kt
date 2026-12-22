@@ -74,6 +74,7 @@ import uniffi.cutlass_ffi_bindings.flingStart
 import uniffi.cutlass_ffi_bindings.flingStep
 import uniffi.cutlass_ffi_bindings.maskShapes
 import uniffi.cutlass_ffi_bindings.downloadSpeechModelOf
+import uniffi.cutlass_ffi_bindings.backgroundDesignPoster as drawDesignPoster
 import uniffi.cutlass_ffi_bindings.filterPoster as drawFilterPoster
 import uniffi.cutlass_ffi_bindings.Font as FaceInfo
 
@@ -694,6 +695,24 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                     runCatching { drawFilterPoster(filter, 120u, 120u)?.bitmap() }.getOrNull()
                 }
                 if (image != null) filterPosters[filter] = image
+            }
+        }
+        return null
+    }
+
+    /** Drawn background tiles, each drawn once off the main thread. */
+    private val designPosters = mutableStateMapOf<String, ImageBitmap>()
+    private val drawingDesigns = mutableSetOf<String>()
+
+    /** The tile picture for the drawn background `name`, or null until it has been drawn. */
+    fun designPoster(name: String): ImageBitmap? {
+        designPosters[name]?.let { return it }
+        if (drawingDesigns.add(name)) {
+            scope.launch {
+                val image = withContext(Dispatchers.Default) {
+                    runCatching { drawDesignPoster(name, 156u, 156u)?.bitmap() }.getOrNull()
+                }
+                if (image != null) designPosters[name] = image
             }
         }
         return null

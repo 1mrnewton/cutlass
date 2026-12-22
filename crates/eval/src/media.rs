@@ -1436,6 +1436,10 @@ pub(crate) fn backdrop_for(
         let image = canvas_image(canvas, media, clips, width, height);
         return image_backdrop(canvas, image);
     }
+    if canvas.kind == "canvas_pattern" {
+        let image = canvas_pattern(canvas, clips, width, height);
+        return image_backdrop(canvas, image);
+    }
     segment_backdrop(canvas, width, height)
 }
 
@@ -1472,6 +1476,43 @@ fn canvas_image(
         decoded
     };
     cover(&decoded, width, height)
+}
+
+/// The most drawn backgrounds kept at once. Each is a whole canvas of
+/// pixels, so trying many in a row must not keep them all.
+const KEPT_PATTERNS: usize = 8;
+
+/// A `canvas_pattern`'s background drawn at the canvas size, drawn once and
+/// kept: it is a still picture, so playing and dragging reuse it.
+fn canvas_pattern(
+    canvas: &MaterialCanvas,
+    clips: &mut OpenClips,
+    width: u32,
+    height: u32,
+) -> Option<CpuBytes> {
+    let pattern = canvas.pattern.as_ref()?;
+    // The recipe's debug text names every number in it, so equal recipes
+    // share one picture.
+    let key = format!("pattern:{width}x{height}:{pattern:?}");
+    if let Some(cached) = clips.images.get(&key) {
+        return Some(cached.clone());
+    }
+    let drawn = CpuBytes::new(
+        width,
+        height,
+        cutlass_backgrounds::draw(pattern, width, height),
+    )
+    .ok()?;
+    let kept = clips
+        .images
+        .keys()
+        .filter(|key| key.starts_with("pattern:"))
+        .count();
+    if kept >= KEPT_PATTERNS {
+        clips.images.retain(|key, _| !key.starts_with("pattern:"));
+    }
+    clips.images.insert(key, drawn.clone());
+    Some(drawn)
 }
 
 fn decode_canvas_image(media: &ReaderFactory, path: &str) -> Option<CpuBytes> {
@@ -1708,7 +1749,9 @@ impl Placed<'_> {
                 None,
             ),
             Backdrop::Blur(radius) => (None, Some(*radius)),
-            Backdrop::Image(_) => return None,
+            // A picture the size of the canvas, drawn pixel for pixel
+            // under the clip, so a video over it stays on the GPU.
+            Backdrop::Image(image) => (Some(GpuLayer::canvas_picture(image.clone())), None),
         };
         let (source, width, height) = match self.source.decoded_at(time).ok()? {
             // A still is the RGBA its CPU path draws, converted once and

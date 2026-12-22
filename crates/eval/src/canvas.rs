@@ -5,7 +5,8 @@
 //! different object: `canvas_color` fills that segment's letterbox,
 //! `canvas_blur` covers the canvas with a blurred copy of the picture, and
 //! `canvas_image` covers it with the named still. The fitted picture is then
-//! drawn over that backdrop. A blur of zero is a sharp cover. The radius is
+//! drawn over that backdrop. `canvas_pattern` covers it with a background
+//! drawn from its stored recipe, once for each canvas size. A blur of zero is a sharp cover. The radius is
 //! `blur` times the short side, clamped to that side.
 
 use cutlass_model::MaterialCanvas;
@@ -64,9 +65,10 @@ pub(crate) fn segment_backdrop(canvas: &MaterialCanvas, width: u32, height: u32)
     }
 }
 
-/// `canvas_image` once the still has been opened. A missing still uses the color.
+/// `canvas_image` once the still has been opened, or `canvas_pattern` once
+/// it has been drawn. A missing picture uses the color.
 pub(crate) fn image_backdrop(canvas: &MaterialCanvas, image: Option<CpuBytes>) -> Backdrop {
-    if canvas.kind != "canvas_image" {
+    if canvas.kind != "canvas_image" && canvas.kind != "canvas_pattern" {
         return Backdrop::None;
     }
     match image {

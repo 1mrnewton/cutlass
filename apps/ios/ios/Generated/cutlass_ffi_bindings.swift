@@ -8063,6 +8063,75 @@ nonisolated public func FfiConverterTypeAnimationPreset_lower(_ value: Animation
 
 
 /**
+ * A drawn background the picker offers.
+ */
+nonisolated public struct BackgroundDesign: Equatable, Hashable {
+    /**
+     * What [`Background::Pattern`] takes, and the tile's label.
+     */
+    public var name: String
+    /**
+     * The picker section it sits in.
+     */
+    public var group: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * What [`Background::Pattern`] takes, and the tile's label.
+         */name: String, 
+        /**
+         * The picker section it sits in.
+         */group: String) {
+        self.name = name
+        self.group = group
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension BackgroundDesign: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeBackgroundDesign: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BackgroundDesign {
+        return
+            try BackgroundDesign(
+                name: FfiConverterString.read(from: &buf), 
+                group: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BackgroundDesign, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.group, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeBackgroundDesign_lift(_ buf: RustBuffer) throws -> BackgroundDesign {
+    return try FfiConverterTypeBackgroundDesign.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeBackgroundDesign_lower(_ value: BackgroundDesign) -> RustBuffer {
+    return FfiConverterTypeBackgroundDesign.lower(value)
+}
+
+
+/**
  * A point on the canvas, in canvas pixels from the top left, y down.
  */
 nonisolated public struct CanvasPoint: Equatable, Hashable {
@@ -15848,6 +15917,12 @@ nonisolated public enum Background: Equatable, Hashable {
      */
     case blur(blur: Double
     )
+    /**
+     * Every main picture over the drawn background `name`, one of
+     * [`background_designs`].
+     */
+    case pattern(name: String
+    )
 
 
 
@@ -15877,6 +15952,9 @@ nonisolated public struct FfiConverterTypeBackground: FfiConverterRustBuffer {
         case 3: return .blur(blur: try FfiConverterDouble.read(from: &buf)
         )
         
+        case 4: return .pattern(name: try FfiConverterString.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -15897,6 +15975,11 @@ nonisolated public struct FfiConverterTypeBackground: FfiConverterRustBuffer {
         case let .blur(blur):
             writeInt(&buf, Int32(3))
             FfiConverterDouble.write(blur, into: &buf)
+            
+        
+        case let .pattern(name):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(name, into: &buf)
             
         }
     }
@@ -20113,6 +20196,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeAnimationPreset: FfiConve
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeBackgroundDesign: FfiConverterRustBuffer {
+    typealias SwiftType = [BackgroundDesign]
+
+    public static func write(_ value: [BackgroundDesign], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBackgroundDesign.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BackgroundDesign] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BackgroundDesign]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBackgroundDesign.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeCanvasPoint: FfiConverterRustBuffer {
     typealias SwiftType = [CanvasPoint]
 
@@ -21449,6 +21557,30 @@ nonisolated public func backgroundColors() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_background_colors(uniffiCallStatus
+    )
+})
+}
+/**
+ * The drawn background `name`, `width` by `height`, for its picker tile.
+ * `None` for a name the app does not ship.
+ */
+nonisolated public func backgroundDesignPoster(name: String, width: UInt32, height: UInt32) -> Frame?  {
+    return try!  FfiConverterOptionTypeFrame.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_background_design_poster(
+        FfiConverterString.lower(name),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),uniffiCallStatus
+    )
+})
+}
+/**
+ * Every drawn background, in picker order.
+ */
+nonisolated public func backgroundDesigns() -> [BackgroundDesign]  {
+    return try!  FfiConverterSequenceTypeBackgroundDesign.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_background_designs(uniffiCallStatus
     )
 })
 }
@@ -22882,6 +23014,12 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_background_colors() != 63200) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_background_design_poster() != 41616) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_background_designs() != 32017) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews() != 24905) {

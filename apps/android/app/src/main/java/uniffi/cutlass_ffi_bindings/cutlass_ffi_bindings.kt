@@ -817,6 +817,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_background_colors(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_background_design_poster(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_background_designs(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_clock(
@@ -2266,6 +2270,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_background_colors(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_background_design_poster(`name`: RustBuffer.ByValue,`width`: Int,`height`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_background_designs(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_bench_live_previews(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_clock(`timeUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2629,6 +2637,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_background_colors() and 0xFFFF) != 63200) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_background_design_poster() and 0xFFFF) != 41616) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_background_designs() and 0xFFFF) != 32017) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews() and 0xFFFF) != 24905) {
@@ -13917,6 +13931,53 @@ public object FfiConverterTypeAnimationPreset: FfiConverterRustBuffer<AnimationP
 
 
 /**
+ * A drawn background the picker offers.
+ */
+data class BackgroundDesign (
+    /**
+     * What [`Background::Pattern`] takes, and the tile's label.
+     */
+    var `name`: kotlin.String
+    , 
+    /**
+     * The picker section it sits in.
+     */
+    var `group`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBackgroundDesign: FfiConverterRustBuffer<BackgroundDesign> {
+    override fun read(buf: ByteBuffer): BackgroundDesign {
+        return BackgroundDesign(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BackgroundDesign) = (
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`group`)
+    )
+
+    override fun write(value: BackgroundDesign, buf: ByteBuffer) {
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`group`, buf)
+    }
+}
+
+
+
+/**
  * A point on the canvas, in canvas pixels from the top left, y down.
  */
 data class CanvasPoint (
@@ -19879,6 +19940,19 @@ sealed class Background {
         companion object
     }
     
+    /**
+     * Every main picture over the drawn background `name`, one of
+     * [`background_designs`].
+     */
+    data class Pattern(
+        val `name`: kotlin.String) : Background()
+        
+    {
+        
+
+        companion object
+    }
+    
 
     
 
@@ -19901,6 +19975,9 @@ public object FfiConverterTypeBackground : FfiConverterRustBuffer<Background>{
                 )
             3 -> Background.Blur(
                 FfiConverterDouble.read(buf),
+                )
+            4 -> Background.Pattern(
+                FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
@@ -19927,6 +20004,13 @@ public object FfiConverterTypeBackground : FfiConverterRustBuffer<Background>{
                 + FfiConverterDouble.allocationSize(value.`blur`)
             )
         }
+        is Background.Pattern -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`name`)
+            )
+        }
     }
 
     override fun write(value: Background, buf: ByteBuffer) {
@@ -19943,6 +20027,11 @@ public object FfiConverterTypeBackground : FfiConverterRustBuffer<Background>{
             is Background.Blur -> {
                 buf.putInt(3)
                 FfiConverterDouble.write(value.`blur`, buf)
+                Unit
+            }
+            is Background.Pattern -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`name`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -23493,6 +23582,34 @@ public object FfiConverterSequenceTypeAnimationPreset: FfiConverterRustBuffer<Li
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeBackgroundDesign: FfiConverterRustBuffer<List<BackgroundDesign>> {
+    override fun read(buf: ByteBuffer): List<BackgroundDesign> {
+        val len = buf.getInt()
+        return List<BackgroundDesign>(len) {
+            FfiConverterTypeBackgroundDesign.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<BackgroundDesign>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeBackgroundDesign.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<BackgroundDesign>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeBackgroundDesign.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeCanvasPoint: FfiConverterRustBuffer<List<CanvasPoint>> {
     override fun read(buf: ByteBuffer): List<CanvasPoint> {
         val len = buf.getInt()
@@ -24990,6 +25107,36 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterSequenceString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_background_colors(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The drawn background `name`, `width` by `height`, for its picker tile.
+         * `None` for a name the app does not ship.
+         */ fun `backgroundDesignPoster`(`name`: kotlin.String, `width`: kotlin.UInt, `height`: kotlin.UInt): Frame? {
+            return FfiConverterOptionalTypeFrame.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_background_design_poster(
+    
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterUInt.lower(`width`),
+        FfiConverterUInt.lower(`height`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Every drawn background, in picker order.
+         */ fun `backgroundDesigns`(): List<BackgroundDesign> {
+            return FfiConverterSequenceTypeBackgroundDesign.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_background_designs(
     
         _status)
 }

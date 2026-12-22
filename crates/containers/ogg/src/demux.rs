@@ -8,7 +8,7 @@
 //! on its last page. Reads then return one Opus or Vorbis packet per call
 //! in file order. Seek bisects on page granule positions.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Seek};
 
 use cutlass_codec::{
@@ -21,7 +21,7 @@ use cutlass_container::{
 
 use crate::error::{Fault, OggError};
 use crate::limits::{
-    MAX_LINK_PROBES, MAX_OPUS_PACKET_PER_STREAM, MAX_SEEK_PROBES, MAX_START_SCAN_BYTES,
+    MAX_GAPS, MAX_LINK_PROBES, MAX_OPUS_PACKET_PER_STREAM, MAX_SEEK_PROBES, MAX_START_SCAN_BYTES,
     MAX_TAIL_SCAN_BYTES, OPUS_PREROLL, OPUS_RATE,
 };
 use crate::logical::{Counters, Logical, Ready, State, Timing};
@@ -165,7 +165,7 @@ pub struct OggDemux<R> {
     streams: Vec<Stream>,
     kinds: Vec<Kind>,
     infos: Vec<Option<Info>>,
-    gaps: Vec<Gap>,
+    gaps: Gaps,
     ready: VecDeque<Ready>,
     replay: VecDeque<Page>,
     audio_start: u64,
@@ -181,6 +181,34 @@ pub struct OggDemux<R> {
     skipped: u64,
     seek_read: u64,
     last_seek: SeekCost,
+}
+
+/// Timeline jumps in the order they were met, each once however often a seek
+/// goes back over it. Past [`MAX_GAPS`] a new one is not kept.
+#[derive(Default)]
+struct Gaps {
+    list: Vec<Gap>,
+    seen: HashSet<(u32, i64, i64)>,
+}
+
+impl Gaps {
+    const fn key(gap: Gap) -> (u32, i64, i64) {
+        (gap.track().get(), gap.start(), gap.duration())
+    }
+
+    fn push(&mut self, gap: Gap) {
+        if self.list.len() < MAX_GAPS && self.seen.insert(Self::key(gap)) {
+            self.list.push(gap);
+        }
+    }
+
+    fn truncate(&mut self, keep: usize) {
+        while self.list.len() > keep {
+            if let Some(gap) = self.list.pop() {
+                self.seen.remove(&Self::key(gap));
+            }
+        }
+    }
 }
 
 /// Reading state a failed seek puts back.
@@ -363,7 +391,7 @@ impl<R: Read + Seek> OggDemux<R> {
             streams: Vec::new(),
             kinds,
             infos: Vec::new(),
-            gaps: Vec::new(),
+            gaps: Gaps::default(),
             ready: VecDeque::new(),
             replay,
             audio_start,
@@ -461,7 +489,7 @@ impl<R: Read + Seek> OggDemux<R> {
             }
         }
         self.ready.clear();
-        self.gaps.clear();
+        self.gaps = Gaps::default();
         self.counters = Counters::default();
         self.ignored_pages = 0;
         self.finished = false;
@@ -722,7 +750,7 @@ impl<R: Read + Seek> OggDemux<R> {
                 .collect(),
             ready: self.ready.clone(),
             finished: self.finished,
-            gaps: self.gaps.len(),
+            gaps: self.gaps.list.len(),
             counters: self.counters,
             ignored_pages: self.ignored_pages,
             crc_failures: self.crc_failures,
@@ -1125,9 +1153,7 @@ impl<R: Read> OggDemux<R> {
             let mut gaps = Vec::new();
             let result = opus.take_page(&page, &mut out, &mut gaps, &mut self.counters);
             for gap in gaps {
-                if !self.gaps.contains(&gap) {
-                    self.gaps.push(gap);
-                }
+                self.gaps.push(gap);
             }
             result?;
             self.ready.extend(out);
@@ -1529,8 +1555,9 @@ impl<R: Read + Seek + Send> Demux for OggDemux<R> {
 
     /// Timeline jumps found so far: a page whose granule position starts
     /// later than the previous page ended, after a lost page or a muxer gap.
+    /// A bounded number are kept; packet times stay right past that.
     fn gaps(&self) -> &[Gap] {
-        &self.gaps
+        &self.gaps.list
     }
 
     fn read_packet(&mut self) -> Result<Option<Packet>, ReadError> {
@@ -1593,5 +1620,34 @@ impl<R: Read + Seek + Send> Demux for OggDemux<R> {
     /// [`OggDemux::last_seek`] and [`OggDemux::total_read`] instead.
     fn consumed(&self) -> u64 {
         self.source.consumed().saturating_sub(self.seek_read)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cutlass_container::{Gap, TrackId};
+
+    use super::Gaps;
+    use crate::limits::MAX_GAPS;
+
+    fn gap(start: i64) -> Gap {
+        Gap::try_new(TrackId::new(0), start, 5).expect("gap")
+    }
+
+    #[test]
+    fn a_gap_is_kept_once_in_the_order_met_and_the_list_is_bounded() {
+        let mut gaps = Gaps::default();
+        for start in [30, 10, 30, 20, 10] {
+            gaps.push(gap(start));
+        }
+        assert_eq!(gaps.list, [gap(30), gap(10), gap(20)]);
+        // A gap a failed seek takes back can be met again.
+        gaps.truncate(1);
+        gaps.push(gap(10));
+        assert_eq!(gaps.list, [gap(30), gap(10)]);
+        for start in 0..500_000 {
+            gaps.push(gap(1_000 + start));
+        }
+        assert_eq!(gaps.list.len(), MAX_GAPS);
     }
 }

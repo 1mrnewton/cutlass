@@ -38,6 +38,9 @@ pub const MAX_START_SCAN_BYTES: u64 = 8 * 1024 * 1024;
 /// last pages, at open.
 pub const MAX_TAIL_SCAN_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Timeline jumps kept for a caller to read.
+pub const MAX_GAPS: usize = 65_536;
+
 /// Bisection probes in one seek.
 pub const MAX_SEEK_PROBES: u32 = 64;
 

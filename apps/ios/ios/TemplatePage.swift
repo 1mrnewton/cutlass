@@ -223,20 +223,9 @@ struct TemplatePage: View {
 
     private var bar: some View {
         HStack(spacing: 12) {
-            Slider(
-                value: Binding(
-                    get: { dragging ?? Double(model.playheadUs) },
-                    set: { value in
-                        dragging = value
-                        model.seek(Int64(value))
-                    }),
-                in: 0...Double(max(model.durationUs, 1))
-            ) { editing in
-                if !editing { dragging = nil }
-            }
-            .tint(.white)
-            .accessibilityLabel("Playhead")
-            .accessibilityValue(time)
+            PlayLine(
+                timeUs: model.playheadUs, durationUs: model.durationUs, dragging: $dragging,
+                seek: { model.seek($0) })
             Text(time)
                 .font(.caption.monospacedDigit())
         }

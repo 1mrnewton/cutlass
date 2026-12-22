@@ -140,19 +140,10 @@ struct TemplateResultScreen: View {
             .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
             Text(clock(timeUs: Int64(dragging ?? Double(model.playheadUs))))
                 .font(.caption.monospacedDigit())
-            Slider(
-                value: Binding(
-                    get: { dragging ?? Double(model.playheadUs) },
-                    set: { value in
-                        dragging = value
-                        model.seek(Int64(value))
-                    }),
-                in: 0...Double(max(model.durationUs, 1))
-            ) { editing in
-                if editing { model.pause() } else { dragging = nil }
-            }
-            .tint(.white)
-            .accessibilityLabel("Playhead")
+            PlayLine(
+                timeUs: model.playheadUs, durationUs: model.durationUs, dragging: $dragging,
+                seek: { model.seek($0) }, began: { model.pause() })
+                .padding(.vertical, -8)
             Text(clock(timeUs: model.durationUs))
                 .font(.caption.monospacedDigit())
             Button { model.undo() } label: { HugeIcon("undo") }

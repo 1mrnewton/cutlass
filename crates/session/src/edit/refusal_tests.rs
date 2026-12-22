@@ -121,7 +121,7 @@ fn a_key_outside_its_clip_names_the_clip_the_offset_and_the_span() {
 #[test]
 fn a_key_on_the_clips_last_moment_is_taken() {
     // A key exactly at the clip's length is on the clip: it is where the
-    // clip's last frame eases toward. One microsecond past it is not.
+    // clip's last frame eases toward.
     let mut session = open();
     apply(
         &mut session,
@@ -147,9 +147,35 @@ fn a_key_on_the_clips_last_moment_is_taken() {
     )
     .unwrap();
     assert!(clip.transform.x > 0.25, "{}", clip.transform.x);
+}
+
+#[test]
+fn a_key_under_half_a_frame_past_the_end_goes_on_the_end() {
+    // Frames counted and rounded to microseconds land one past a length
+    // rounded down: 26 frames at 30 a second in a clip 866666 long. Half a
+    // frame at 30 a second is 16666.7 microseconds.
+    let mut session = open();
+    let end = cutlass_model::Micros(1_170_000);
+    apply(
+        &mut session,
+        r#"[
+            {"op":"key_values","segment_id":"a","offset":0,"values":[["KFTypeAlpha",1.0]]},
+            {"op":"key_values","segment_id":"a","offset":1170001,"values":[["KFTypeAlpha",0.0]]},
+            {"op":"set_keyframe_graph","segment_id":"a","offset":1170002,"graph":"Ease Out"},
+            {"op":"key_pose","segment_id":"a","offset":1186666,"x":0.5,"key":true}
+        ]"#,
+    );
+    assert_eq!(
+        cutlass_model::key_offsets(clip(&session, "a")),
+        [cutlass_model::Micros(0), end]
+    );
+    apply(
+        &mut session,
+        r#"[{"op":"unkey_values","segment_id":"a","offset":1170001,"properties":["KFTypeAlpha"]}]"#,
+    );
     let past = refusal(
         &mut session,
-        r#"{"op":"key_values","segment_id":"a","offset":1170001,"values":[["KFTypeAlpha",0.0]]}"#,
+        r#"{"op":"key_values","segment_id":"a","offset":1186667,"values":[["KFTypeAlpha",0.0]]}"#,
     );
     assert!(matches!(past, EditError::KeyTime { .. }), "{past}");
 }

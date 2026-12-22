@@ -49,6 +49,7 @@ pub fn add_keyframe(
     offset: Micros,
     properties: &[String],
 ) -> Result<(), EditError> {
+    let offset = on_clip(draft, segment_id, offset);
     // Only the pose takes these keys; another name is keyed by value.
     let pose = [
         cutlass_model::POSE_KEYS.as_slice(),
@@ -101,6 +102,7 @@ pub fn remove_keyframe(
     segment_id: &SegmentId,
     offset: Micros,
 ) -> Result<(), EditError> {
+    let offset = on_clip(draft, segment_id, offset);
     let camera = camera_lens(draft, segment_id, offset).is_some();
     let shot = is_shot_key(camera);
     let segment = keyed(draft, segment_id, offset)?;
@@ -131,6 +133,7 @@ pub fn set_keyframe_graph(
     graph: Option<&str>,
     properties: &[String],
 ) -> Result<(), EditError> {
+    let offset = on_clip(draft, segment_id, offset);
     let preset = match graph {
         Some(name) => Some(
             GRAPH_PRESETS
@@ -245,6 +248,7 @@ pub fn key_pose(
     offset: Micros,
     change: PoseChange,
 ) -> Result<(), EditError> {
+    let offset = on_clip(draft, segment_id, offset);
     let finite = |part: Option<f64>| part.is_none_or(f64::is_finite);
     if !finite(change.x) || !finite(change.y) {
         return Err(EditError::Position);
@@ -351,6 +355,7 @@ pub fn key_values(
     offset: Micros,
     values: &[(String, f64)],
 ) -> Result<(), EditError> {
+    let offset = on_clip(draft, segment_id, offset);
     if values.is_empty() {
         return Err(EditError::KeyName {
             name: String::new(),
@@ -526,6 +531,7 @@ pub fn unkey_values(
     offset: Micros,
     properties: &[String],
 ) -> Result<(), EditError> {
+    let offset = on_clip(draft, segment_id, offset);
     if properties.is_empty() {
         return Err(EditError::KeyName {
             name: String::new(),
@@ -564,6 +570,7 @@ pub fn key_mask_points(
     offset: Micros,
     points: &[[f64; 2]],
 ) -> Result<(), EditError> {
+    let offset = on_clip(draft, segment_id, offset);
     let (track_index, segment_index) = locate(draft, segment_id)?;
     let listed =
         cutlass_effects::segment_masks(draft, &draft.tracks[track_index].segments[segment_index]);
@@ -588,6 +595,27 @@ pub fn key_mask_points(
         points.iter().flatten().copied().collect(),
     );
     Ok(())
+}
+
+/// `offset` as a key on `segment_id` is stored: one that is past the
+/// clip's end by less than half a frame is on its end. A caller that
+/// counts in frames and rounds to microseconds lands there, and no frame
+/// is drawn in between. Any other offset is left as it is.
+fn on_clip(draft: &Draft, segment_id: &SegmentId, offset: Micros) -> Micros {
+    let Ok((track_index, segment_index)) = locate(draft, segment_id) else {
+        return offset;
+    };
+    let length = draft.tracks[track_index].segments[segment_index]
+        .target
+        .duration;
+    let past = offset.0.saturating_sub(length.0);
+    #[allow(clippy::cast_precision_loss)]
+    let frames = past as f64 * draft.fps / 1_000_000.0;
+    if past > 0 && frames < 0.5 {
+        length
+    } else {
+        offset
+    }
 }
 
 /// The unlocked clip `segment_id`, when `offset` is on it.
@@ -941,10 +969,10 @@ mod tests {
     fn a_key_off_the_clip_or_missing_is_refused() {
         let mut session = open();
         assert_eq!(
-            session.apply(1, &[pose(1_000_001, 0.0)]),
+            session.apply(1, &[pose(1_020_000, 0.0)]),
             Err(EditError::KeyTime {
                 segment: "a".into(),
-                offset: Micros(1_000_001),
+                offset: Micros(1_020_000),
                 length: Micros(1_000_000),
             })
         );

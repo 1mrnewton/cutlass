@@ -2410,6 +2410,60 @@ mod tests {
     }
 
     #[test]
+    fn a_freeze_the_session_takes_always_draws_its_frame() {
+        let media = stills();
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 8;
+        draft.canvas_config.height = 8;
+        let mut video = MaterialVideo::new("v");
+        video.path = path.display().to_string();
+        video.duration = Micros(5_000_000);
+        draft.materials.videos.push(video);
+        let mut clip = Segment::new("a", "v", TimeRange::new(0, 1_000_000));
+        clip.source_range = Some(TimeRange::new(1_000_000, 1_000_000));
+        draft.tracks[0].segments.push(clip);
+        let half = 16_000;
+        for reverse in [false, true] {
+            draft.tracks[0].segments[0].reverse = reverse;
+            for (timestamp, taken) in [
+                (1_000_000 - half, true),
+                (1_000_000, true),
+                (1_500_000, true),
+                (2_000_000, true),
+                (2_000_000 + half, true),
+                (500_000, false),
+                (3_000_000, false),
+            ] {
+                let mut session = cutlass_session::Session::open(draft.clone());
+                let freeze = cutlass_model::FreezeInfo {
+                    timestamp: Micros(timestamp),
+                    ..cutlass_model::FreezeInfo::default()
+                };
+                let result = session.apply(
+                    0,
+                    &[cutlass_session::Request::SetFreeze {
+                        segment_id: "a".into(),
+                        freeze: Some(freeze),
+                    }],
+                );
+                let mut device = SoftwareDevice::new();
+                let mut clips = OpenClips::new();
+                let snapshot = Snapshot::new(session.draft());
+                let time = Micros(500_000);
+                let drawn = frame(&snapshot, time, &mut device, &media, &mut clips, 0)
+                    .unwrap()
+                    .rgba
+                    .iter()
+                    .any(|byte| *byte != 0);
+                assert_eq!(result.is_ok(), taken, "{timestamp} reverse {reverse}");
+                // A refused one leaves the clip playing, so it draws too.
+                assert!(drawn, "{timestamp} reverse {reverse}");
+            }
+        }
+    }
+
+    #[test]
     fn the_project_canvas_color_is_under_every_layer() {
         let mut draft = Draft::empty("draft");
         draft.canvas_config.width = 2;

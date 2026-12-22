@@ -403,6 +403,14 @@ pub enum EditError {
         plays: Micros,
         needs: Micros,
     },
+    /// A freeze on clip `clip` would hold its media at `at`, outside the
+    /// part from `from` to `to` that the clip plays, and draw nothing.
+    FreezeRange {
+        clip: SegmentId,
+        at: Micros,
+        from: Micros,
+        to: Micros,
+    },
     /// Clip `clip` plays its media up to `reach`, past the end of the new
     /// media, which is `length` long.
     ShortMedia {
@@ -417,6 +425,14 @@ pub enum EditError {
     /// A slip moves which part of the media a clip plays: a still, a
     /// title, an effect or any clip without a source range has none.
     NothingToSlip,
+}
+
+/// Whether `past` microseconds is less than half a frame of `draft`: a
+/// rounding, not a time of its own.
+fn under_half_a_frame(draft: &Draft, past: i64) -> bool {
+    #[allow(clippy::cast_precision_loss)]
+    let frames = past as f64 * draft.fps / 1_000_000.0;
+    draft.fps > 0.0 && frames < 0.5
 }
 
 /// The latest time a clip may end: 24 hours, in microseconds. Past it a
@@ -774,6 +790,18 @@ impl std::fmt::Display for EditError {
                     seconds(*plays),
                     needs.0,
                     seconds(*needs)
+                );
+            }
+            Self::FreezeRange { clip, at, from, to } => {
+                return write!(
+                    formatter,
+                    "clip \"{clip}\" cannot hold its media at {} microseconds ({} s): it plays {} to {} ({} s to {} s), and a freeze holds a time in that range",
+                    at.0,
+                    seconds(*at),
+                    from.0,
+                    to.0,
+                    seconds(*from),
+                    seconds(*to)
                 );
             }
             Self::ShortMedia {

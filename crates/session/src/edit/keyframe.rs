@@ -611,9 +611,7 @@ fn on_clip(draft: &Draft, segment_id: &SegmentId, offset: Micros) -> Micros {
         .target
         .duration;
     let past = offset.0.saturating_sub(length.0);
-    #[allow(clippy::cast_precision_loss)]
-    let frames = past as f64 * draft.fps / 1_000_000.0;
-    if past > 0 && frames < 0.5 {
+    if past > 0 && super::under_half_a_frame(draft, past) {
         length
     } else {
         offset

@@ -20,6 +20,10 @@ pub(crate) const BODY: &str = concat!(
     "\n",
     include_str!("../shaders/effects/body/waves.wgsl"),
     "\n",
+    include_str!("../shaders/effects/body/middle.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/body/trace.wgsl"),
+    "\n",
 );
 
 #[cfg(test)]
@@ -133,6 +137,7 @@ mod tests {
             step(Block::SubjectSparks, &[(3, 2.0)]),
             step(Block::SubjectEcho, &[]),
             step(Block::SubjectWaves, &[(3, 1.0)]),
+            step(Block::SubjectTrace, &[(1, 1.4)]),
         ]
     }
 
@@ -256,6 +261,63 @@ mod tests {
         assert!(above * 2 > lit, "{above} of {lit} above the middle");
         assert_eq!(got, waves(1.0, 0.1));
         assert_ne!(got, waves(1.2, 0.1));
+    }
+
+    /// A disc of 8 pixels away from the middle of a wide picture, and what
+    /// the trace draws round it: the light goes by the disc's own middle.
+    #[test]
+    fn a_trace_runs_clockwise_round_the_subject_wherever_it_is() {
+        let Some(renderer) = renderer() else { return };
+        let (width, height) = (128_u32, 64_u32);
+        let (cx, cy) = (96_u32, 28_u32);
+        let mut subject = vec![0_u8; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let far = (x as f32 - cx as f32).hypot(y as f32 - cy as f32);
+                let at = ((y * width + x) * 4) as usize;
+                // Off the disc, the frame's faint mark.
+                let alpha = if far <= 8.0 { 255 } else { 2 };
+                subject[at + 3] = alpha;
+            }
+        }
+        let black = [0, 0, 0, 255].repeat((width * height) as usize);
+        let whole = |bytes| {
+            let picture = Rgba {
+                width,
+                height,
+                bytes,
+            };
+            Layer::Rgba(picture, Placement::canvas(width, height))
+        };
+        // The light at each side of the disc: bottom, left, top, right.
+        let sides = |time: f32, laps: f32| {
+            let steps = [step(
+                Block::SubjectTrace,
+                &[(1, time), (2, 0.2), (3, laps), (4, 0.05), (5, 0.0)],
+            )];
+            let canvas = renderer.canvas(width, height).expect("canvas");
+            let effect = Layer::BodyEffect {
+                steps: &steps,
+                subject: vec![whole(&subject)],
+                mask: None,
+            };
+            renderer
+                .draw(&canvas, &[whole(&black), effect])
+                .expect("draw");
+            let got = renderer.read(&canvas).expect("read");
+            [(cx, cy + 10), (cx - 10, cy), (cx, cy - 10), (cx + 10, cy)]
+                .map(|(x, y)| got[((y * width + x) * 4) as usize + 2])
+        };
+        for (time, lit) in [(1.05, 0), (1.3, 1), (1.55, 2), (1.8, 3)] {
+            let sides = sides(time, 0.0);
+            for (side, level) in sides.iter().enumerate() {
+                assert_eq!(*level > 90, side == lit, "{time}: {sides:?}");
+            }
+        }
+        // Not yet set off, and gone out after its one lap.
+        assert_eq!(sides(0.0, 0.0), [0; 4]);
+        assert!(sides(0.8, 1.0)[3] > 90);
+        assert_eq!(sides(1.3, 1.0), [0; 4]);
     }
 
     #[test]

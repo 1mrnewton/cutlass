@@ -114,6 +114,7 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Rain
         | Block::Sparks
         | Block::Emitter
+        | Block::SubjectTrace
         | Block::SubjectWaves
         | Block::Filament
         | Block::SlantSplit
@@ -346,6 +347,7 @@ const GLOW_UP: u32 = 104;
 const GLOW_ADD: u32 = 105;
 const DRIFT_MAP: u32 = 110;
 const SUBJECT_SOFT: u32 = 111;
+const SUBJECT_MIDDLE: u32 = 112;
 
 /// The short side, in pixels, at which a glow's finest level is the
 /// picture's own pixels. Its levels are set by this share of the short
@@ -377,6 +379,7 @@ pub(crate) fn plan(step: &Step, size: (u32, u32)) -> Plan {
         }
         Block::Glow => glow_plan(&step.values, size),
         Block::Focus => focus_plan(step, size),
+        Block::SubjectTrace => placed_subject_plan(step),
         Block::SubjectWaves => soft_subject_plan(step, size),
         Block::Filament => {
             let [progress, reverse, _, thread, _, _, seed, ..] = step.values;
@@ -567,6 +570,31 @@ fn blur_plan(reach: f32) -> Plan {
     draws.push(kernel(GAUSS, 1, across, read, &[at_level]));
     draws.push(kernel(SMOOTH_UP, 0, read, Picture::Current, &[]));
     Plan { work, draws }
+}
+
+/// Times smaller than any picture's side: a working picture this much
+/// smaller is one pixel.
+const ONE_PIXEL: u32 = 4096;
+
+/// A block that goes by where the subject is: its middle found once, into
+/// a picture of one pixel, then the block, which reads it.
+fn placed_subject_plan(step: &Step) -> Plan {
+    let middle = Picture::Work(0);
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(middle);
+    Plan {
+        work: vec![ONE_PIXEL],
+        draws: vec![
+            kernel(SUBJECT_MIDDLE, 0, Picture::Current, middle, &[]),
+            last,
+        ],
+    }
 }
 
 /// How wide the blur of a subject's edge is, as a share of the short side.

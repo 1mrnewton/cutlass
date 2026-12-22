@@ -289,6 +289,9 @@ pub enum Block {
     /// Thin strands of light curling up off the subject, each a closed
     /// line round its softened edge that rising noise bends.
     SubjectWaves,
+    /// A light that runs round the subject's edge with a fading tail
+    /// behind it, round and round or a number of laps.
+    SubjectTrace,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -1206,9 +1209,24 @@ const SUBJECT_WAVES: &[Param] = &[
     param("colour", 5_909_759.0, 0.0, PACKED_WHITE),
 ];
 
+/// `time` is how many times the light has gone round, clockwise from the
+/// bottom, so a clock runs it. `tail` is how much of the way round its
+/// tail is, `laps` how many times it goes before it goes out, 0 for
+/// always. `width` is the line's, in shorter sides, `glow` the soft light
+/// off it and `colour` is `0xRRGGBB`.
+const SUBJECT_TRACE: &[Param] = &[
+    param("amount", 1.0, 0.0, 2.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("tail", 0.4, 0.02, 1.0),
+    param("laps", 0.0, 0.0, 20.0),
+    param("width", 0.007, 0.0, 0.03),
+    param("glow", 1.0, 0.0, 2.0),
+    param("colour", 5105151.0, 0.0, PACKED_WHITE),
+];
+
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 74] = [
+    pub const ALL: [Self; 75] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1283,6 +1301,7 @@ impl Block {
         Self::SlantSplit,
         Self::Filament,
         Self::SubjectWaves,
+        Self::SubjectTrace,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1363,6 +1382,7 @@ impl Block {
             Self::SlantSplit => SLANT_SPLIT,
             Self::Filament => FILAMENT,
             Self::SubjectWaves => SUBJECT_WAVES,
+            Self::SubjectTrace => SUBJECT_TRACE,
         }
     }
 
@@ -1377,6 +1397,7 @@ impl Block {
                 | Self::SubjectFlames
                 | Self::SubjectSparks
                 | Self::SubjectEcho
+                | Self::SubjectTrace
                 | Self::SubjectWaves
         )
     }
@@ -1483,6 +1504,7 @@ impl Block {
             Self::SlantSplit => 71,
             Self::Filament => 72,
             Self::SubjectWaves => 73,
+            Self::SubjectTrace => 74,
         }
     }
 }
@@ -2653,7 +2675,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 280] = [
+const BUNDLED_FILES: [&str; 281] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2905,6 +2927,7 @@ const BUNDLED_FILES: [&str; 280] = [
     include_str!("../recipes/burn-out.json"),
     include_str!("../recipes/burn-from-corner.json"),
     include_str!("../recipes/neon-outline.json"),
+    include_str!("../recipes/outline-trace.json"),
     include_str!("../recipes/electric-edge.json"),
     include_str!("../recipes/wavy-flame.json"),
     include_str!("../recipes/golden-aura.json"),

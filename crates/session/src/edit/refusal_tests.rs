@@ -64,6 +64,24 @@ fn refusal(session: &mut Session, json: &str) -> EditError {
 }
 
 #[test]
+fn a_missing_lane_is_named_with_the_way_to_make_one() {
+    let mut session = open();
+    for json in [
+        r#"{"op":"place","track_id":"grid-1","segment":{"id":"new","material_id":"m-a","target_timerange":{"start":0,"duration":1000000}}}"#,
+        r#"{"op":"move","segment_id":"a","track_id":"grid-1","start":0}"#,
+        r#"{"op":"rename_track","track_id":"grid-1","name":"Grid"}"#,
+        r#"{"op":"remove_track","track_id":"grid-1"}"#,
+    ] {
+        assert_eq!(
+            refusal(&mut session, json).to_string(),
+            "no track has the id \"grid-1\"; add that lane with insert_track first, or name one \
+             the project has",
+            "{json}"
+        );
+    }
+}
+
+#[test]
 fn a_key_outside_its_clip_names_the_clip_the_offset_and_the_span() {
     let mut session = open();
     for json in [

@@ -90,7 +90,10 @@ pub enum EditError {
         expected: u64,
         actual: u64,
     },
-    MissingTrack,
+    /// No track has the id `id`.
+    MissingTrack {
+        id: cutlass_model::TrackId,
+    },
     MissingSegment,
     /// The segment id `id` is empty or already on the draft.
     DuplicateSegment {
@@ -414,6 +417,11 @@ fn seconds(time: Micros) -> String {
 }
 
 impl EditError {
+    /// The refusal for the track id `id`, which no track has.
+    pub(crate) fn missing_track(id: &cutlass_model::TrackId) -> Self {
+        Self::MissingTrack { id: id.clone() }
+    }
+
     /// The refusal for a new clip id `id` that is empty or already used.
     pub(crate) fn duplicate_segment(id: &str) -> Self {
         Self::DuplicateSegment {
@@ -440,7 +448,12 @@ impl std::fmt::Display for EditError {
                     "the draft is at revision {actual}, not {expected}"
                 );
             }
-            Self::MissingTrack => "no track has that id",
+            Self::MissingTrack { id } => {
+                return write!(
+                    formatter,
+                    "no track has the id \"{id}\"; add that lane with insert_track first, or name one the project has"
+                );
+            }
             Self::MissingSegment => "no clip has that id",
             Self::DuplicateSegment { id } => {
                 return if id.is_empty() {

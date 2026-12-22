@@ -13,7 +13,7 @@ pub fn set_track_attribute(
     }
     {
         let Some(track) = draft.tracks.iter_mut().find(|track| &track.id == track_id) else {
-            return Err(EditError::MissingTrack);
+            return Err(EditError::missing_track(track_id));
         };
         if on {
             track.attribute.0 |= bit;
@@ -119,7 +119,7 @@ fn new_lane(draft: &Draft, track_id: &TrackId, kind: &TrackType) -> Result<Track
 /// then removes dependents on other lanes.
 pub fn remove_track(draft: &mut Draft, track_id: &TrackId) -> Result<(), EditError> {
     let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) else {
-        return Err(EditError::MissingTrack);
+        return Err(EditError::missing_track(track_id));
     };
     if track.is_main() {
         return Err(EditError::MainTrack);
@@ -140,7 +140,7 @@ pub fn remove_track(draft: &mut Draft, track_id: &TrackId) -> Result<(), EditErr
 /// Name a lane. A blank name gives the lane back its default name.
 pub fn rename_track(draft: &mut Draft, track_id: &TrackId, name: &str) -> Result<(), EditError> {
     let Some(track) = draft.tracks.iter_mut().find(|track| &track.id == track_id) else {
-        return Err(EditError::MissingTrack);
+        return Err(EditError::missing_track(track_id));
     };
     let name = name.trim();
     track.name = name.to_owned();
@@ -616,7 +616,7 @@ mod tests {
             session
                 .apply(1, &[remove(&TrackId::new("gone"))])
                 .unwrap_err(),
-            EditError::MissingTrack
+            EditError::MissingTrack { id: "gone".into() }
         );
         session
             .apply(

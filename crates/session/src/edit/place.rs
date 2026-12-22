@@ -87,7 +87,7 @@ pub fn place(draft: &mut Draft, track_id: &TrackId, segment: Segment) -> Result<
         .tracks
         .iter()
         .position(|track| &track.id == track_id)
-        .ok_or(EditError::MissingTrack)?;
+        .ok_or_else(|| EditError::missing_track(track_id))?;
     ensure_unlocked(draft.tracks[index].attribute)?;
     super::lane::check(draft, &draft.tracks[index], &segment, segment.target.start)?;
     let track = &mut draft.tracks[index];

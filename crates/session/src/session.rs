@@ -1729,7 +1729,12 @@ mod tests {
                 ],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::MissingTrack);
+        assert_eq!(
+            error,
+            EditError::MissingTrack {
+                id: "missing".into()
+            }
+        );
         assert_eq!(session.draft(), &before);
         let error = session
             .apply(

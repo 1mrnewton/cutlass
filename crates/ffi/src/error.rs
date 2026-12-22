@@ -100,7 +100,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::RevisionMismatch { expected, actual } => {
             format!("revision {expected} is not the open revision {actual}")
         }
-        EditError::MissingTrack => "the track is not on the draft".to_owned(),
+        EditError::MissingTrack { .. } => "the track is not on the draft".to_owned(),
         EditError::MissingSegment => "the segment is not on the draft".to_owned(),
         EditError::DuplicateSegment { .. } => {
             "the segment id is empty or already on the draft".to_owned()

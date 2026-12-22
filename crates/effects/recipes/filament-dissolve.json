@@ -11,7 +11,7 @@
     {"id": "size", "name": "Thread size", "default": 1, "min": 0.25, "max": 4, "unit": "times", "set": [[0, "size"]]},
     {"id": "glow", "name": "Glow", "default": 1, "min": 0, "max": 3, "unit": "percent", "set": [[0, "glow"]]},
     {"id": "colour", "name": "Colour", "default": 16777215, "min": 0, "max": 16777215, "unit": "colour", "set": [[0, "colour"]]},
-    {"id": "reverse", "name": "Reverse", "default": 0, "min": 0, "max": 1, "unit": "switch", "set": [[0, "reverse"]]}
+    {"id": "reverse", "name": "Reverse", "default": 0, "min": 0, "max": 1, "unit": "switch", "reverse": true}
   ],
   "passes": [
     {

@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use cutlass_container::{Demux, OpenError};
 use cutlass_engine::ReaderFactory;
 use cutlass_model::{
-    CleanVoice, Draft, MaterialAudio, MaterialId, Micros, Segment, TimeRange, Track, TrackType,
+    CleanVoice, Draft, MaterialAudio, MaterialDraft, MaterialId, Micros, Segment, TimeRange, Track,
+    TrackType,
 };
 
 use super::*;
@@ -190,6 +191,25 @@ fn only_clips_with_a_tool_on_and_no_sound_yet_are_missing() {
     draft.tracks[0].segments[0].clean_voice = None;
     assert!(missing_sounds(&draft, &root.0).is_empty());
     assert!(missing_sound(&draft, &root.0, &SegmentId::new("clip")).is_err());
+}
+
+#[test]
+fn a_clip_inside_a_compound_clip_is_swept_too() {
+    let (root, inner) = project("grouped", noise());
+    let asks = missing_sounds(&inner, &root.0);
+    let mut draft = Draft::empty("outer");
+    draft.duration = inner.duration;
+    let whole = TimeRange::new(0, inner.duration.0);
+    let mut group = Segment::new("group", "inside", whole.clone());
+    group.source_range = Some(whole);
+    draft.tracks[0].segments.push(group);
+    draft.materials.drafts.push(MaterialDraft {
+        id: "inside".into(),
+        draft: Some(Box::new(inner)),
+        ..MaterialDraft::default()
+    });
+    assert_eq!(asks.len(), 1);
+    assert_eq!(due_sounds(&draft, &root.0, &HashSet::new()), asks);
 }
 
 #[test]

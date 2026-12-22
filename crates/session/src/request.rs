@@ -93,6 +93,25 @@ pub enum CanvasFit {
     Fit,
 }
 
+/// What a [`CanvasFit::Fill`] keeps in view where the canvas cuts the
+/// picture.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FitFocus {
+    /// A point of the picture, as fractions of it from the top left.
+    At([f64; 2]),
+    /// Something the host finds in the picture, and names as [`Self::At`]
+    /// before the request is applied. Applied as it is, it is the middle.
+    Found(FocusOn),
+}
+
+/// What a host looks for in a picture, see [`FitFocus::Found`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FocusOn {
+    Faces,
+}
+
 /// Which edge of a segment a trim moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -446,10 +465,13 @@ pub enum Request {
     /// Frame a picture clip on the canvas: `fill` crops its media to the
     /// canvas's shape about the middle, so at scale 1 it covers the canvas
     /// and nothing is letterboxed; `fit` takes the crop off, so all of it
-    /// shows inside the canvas. Scale and keys stay.
+    /// shows inside the canvas. Scale and keys stay. A fill with a `focus`
+    /// is about that point instead, as near it as the picture's edges let.
     SetFit {
         segment_id: SegmentId,
         fit: CanvasFit,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<FitFocus>,
     },
     /// Size and place a title so its letters' ink fills the box `left`,
     /// `top`, `width`, `height`, in canvas pixels from the top left: as

@@ -846,10 +846,19 @@ impl Player for Headless {
 
 /// Run every job the project is waiting on to its end, as the window would
 /// over its frames: a clip with Remove BG is cut only once its matte is
-/// made, so a frame or a file drawn before would show it uncut.
+/// made, so a frame or a file drawn before would show it uncut. A job that
+/// lands may leave another clip's to start, so this ends only when a look
+/// for one starts none.
 fn settle(shell: &mut Shell) {
-    while shell.poll_job() {
-        std::thread::sleep(Duration::from_millis(10));
+    loop {
+        let mut ran = false;
+        while shell.poll_job() {
+            ran = true;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !ran {
+            return;
+        }
     }
 }
 
@@ -936,12 +945,33 @@ impl Tracking for Headless {
         crate::shell::clip_path(draft, clip, path)
     }
 
+    /// Reads the clip through before it answers, as a track runs.
+    fn cuts(&mut self, clip: &cutlass_model::SegmentId) -> Result<cutlass_agent::Cuts, String> {
+        self.0
+            .borrow()
+            .find_clip_cuts(clip)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Looks at a few frames with the face model, when it is here.
+    fn faces(
+        &mut self,
+        draft: &cutlass_model::Draft,
+        clip: &cutlass_model::SegmentId,
+        until: Instant,
+    ) -> Result<Option<(f64, f64)>, String> {
+        self.0
+            .borrow()
+            .find_clip_faces(draft, clip, until)
+            .map_err(|error| error.to_string())
+    }
+
     /// Runs MobileSAM on the clip's frame before it answers, downloading
     /// it first when it is not on this machine.
     fn select(
         &mut self,
         ask: &cutlass_agent::SelectAsk,
-    ) -> Result<cutlass_effects::Selection, String> {
+    ) -> Result<cutlass_agent::Selected, String> {
         let clicks: Vec<cutlass_picks::select::ClipClick> = ask
             .taps
             .iter()

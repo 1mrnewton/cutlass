@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use cutlass_download::ModelFile;
 use cutlass_effects::{Pick, Removal, segment_removal};
-use cutlass_eval::{RemoveAsk, removal_ask, removal_ask_with};
+use cutlass_eval::{RemoveAsk, missing_removed, removal_ask, removal_ask_with};
 use cutlass_model::{MaterialId, Micros, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_removed;
@@ -25,7 +25,9 @@ use super::matting::{
     FOLLOW_DOWNLOAD, FOLLOW_FOLDER, FOLLOW_WEIGHTS, PickRow, follow_model_here, merge_pick,
 };
 use super::speech_model::fetch_model;
+use super::unmade::Maker;
 use super::{Landing, Shell, ShellError};
+use crate::jobs::Progress;
 
 /// The job's label, which the inspector looks for to show its progress.
 pub(crate) const REMOVE_JOB: &str = "AI remove";
@@ -79,7 +81,7 @@ pub fn remove_model_question() -> String {
 
 /// What a filled video is made from, as one string, to remember a failed
 /// job by.
-fn failure_key(ask: &RemoveAsk) -> String {
+pub(super) fn failure_key(ask: &RemoveAsk) -> String {
     format!("remove {:?} {:?}", ask.key(), ask.range)
 }
 
@@ -413,16 +415,10 @@ impl Shell {
         if !remove_models_here() {
             return None;
         }
-        let draft = self.draft()?;
-        draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .filter_map(|segment| removal_ask(draft, Some(root), &segment.id).ok())
-            .find(|ask| {
-                find_removed(root, &ask.key(), &ask.range).is_none()
-                    && !self.matte_failed.contains(&failure_key(ask))
-            })
+        missing_removed(self.draft()?, root, None)
+            .into_iter()
+            .map(|missing| missing.ask)
+            .find(|ask| !self.matte_failed.contains(&failure_key(ask)))
     }
 
     /// Take out the project's filled videos no clip draws from now, as
@@ -445,37 +441,15 @@ impl Shell {
     /// Make `ask`'s filled video on a job, which redraws the preview when
     /// it lands. The GPU is used when this build has one.
     fn start_removal(&mut self, root: PathBuf, ask: RemoveAsk) -> Result<(), ShellError> {
-        let follow_dir = model_dir(FOLLOW_FOLDER, FOLLOW_WEIGHTS);
-        let fill_dir = model_dir(INPAINT_FOLDER, INPAINT_WEIGHTS);
-        let select_dir = super::select::vision_model_dir();
-        if !follow_dir.join(FOLLOW_WEIGHTS).is_file() || !fill_dir.join(INPAINT_WEIGHTS).is_file() {
+        if !remove_models_here() {
             return Err(ShellError::Unavailable(
                 "the AI remove models are not on this machine".to_owned(),
             ));
         }
-        let readers = self.readers.clone();
-        let encoders = self.encoders.clone();
         let tried = failure_key(&ask);
+        let maker = self.maker(root);
         self.start_job(REMOVE_JOB, move |progress| {
-            progress.stage("Loading the models");
-            let compute = crate::gpu_trust::compute();
-            let mut tell = |done: f32| {
-                progress.fraction(done);
-                !progress.cancelled()
-            };
-            let made = cutlass_picks::jobs::make_removed(
-                &select_dir,
-                &follow_dir,
-                &fill_dir,
-                compute,
-                &readers,
-                &encoders,
-                &ask,
-                &root,
-                &mut || progress.stage("Removing the object"),
-                &mut tell,
-            )
-            .map(|_| ());
+            let made = maker.removed(&ask, progress);
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
                     shell.redraw_preview();
@@ -492,6 +466,33 @@ impl Shell {
             });
             landing
         })
+    }
+}
+
+impl Maker {
+    /// Make `ask`'s filled video into the project.
+    pub(super) fn removed(
+        &self,
+        ask: &RemoveAsk,
+        progress: &Progress,
+    ) -> Result<(), Option<String>> {
+        progress.stage("Loading the models");
+        cutlass_picks::jobs::make_removed(
+            &super::select::vision_model_dir(),
+            &model_dir(FOLLOW_FOLDER, FOLLOW_WEIGHTS),
+            &model_dir(INPAINT_FOLDER, INPAINT_WEIGHTS),
+            crate::gpu_trust::compute(),
+            &self.readers,
+            &self.encoders,
+            ask,
+            &self.root,
+            &mut || progress.stage("Removing the object"),
+            &mut |done| {
+                progress.fraction(done);
+                !progress.cancelled()
+            },
+        )
+        .map(|_| ())
     }
 }
 

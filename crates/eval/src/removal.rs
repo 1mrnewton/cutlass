@@ -21,6 +21,7 @@ use cutlass_store::{RemoveKey, find_removed};
 
 use crate::enhance::{EnhanceAsk, EnhanceError, clip_stretch};
 use crate::matte::MatteAsk;
+use crate::nested::{Missing, drawn_clips, missing};
 
 /// How filled videos are made: the follower that finds the hole, the fill
 /// model, and Cutlass's own way of borrowing from other frames. A filled
@@ -136,6 +137,22 @@ pub fn removal_ask_with(
         rate,
         removal,
         still,
+    })
+}
+
+/// The filled videos the clips of `draft` and of its compound clips draw
+/// from that the project at `root` lacks. With `range` only those a frame
+/// there shows. A clip whose file cannot be read is passed over.
+#[must_use]
+pub fn missing_removed(
+    draft: &Draft,
+    root: &Path,
+    range: Option<&TimeRange>,
+) -> Vec<Missing<RemoveAsk>> {
+    missing(drawn_clips(draft, range), |draft, segment| {
+        let ask = removal_ask(draft, Some(root), &segment.id).ok()?;
+        (ask.source.is_file() && find_removed(root, &ask.key(), &ask.range).is_none())
+            .then_some(ask)
     })
 }
 

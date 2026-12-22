@@ -243,6 +243,7 @@ fn a_filled_photo_leaves_no_line_of_the_canvas_at_an_edge() {
             &[cutlass_session::Request::SetFit {
                 segment_id: "photo".into(),
                 fit: cutlass_session::CanvasFit::Fill,
+                focus: None,
             }],
         )
         .expect("filled");

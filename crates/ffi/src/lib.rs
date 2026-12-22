@@ -167,7 +167,7 @@ pub use mastering::PhoneMastering;
 pub use move_blur::MAX_MOVE_BLUR;
 pub use picks::{
     FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
-    PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, check_follow, custom_on_video,
+    PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, UNCUT, check_follow, custom_on_video,
     download_pick_models, follow_ms, load_select_model, pick_models_question, pick_models_ready,
     set_bench_auto_side,
 };
@@ -1112,6 +1112,7 @@ impl PhoneHost {
         // The whole project is the movie, not an inside open for editing.
         self.close_all_compounds()?;
         self.refuse_uncleaned()?;
+        self.refuse_uncut()?;
         let draft = self.commands.draft();
         let readers = self.preview.readers().clone();
         let root = self.project.root().to_path_buf();

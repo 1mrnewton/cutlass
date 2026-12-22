@@ -365,7 +365,7 @@ pub(crate) fn input_schema(tool: &str) -> Value {
         });
     }
     if tool == "select.object" {
-        let unit = "in the clip's own picture: -1 to 1 across it, y up";
+        let unit = "in the clip's own picture as it shows, after its crop or fill: -1 to 1 across it, y up";
         return json!({
             "type": "object",
             "properties": {
@@ -520,6 +520,7 @@ pub(crate) fn input_hint(tool: &str) -> &'static str {
         "voice.start" => "[voice=<id>] [speed=<0.5 to 2>] <text>",
         "voice.poll" => "The job id voice_start returned.",
         "beats.mark" => "The audio clip's id.",
+        "cuts.find" => "<clip id> [split]",
         "audio.normalize" => "<clip id> [<clip id> ...] [lufs=<target>]",
         "track.poll" => "The job id track_start returned.",
         "catalog.search" => "Words to search for.",

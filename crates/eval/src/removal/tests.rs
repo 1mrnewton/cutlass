@@ -10,6 +10,7 @@ use cutlass_still::{StillDemux, StillProbe, still_limits};
 use cutlass_store::removed_file;
 
 use super::*;
+use crate::nested::grouped;
 use crate::{OpenClips, Snapshot, frame_in};
 
 struct Temp(PathBuf);
@@ -217,4 +218,38 @@ fn a_photo_draws_from_its_filled_picture_all_through_the_clip() {
         assert_ne!(filled, own, "at {at}");
         assert!(filled.iter().any(|v| *v != 0), "black at {at}");
     }
+}
+
+#[test]
+fn a_filled_video_missing_inside_groups_is_found_and_once_made_draws_there() {
+    let (temp, mut inner) = project(Some(picked()));
+    inner.tracks[0].segments[0].target.start = Micros(2_000_000);
+    let root = temp.0.as_path();
+    let ask = removal_ask(&inner, Some(root), &"v".into()).unwrap();
+    let draft = grouped(grouped(inner, "one"), "two");
+    let missing = missing_removed(&draft, root, None);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(
+        (missing[0].segment_id.as_str(), &missing[0].ask),
+        ("v", &ask)
+    );
+    let draw = |draft: &Draft| {
+        let mut clips = OpenClips::new();
+        frame_in(
+            &Snapshot::new(draft),
+            Micros(2_500_000),
+            &mut SoftwareDevice::new(),
+            &stills(),
+            &mut clips,
+            0,
+            Some(root),
+        )
+        .unwrap()
+        .rgba
+    };
+    let own = draw(&draft);
+    let file = removed_file(root, &ask.key(), &ask.range).unwrap();
+    fs::copy(fixture("pattern.jpg"), &file).unwrap();
+    assert!(missing_removed(&draft, root, None).is_empty());
+    assert_ne!(draw(&draft), own);
 }

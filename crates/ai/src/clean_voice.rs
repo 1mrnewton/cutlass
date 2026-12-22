@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use cutlass_audio::clean::{Clean, Denoiser, VoiceError, clean};
 use cutlass_engine::{Media, ReaderFactory};
-use cutlass_eval::{VoiceAsk, VoiceClean, voice_ask};
+use cutlass_eval::{Missing, VoiceAsk, VoiceClean, missing_voices, voice_ask};
 use cutlass_model::{Draft, Micros, SegmentId};
 use cutlass_store::{find_sound, sound_file};
 
@@ -55,27 +55,16 @@ const WINDOW: u32 = 240_000;
 /// The share of the job that is reading the file; cleaning is the rest.
 const READ_SHARE: f32 = 0.1;
 
-/// The sounds the clips with Reduce noise or Enhance voice on in `draft`
-/// ask for that the project at `root` lacks, each once. A clip whose sound
-/// cannot be asked for is left out and logged.
+/// The sounds the clips with Reduce noise or Enhance voice on in `draft`,
+/// and in its compound clips, ask for that the project at `root` lacks,
+/// each once. A clip whose sound cannot be asked for is left out and
+/// logged.
 #[must_use]
 pub fn missing_sounds(draft: &Draft, root: &Path) -> Vec<VoiceAsk> {
     let mut asks: Vec<VoiceAsk> = Vec::new();
-    for segment in draft.tracks.iter().flat_map(|track| &track.segments) {
-        if !segment
-            .clean_voice
-            .as_ref()
-            .is_some_and(cutlass_model::CleanVoice::any)
-        {
-            continue;
-        }
-        match voice_ask(draft, Some(root), &segment.id) {
-            Ok(ask) => {
-                if !asks.contains(&ask) && !ask.made(root) {
-                    asks.push(ask);
-                }
-            }
-            Err(error) => cutlass_logger::warn!("{}: {error}", segment.id),
+    for Missing { ask, .. } in missing_voices(draft, root, None) {
+        if !asks.contains(&ask) {
+            asks.push(ask);
         }
     }
     asks

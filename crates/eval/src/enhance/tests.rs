@@ -8,6 +8,7 @@ use cutlass_still::{StillDemux, StillProbe, still_limits};
 use cutlass_store::enhanced_file;
 
 use super::*;
+use crate::nested::grouped;
 use crate::{OpenClips, Snapshot, frame_in};
 
 struct Temp(PathBuf);
@@ -528,4 +529,41 @@ fn a_blurred_copy_has_its_own_key_and_motion_blur_alone_asks_for_one() {
         enhanced_copy(&draft, root, &"v".into()),
         Some((file, only.range.start))
     );
+}
+
+#[test]
+fn a_copy_missing_inside_groups_is_found_and_once_made_draws_there() {
+    let (temp, mut inner) = project(Some(Algorithm::HD));
+    inner.tracks[0].segments[0].target.start = Micros(2_000_000);
+    let root = temp.0.as_path();
+    let ask = enhance_ask(&inner, Some(root), &"v".into(), Algorithm::HD, 0, 0).unwrap();
+    let mut photo = inner.clone();
+    photo.materials.videos[0].kind = "photo".into();
+    let draft = grouped(grouped(inner, "one"), "two");
+    let missing = missing_copies(&draft, root, None);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(
+        (missing[0].segment_id.as_str(), &missing[0].ask),
+        ("v", &ask)
+    );
+    assert!(missing_copies(&grouped(photo, "one"), root, None).is_empty());
+    let draw = |draft: &Draft| {
+        let mut clips = OpenClips::new();
+        frame_in(
+            &Snapshot::new(draft),
+            Micros(2_500_000),
+            &mut SoftwareDevice::new(),
+            &stills(),
+            &mut clips,
+            0,
+            Some(root),
+        )
+        .unwrap()
+        .rgba
+    };
+    let own = draw(&draft);
+    let file = enhanced_file(root, &ask.key(), &ask.range).unwrap();
+    fs::copy(fixture("pattern.jpg"), &file).unwrap();
+    assert!(missing_copies(&draft, root, None).is_empty());
+    assert_ne!(draw(&draft), own);
 }

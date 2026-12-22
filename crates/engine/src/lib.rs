@@ -31,7 +31,7 @@ pub use map::{
 };
 pub use mix::{
     AudioSample, ClipPart, ClipPcm, ClipRole, Mix, MixClip, MixResult, MixSpan, clip_part,
-    clip_volume, mix_inputs, render, volume_at,
+    clip_volume, mix_inputs, render, track_is_muted, volume_at,
 };
 pub use reader::{
     DecodedFrame, HeldFrame, Media, MediaInfo, PcmReady, ReaderFactory, Steer, StreamReport,

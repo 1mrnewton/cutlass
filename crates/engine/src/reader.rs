@@ -916,6 +916,54 @@ impl Media {
         Ok(kept)
     }
 
+    /// Show `visit` every picture of `range` in file order, one at a time,
+    /// until it answers `false` or the range ends. One seek starts the read
+    /// and nothing is kept, so a range of any length takes the memory of
+    /// one picture. Damage after the first picture ends the read there, as
+    /// [`Self::pictures_across`] does.
+    pub fn each_picture(
+        &mut self,
+        range: &TimeRange,
+        visit: &mut dyn FnMut(&HeldFrame) -> bool,
+    ) -> Result<(), EngineError> {
+        self.cursor = None;
+        if range.duration.0 <= 0 {
+            return Err(EngineError::Window);
+        }
+        let (track, timescale) = {
+            let Some(pipe) = self.picture.as_mut() else {
+                return Err(EngineError::NoDecoder {
+                    codec: "picture".to_owned(),
+                });
+            };
+            pipe.reset();
+            (pipe.track, pipe.timescale)
+        };
+        self.seek_picture(range.start, track, timescale)?;
+        let end = range.start.0.saturating_add(range.duration.0);
+        let mut last = None;
+        loop {
+            let held = match self.pull_picture(range) {
+                Ok(Some(held)) => held,
+                Ok(None) => break,
+                Err(_) if last.is_some() => break,
+                Err(error) => return Err(error),
+            };
+            // A still stands for the whole range, and never ends by itself.
+            if held.start.0 >= end || last.is_some_and(|last| held.start.0 <= last) {
+                break;
+            }
+            if held.end.0 <= range.start.0 {
+                continue;
+            }
+            last = Some(held.start.0);
+            if !visit(&held) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Seek the picture track to `source`. The source time of the packet the
     /// seek landed on, when the stream has a clock and the demuxer names one.
     fn seek_picture(

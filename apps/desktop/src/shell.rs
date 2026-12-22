@@ -100,6 +100,8 @@ mod sync;
 mod template;
 mod thumbnail;
 mod translate;
+mod unmade;
+pub use unmade::Unmade;
 mod update;
 mod voiceover;
 pub use voiceover::{FASTEST as SPEECH_FASTEST, SLOWEST as SPEECH_SLOWEST, SpeechLine};
@@ -1135,6 +1137,8 @@ pub struct Shell {
     offscreen: offscreen::Offscreen,
     /// The effect clips the last finished export left out of its picture.
     export_left_out: Option<LeftOut>,
+    /// The clips the last finished export was written without something for.
+    export_unmade: Unmade,
     /// The canvas shows a clip's earlier picture while the asked one decodes.
     preview_stale: bool,
     /// The revision of the open draft the picture on the canvas was drawn
@@ -1282,6 +1286,7 @@ impl Shell {
             gpu: None,
             offscreen: offscreen::Offscreen::Off,
             export_left_out: None,
+            export_unmade: Unmade::default(),
             preview_stale: false,
             shown_revision: std::cell::Cell::new(None),
             scrubbing: false,
@@ -6989,40 +6994,17 @@ impl Shell {
     /// finishes, unless the clip changed meanwhile.
     pub fn split_scenes(&mut self) -> Result<(), ShellError> {
         let segment_id = self.scene_segment()?;
-        let (path, range) = {
-            let draft = self.session_draft()?;
-            let (segment, _) = locate(draft, &segment_id).ok_or_else(|| {
-                ShellError::Unavailable("the clip is not on the timeline".to_owned())
-            })?;
-            let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
-            else {
-                return Err(ShellError::Unavailable(
-                    "a scene split belongs on video".to_owned(),
-                ));
-            };
-            if video.freeze.is_some() {
-                return Err(ShellError::Unavailable(
-                    "a held frame has one scene".to_owned(),
-                ));
-            }
-            if video.path.is_empty() {
-                return Err(ShellError::Unavailable(
-                    "the clip has no picture".to_owned(),
-                ));
-            }
-            let range = segment
-                .source_range
-                .clone()
-                .filter(|range| range.duration.0 > 0 && range.start.0 >= 0)
-                .unwrap_or_else(|| TimeRange::new(0, segment.target.duration.0));
-            (video.path.clone(), range)
-        };
-        let file = self.opened_media(&path)?;
+        let (file, range) = self.scene_source(&segment_id)?;
         self.refuse_busy()?;
         let readers = self.readers.clone();
         self.start_job("Split scenes", move |progress| {
             progress.stage("Looking for cuts");
-            let cuts = scene_cuts(&readers, &file, &range).map_err(scene_message);
+            let cuts = scene_cuts(&readers, &file, &range, &mut |done| {
+                #[allow(clippy::cast_possible_truncation)]
+                progress.fraction(done as f32);
+                !progress.cancelled()
+            })
+            .map_err(scene_message);
             Box::new(move |shell: &mut Shell| {
                 let cuts = cuts?;
                 // The cuts are in the file's time; the clip must still show
@@ -7044,6 +7026,56 @@ impl Shell {
                 };
                 shell.split_at_times(&segment_id, &times)
             })
+        })
+    }
+
+    /// The file of the video clip `segment_id` and the part of it the clip
+    /// plays, to look for cuts in.
+    fn scene_source(&self, segment_id: &SegmentId) -> Result<(PathBuf, TimeRange), ShellError> {
+        let draft = self.session_draft()?;
+        let (segment, _) = locate(draft, segment_id)
+            .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
+        let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
+        else {
+            return Err(ShellError::Unavailable(
+                "a scene split belongs on video".to_owned(),
+            ));
+        };
+        if video.freeze.is_some() {
+            return Err(ShellError::Unavailable(
+                "a held frame has one scene".to_owned(),
+            ));
+        }
+        if video.path.is_empty() {
+            return Err(ShellError::Unavailable(
+                "the clip has no picture".to_owned(),
+            ));
+        }
+        let range = segment
+            .source_range
+            .clone()
+            .filter(|range| range.duration.0 > 0 && range.start.0 >= 0)
+            .unwrap_or_else(|| TimeRange::new(0, segment.target.duration.0));
+        Ok((self.opened_media(&video.path)?, range))
+    }
+
+    /// The cuts inside the video clip `segment_id`, found on this thread as
+    /// Split scenes finds them, and nothing split: `cuts.find` splits
+    /// through its own draft. Every frame is read, so only a host with no
+    /// screen calls it.
+    pub fn find_clip_cuts(
+        &self,
+        segment_id: &SegmentId,
+    ) -> Result<cutlass_agent::Cuts, ShellError> {
+        let (file, range) = self.scene_source(segment_id)?;
+        let source =
+            scene_cuts(&self.readers, &file, &range, &mut |_| true).map_err(scene_message)?;
+        let draft = self.session_draft()?;
+        let timeline = cutlass_eval::scene_split_times(draft, segment_id, &range, &source);
+        let plain = |times: Vec<Micros>| times.into_iter().map(|time| time.0).collect();
+        Ok(cutlass_agent::Cuts {
+            source: plain(source),
+            timeline: plain(timeline),
         })
     }
 
@@ -8987,6 +9019,7 @@ impl Shell {
     pub fn export(&mut self, request: ExportRequest) -> Result<(), ShellError> {
         cutlass_logger::info!("export asked: {request:?}");
         self.export_left_out = None;
+        self.export_unmade = Unmade::default();
         self.open_offscreen();
         if request.codec == CodecId::Png {
             return self.export_png(request);
@@ -9076,6 +9109,16 @@ impl Shell {
         let mut mux = cutlass_still::StillMux::new();
         let mut device = SoftwareDevice::new();
         let left_out = self.left_out(draft, &[&export_request.range]);
+        // Written at once, so it cannot wait for a job as a movie does.
+        let (waiting, unmade) = self.wanted(draft, &[&export_request.range], &[]);
+        if let Some(lacked) = waiting.first() {
+            let waiting = lacked.waiting();
+            // Look for it again: its job may have been stopped.
+            self.matte_swept = None;
+            return Err(ShellError::Unavailable(format!(
+                "{waiting}; export the frame again once it is"
+            )));
+        }
         cutlass_export::export(
             cutlass_export::ExportRun {
                 draft,
@@ -9101,6 +9144,7 @@ impl Shell {
         };
         write_replaced(&request.path, bytes)?;
         self.export_left_out = left_out;
+        self.export_unmade = unmade;
         Ok(())
     }
 
@@ -9310,7 +9354,19 @@ impl Shell {
                 ExportOutput::Sound { .. } => None,
             })
             .collect();
+        let sounds: Vec<&TimeRange> = plan
+            .outputs
+            .iter()
+            .filter_map(|output| match output {
+                ExportOutput::Movie { request, .. } => {
+                    request.audio.as_ref().map(|_| &request.range)
+                }
+                ExportOutput::Sound { request, .. } => Some(&request.range),
+                ExportOutput::Gif { .. } => None,
+            })
+            .collect();
         let left_out = self.left_out(&plan.draft, &pictures);
+        let makes = self.export_makes(&plan.draft, &pictures, &sounds);
         let first = plan.paths().into_iter().next().unwrap_or_default();
         let name = first
             .file_name()
@@ -9325,8 +9381,14 @@ impl Shell {
             cutlass_gif::register_encoders(&mut gifs);
             cutlass_webp::register_encoders(&mut gifs);
             let steps = plan.outputs.len().max(1);
-            let mut written = Ok(());
-            for (step, output) in plan.outputs.iter().enumerate() {
+            // A clip plays what a job makes for it only once it is made.
+            let (makes, mut written) = makes.make(progress);
+            let outputs = if written.is_ok() {
+                plan.outputs.as_slice()
+            } else {
+                &[]
+            };
+            for (step, output) in outputs.iter().enumerate() {
                 let path = output.path();
                 let file = path
                     .file_name()
@@ -9411,14 +9473,16 @@ impl Shell {
             }
             Box::new(move |shell: &mut Shell| {
                 let written = written.map_err(export_failure);
+                let unmade = makes.land(shell);
                 // An export the assistant asked for is answered from what
                 // became of this job, not from whatever the window shows
                 // when the assistant next asks.
-                shell.agent_export_landed(&first, written.as_ref(), left_out.as_ref());
+                shell.agent_export_landed(&first, written.as_ref(), left_out.as_ref(), &unmade);
                 written?;
-                shell.set_notice(format!("Exported {name}"));
+                shell.set_notice(done_notice(&format!("Exported {name}"), &unmade));
                 shell.exported = Some(first);
                 shell.export_left_out = left_out;
+                shell.export_unmade = unmade;
                 Ok(())
             })
         })
@@ -9591,32 +9655,40 @@ impl Shell {
         let encoders = self.encoders.clone();
         let fonts = Arc::clone(&self.face);
         self.export_left_out = None;
+        self.export_unmade = Unmade::default();
         self.open_offscreen();
         let gpu = self.export_gpu();
-        let left_out = self.left_out(&draft, &[&TimeRange::new(time.0, 1)]);
+        let at = TimeRange::new(time.0, 1);
+        let left_out = self.left_out(&draft, &[&at]);
+        let makes = self.export_makes(&draft, &[&at], &[]);
         let destination = path.to_path_buf();
         self.exported = None;
         self.start_job("Still", move |progress| {
+            let (makes, ready) = makes.make(progress);
             progress.stage(&format!("Writing {name}"));
             let renderer = gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
-            let written = cutlass_export::write_still(
-                &cutlass_export::MovieSources {
-                    draft: &draft,
-                    root: root.as_deref(),
-                    readers: &readers,
-                    fonts: &*fonts,
-                    renderer: renderer.as_ref(),
-                    encoders: &encoders,
-                },
-                time,
-                format,
-                &destination,
-            );
+            let written = ready.and_then(|()| {
+                cutlass_export::write_still(
+                    &cutlass_export::MovieSources {
+                        draft: &draft,
+                        root: root.as_deref(),
+                        readers: &readers,
+                        fonts: &*fonts,
+                        renderer: renderer.as_ref(),
+                        encoders: &encoders,
+                    },
+                    time,
+                    format,
+                    &destination,
+                )
+            });
             Box::new(move |shell: &mut Shell| {
+                let unmade = makes.land(shell);
                 written.map_err(export_failure)?;
-                shell.set_notice(format!("Saved {name}"));
+                shell.set_notice(done_notice(&format!("Saved {name}"), &unmade));
                 shell.exported = Some(destination);
                 shell.export_left_out = left_out;
+                shell.export_unmade = unmade;
                 Ok(())
             })
         })
@@ -10158,6 +10230,15 @@ fn playhead_frame(rate: FrameRate, playhead: Micros) -> Result<TimeRange, ShellE
     Ok(TimeRange::new(start.0, duration))
 }
 
+/// `done`, and what the file was written without when it was.
+fn done_notice(done: &str, unmade: &Unmade) -> String {
+    if unmade.is_empty() {
+        done.to_owned()
+    } else {
+        format!("{done}, but {unmade}")
+    }
+}
+
 fn export_failure(error: cutlass_export::ExportError) -> ShellError {
     match error {
         cutlass_export::ExportError::Encoder(error) => ShellError::CodecDeclined(error.to_string()),
@@ -10340,6 +10421,7 @@ fn scene_message(error: SceneError) -> ShellError {
     let message = match error {
         SceneError::Missing | SceneError::NoPicture => "the clip has no picture",
         SceneError::Decode => "the clip's picture could not be read",
+        SceneError::Stopped => "the search was cancelled",
     };
     ShellError::Unavailable(message.to_owned())
 }

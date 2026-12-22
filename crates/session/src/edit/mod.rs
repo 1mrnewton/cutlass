@@ -1066,7 +1066,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             *stretch,
             measured.as_deref(),
         ),
-        Request::SetFit { segment_id, fit } => crop::set_fit(draft, segment_id, *fit),
+        Request::SetFit {
+            segment_id,
+            fit,
+            focus,
+        } => crop::set_fit(draft, segment_id, *fit, *focus),
         Request::SetStable { segment_id, level } => stable::set_stable(draft, segment_id, *level),
         Request::SetEnhance { segment_id, level } => {
             enhance::set_enhance(draft, segment_id, *level)

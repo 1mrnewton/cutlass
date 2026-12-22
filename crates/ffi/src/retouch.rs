@@ -238,7 +238,10 @@ impl PhoneHost {
                     .map_err(|error| refused(error.to_string()))?;
                 kept_faces(root, &ask).is_none().then_some(ask)
             }
-            None => missing_faces(self.draft(), root, &|_| false),
+            None => missing_faces(self.draft(), root, None)
+                .into_iter()
+                .next()
+                .map(|missing| missing.ask),
         };
         Ok(ask.map(|ask| PhoneFacesJob {
             ask,

@@ -1243,6 +1243,7 @@ fn flat_placement(
         ) {
             send(shell, |shell| shell.set_move_blur(value / 100.0));
         }
+        super::clip_edge::edge_rows(shell, ui, state);
         if rotate_label == Some("Rotate") {
             use cutlass_editor::StageAlign;
             let aims = [

@@ -50,6 +50,7 @@ mod assistant;
 mod beats;
 mod bundled;
 mod camera;
+mod clip_edge;
 mod clip_sound;
 mod compound;
 mod content;
@@ -19239,6 +19240,28 @@ mod tests {
             desktop.set_move_blur(1.0).unwrap_err().to_string(),
             "a move blur belongs on a picture"
         );
+        desktop.select(Some(SegmentId::new("picture")));
+
+        // So are its corners and border, each keyed on its own.
+        use cutlass_model::ClipEdgeKey as Edge;
+        assert!(desktop.card_edge().unwrap().is_none());
+        desktop
+            .set_clip_edge(Some(40.0), Some(6.0), Some("#FF0000"))
+            .unwrap();
+        desktop
+            .toggle_setting_key(super::KeyedSetting::ClipEdge(Edge::Corners))
+            .unwrap();
+        desktop.set_clip_edge(Some(80.0), None, None).unwrap();
+        let edge = desktop.card_edge().unwrap();
+        assert_eq!((edge.corners, edge.border_width), (80.0, 6.0));
+        assert_eq!(edge.border_color, [1.0, 0.0, 0.0]);
+        assert!(!desktop.setting_keyed(super::KeyedSetting::ClipEdge(Edge::BorderWidth)));
+        for _ in 0..3 {
+            desktop.undo().unwrap();
+        }
+        assert!(desktop.card_edge().unwrap().is_none());
+        desktop.select(Some(SegmentId::new("tone")));
+        assert_eq!(desktop.card_edge(), None);
         desktop.select(Some(SegmentId::new("picture")));
 
         // A track matte names another picture clip, not a sound.

@@ -44,6 +44,8 @@ pub enum KeyedSetting {
     TextStyle(cutlass_model::TextStyleKey),
     /// One of a shape's own settings.
     ShapeStyle(cutlass_model::ShapeStyleKey),
+    /// A picture clip's corners, border width or border colour.
+    ClipEdge(cutlass_model::ClipEdgeKey),
     /// One HSL slider: the colour, 0 red to 7 magenta, and the part, 0
     /// hue, 1 saturation, 2 lightness.
     Hsl(u8, u8),
@@ -130,6 +132,7 @@ impl KeyedSetting {
             Self::EffectControl(name) => std::slice::from_ref(name),
             Self::TextStyle(key) => key.names(),
             Self::ShapeStyle(key) => key.names(),
+            Self::ClipEdge(key) => key.names(),
             Self::Hsl(color, part) => {
                 cutlass_effects::hsl_keys(usize::from(*color), usize::from(*part))
             }
@@ -746,6 +749,9 @@ impl Shell {
                 KeyedSetting::EffectControl(_) => "this setting cannot be keyed".to_owned(),
                 KeyedSetting::TextStyle(_) => "a text style key belongs on text".to_owned(),
                 KeyedSetting::ShapeStyle(_) => "a shape key belongs on a shape".to_owned(),
+                KeyedSetting::ClipEdge(_) => {
+                    "corners and a border belong on a video, photo or compound clip".to_owned()
+                }
                 KeyedSetting::GlowStrength | KeyedSetting::GlowRange => {
                     "switch the glow on first".to_owned()
                 }
@@ -839,6 +845,7 @@ impl Shell {
                 vec![keyed.unwrap_or_else(|| key.get(text))]
             }
             KeyedSetting::ShapeStyle(key) => key.get(&self.shape()?),
+            KeyedSetting::ClipEdge(key) => self.card_edge()?.get(key),
             KeyedSetting::RelightStrength => vec![self.relight()?.strength],
             KeyedSetting::RelightColor => {
                 super::relight::relight_rgb(&self.relight()?.color).to_vec()

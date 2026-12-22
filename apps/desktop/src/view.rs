@@ -24,6 +24,7 @@ mod audio;
 mod backgrounds;
 mod camera;
 mod clean_voice;
+mod clip_edge;
 mod clip_sound;
 mod cover;
 mod follow;

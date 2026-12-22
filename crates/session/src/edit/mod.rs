@@ -293,6 +293,8 @@ pub enum EditError {
     TextSize,
     /// Text color is not empty and not a hex color.
     TextColor,
+    /// A clip's own camera has no such lens.
+    OwnLens,
     /// Text alignment is not left, center, or right.
     TextAlign,
     /// The letters to style are not in the text, or the text is a
@@ -642,6 +644,7 @@ impl std::fmt::Display for EditError {
                 "the text size is outside 0 to 2048; for a larger word, add set_scale on top"
             }
             Self::TextColor => "the color is not written #rrggbb",
+            Self::OwnLens => "a clip's own camera takes a lens of 10 to 200 mm, or 0 for none",
             Self::TextAlign => "the alignment is not one of the numbers it takes",
             Self::TextRange => "those letters are not in the text, or the text is a caption",
             Self::LetterSpacing => "the letter spacing is outside -1 to 4",
@@ -1435,6 +1438,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             wave_length,
             wave_phase,
         } => camera::set_bend(draft, segment_id, [*bend, *wave, *wave_length, *wave_phase]),
+        Request::SetOwnCamera { segment_id, lens } => {
+            camera::set_own_camera(draft, segment_id, *lens)
+        }
         Request::SetHideBack { segment_id, hide } => {
             camera::set_hide_back(draft, segment_id, *hide)
         }

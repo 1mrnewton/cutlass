@@ -18474,6 +18474,11 @@ mod tests {
         assert!(stored(&desktop).hide_back && desktop.clip_space().unwrap().hide_back);
         desktop.undo().unwrap();
         assert!(!stored(&desktop).hide_back);
+        desktop.set_clip_own_lens(24.0).unwrap();
+        assert_eq!(desktop.clip_space().unwrap().own_lens, 24.0);
+        assert!(desktop.set_clip_own_lens(5.0).is_err());
+        desktop.undo().unwrap();
+        assert_eq!(stored(&desktop).own_lens, 0.0);
         desktop.redo().unwrap();
         // Reset: back on the canvas plane facing on and turning about its
         // own pivot, the tilt keyed back to 0 here, one undo step; still

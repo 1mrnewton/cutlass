@@ -691,6 +691,9 @@ pub(crate) struct Depth {
     solid: solid::Solid,
     /// The camera it is seen through.
     camera: Camera,
+    /// The lens of a camera of its own, seen through instead: it stands
+    /// where [`Card::of`] finds the clip's pivot.
+    own_lens: Option<f64>,
 }
 
 /// A card's x and y axes in space, turned `spin` (a sine and cosine) in
@@ -727,6 +730,9 @@ pub(crate) struct Camera {
     at: [f64; 3],
     view: [[f64; 3]; 3],
     focal: f64,
+    /// Where it draws what is straight ahead, from the canvas middle, right
+    /// and up: the middle but for a clip's own camera.
+    shift: [f64; 2],
     /// Whether it is the default camera, which leaves a clip at rest flat.
     default: bool,
 }
@@ -763,7 +769,20 @@ impl Camera {
             ],
             view,
             focal: cw * camera.lens / CAMERA_FRAME_MM,
+            shift: [0.0; 2],
             default: camera == CameraAt::DEFAULT,
+        }
+    }
+
+    /// A clip's own camera, with a lens `focal` canvas pixels long: square
+    /// in front of `at` and far enough back to see it at its size.
+    fn own(at: [f64; 3], focal: f64) -> Self {
+        Self {
+            at: [at[0], at[1], at[2] + focal],
+            view: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            focal,
+            shift: [at[0], at[1]],
+            default: true,
         }
     }
 
@@ -894,13 +913,14 @@ pub(crate) fn picture_transform(
             hide_back: clip.space.hide_back,
             solid: solid::Solid::of(&clip.space, canvas_w),
             camera: Camera::of(camera, (canvas_w, canvas_h)),
+            own_lens: clip.space.lens(),
         }
     });
     // At depth 0 with no tilt the default camera sees the clip as it is
     // flat, unless it is thick, bent or waved.
     let space = space.filter(|depth| {
         depth.solid.is_solid()
-            || !depth.camera.default
+            || !(depth.camera.default || depth.own_lens.is_some())
             || depth.z != 0.0
             || depth.sin_x != 0.0
             || depth.sin_y != 0.0
@@ -1139,6 +1159,10 @@ impl Defocus {
         // their own right.
         let carded = draft.group_pose.is_some_and(|pose| pose.in_space);
         if (!segment.clip.space.on && !carded) || segment.frameless {
+            return None;
+        }
+        // One with a camera of its own is seen sharp by it.
+        if !carded && segment.clip.space.lens().is_some() {
             return None;
         }
         let [g, h, i] = drawn.or_else(|| inverse_depth(draft, segment, time, self.canvas))?;
@@ -2283,7 +2307,7 @@ fn space_place(
     canvas: (u32, u32),
 ) -> Option<Projective> {
     let card = Card::of(transform, depth, picture, canvas)?;
-    let camera = depth.camera;
+    let camera = card.camera;
     let a = camera.turned(card.a);
     let b = camera.turned(card.b);
     let t = camera.sees(card.t);
@@ -2353,6 +2377,24 @@ impl Card {
             (-fh / ph, fh / 2.0 - oy)
         };
         let [a, b, t] = transform.card(Some(depth), (ox, oy));
+        // A clip in a compound in 3D is a card of its scene, and is seen
+        // with the rest of it.
+        let own = depth
+            .own_lens
+            .filter(|_| !transform.pose.is_some_and(|pose| pose.in_space));
+        let camera = own.map_or(depth.camera, |lens| {
+            let pivot = [transform.dx + ox, transform.dy + oy, 0.0];
+            let focal = cw * lens / CAMERA_FRAME_MM;
+            match transform.pose {
+                None => Camera::own(pivot, focal),
+                // As large as the compound shows it.
+                Some(pose) => {
+                    let grown = pose.turn([1.0, 0.0, 0.0]).map(|part| part * part);
+                    let grown = grown.iter().sum::<f64>().sqrt();
+                    Camera::own(pose.apply(pivot), focal * grown)
+                }
+            }
+        });
         // In a frameless compound, where the compound puts the card.
         let [a, b, t] = match transform.pose {
             Some(pose) => [pose.turn(a), pose.turn(b), pose.apply(t)],
@@ -2367,7 +2409,7 @@ impl Card {
             b,
             t,
             canvas: (cw, ch),
-            camera: depth.camera,
+            camera,
         })
     }
 
@@ -2375,17 +2417,18 @@ impl Card {
     /// edges `a` and `b`, all in the camera's frame, to the canvas.
     fn seen(&self, a: [f64; 3], b: [f64; 3], t: [f64; 3]) -> Projective {
         // A point the camera sees at q in its own frame is drawn at
-        // (cw/2 + f qx / -qz, ch/2 - f qy / -qz): the point (x, y) is
-        // t + x a + y b.
-        let (cw, ch) = self.canvas;
+        // (cw/2 + sx + f qx / -qz, ch/2 - sy - f qy / -qz), s its shift:
+        // the point (x, y) is t + x a + y b.
+        let [sx, sy] = self.camera.shift;
+        let (mx, my) = (self.canvas.0 / 2.0 + sx, self.canvas.1 / 2.0 - sy);
         let f = self.camera.focal;
         Projective([
-            -cw / 2.0 * a[2] + f * a[0],
-            -cw / 2.0 * b[2] + f * b[0],
-            -cw / 2.0 * t[2] + f * t[0],
-            -ch / 2.0 * a[2] - f * a[1],
-            -ch / 2.0 * b[2] - f * b[1],
-            -ch / 2.0 * t[2] - f * t[1],
+            -mx * a[2] + f * a[0],
+            -mx * b[2] + f * b[0],
+            -mx * t[2] + f * t[0],
+            -my * a[2] - f * a[1],
+            -my * b[2] - f * b[1],
+            -my * t[2] - f * t[1],
             -a[2],
             -b[2],
             -t[2],
@@ -2844,6 +2887,7 @@ impl PictureTransform {
                 hide_back: false,
                 solid: solid::Solid::default(),
                 camera,
+                own_lens: None,
             });
         }
         self.pose = Some(pose);
@@ -4301,6 +4345,7 @@ mod tests {
             hide_back: false,
             solid: solid::Solid::default(),
             camera: Camera::of(None, canvas),
+            own_lens: None,
         };
         let seen = space_place(at_rest, still, picture, canvas).expect("seen");
         let affine = Projective::from(flat);
@@ -4634,6 +4679,109 @@ mod tests {
 
     /// A camera clip that has not moved is the default camera, and leaves a
     /// clip in 3D at rest drawn flat.
+    #[test]
+    fn a_clip_with_its_own_camera_looks_the_same_wherever_it_sits() {
+        let (canvas, picture) = ((1920_u32, 1080_u32), (600_u32, 200_u32));
+        let placed = |x: f64, y: f64, lens: f64, bend: f64, pose: Option<GroupPose>| {
+            let mut clip = in_space(0.0, 10.0, 40.0);
+            clip.transform = Point::new(x, y);
+            clip.pivot = Point::default();
+            clip.space.own_lens = lens;
+            clip.space.bend = bend;
+            // A camera of the scene off to one side.
+            let scene = CameraAt {
+                x: 0.4,
+                pan: 20.0,
+                ..CameraAt::DEFAULT
+            };
+            let transform = picture_transform(
+                &clip,
+                &UniformScale::default(),
+                canvas.0,
+                canvas.1,
+                Some(scene),
+            )
+            .expect("transform")
+            .native();
+            match pose {
+                Some(pose) => transform.posed(pose, Camera::of(None, canvas)),
+                None => transform,
+            }
+        };
+        // Where canvas point `(x, y)`, from the clip's middle, is in its
+        // picture.
+        let at = |place: Projective, middle: (f64, f64), (x, y): (f64, f64)| {
+            place.apply(middle.0 + x, middle.1 + y).expect("ahead")
+        };
+        let near = |a: (f64, f64), b: (f64, f64)| {
+            assert!(
+                (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+                "{a:?} {b:?}"
+            );
+        };
+        let points = [(0.0, 0.0), (-150.0, 40.0), (120.0, -60.0)];
+        let place = |transform| gpu_place(transform, picture, canvas).expect("place");
+        let middle = place(placed(0.0, 0.0, 20.0, 0.0, None));
+        let corner = place(placed(0.6, -0.5, 20.0, 0.0, None));
+        let scene = [
+            place(placed(0.0, 0.0, 0.0, 0.0, None)),
+            place(placed(0.6, -0.5, 0.0, 0.0, None)),
+        ];
+        let mut apart = 0.0_f64;
+        for point in points {
+            let (a, b) = ((960.0, 540.0), (960.0 + 576.0, 540.0 + 270.0));
+            near(at(middle, a, point), at(corner, b, point));
+            if let (Some(a), Some(b)) = (
+                scene[0].apply(a.0 + point.0, a.1 + point.1),
+                scene[1].apply(b.0 + point.0, b.1 + point.1),
+            ) {
+                apart = apart.max((a.0 - b.0).abs());
+            }
+        }
+        assert!(apart > 10.0, "the canvas's camera sees it differently");
+        // Its middle is where it is put, and a longer lens bends it less.
+        near(at(middle, (960.0, 540.0), (0.0, 0.0)), (300.0, 100.0));
+        // Bent, each strip of it is the same too.
+        let strips = |x: f64, y: f64| {
+            solid::facets(placed(x, y, 20.0, 90.0, None), picture, canvas).expect("solid")
+        };
+        let (a, b) = (strips(0.0, 0.0), strips(0.6, -0.5));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            let (solid::Facet::Picture { map: a, .. }, solid::Facet::Picture { map: b, .. }) =
+                (a, b)
+            else {
+                panic!("strips of the picture");
+            };
+            near(
+                at(*a, (960.0, 540.0), (30.0, 10.0)),
+                at(*b, (1536.0, 810.0), (30.0, 10.0)),
+            );
+        }
+        // In a compound half the size, it is the same at half the size.
+        let half = GroupPose {
+            linear: [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]],
+            offset: [100.0, 50.0, 0.0],
+            in_space: false,
+        };
+        let small = place(placed(0.6, -0.5, 20.0, 0.0, Some(half)));
+        for point in points {
+            near(
+                at(middle, (960.0, 540.0), point),
+                at(
+                    small,
+                    (960.0 + 288.0 + 100.0, 540.0 + 135.0 - 50.0),
+                    (point.0 / 2.0, point.1 / 2.0),
+                ),
+            );
+        }
+        // With no depth or tilt it is drawn flat, whatever its lens.
+        let mut flat = in_space(0.0, 0.0, 0.0);
+        flat.space.own_lens = 20.0;
+        let flat = picture_transform(&flat, &UniformScale::default(), 1920, 1080, None);
+        assert!(flat.expect("flat").space.is_none());
+    }
+
     #[test]
     fn a_camera_at_rest_is_the_default_camera() {
         assert_eq!(

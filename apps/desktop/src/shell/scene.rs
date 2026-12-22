@@ -182,6 +182,8 @@ pub struct ClipSpace {
     pub pivot_depth: f64,
     /// Left out while the camera sees its back.
     pub hide_back: bool,
+    /// The lens in mm of a camera of its own, 0 for the canvas's.
+    pub own_lens: f64,
     /// How deep the card is, in half canvas widths at its scale 1.
     pub thickness: f64,
     /// Its sides' colour, or `None` for the default grey.
@@ -228,6 +230,7 @@ impl Shell {
             turn: clip.space.rotation_y,
             pivot_depth: clip.space.pivot_z,
             hide_back: clip.space.hide_back,
+            own_lens: clip.space.lens().unwrap_or(0.0),
             thickness: clip.space.thickness,
             edge: edge_rgb(&clip.space.edge),
             bend: clip.space.bend,
@@ -281,6 +284,13 @@ impl Shell {
     pub fn set_clip_hide_back(&mut self, hide: bool) -> Result<(), ShellError> {
         let segment_id = self.clip_space_segment()?;
         self.apply(Request::SetHideBack { segment_id, hide })
+    }
+
+    /// See the selected clip through a camera of its own with a `lens` in
+    /// mm, or the canvas's again with 0. One undo step.
+    pub fn set_clip_own_lens(&mut self, lens: f64) -> Result<(), ShellError> {
+        let segment_id = self.clip_space_segment()?;
+        self.apply(Request::SetOwnCamera { segment_id, lens })
     }
 
     /// Make the selected clip a slab `thickness` half canvas widths deep

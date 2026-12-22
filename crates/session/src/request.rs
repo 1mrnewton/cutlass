@@ -1047,6 +1047,11 @@ pub enum Request {
         #[serde(default)]
         wave_phase: f64,
     },
+    /// See a clip in 3D through a small camera of its own with a `lens` in
+    /// mm (10 to 200, shorter for a stronger curl), square in front of its
+    /// pivot, so its bend and tilts look the same wherever on the canvas it
+    /// sits; 0 is the canvas's camera again. Not on a camera.
+    SetOwnCamera { segment_id: SegmentId, lens: f64 },
     /// Leave a clip in 3D out while the camera sees its back (`hide`), or
     /// draw its back mirrored as before. Not on a camera.
     SetHideBack { segment_id: SegmentId, hide: bool },

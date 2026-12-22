@@ -55,7 +55,7 @@ pub use camera_preset::{
     CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,
 };
 pub use clean_voice::CleanVoice;
-pub use clip::{Clip, Flip, Point, Space, UniformScale};
+pub use clip::{Clip, Flip, OWN_LENS, Point, Space, UniformScale};
 pub use clip_sound::{FillChannel, Normalize, VoiceChange};
 pub use compound_file::{compounds_from_file, compounds_to_file};
 pub use draft::{COVER_FILE, CanvasConfig, Cover, Draft, DraftConfig, Mastering, THUMBNAIL_FILE};

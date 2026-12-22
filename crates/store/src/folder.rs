@@ -36,6 +36,8 @@ const ATTACHMENT_DIR: &str = "common_attachment";
 const ID_MAP_FILE: &str = "attachment_id_mapping.json";
 pub(crate) const RESOURCES_DIR: &str = "Resources";
 const BIZ_CONFIG_FILE: &str = "draft_biz_config.json";
+/// Set for a timeline made from a template once its timeline was opened.
+const ON_TIMELINE: &str = "template_on_timeline";
 const VIRTUAL_STORE_FILE: &str = "draft_virtual_store.json";
 const DESKTOP_OS: &[&str] = &["windows", "mac", "macOS"];
 
@@ -288,6 +290,36 @@ impl Folder {
             timeline.insert("linkage_enabled".to_owned(), Value::Bool(settings.enabled));
             timeline.insert("follow".to_owned(), settings.follow.to_biz());
             timeline.insert("cut".to_owned(), settings.cut.to_biz());
+        }
+    }
+
+    /// Whether the project opens as the template it was made from: it is one
+    /// template clip and nothing else, and [`Self::set_on_timeline`] was
+    /// not called for it.
+    #[must_use]
+    pub fn opens_as_template(&self) -> bool {
+        let on_timeline = self
+            .biz_config
+            .as_ref()
+            .and_then(|biz| {
+                biz.get("timeline_settings")?
+                    .get(self.draft.id.as_str())?
+                    .get(ON_TIMELINE)?
+                    .as_bool()
+            })
+            .unwrap_or(false);
+        let mut clips = self.draft.tracks.iter().flat_map(|track| &track.segments);
+        let (Some(only), None) = (clips.next(), clips.next()) else {
+            return false;
+        };
+        !on_timeline && cutlass_model::template_clip(&self.draft, &only.id).is_some()
+    }
+
+    /// Record that the person went on from the template to the timeline, so
+    /// the project opens there from now on. Other keys in the file stay.
+    pub fn set_on_timeline(&mut self) {
+        if let Some(timeline) = self.timeline_settings() {
+            timeline.insert(ON_TIMELINE.to_owned(), Value::Bool(true));
         }
     }
 

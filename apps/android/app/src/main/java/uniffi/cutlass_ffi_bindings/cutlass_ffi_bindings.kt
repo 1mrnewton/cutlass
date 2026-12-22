@@ -1573,7 +1573,23 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_template_view(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_link_replaceable(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_making_poster(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_save_template(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_all_replaceable(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_replaceable(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_template_making(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_unlink_replaceable(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_fill_template_places(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_on_timeline(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_result_volume(
     ): Int
@@ -2206,8 +2222,24 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_template_view(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_link_replaceable(`ptr`: Long,`clipIds`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_making_poster(`ptr`: Long,`clipId`: RustBuffer.ByValue,`side`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_save_template(`ptr`: Long,`name`: RustBuffer.ByValue,`coverUs`: Long,`sound`: Byte,`flexible`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_all_replaceable(`ptr`: Long,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_replaceable(`ptr`: Long,`clipId`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_template_making(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_unlink_replaceable(`ptr`: Long,`clipIds`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_fill_template_places(`ptr`: Long,`clipId`: RustBuffer.ByValue,`files`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_on_timeline(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_result_volume(`ptr`: Long,`clipId`: RustBuffer.ByValue,`slotId`: RustBuffer.ByValue,`volume`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_template_result(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -3857,7 +3889,31 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_template_view() and 0xFFFF) != 28307) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_link_replaceable() and 0xFFFF) != 52635) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_making_poster() and 0xFFFF) != 688) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_save_template() and 0xFFFF) != 53791) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_all_replaceable() and 0xFFFF) != 15028) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_replaceable() and 0xFFFF) != 61788) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_template_making() and 0xFFFF) != 39962) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_unlink_replaceable() and 0xFFFF) != 58469) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_fill_template_places() and 0xFFFF) != 45697) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_on_timeline() and 0xFFFF) != 61123) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_result_volume() and 0xFFFF) != 16033) {
@@ -6681,11 +6737,58 @@ public interface EditorInterface {
     fun `templateView`(`clipId`: kotlin.String): TemplateView?
     
     /**
+     * Link the clips, so one photo or video fills them all.
+     */
+    fun `linkReplaceable`(`clipIds`: List<kotlin.String>)
+    
+    /**
+     * The picture of photo or video clip `clip_id` as it starts, `side`
+     * pixels on its long side; nil when its file cannot be read.
+     */
+    fun `makingPoster`(`clipId`: kotlin.String, `side`: kotlin.UInt): Frame?
+    
+    /**
+     * Save the open project, then save it as a template named `name`, its
+     * card drawn at `cover_us`, and return the template's folder.
+     * `sound` lets the videos put in it play their own sound, and
+     * `flexible` lets clips be added and taken out. A project with no
+     * replaceable clip is refused.
+     */
+    fun `saveTemplate`(`name`: kotlin.String, `coverUs`: kotlin.Long, `sound`: kotlin.Boolean, `flexible`: kotlin.Boolean): kotlin.String
+    
+    /**
+     * [`Self::set_replaceable`] for every clip, as one undo step.
+     */
+    fun `setAllReplaceable`(`on`: kotlin.Boolean)
+    
+    /**
+     * Let the person using the template replace the clip, or not. A clip
+     * that shows the same thing as a replaceable one is linked to it.
+     */
+    fun `setReplaceable`(`clipId`: kotlin.String, `on`: kotlin.Boolean)
+    
+    /**
+     * What of the open project a template can let a person change.
+     */
+    fun `templateMaking`(): TemplateMaking
+    
+    /**
+     * Take each of the clips out of the clips it is linked to.
+     */
+    fun `unlinkReplaceable`(`clipIds`: List<kotlin.String>)
+    
+    /**
      * Put each file in its place of the template clip, and in no other,
      * as one undo step. A file that cannot be read or does not fit leaves
      * its place with the sample; the reasons are returned.
      */
     fun `fillTemplatePlaces`(`clipId`: kotlin.String, `files`: List<PlaceFile>): List<kotlin.String>
+    
+    /**
+     * The person went on from the template to the timeline: the project
+     * opens there from now on. Not an undo step.
+     */
+    fun `setOnTimeline`()
     
     /**
      * How loud the video in one clip of the template plays; 1 is as it
@@ -11814,6 +11917,138 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Link the clips, so one photo or video fills them all.
+     */
+    @Throws(EditorException::class)override fun `linkReplaceable`(`clipIds`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_link_replaceable(
+        it,
+        
+        FfiConverterSequenceString.lower(`clipIds`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The picture of photo or video clip `clip_id` as it starts, `side`
+     * pixels on its long side; nil when its file cannot be read.
+     */
+    @Throws(EditorException::class)override fun `makingPoster`(`clipId`: kotlin.String, `side`: kotlin.UInt): Frame? {
+            return FfiConverterOptionalTypeFrame.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_making_poster(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterUInt.lower(`side`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Save the open project, then save it as a template named `name`, its
+     * card drawn at `cover_us`, and return the template's folder.
+     * `sound` lets the videos put in it play their own sound, and
+     * `flexible` lets clips be added and taken out. A project with no
+     * replaceable clip is refused.
+     */
+    @Throws(EditorException::class)override fun `saveTemplate`(`name`: kotlin.String, `coverUs`: kotlin.Long, `sound`: kotlin.Boolean, `flexible`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_save_template(
+        it,
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterLong.lower(`coverUs`),
+        FfiConverterBoolean.lower(`sound`),
+        FfiConverterBoolean.lower(`flexible`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * [`Self::set_replaceable`] for every clip, as one undo step.
+     */
+    @Throws(EditorException::class)override fun `setAllReplaceable`(`on`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_all_replaceable(
+        it,
+        
+        FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Let the person using the template replace the clip, or not. A clip
+     * that shows the same thing as a replaceable one is linked to it.
+     */
+    @Throws(EditorException::class)override fun `setReplaceable`(`clipId`: kotlin.String, `on`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_replaceable(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * What of the open project a template can let a person change.
+     */
+    @Throws(EditorException::class)override fun `templateMaking`(): TemplateMaking {
+            return FfiConverterTypeTemplateMaking.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_template_making(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Take each of the clips out of the clips it is linked to.
+     */
+    @Throws(EditorException::class)override fun `unlinkReplaceable`(`clipIds`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_unlink_replaceable(
+        it,
+        
+        FfiConverterSequenceString.lower(`clipIds`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Put each file in its place of the template clip, and in no other,
      * as one undo step. A file that cannot be read or does not fit leaves
      * its place with the sample; the reasons are returned.
@@ -11831,6 +12066,23 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     }
     )
     }
+    
+
+    
+    /**
+     * The person went on from the template to the timeline: the project
+     * opens there from now on. Not an undo step.
+     */
+    @Throws(EditorException::class)override fun `setOnTimeline`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_on_timeline(
+        it,
+        _status)
+}
+    }
+    
     
 
     
@@ -17338,6 +17590,198 @@ public object FfiConverterTypeLineSpan: FfiConverterRustBuffer<LineSpan> {
 
 
 /**
+ * A photo or video clip of the project.
+ */
+data class MakeClip (
+    var `clipId`: kotlin.String
+    , 
+    /**
+     * The person using the template puts their own media here.
+     */
+    var `replaceable`: kotlin.Boolean
+    , 
+    /**
+     * Linked clips share a number, from 0; nil for a clip alone.
+     */
+    var `link`: kotlin.UInt?
+    , 
+    /**
+     * The other clips linked to it, by their place from 0.
+     */
+    var `linked`: List<kotlin.UInt>
+    , 
+    var `startUs`: kotlin.Long
+    , 
+    /**
+     * The seconds it plays, as its tile says them, such as `3.9s`.
+     */
+    var `length`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMakeClip: FfiConverterRustBuffer<MakeClip> {
+    override fun read(buf: ByteBuffer): MakeClip {
+        return MakeClip(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterSequenceUInt.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MakeClip) = (
+            FfiConverterString.allocationSize(value.`clipId`) +
+            FfiConverterBoolean.allocationSize(value.`replaceable`) +
+            FfiConverterOptionalUInt.allocationSize(value.`link`) +
+            FfiConverterSequenceUInt.allocationSize(value.`linked`) +
+            FfiConverterLong.allocationSize(value.`startUs`) +
+            FfiConverterString.allocationSize(value.`length`)
+    )
+
+    override fun write(value: MakeClip, buf: ByteBuffer) {
+            FfiConverterString.write(value.`clipId`, buf)
+            FfiConverterBoolean.write(value.`replaceable`, buf)
+            FfiConverterOptionalUInt.write(value.`link`, buf)
+            FfiConverterSequenceUInt.write(value.`linked`, buf)
+            FfiConverterLong.write(value.`startUs`, buf)
+            FfiConverterString.write(value.`length`, buf)
+    }
+}
+
+
+
+/**
+ * A sound clip of the project.
+ */
+data class MakeSound (
+    var `clipId`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    /**
+     * The person using the template may swap it: one sound at most.
+     */
+    var `swappable`: kotlin.Boolean
+    , 
+    var `startUs`: kotlin.Long
+    , 
+    /**
+     * The seconds it plays, such as `3.9s`.
+     */
+    var `length`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMakeSound: FfiConverterRustBuffer<MakeSound> {
+    override fun read(buf: ByteBuffer): MakeSound {
+        return MakeSound(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MakeSound) = (
+            FfiConverterString.allocationSize(value.`clipId`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterBoolean.allocationSize(value.`swappable`) +
+            FfiConverterLong.allocationSize(value.`startUs`) +
+            FfiConverterString.allocationSize(value.`length`)
+    )
+
+    override fun write(value: MakeSound, buf: ByteBuffer) {
+            FfiConverterString.write(value.`clipId`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterBoolean.write(value.`swappable`, buf)
+            FfiConverterLong.write(value.`startUs`, buf)
+            FfiConverterString.write(value.`length`, buf)
+    }
+}
+
+
+
+/**
+ * A text clip of the project.
+ */
+data class MakeText (
+    var `clipId`: kotlin.String
+    , 
+    var `words`: kotlin.String
+    , 
+    /**
+     * The person using the template may change its words.
+     */
+    var `editable`: kotlin.Boolean
+    , 
+    /**
+     * The middle of it, where it shows in full.
+     */
+    var `middleUs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMakeText: FfiConverterRustBuffer<MakeText> {
+    override fun read(buf: ByteBuffer): MakeText {
+        return MakeText(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MakeText) = (
+            FfiConverterString.allocationSize(value.`clipId`) +
+            FfiConverterString.allocationSize(value.`words`) +
+            FfiConverterBoolean.allocationSize(value.`editable`) +
+            FfiConverterLong.allocationSize(value.`middleUs`)
+    )
+
+    override fun write(value: MakeText, buf: ByteBuffer) {
+            FfiConverterString.write(value.`clipId`, buf)
+            FfiConverterString.write(value.`words`, buf)
+            FfiConverterBoolean.write(value.`editable`, buf)
+            FfiConverterLong.write(value.`middleUs`, buf)
+    }
+}
+
+
+
+/**
  * A mask's handles on the canvas, in canvas pixels with y down. `corners`
  * and `line` are x, y pairs; `line` is empty unless the mask is a line or
  * a mirror. `reach` is how far from a knob a finger still takes it.
@@ -18147,6 +18591,11 @@ data class ProjectSummary (
     var `width`: kotlin.Int
     , 
     var `height`: kotlin.Int
+    , 
+    /**
+     * It opens as the template it was made from, not on the timeline.
+     */
+    var `asTemplate`: kotlin.Boolean
     
 ){
     
@@ -18169,6 +18618,7 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterLong.read(buf),
             FfiConverterInt.read(buf),
             FfiConverterInt.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -18178,7 +18628,8 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterLong.allocationSize(value.`durationUs`) +
             FfiConverterLong.allocationSize(value.`modifiedMs`) +
             FfiConverterInt.allocationSize(value.`width`) +
-            FfiConverterInt.allocationSize(value.`height`)
+            FfiConverterInt.allocationSize(value.`height`) +
+            FfiConverterBoolean.allocationSize(value.`asTemplate`)
     )
 
     override fun write(value: ProjectSummary, buf: ByteBuffer) {
@@ -18188,6 +18639,7 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterLong.write(value.`modifiedMs`, buf)
             FfiConverterInt.write(value.`width`, buf)
             FfiConverterInt.write(value.`height`, buf)
+            FfiConverterBoolean.write(value.`asTemplate`, buf)
     }
 }
 
@@ -19547,6 +19999,52 @@ public object FfiConverterTypeStickerSetCard: FfiConverterRustBuffer<StickerSetC
             FfiConverterULong.write(value.`bytes`, buf)
             FfiConverterBoolean.write(value.`installed`, buf)
             FfiConverterBoolean.write(value.`update`, buf)
+    }
+}
+
+
+
+/**
+ * What of the open project a template can let a person change.
+ */
+data class TemplateMaking (
+    var `clips`: List<MakeClip>
+    , 
+    var `texts`: List<MakeText>
+    , 
+    var `sounds`: List<MakeSound>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTemplateMaking: FfiConverterRustBuffer<TemplateMaking> {
+    override fun read(buf: ByteBuffer): TemplateMaking {
+        return TemplateMaking(
+            FfiConverterSequenceTypeMakeClip.read(buf),
+            FfiConverterSequenceTypeMakeText.read(buf),
+            FfiConverterSequenceTypeMakeSound.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TemplateMaking) = (
+            FfiConverterSequenceTypeMakeClip.allocationSize(value.`clips`) +
+            FfiConverterSequenceTypeMakeText.allocationSize(value.`texts`) +
+            FfiConverterSequenceTypeMakeSound.allocationSize(value.`sounds`)
+    )
+
+    override fun write(value: TemplateMaking, buf: ByteBuffer) {
+            FfiConverterSequenceTypeMakeClip.write(value.`clips`, buf)
+            FfiConverterSequenceTypeMakeText.write(value.`texts`, buf)
+            FfiConverterSequenceTypeMakeSound.write(value.`sounds`, buf)
     }
 }
 
@@ -25672,6 +26170,90 @@ public object FfiConverterSequenceTypeLineSpan: FfiConverterRustBuffer<List<Line
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeLineSpan.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMakeClip: FfiConverterRustBuffer<List<MakeClip>> {
+    override fun read(buf: ByteBuffer): List<MakeClip> {
+        val len = buf.getInt()
+        return List<MakeClip>(len) {
+            FfiConverterTypeMakeClip.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MakeClip>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMakeClip.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MakeClip>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMakeClip.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMakeSound: FfiConverterRustBuffer<List<MakeSound>> {
+    override fun read(buf: ByteBuffer): List<MakeSound> {
+        val len = buf.getInt()
+        return List<MakeSound>(len) {
+            FfiConverterTypeMakeSound.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MakeSound>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMakeSound.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MakeSound>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMakeSound.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMakeText: FfiConverterRustBuffer<List<MakeText>> {
+    override fun read(buf: ByteBuffer): List<MakeText> {
+        val len = buf.getInt()
+        return List<MakeText>(len) {
+            FfiConverterTypeMakeText.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MakeText>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMakeText.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MakeText>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMakeText.write(it, buf)
         }
     }
 }

@@ -78,8 +78,8 @@ struct EditorScreen: View {
     @State private var starting: QuickTool?
     /// Clips picked for the template's places, waiting for the project to open.
     @State private var places: [PlacePick]
-    /// A project just made from a template shows its result first; the
-    /// timeline opens from there.
+    /// A project made from a template opens on its result, until the
+    /// timeline is opened from there.
     @State private var showsResult: Bool
 
     init(
@@ -90,7 +90,7 @@ struct EditorScreen: View {
         _starting = State(initialValue: tool)
         _bringing = State(initialValue: bringing)
         _places = State(initialValue: places)
-        _showsResult = State(initialValue: !places.isEmpty)
+        _showsResult = State(initialValue: project.asTemplate || !places.isEmpty)
         self.home = home
         _model = State(initialValue: EditorModel(project: project.path))
     }
@@ -175,6 +175,7 @@ struct EditorScreen: View {
             if showsResult {
                 TemplateResultScreen(model: model) {
                     model.pause()
+                    model.edit { try $0.setOnTimeline() }
                     showsResult = false
                 }
             } else {

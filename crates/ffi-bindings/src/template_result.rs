@@ -103,6 +103,12 @@ pub fn place_length(length_us: i64) -> String {
 
 #[uniffi::export]
 impl Editor {
+    /// The person went on from the template to the timeline: the project
+    /// opens there from now on. Not an undo step.
+    pub fn set_on_timeline(&self) -> Result<(), EditorError> {
+        self.edit(|host| host.set_on_timeline())
+    }
+
     /// The template clip as the result screen shows it; nil for any other
     /// clip.
     pub fn template_result(&self, clip_id: String) -> Result<Option<TemplateResult>, EditorError> {

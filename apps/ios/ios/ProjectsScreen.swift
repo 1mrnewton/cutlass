@@ -177,9 +177,12 @@ struct ProjectsScreen: View {
         Button { duplicate(project) } label: {
             Label("Duplicate", image: HugeIcon.asset("duplicate"))
         }
-        Button {
-            templating = Templating(project: project)
-        } label: { Label("Save as template", image: HugeIcon.asset("templates")) }
+        // One still filled in as a template has no clips of its own to mark.
+        if !project.asTemplate {
+            Button {
+                templating = Templating(project: project)
+            } label: { Label("Save as template", image: HugeIcon.asset("templates")) }
+        }
         Button(role: .destructive) { deleting = project } label: {
             Label("Delete", image: HugeIcon.asset("delete"))
         }

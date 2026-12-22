@@ -1899,6 +1899,8 @@ pub struct ProjectSummary {
     /// The canvas in pixels, for the shape of the card's picture.
     pub width: i32,
     pub height: i32,
+    /// It opens as the template it was made from, not on the timeline.
+    pub as_template: bool,
 }
 
 /// Lay out the Cutlass folder under `root` and open the process log in it.
@@ -2042,6 +2044,7 @@ pub fn list_projects(root: String) -> Vec<ProjectSummary> {
                 }),
             width: project.width,
             height: project.height,
+            as_template: project.as_template,
         })
         .collect()
 }

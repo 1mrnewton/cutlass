@@ -200,6 +200,13 @@ impl PhoneHost {
         })
     }
 
+    /// The person went on from the template to the timeline: the project
+    /// opens there from now on. Not an undo step.
+    pub fn set_on_timeline(&mut self) -> Result<(), FfiError> {
+        self.project.set_on_timeline();
+        self.save()
+    }
+
     /// How loud the video in clip `slot` of template clip `clip` plays: 1
     /// is as it was recorded. Clips linked to it keep theirs. One undo step.
     pub fn set_result_volume(
@@ -415,6 +422,52 @@ mod tests {
         assert!(host.set_result_volume(&clip, &gone, 1.0).is_err());
         assert!(host.set_result_volume(&clip, &slot, f64::NAN).is_err());
         assert!(host.trim_result(&gone, &slot, Micros(0)).is_err());
+    }
+
+    #[test]
+    fn a_project_opens_as_its_template_until_its_timeline_is_opened() {
+        let temp = Temp::new();
+        let mut host = used(&temp);
+        let projects = temp.path.join("projects");
+        let as_template = || crate::list_projects(&projects)[0].as_template;
+        assert!(as_template());
+        // Its own clips do not make it a timeline.
+        let clip = SegmentId::new("template-clip-1");
+        host.fill_template_places(&clip, &[(0, fixture("pattern.jpg"))])
+            .unwrap();
+        host.save().unwrap();
+        assert!(as_template());
+
+        host.set_on_timeline().unwrap();
+        assert!(!as_template());
+        // Later saves, and a copy of the project, keep it.
+        host.set_linkage_enabled(false).unwrap();
+        assert!(!as_template());
+        let root = host.root().to_path_buf();
+        drop(host);
+        crate::duplicate_project(&root).unwrap();
+        let listed = crate::list_projects(&projects);
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|project| !project.as_template));
+    }
+
+    #[test]
+    fn a_project_with_more_than_its_template_opens_on_the_timeline() {
+        let temp = Temp::new();
+        let mut host = used(&temp);
+        let photo = Probed::Video {
+            meta: cutlass_model::MetaType::Photo,
+            width: 16,
+            height: 16,
+            duration: 3_000_000,
+            has_audio: false,
+        };
+        let photo = host.import_probed(&fixture("pattern.png"), photo).unwrap();
+        host.append(&photo).unwrap();
+        host.save().unwrap();
+        assert!(!crate::list_projects(&temp.path.join("projects"))[0].as_template);
+        // Nor does a project that was never made from one.
+        assert!(!crate::list_projects(&temp.path)[0].as_template);
     }
 
     /// Every file under `folder` with its bytes, by path.

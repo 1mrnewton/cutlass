@@ -2613,6 +2613,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func fillTemplatePlaces(clipId: String, files: [PlaceFile]) throws  -> [String]
     
     /**
+     * The person went on from the template to the timeline: the project
+     * opens there from now on. Not an undo step.
+     */
+    func setOnTimeline() throws 
+    
+    /**
      * How loud the video in one clip of the template plays; 1 is as it
      * was recorded.
      */
@@ -6561,6 +6567,18 @@ nonisolated open func fillTemplatePlaces(clipId: String, files: [PlaceFile])thro
         FfiConverterSequenceTypePlaceFile.lower(files),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * The person went on from the template to the timeline: the project
+     * opens there from now on. Not an undo step.
+     */
+nonisolated open func setOnTimeline()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_on_timeline(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -13445,19 +13463,27 @@ nonisolated public struct ProjectSummary: Equatable, Hashable {
      */
     public var width: Int32
     public var height: Int32
+    /**
+     * It opens as the template it was made from, not on the timeline.
+     */
+    public var asTemplate: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(path: String, name: String, durationUs: Int64, modifiedMs: Int64, 
         /**
          * The canvas in pixels, for the shape of the card's picture.
-         */width: Int32, height: Int32) {
+         */width: Int32, height: Int32, 
+        /**
+         * It opens as the template it was made from, not on the timeline.
+         */asTemplate: Bool) {
         self.path = path
         self.name = name
         self.durationUs = durationUs
         self.modifiedMs = modifiedMs
         self.width = width
         self.height = height
+        self.asTemplate = asTemplate
     }
 
     
@@ -13481,7 +13507,8 @@ nonisolated public struct FfiConverterTypeProjectSummary: FfiConverterRustBuffer
                 durationUs: FfiConverterInt64.read(from: &buf), 
                 modifiedMs: FfiConverterInt64.read(from: &buf), 
                 width: FfiConverterInt32.read(from: &buf), 
-                height: FfiConverterInt32.read(from: &buf)
+                height: FfiConverterInt32.read(from: &buf), 
+                asTemplate: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -13492,6 +13519,7 @@ nonisolated public struct FfiConverterTypeProjectSummary: FfiConverterRustBuffer
         FfiConverterInt64.write(value.modifiedMs, into: &buf)
         FfiConverterInt32.write(value.width, into: &buf)
         FfiConverterInt32.write(value.height, into: &buf)
+        FfiConverterBool.write(value.asTemplate, into: &buf)
     }
 }
 
@@ -26033,6 +26061,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_fill_template_places() != 45697) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_on_timeline() != 61123) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_result_volume() != 16033) {

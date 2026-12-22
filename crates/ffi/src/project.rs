@@ -151,6 +151,12 @@ impl Project {
         self.folder.set_linkage(settings);
     }
 
+    /// Record for the next save that the project opens on its timeline and
+    /// no longer as the template it was made from.
+    pub fn set_on_timeline(&mut self) {
+        self.folder.set_on_timeline();
+    }
+
     /// A path inside the project. Does not create files and does not read bytes.
     pub fn resolve(&self, relative: &Path) -> Result<PathBuf, FfiError> {
         if leaves_lexically(relative) {

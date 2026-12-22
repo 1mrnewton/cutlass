@@ -30,6 +30,8 @@
 //! then holds, and the chain goes on in a new texture. The picture as it
 //! entered the effect is always kept, as the canvas bytes it came in.
 
+mod soft;
+
 use crate::body::BODY;
 use crate::drawn::{DRAWN, MATTES, NOISE};
 use crate::pool::{Bind, TextureKey};
@@ -62,7 +64,11 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::MotionBlur
         | Block::Focus
         | Block::Glow
-        | Block::Blend => Some(Space::Light),
+        | Block::Blend
+        | Block::SpectralZoom
+        | Block::LightPanels
+        | Block::StripFocus
+        | Block::StreakTear => Some(Space::Light),
         // Pixels moved, not mixed.
         Block::Transform
         | Block::RgbSplit
@@ -129,7 +135,10 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::SubjectSparks
         | Block::SubjectEcho
         | Block::Fractal
-        | Block::Dissolve => Some(Space::Display),
+        | Block::Dissolve
+        | Block::ScanOut
+        | Block::Quarters
+        | Block::FilmEnd => Some(Space::Display),
     }
 }
 
@@ -262,6 +271,14 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("../shaders/effects/distort/offset.wgsl"),
     "\n",
+    include_str!("../shaders/effects/blur/spectral_zoom.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/blur/strip_focus.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/lighting/light_panels.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/quarters.wgsl"),
+    "\n",
     include_str!("../shaders/effects/base/entry.wgsl"),
     "\n",
     include_str!("../shaders/effects/kernel.wgsl"),
@@ -363,6 +380,10 @@ pub(crate) fn plan(step: &Step, size: (u32, u32)) -> Plan {
         }
         Block::Glow => glow_plan(&step.values, size),
         Block::Focus => focus_plan(step, size),
+        Block::SpectralZoom => soft::spectral_plan(step, size),
+        Block::LightPanels => soft::panels_plan(step, size),
+        Block::StripFocus => soft::strips_plan(step, size),
+        Block::StreakTear => soft::streaks_plan(step, size),
         _ => Plan {
             work: Vec::new(),
             draws: vec![Draw {
@@ -1474,6 +1495,13 @@ mod tests {
             step(Block::Paper, &[]),
             step(Block::Crumple, &[]),
             step(Block::BurnAway, &[]),
+            step(Block::SpectralZoom, &[]),
+            step(Block::LightPanels, &[]),
+            step(Block::StripFocus, &[]),
+            step(Block::ScanOut, &[]),
+            step(Block::Quarters, &[]),
+            step(Block::StreakTear, &[]),
+            step(Block::FilmEnd, &[]),
         ];
         close(&draw(&renderer, &ROW, (4, 1), &resting), &ROW);
     }

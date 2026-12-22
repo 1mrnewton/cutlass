@@ -72,7 +72,7 @@ The Mac builds are signed and notarized by Apple and open like any other app. Th
 
 **Color.** Basic adjustments, HSL, curves and color wheels. Load a `.cube` LUT and keep skin tones natural under it. 200 filters, and adjustment layers on the timeline.
 
-**Effects and transitions.** 276 effects, among them particles, fireworks, confetti and patterns, 211 transitions and 13 blend modes. Mask a clip with a line, a mirror, a circle, a rectangle, a heart, a star, text, or a shape you draw with the pen or the brush, and combine several masks. Use one clip as a track matte for another. Key out a green screen, or click an object to cut it out.
+**Effects and transitions.** 276 effects, among them particles, fireworks, confetti and patterns, 229 transitions and 13 blend modes. Mask a clip with a line, a mirror, a circle, a rectangle, a heart, a star, text, or a shape you draw with the pen or the brush, and combine several masks. Use one clip as a track matte for another. Key out a green screen, or click an object to cut it out.
 
 **Text, captions and stickers.** Text with fonts, stroke, shadow, gradients, background, bubbles and effects, OpenType features, and colors for single letters, animated in, out or in a loop. Captions are heard from the clip on your device, in English with Parakeet or in 100 languages with Whisper, then edited as a list: retype a line, find and replace, pick a template, style single words, translate the captions into another language with the assistant's model, and export the result as an SRT file. Stickers, shapes and pen or brush drawings sit on the timeline like any other clip, and more sticker sets download from inside the app.
 

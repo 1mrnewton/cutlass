@@ -332,6 +332,19 @@ pub trait Catalog {
 /// Makes a package available. The registry does not download it.
 pub trait Packages {
     /// Asks the host to make `package_id` available.
+    /// Where a crop of `clip` that fills the canvas of `draft` should have
+    /// its middle to keep the clip's faces in view, as fractions of the
+    /// picture from its top left; `None` when it shows no face. A few
+    /// frames are looked at, and no new one after `until`.
+    fn faces(
+        &mut self,
+        draft: &Draft,
+        clip: &SegmentId,
+        until: std::time::Instant,
+    ) -> Result<Option<(f64, f64)>, String> {
+        let _ = (draft, clip, until);
+        Err("faces cannot be looked for here".to_owned())
+    }
     fn ensure(&mut self, package_id: &str) -> Result<(), String>;
 }
 
@@ -752,15 +765,17 @@ where
             }
             Invocation::DraftApply(mut input) => {
                 check_imports(&mut self.media, &mut input.requests)?;
-                self.draft.apply(input)
+                let focus = self.focus_on_faces(&mut input);
+                self.draft
+                    .apply(input)
+                    .map(|result| {
+                        format!(
+                            "revision={} committed={}{focus}",
+                            result.revision, result.committed
+                        )
+                    })
+                    .map_err(ToolError::Draft)
             }
-            .map(|result| {
-                format!(
-                    "revision={} committed={}",
-                    result.revision, result.committed
-                )
-            })
-            .map_err(ToolError::Draft),
             Invocation::DraftUndo { expected } => {
                 same_revision(&self.draft, expected)?;
                 self.draft
@@ -1063,6 +1078,54 @@ where
             .flat_map(|track| &track.segments)
             .find(|segment| &segment.id == segment_id)
         else {
+    /// Name the point each fill that asks for faces is about, and say what
+    /// it was. A combo that is only tried, or that would be refused, is
+    /// left as it is.
+    fn focus_on_faces(&mut self, input: &mut ApplyInput) -> String {
+        let session = self.draft.session();
+        if input.mode != ApplyMode::Commit
+            || input.expected_revision != session.revision()
+            || !input.requests.iter().any(asks_for_faces)
+        {
+            return String::new();
+        }
+        // The clip and the canvas are as the requests before it leave them.
+        let mut trial = session.clone();
+        let until = std::time::Instant::now() + FACES_WITHIN;
+        let mut said = Vec::new();
+        let mut applied = 0;
+        for index in 0..input.requests.len() {
+            if !asks_for_faces(&input.requests[index]) {
+                continue;
+            }
+            let before = &input.requests[applied..index];
+            if trial.apply(trial.revision(), before).is_err() {
+                return String::new();
+            }
+            applied = index;
+            let Some(Request::SetFit {
+                segment_id, focus, ..
+            }) = input.requests.get_mut(index)
+            else {
+                continue;
+            };
+            let found = if std::time::Instant::now() < until {
+                self.tracking.faces(trial.draft(), segment_id, until)
+            } else {
+                Err("no time left to look; ask again for this clip alone".to_owned())
+            };
+            said.push(match found {
+                Ok(Some((x, y))) => {
+                    *focus = Some(cutlass_session::FitFocus::At([x, y]));
+                    format!("{segment_id}:{x:.3},{y:.3}")
+                }
+                Ok(None) => format!("{segment_id}:middle (no face found)"),
+                Err(why) => format!("{segment_id}:middle ({why})"),
+            });
+        }
+        format!(" focus={}", said.join("; "))
+    }
+
             return Err(ToolError::Host(format!(
                 "{segment_id} went while its beats were found"
             )));
@@ -2156,6 +2219,22 @@ fn full_path(path: &str, what: &str) -> Result<(), ToolError> {
              /Users/me/Movies/clip.mp4"
         )))
     }
+/// How long one `draft.apply` may look for faces.
+const FACES_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn asks_for_faces(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::SetFit {
+            fit: cutlass_session::CanvasFit::Fill,
+            focus: Some(cutlass_session::FitFocus::Found(
+                cutlass_session::FocusOn::Faces
+            )),
+            ..
+        }
+    )
+}
+
 }
 
 fn host_unit(result: Result<(), String>) -> Result<String, ToolError> {
@@ -3532,6 +3611,17 @@ mod tests {
             ".png",
             "player.seek",
         ] {
+        /// Clip `v` shows a face a quarter in, seen on a tall canvas.
+        fn faces(
+            &mut self,
+            draft: &Draft,
+            clip: &SegmentId,
+            _until: std::time::Instant,
+        ) -> Result<Option<(f64, f64)>, String> {
+            assert_eq!(draft.canvas_config.height, 1920);
+            Ok((clip.as_str() == "v").then_some((0.25, 0.5)))
+        }
+
             assert!(about.contains(words), "{words} missing from: {about}");
         }
         assert!(super::description("player.seek").contains(".png"));
@@ -5900,6 +5990,52 @@ mod tests {
             .invoke(
                 registry
                     .parse(
+    #[test]
+    fn a_fill_that_asks_for_faces_is_about_where_the_host_finds_them() {
+        let temp = Temp::new();
+        let mut registry = open_draft(&temp, Gate::refuse(), tracked_draft());
+        let mut run = |revision: u64, before: &str, clip: &str| {
+            registry.run_tool(&ToolCall {
+                id: "f".to_owned(),
+                name: "draft.apply".to_owned(),
+                arguments: format!(
+                    r#"{{"expected_revision":{revision},"requests":[{before}
+                        {{"op":"set_fit","segment_id":"{clip}","fit":"fill","focus":"faces"}}]}}"#
+                ),
+            })
+        };
+        // The double's face is at a quarter in, on the canvas a request
+        // before this one made tall; the clip that request made has none.
+        let tall = r#"{"op":"set_canvas_size","width":1080,"height":1920,"ratio":"9:16"},"#;
+        let done = run(0, tall, "v");
+        assert_eq!(
+            done.content,
+            "revision=1 committed=true focus=v:0.250,0.500"
+        );
+        let split = r#"{"op":"split","segment_id":"v","at":1000000,"right_id":"w"},"#;
+        let none = run(1, split, "w");
+        assert_eq!(
+            none.content,
+            "revision=2 committed=true focus=w:middle (no face found)"
+        );
+        assert!(run(2, "", "ghost").is_error);
+        let draft = registry.draft.session().draft();
+        let left = |id: &str| {
+            let clip = draft.tracks[0]
+                .segments
+                .iter()
+                .find(|clip| clip.id.as_str() == id)
+                .unwrap();
+            let Some(cutlass_model::MaterialRef::Video(video)) =
+                draft.materials.get(clip.material_id.as_str())
+            else {
+                panic!("no video");
+            };
+            (video.crop.upper_left_x + video.crop.upper_right_x) / 2.0
+        };
+        assert!((left("v") - 0.25).abs() < 1e-9 && (left("w") - 0.5).abs() < 1e-9);
+    }
+
                         "track.start",
                         r#"{"target":"v","at_us":0,"box":[-0.5,0.1,-0.3,-0.1],"followers":["s"]}"#,
                     )

@@ -933,6 +933,19 @@ impl Tracking for Headless {
         crate::shell::clip_path(draft, clip, path)
     }
 
+    /// Looks at a few frames with the face model, when it is here.
+    fn faces(
+        &mut self,
+        draft: &cutlass_model::Draft,
+        clip: &cutlass_model::SegmentId,
+        until: Instant,
+    ) -> Result<Option<(f64, f64)>, String> {
+        self.0
+            .borrow()
+            .find_clip_faces(draft, clip, until)
+            .map_err(|error| error.to_string())
+    }
+
     /// Runs MobileSAM on the clip's frame before it answers, downloading
     /// it first when it is not on this machine.
     fn select(

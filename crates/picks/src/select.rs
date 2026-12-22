@@ -516,6 +516,81 @@ pub fn find_parts(
     Ok((found, width, height))
 }
 
+/// A box in a picture, as fractions of it from the top left: left, top,
+/// right, bottom.
+pub type FaceBox = [f64; 4];
+
+/// The frames of a video [`face_focus`] looks at.
+const FOCUS_LOOKS: i64 = 5;
+
+/// Where a crop that shows `window` of the picture (fractions of its width
+/// and height) should have its middle to keep the faces of a clip in view,
+/// as fractions from the top left. `find` answers with a frame's faces;
+/// `None` for one that cannot be read. A few frames spread over `range` are
+/// looked at, or its first for a `still`, until `until`, though always one.
+/// `None` when no face was found.
+pub fn face_focus(
+    range: &TimeRange,
+    still: bool,
+    window: (f64, f64),
+    until: std::time::Instant,
+    find: &mut dyn FnMut(Micros) -> Option<Vec<FaceBox>>,
+) -> Option<(f64, f64)> {
+    let looks = if still { 1 } else { FOCUS_LOOKS };
+    let mut seen = Vec::new();
+    // The middle first, so a look cut short has the likeliest frame.
+    for n in [2, 0, 4, 1, 3].into_iter().take(looks as usize) {
+        if n != 2 && std::time::Instant::now() >= until {
+            break;
+        }
+        let into = if still {
+            0
+        } else {
+            range.duration.0.max(0) / (2 * FOCUS_LOOKS) * (2 * n + 1)
+        };
+        seen.extend(find(Micros(range.start.0.saturating_add(into))));
+    }
+    focus_of(&seen, window)
+}
+
+/// The middle of the faces of `frames` when a `window` can hold them all,
+/// else of the largest of each. A face under a quarter of the largest's
+/// area is a passer-by and does not count.
+fn focus_of(frames: &[Vec<FaceBox>], window: (f64, f64)) -> Option<(f64, f64)> {
+    let area = |face: &FaceBox| (face[2] - face[0]).max(0.0) * (face[3] - face[1]).max(0.0);
+    let faces = || frames.iter().flatten();
+    let largest = faces().map(area).fold(0.0, f64::max);
+    if largest <= 0.0 {
+        return None;
+    }
+    let around = |faces: &mut dyn Iterator<Item = &FaceBox>| {
+        faces.fold([1.0_f64, 1.0, 0.0, 0.0], |all, face| {
+            [
+                all[0].min(face[0]),
+                all[1].min(face[1]),
+                all[2].max(face[2]),
+                all[3].max(face[3]),
+            ]
+        })
+    };
+    let middle = |face: [f64; 4]| ((face[0] + face[2]) / 2.0, (face[1] + face[3]) / 2.0);
+    let all = around(&mut faces().filter(|face| area(face) >= largest / 4.0));
+    if all[2] - all[0] <= window.0 && all[3] - all[1] <= window.1 {
+        return Some(middle(all));
+    }
+    let mut first: Vec<(f64, f64)> = frames
+        .iter()
+        .filter_map(|frame| frame.iter().max_by(|a, b| area(a).total_cmp(&area(b))))
+        .filter(|face| area(face) >= largest / 4.0)
+        .map(|face| middle(*face))
+        .collect();
+    let mut along = |axis: fn(&(f64, f64)) -> f64| {
+        first.sort_by(|a, b| axis(a).total_cmp(&axis(b)));
+        first.get(first.len() / 2).map(axis)
+    };
+    Some((along(|at| at.0)?, along(|at| at.1)?))
+}
+
 /// What to call `part` in a sentence.
 #[must_use]
 pub fn part_name(part: Part) -> &'static str {
@@ -784,6 +859,46 @@ mod tests {
             // The strip gives way by a cell of the model's mask at most.
             assert!(row[160] == 255, "row {y} moved over 10 pixels");
         }
+    }
+
+    #[test]
+    fn a_fill_keeps_the_faces_or_the_main_one_in_view() {
+        let soon = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let range = TimeRange::new(1_000_000, 10_000_000);
+        let wide = (1.0, 0.316);
+        let look = |window, still, until, face: &dyn Fn(i64) -> Vec<FaceBox>| {
+            let mut asked = Vec::new();
+            let focus = face_focus(&range, still, window, until, &mut |at| {
+                asked.push(at.0);
+                Some(face(at.0))
+            });
+            (focus, asked)
+        };
+        let near = |focus: Option<(f64, f64)>, (x, y): (f64, f64)| {
+            focus.is_some_and(|at| (at.0 - x).abs() < 1e-9 && (at.1 - y).abs() < 1e-9)
+        };
+        // A portrait's face in the top third, and a passer-by far below.
+        let (focus, mut asked) = look(wide, false, soon, &|_| {
+            vec![[0.3, 0.1, 0.7, 0.3], [0.1, 0.8, 0.15, 0.83]]
+        });
+        assert!(near(focus, (0.5, 0.2)), "{focus:?}");
+        asked.sort_unstable();
+        assert_eq!(
+            asked,
+            [2_000_000, 4_000_000, 6_000_000, 8_000_000, 10_000_000],
+            "only the part the clip plays"
+        );
+        // Two people a window holds are both kept; too far apart, one is.
+        let pair = |gap: f64| vec![[0.1, 0.2, 0.3, 0.4], [gap, 0.2, gap + 0.21, 0.4]];
+        let (focus, _) = look((0.6, 1.0), true, soon, &|_| pair(0.45));
+        assert!(near(focus, (0.38, 0.3)), "{focus:?}");
+        let (focus, asked) = look((0.3, 1.0), true, soon, &|_| pair(0.7));
+        assert!(near(focus, (0.805, 0.3)), "{focus:?}");
+        assert_eq!(asked, [1_000_000]);
+        // Out of time it still looks once, and no face is no focus.
+        let late = std::time::Instant::now();
+        let (focus, asked) = look(wide, false, late, &|_| Vec::new());
+        assert_eq!((focus, asked.len()), (None, 1));
     }
 
     #[test]

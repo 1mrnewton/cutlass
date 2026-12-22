@@ -305,6 +305,7 @@ mod tests {
                 &[cutlass_session::Request::SetFit {
                     segment_id: "s".into(),
                     fit: cutlass_session::CanvasFit::Fill,
+                    focus: None,
                 }],
             )
             .unwrap();

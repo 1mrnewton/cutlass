@@ -2,13 +2,19 @@ use cutlass_model::{Crop, Draft, MaterialRef, MaterialVideo, SegmentId};
 
 use super::locate;
 use super::{EditError, ensure_unlocked};
-use crate::request::CanvasFit;
+use crate::request::{CanvasFit, FitFocus};
 
 /// Frame the clip on the canvas: crop its media to the canvas's shape about
 /// the middle to fill it, or take the crop off to fit it. A picture is
 /// drawn fitted to the canvas, so the crop alone decides whether it covers
-/// it; its scale and keys stay, and count from that framing.
-pub fn set_fit(draft: &mut Draft, segment_id: &SegmentId, fit: CanvasFit) -> Result<(), EditError> {
+/// it; its scale and keys stay, and count from that framing. A fill is
+/// about `focus` where it names a point.
+pub fn set_fit(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    fit: CanvasFit,
+    focus: Option<FitFocus>,
+) -> Result<(), EditError> {
     let (track_index, segment_index) = locate(draft, segment_id)?;
     let material_id = &draft.tracks[track_index].segments[segment_index].material_id;
     let media = match draft.materials.get(material_id.as_str()) {
@@ -29,11 +35,36 @@ pub fn set_fit(draft: &mut Draft, segment_id: &SegmentId, fit: CanvasFit) -> Res
         f64::from(draft.canvas_config.height),
     );
     let crop = match fit {
-        CanvasFit::Fill => Crop::window(canvas, media, (0.5, 0.5)).ok_or(EditError::NoSize)?,
+        CanvasFit::Fill => {
+            let point = match focus {
+                Some(FitFocus::At([x, y])) => (x, y),
+                Some(FitFocus::Found(_)) | None => (0.5, 0.5),
+            };
+            about(canvas, media, point).ok_or(EditError::NoSize)?
+        }
         CanvasFit::Fit if media.0 > 0.0 && media.1 > 0.0 => Crop::default(),
         CanvasFit::Fit => return Err(EditError::NoSize),
     };
     set_crop(draft, segment_id, crop)
+}
+
+/// The largest crop of a `media` picture with `canvas`'s shape whose middle
+/// is as near `point` (fractions from the top left) as the edges let.
+fn about(canvas: (f64, f64), media: (f64, f64), point: (f64, f64)) -> Option<Crop> {
+    let first = Crop::window(canvas, media, (0.0, 0.0))?;
+    let along = |size: f64, middle: f64| {
+        let room = 1.0 - size;
+        if room > 1e-9 && middle.is_finite() && (middle - 0.5).abs() > 1e-9 {
+            (middle - size / 2.0) / room
+        } else {
+            0.5
+        }
+    };
+    let at = (
+        along(first.upper_right_x, point.0),
+        along(first.lower_left_y, point.1),
+    );
+    Crop::window(canvas, media, at)
 }
 
 /// Store the crop quad. Ratio and scale stay as they were.
@@ -301,10 +332,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_fill_is_about_its_focus_as_far_as_the_edges_let() {
+        use crate::request::{CanvasFit, FitFocus, FocusOn};
+        // A 9:16 portrait on a 16:9 canvas shows under a third of its height.
+        let filled = |focus: Option<FitFocus>| {
+            let mut draft = Draft::empty("D");
+            draft.canvas_config.width = 1920;
+            draft.canvas_config.height = 1080;
+            let mut video = MaterialVideo::new("tall");
+            (video.width, video.height) = (1080, 1920);
+            draft.materials.videos.push(video);
+            draft.tracks[0]
+                .segments
+                .push(Segment::new("a", "tall", TimeRange::new(0, 1_000_000)));
+            let mut session = Session::open(draft);
+            let segment_id = "a".into();
+            let fit = CanvasFit::Fill;
+            session
+                .apply(
+                    0,
+                    &[Request::SetFit {
+                        segment_id,
+                        fit,
+                        focus,
+                    }],
+                )
+                .unwrap();
+            let crop = session.draft().materials.videos[0].crop;
+            assert!(crop.upper_left_x.abs() < 1e-9 && (crop.upper_right_x - 1.0).abs() < 1e-9);
+            (crop.upper_left_y, crop.lower_left_y)
+        };
+        let shown = 0.316_406_25;
+        let near = |(top, bottom): (f64, f64), middle: f64| {
+            (top - (middle - shown / 2.0)).abs() < 1e-9
+                && (bottom - (middle + shown / 2.0)).abs() < 1e-9
+        };
+        assert!(near(filled(Some(FitFocus::At([0.5, 0.25]))), 0.25));
+        assert!(near(filled(Some(FitFocus::At([0.5, 0.02]))), shown / 2.0));
+        assert!(near(filled(None), 0.5));
+        assert_eq!(filled(None), filled(Some(FitFocus::At([0.2, 0.5]))));
+        assert_eq!(filled(None), filled(Some(FitFocus::Found(FocusOn::Faces))));
+        for (json, focus) in [
+            (r#","focus":"faces""#, Some(FitFocus::Found(FocusOn::Faces))),
+            (r#","focus":[0.5,0.25]"#, Some(FitFocus::At([0.5, 0.25]))),
+            ("", None),
+        ] {
+            let json = format!(r#"{{"op":"set_fit","segment_id":"a","fit":"fill"{json}}}"#);
+            let asked: Request = serde_json::from_str(&json).unwrap();
+            assert!(matches!(asked, Request::SetFit { focus: read, .. } if read == focus));
+        }
+    }
+
     fn fit(segment_id: &str, fit: crate::request::CanvasFit) -> Request {
         Request::SetFit {
             segment_id: segment_id.into(),
             fit,
+            focus: None,
         }
     }
 

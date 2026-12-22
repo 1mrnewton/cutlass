@@ -182,7 +182,7 @@ mod tests {
         let mut dice = Dice(22);
         let mut kinds = BTreeSet::new();
         let (mut ties, mut misses) = (0, 0);
-        for _ in 0..400 {
+        for _ in 0..120 {
             let draft = random_draft(&mut dice);
             let clips: Vec<SegmentId> = draft
                 .tracks

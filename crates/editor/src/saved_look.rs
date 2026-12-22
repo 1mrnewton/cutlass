@@ -56,7 +56,8 @@ pub struct SavedBox {
 }
 
 /// A saved look's glow: its color, empty when off, intensity and range,
-/// and its rays and their lean right and up in degrees.
+/// its rays and their lean right and up in degrees, and whether it is
+/// even round thin letters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedGlow {
     pub color: String,
@@ -64,6 +65,7 @@ pub struct SavedGlow {
     pub range: f64,
     pub rays: bool,
     pub lean: [f64; 2],
+    pub even: bool,
 }
 
 /// The look of text clip `segment`, named `name`; `None` when it is not
@@ -109,6 +111,7 @@ pub fn saved_look(draft: &Draft, segment: &Segment, name: &str) -> Option<SavedL
             range: look.glow_range,
             rays: look.glow_rays,
             lean: [look.glow_lean_x, look.glow_lean_y],
+            even: look.glow_even,
         }),
         curve: Some((look.curve_on, look.curve)),
         slant: Some(look.slant),
@@ -242,6 +245,7 @@ pub fn look_glow_request(
         range: glow.range,
         rays: Some(glow.rays),
         lean: Some(glow.lean),
+        even: Some(glow.even),
     })
 }
 
@@ -302,6 +306,7 @@ fn write_look(look: &SavedLook) -> Value {
             "range": glow.range,
             "rays": glow.rays,
             "lean": glow.lean,
+            "even": glow.even,
         })),
         "curve": look.curve.map(|(on, degrees)| json!({ "on": on, "degrees": degrees })),
         "slant": look.slant,
@@ -369,6 +374,7 @@ fn read_look(look: &Map<String, Value>) -> Option<SavedLook> {
                 range: number("range")?,
                 rays: part.get("rays").and_then(Value::as_bool).unwrap_or(false),
                 lean: pair(part, "lean").unwrap_or([0.0, 0.0]),
+                even: part.get("even").and_then(Value::as_bool).unwrap_or(false),
             })
         }),
         slant: number("slant"),
@@ -501,6 +507,7 @@ mod tests {
                 range: 0.2,
                 rays: true,
                 lean: [-1.0, 3.0],
+                even: true,
             }),
             curve: Some((true, 72.0)),
             slant: Some(-15.0),

@@ -307,6 +307,7 @@ pub fn text_effect_requests(
         range,
         rays: None,
         lean: None,
+        even: None,
     });
     requests
 }

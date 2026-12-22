@@ -695,6 +695,9 @@ pub enum Request {
         rays: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lean: Option<[f64; 2]>,
+        /// As bright round thin letters as round heavy ones.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        even: Option<bool>,
     },
     /// Fill a box behind the letters in `color` at `alpha`, its corners
     /// rounded by `round` from 0 to 1. An empty color takes the box off.

@@ -1361,7 +1361,7 @@ impl Shell {
     ) -> Result<(), ShellError> {
         let strength = starting(color, strength, GLOW_STRENGTH_START);
         let range = starting(color, range, GLOW_RANGE_START);
-        self.glow(color, [strength, range], None, None)
+        self.glow(color, [strength, range], None, None, None)
     }
 
     /// Draw the title's glow as rays of light, or soft. Each starts at its
@@ -1382,7 +1382,20 @@ impl Shell {
         } else {
             [GLOW_STRENGTH_START, GLOW_RANGE_START]
         };
-        self.glow(color, amounts, Some(rays), Some([0.0, 0.0]))
+        self.glow(color, amounts, Some(rays), Some([0.0, 0.0]), None)
+    }
+
+    /// Light the title's thin letters as brightly as heavy ones, or by how
+    /// much ink they have.
+    pub fn set_text_glow_even(&mut self, even: bool) -> Result<(), ShellError> {
+        let now = self.text_look().unwrap_or_default();
+        self.glow(
+            &now.glow_color,
+            [now.glow_strength, now.glow_range],
+            None,
+            None,
+            Some(even),
+        )
     }
 
     /// Lean the title's rays `x` degrees right and `y` up, each at most
@@ -1394,6 +1407,7 @@ impl Shell {
             [now.glow_strength, now.glow_range],
             None,
             Some([x, y]),
+            None,
         )
     }
 
@@ -1404,6 +1418,7 @@ impl Shell {
         [strength, range]: [f64; 2],
         rays: Option<bool>,
         lean: Option<[f64; 2]>,
+        even: Option<bool>,
     ) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;
         self.refuse_locked(&segment_id)?;
@@ -1420,6 +1435,7 @@ impl Shell {
                 range,
                 rays,
                 lean,
+                even,
             })
             .collect();
         // A keyed Intensity or Range plays its keys, so a change keys it here.
@@ -3034,6 +3050,14 @@ pub(super) mod tests {
         let mut desktop = every_kind(&temp);
         pick(&mut desktop, "words");
         let before = desktop.draft().unwrap().clone();
+
+        // Even is kept through a change of range, which goes past 100 %.
+        desktop.set_text_glow("#FFFFFF", 0.6, 1.0).unwrap();
+        desktop.set_text_glow_even(true).unwrap();
+        desktop.set_text_glow("#FFFFFF", 0.6, 2.5).unwrap();
+        let look = desktop.text_look().unwrap();
+        assert!(look.glow_even && look.glow_range == 2.5);
+        desktop.set_text_glow("", 0.0, 0.0).unwrap();
 
         // Picking rays on a title with no glow gives it a white one.
         desktop.set_text_glow_rays(true).unwrap();

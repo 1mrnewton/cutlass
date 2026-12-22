@@ -1189,6 +1189,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             range,
             rays,
             lean,
+            even,
         } => text::set_text_glow(
             draft,
             segment_id,
@@ -1198,6 +1199,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             text::GlowDrawn {
                 rays: *rays,
                 lean: *lean,
+                even: *even,
             },
         ),
         Request::AddText {

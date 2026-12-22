@@ -3,6 +3,7 @@
 //! material, keyed on the segment under a Cutlass name.
 
 use crate::keyframe::{KeyframeGraph, sample};
+use crate::materials::MAX_GLOW_RANGE;
 use crate::materials::{
     BloomParams, MAX_CURVE, MAX_SLANT, MaterialEffect, MaterialText, Materials, segment_bloom,
 };
@@ -41,7 +42,7 @@ pub static GLOW_STRENGTH_KEYS: [&str; 1] = ["KFTypeTextGlowStrength"];
 pub static GLOW_RANGE_KEYS: [&str; 1] = ["KFTypeTextGlowRange"];
 
 /// The glow `segment` points at, with its strength and range as keyed at
-/// timeline `time`, each held to 0 to 1; `None` with no glow.
+/// timeline `time`, each held to what it takes; `None` with no glow.
 #[must_use]
 pub fn glow_at(
     materials: &Materials,
@@ -51,14 +52,19 @@ pub fn glow_at(
 ) -> Option<BloomParams> {
     let mut glow = segment_bloom(materials, segment).and_then(MaterialEffect::bloom)?;
     let offset = time.0.saturating_sub(segment.target.start.0);
-    let keyed = |names: &[&str]| match sample(&segment.common_keyframes, graphs, names, offset) {
-        Some(Some(value)) if value.is_finite() => Some(value.clamp(0.0, 1.0)),
+    let keyed = |names: &[&str], most: f64| match sample(
+        &segment.common_keyframes,
+        graphs,
+        names,
+        offset,
+    ) {
+        Some(Some(value)) if value.is_finite() => Some(value.clamp(0.0, most)),
         _ => None,
     };
-    if let Some(strength) = keyed(&GLOW_STRENGTH_KEYS) {
+    if let Some(strength) = keyed(&GLOW_STRENGTH_KEYS, 1.0) {
         glow.strength = strength;
     }
-    if let Some(range) = keyed(&GLOW_RANGE_KEYS) {
+    if let Some(range) = keyed(&GLOW_RANGE_KEYS, MAX_GLOW_RANGE) {
         glow.range = range;
     }
     Some(glow)

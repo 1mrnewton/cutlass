@@ -3526,12 +3526,16 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
             }
             let range = (look.glow_range * 100.0).round();
             let changed = setting_row(shell, ui, KeyedSetting::GlowRange, on, |ui| {
-                slider(ui, state, "range", "Range", range, 0.0..=100.0, percent)
+                let most = cutlass_model::MAX_GLOW_RANGE * 100.0;
+                slider(ui, state, "range", "Range", range, 0.0..=most, percent)
             });
             if let Some(value) = changed {
                 send(shell, |shell| {
                     shell.set_text_glow(&look.glow_color, look.glow_strength, value / 100.0)
                 });
+            }
+            if on && switch_row(ui, "Even on thin letters", look.glow_even, true).clicked() {
+                send(shell, |shell| shell.set_text_glow_even(!look.glow_even));
             }
             if look.glow_rays {
                 let lean = [look.glow_lean_x, look.glow_lean_y];

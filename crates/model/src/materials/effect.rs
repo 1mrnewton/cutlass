@@ -116,8 +116,8 @@ impl MaterialEffect {
     }
 }
 
-/// A title's glow, as `bloom_params` stores it. `strength` and `range` are
-/// read from 0 to 1; the direction is kept but not drawn. The app's own
+/// A title's glow, as `bloom_params` stores it. `strength` is read from 0
+/// to 1 and `range` from 0 to [`MAX_GLOW_RANGE`]; the direction is kept but not drawn. The app's own
 /// `rays` streams the glow out of the letters as rays of light, leaning
 /// `lean_x` degrees right and `lean_y` degrees up, each up to
 /// [`MAX_GLOW_LEAN`].
@@ -139,9 +139,15 @@ pub struct BloomParams {
     pub lean_x: f64,
     #[serde(default, rename = "cutlass_lean_y", skip_serializing_if = "is_nothing")]
     pub lean_y: f64,
+    /// As bright round thin letters as round heavy ones.
+    #[serde(default, rename = "cutlass_even", skip_serializing_if = "is_false")]
+    pub even: bool,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
+
+/// The widest a glow spreads: 1 is the reference editor's widest.
+pub const MAX_GLOW_RANGE: f64 = 3.0;
 
 /// How far a glow's rays lean, in degrees either way.
 pub const MAX_GLOW_LEAN: f64 = 45.0;
@@ -167,6 +173,7 @@ impl Default for BloomParams {
             rays: false,
             lean_x: 0.0,
             lean_y: 0.0,
+            even: false,
             rest: Map::new(),
         }
     }

@@ -1,6 +1,6 @@
 use cutlass_model::{
-    Draft, MAX_CURVE, MAX_GLOW_LEAN, MaterialEffect, MaterialId, MaterialText, Segment, SegmentId,
-    TimeRange, TrackId, TrackType, segment_bloom,
+    Draft, MAX_CURVE, MAX_GLOW_LEAN, MAX_GLOW_RANGE, MaterialEffect, MaterialId, MaterialText,
+    Segment, SegmentId, TimeRange, TrackId, TrackType, segment_bloom,
 };
 
 use super::locate;
@@ -881,16 +881,17 @@ pub fn set_text_bubble(
     Ok(())
 }
 
-/// How a glow is drawn: as rays or soft, and where its rays lean, right
-/// and up in degrees; `None` keeps what the glow has.
+/// How a glow is drawn: as rays or soft, where its rays lean, right and up
+/// in degrees, and whether thin letters glow as much as heavy ones; `None` keeps what the glow has.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GlowDrawn {
     pub rays: Option<bool>,
     pub lean: Option<[f64; 2]>,
+    pub even: Option<bool>,
 }
 
-/// Make the letters glow in `color`. `glow` is the strength and the range,
-/// each from 0 to 1, and `drawn` how it is drawn. The glow is a bloom effect among the clip's sidecars:
+/// Make the letters glow in `color`. `glow` is the strength from 0 to 1 and
+/// the range from 0 to [`MAX_GLOW_RANGE`], and `drawn` how it is drawn. The glow is a bloom effect among the clip's sidecars:
 /// one only this clip points at is changed in place, and otherwise a new
 /// one named `glow_id` takes its place, so a split clip's halves glow on
 /// their own. An empty color takes the glow off, and drops the effect when
@@ -906,7 +907,7 @@ pub fn set_text_glow(
     text_index(draft, segment_id)?;
     let color = style_color(color)?;
     let [strength, range] = glow;
-    if !(0.0..=1.0).contains(&strength) || !(0.0..=1.0).contains(&range) {
+    if !(0.0..=1.0).contains(&strength) || !(0.0..=MAX_GLOW_RANGE).contains(&range) {
         return Err(EditError::TextStyle);
     }
     if drawn.lean.is_some_and(|lean| {
@@ -949,6 +950,9 @@ pub fn set_text_glow(
     bloom.range = range;
     if let Some(rays) = drawn.rays {
         bloom.rays = rays;
+    }
+    if let Some(even) = drawn.even {
+        bloom.even = even;
     }
     if let Some([x, y]) = drawn.lean {
         bloom.lean_x = x;
@@ -1361,6 +1365,7 @@ mod tests {
             range: 0.5,
             rays: None,
             lean: None,
+            even: None,
         };
         let bloom = |session: &Session, id: &str| {
             session
@@ -1614,6 +1619,7 @@ mod tests {
     fn a_glow_streams_as_rays_that_lean_and_keeps_them_when_left_out() {
         let mut session = open();
         let glow = |rays: Option<bool>, lean: Option<[f64; 2]>| Request::SetTextGlow {
+            even: rays,
             segment_id: "a".into(),
             glow_id: MaterialId::new("g1"),
             color: "#FFFFFF".to_owned(),
@@ -1638,7 +1644,7 @@ mod tests {
             .apply(1, &[glow(Some(true), Some([-1.0, 3.0]))])
             .unwrap();
         let rays = bloom(&session);
-        assert!(rays.rays);
+        assert!(rays.rays && rays.even);
         assert_eq!((rays.lean_x, rays.lean_y), (-1.0, 3.0));
         // A change that leaves them out keeps them.
         session.apply(2, &[glow(None, None)]).unwrap();

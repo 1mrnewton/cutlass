@@ -11,6 +11,7 @@ mod atlas;
 mod bidi;
 mod cache;
 mod curve;
+mod even;
 mod faces;
 mod gradient;
 mod layout;

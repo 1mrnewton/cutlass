@@ -1,0 +1,24 @@
+Apply
+Aspect ratio
+Auto reframe
+Camera moving speed
+Cut the clip to this shape around its subject
+Default
+Default
+Default
+Fast
+Finding the subject {:.1}%
+Flexible
+Image stabilization
+Original
+Slow
+Stable
+reframe ratio
+reframe ratio
+reframe ratio
+reframe speed
+reframe speed
+reframe speed
+reframe stability
+reframe stability
+reframe stability

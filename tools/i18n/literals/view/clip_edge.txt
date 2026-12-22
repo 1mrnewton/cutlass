@@ -1,0 +1,3 @@
+Border
+Border color
+Corners

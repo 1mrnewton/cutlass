@@ -1,0 +1,481 @@
+" · downloads first"
+29.97 drops 2 frame numbers a minute, 59.94 drops 4. Every tenth minute keeps them.
+44.1 kHz
+48 kHz
+A chat server on this computer, such as Ollama or llama.cpp.
+A new project makes a smaller copy of each clip larger than this for the viewer. Each project keeps its own choice in its settings.
+A quarter: smoothest playback
+A seek
+A third: smoother playback
+AAC
+ALAC
+API key
+Adapted
+Adapted
+Add folder…
+Add marker at the playhead
+Add server
+Add to timeline
+Added
+Address
+Address
+Adjust
+Adjust
+Adjustment
+Adjustments
+All
+All
+Allow
+Allow this?
+Arguments
+As mixed
+Ask Cutlass to edit ({})
+Assistant
+Assistant
+Audio
+Audio
+Audio
+Audio
+Back to the timeline the compound clip is on
+Background
+Beat
+Beat
+Bitrate
+Body effects
+Box finder for tracking
+Bring in an SRT or LRC file as captions on a new lane
+CBR
+Camera
+Cancel
+Cancel
+Caption file
+Change the project settings
+Channels
+Chat completions
+Check for updates
+Check for updates…
+Claude
+Clear
+Clear
+Clear
+Clear undo history
+Click the first point to close, Enter to finish, Esc to stop
+Click to put a point down, drag to curve it
+Click, then press the new keys
+Clip
+Close
+Close
+Cloud model (sends messages off this computer)
+Code
+Codec
+Codec
+Color space
+Color space
+Compound clip
+Copy imported files into the project
+Crop
+Crop
+Cropped
+Custom
+Cutlass is licensed {}. It is built with these {} crates.
+Cutlass {} is available
+Cutlass {} looks for a new release once a day. Off, it never asks.
+Decode with the system codecs
+Delete
+Delete left of the playhead
+Delete right of the playhead
+Details
+Details
+Details
+Do not ask again
+Don't allow
+Done
+Download
+Download
+Download
+Download the voice model?
+Drag on the picture to draw. Esc puts the brush down
+Draw
+Draw a shape on the preview
+Draw freehand lines on the preview
+Drop a project folder to open it
+Drop frame
+Drop frame
+Drop to import
+Edit
+Edit
+Effect
+Effect: {}
+Effects
+Effects
+Encode with the system codecs
+Enhance voice (later)
+Export
+Export
+Export is always full quality.
+Export log…
+Export still frame
+Exported the template to {}
+Exported {name}
+FLAC
+File
+File
+File
+Filter
+Filters
+Filters
+Find models
+Fit
+Fit the canvas
+Fonts
+Forget
+Forget
+Format
+Format
+Frame rate
+Frame rate
+Frame rate
+Frame rate
+Free layer
+Free layer
+Free stock
+Free stock needs a source. None is set up yet.
+Freeze frame
+Full
+Full
+Full screen
+GIF
+GIF
+GIPHY
+GIPHY search will show here.
+General
+HEVC
+Half size: smooth playback
+Hardware codecs
+Help
+Help
+Hide
+Hide safe-area guides
+Hide the title families
+High
+High
+Higher
+Import
+Import
+Import a photo, video or sound into this project
+Import a picture or animation to keep it here for every project.
+Import captions
+Import captions…
+Import stickers
+Import…
+In to out
+Inspector
+Keep a PNG, GIF, WebP or Lottie file here for every project
+Kept on this computer, with each project's chat. Sent to a model only as part of the chat.
+Key
+Keyframe: click to pick it and go to it, Shift-click to pick more, drag to move, Delete to remove
+Language
+Language
+Later
+Leave full screen
+Library
+Library file
+Library files
+Licenses
+Licenses
+Limiter
+Linkage
+Linkage off
+Linkage on
+Linkage options
+Linkage settings
+Linkage settings
+Linkage settings
+Linkage settings
+Local model
+Lock
+Looking for sticker sets…
+Loop
+Loop
+Loop at the end
+Loudness
+Low
+Low
+Lower
+MCP servers
+MPEG-2
+MPEG-4
+Magnet
+Magnet off
+Magnet on
+Main
+Making a proxy: {:.0}%
+Marker
+Maximize
+Mbps
+Med
+Media
+Medium
+Memory
+Minimize
+Mirror
+Mirror
+Mirrored
+Model
+Model
+Model
+Model
+Model
+Modify
+Mono
+More
+Motion JPEG
+Mute
+Muted by solo
+Name
+Name
+Name
+Name
+Name
+New project
+No adjustments in this project.
+No audio yet. Use File › Import.
+No camera move matches the search.
+No clips
+No clips
+No effect matches the search.
+No filters in this project.
+No limiter
+No matches.
+No matches.
+No media yet. Use File › Import.
+No projects yet.
+No shapes.
+No sticker sets are offered yet.
+No stickers.
+No templates yet. Mark clips as slots, then File › Save as template.
+No title matches the search.
+No transitions in this project.
+None
+Normalize loudness (later)
+Not now
+Not now
+Not saved
+Notes the assistant reads at the start of every chat, such as how you like titles
+Off
+Off, the project points at each file where it is.
+Once
+Only 29.97 and 59.94 fps can drop frame numbers.
+Only clips larger than this get a smaller copy for the viewer. Export reads the original files.
+Open a project first
+Open a project first
+Open a project, then import a file.
+Open…
+Opus
+Original
+Overlay
+PCM
+Panels
+Paste your API key
+Pause
+Performance
+Person finder for body effects
+Picture clips stack by the order Arrange gives them, not by their tracks.
+Play
+Play sound while the playhead is dragged
+Playback
+Playback
+Playhead
+Press keys…
+Preview
+Preview quality
+Preview quality
+ProRes
+Profile
+Program
+Program
+Project
+Project
+Project settings
+Projects
+Projects
+Proxies
+Proxy
+Proxy
+Quality
+Range
+Rate
+Ratio
+Ratio
+Recent, elsewhere
+Recommended
+Redo
+Redo
+Reduce noise (later)
+Remember across conversations
+Remove
+Remove
+Remove
+Replace
+Replace the existing file?
+Replace transition
+Reset shortcuts
+Resolution
+Resolution
+Resolution
+Restore Down
+Reverse
+Reverse
+Reversed
+Rotate
+Rotate
+Rotated
+Run code on this computer
+Run code online
+Running code online needs a Cutlass account, which is not available yet. Scripts run on this computer.
+SRT
+Sample rate
+Save
+Save
+Save to
+Saved
+Saved the log to {}
+Search adjustments
+Search audio
+Search camera moves
+Search effects
+Search filters
+Search free stock
+Search languages
+Search languages
+Search media
+Search shapes
+Search stickers
+Search templates
+Search text
+Search transitions
+Select
+Select all
+Select tool
+Selected clips
+Service
+Settings
+Settings…
+Shapes
+Short side
+Shortcuts
+Show
+Show safe-area guides
+Show the canvas clear
+Show the canvas on black
+Show the title families
+Size
+Skill folders
+Slip {seconds:+.2} s
+Snap
+Snap off
+Snap on
+Sorted by duration
+Sorted by name
+Speech
+Split
+Split at the playhead
+Split scenes
+Split tool
+Steps a turn
+Stereo
+Sticker
+Sticker sets
+Sticker sets download from cutlass.sh. Connect to the internet and try again.
+Stickers
+Stickers
+Stickers
+Stickers
+TXT
+Tell from the speech
+Tell from the speech
+Tell from the speech
+Templates
+Text
+Text
+Text
+The canvas's own size
+The server has no models yet. With Ollama, run: ollama pull qwen3
+The update is installed. Open Cutlass again to use it ({error}).
+These take effect when Cutlass opens again.
+This cut has {old}. Replace it with {new}?
+This folder is empty.
+Timeline
+Tools
+Transcribe
+Transcribe
+Transcribe
+Transcribe options
+Transcribe with a model and language
+Transition
+Transitions
+Try again
+Turned off
+Turned on
+Turns
+URL
+Undo
+Undo
+Undo and Redo forget every step, the ones saved with the project too, and what was deleted from it leaves its folder. This cannot be undone.
+Undo history cleared
+Unlock
+Unmute
+Untitled
+Update
+Update and restart
+Updates
+VBR
+Video
+Video
+Video effects
+Voice model for Reduce noise, Enhance voice and Isolate voice
+Vorbis
+Waiting to make a proxy
+WebP
+Whole timeline
+Width
+With linkage on, the ticked kinds move, split and are deleted with the main-track clip they sit on. Audio includes sound effects.
+Word lists for Thai, Lao, Khmer and Burmese
+You have Cutlass {}. The update downloads, replaces this copy and opens again.
+Your own key, kept in its own file on this computer and sent only to this service. It is not a setting and the assistant never sees it.
+Yours
+Zoom in
+Zoom in
+Zoom out
+Zoom out
+Zoom to fit
+keeps playing
+person model license
+the drag missed the lanes
+track model license
+type the bitrate in Mbps, like 16
+voice model license
+{:.0}%, about {} left
+{ceiling} dBTP
+{name} quality
+{name} · double-click to rename
+{target} LUFS
+{} by {}, licensed under the {}.
+{} by {}, licensed under the {}.
+{} by {}, licensed under the {}.
+{} by {}, licensed under the {}.
+{} by {}, licensed under the {}.
+{} by {}, licensed {}.
+{} is not built yet
+{} is not built yet
+{} kbps
+{} license
+{} license
+{} license
+{} license
+{} min
+{} stickers
+{} title families by other makers ship with the app, each under an open license.
+{} took {} from {}
+{} {:.1} GB, downloaded the first time it is needed, under the {}.
+‹ Back

@@ -1,0 +1,16 @@
+Back to normal speed
+Change pitch
+Change pitch
+Curve
+Custom
+Duration
+Length {seconds:.1}s. Drag a point; click to add one, double-click to take one away.
+Let the voice go higher when faster and lower when slower
+Let the voice go higher when faster and lower when slower
+None
+Normal
+Pick a curve to speed the clip up and slow it down as it plays.
+Reset
+Speed
+The clip runs on a curve; a speed here replaces it.
+Typing a length comes later; set the speed instead

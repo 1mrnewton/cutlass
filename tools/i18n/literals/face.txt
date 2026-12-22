@@ -1,0 +1,11 @@
+Dalton Maag, for Canonical
+Google
+Hack
+MIT, with the Bitstream Vera license
+Noto Emoji
+SIL Open Font License 1.1
+Source Foundry
+Ubuntu Font Licence 1.0
+Ubuntu Light
+no font on this computer has the file name {asked}; the full path of a .ttf, .otf or .ttc file adds one
+{asked} is not a full path to a font file

@@ -1,0 +1,12 @@
+1 clip did not match and stayed
+Listening to the video
+Matching the sound
+Sync
+Synced 1 clip to the video
+Synced {moved} clips to the video
+The clips were already in sync
+the clip has no sound
+the clips' sound does not match the video's
+the clips' sound does not match the video's
+the video's sound could not be read
+{stayed} clips did not match and stayed

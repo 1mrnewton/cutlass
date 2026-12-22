@@ -1,0 +1,2 @@
+an orbit is a distance ahead of the camera
+pick a camera first

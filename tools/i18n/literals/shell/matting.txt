@@ -1,0 +1,31 @@
+Auto removal
+Auto removal needs BiRefNet_lite (178 MB, from Hugging Face, MIT), downloaded into Cutlass's Models folder.
+Custom removal
+Download the Remove BG model
+Downloading the model
+Finding the person
+Finding the subject
+Following an object through the clip needs SAM 2.1 tiny (156 MB, from Hugging Face, Apache-2.0), downloaded into Cutlass's Models folder.
+Following the subject
+Loading the model
+Preparing the model
+Remove BG
+The Remove BG model is ready
+move the playhead onto the clip
+no pick on that frame
+not painting
+not painting
+not picking an object
+only a video or photo clip can have its background removed
+save the project before removing a background
+save the project before removing a background
+the Remove BG model did not download: {message}
+the background could not be removed: {reason}
+the clip has no Custom removal
+the clip is not on the timeline
+the person could not be found: {reason}
+the {MATTE_JOB} model is not on this machine
+the {} model is not on this machine
+too many picks on this clip
+turn Auto removal or Custom removal on first
+turn Auto removal or Custom removal on first

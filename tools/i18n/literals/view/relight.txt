@@ -1,0 +1,15 @@
+Ambient
+Angle
+Color
+Creative
+Custom
+Custom
+Facial
+Reading depth {:.1}%
+Relight
+Strength
+relight angle
+relight color
+relight custom {color} {angle:.0}
+relight strength
+relight {}

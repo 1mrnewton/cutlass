@@ -6,9 +6,13 @@
 
 mod apply;
 mod check;
+mod code;
 mod glossary;
+#[cfg(test)]
+mod guards;
 mod judge;
 mod kept;
+mod literals;
 mod pattern;
 mod plurals;
 mod pseudo;
@@ -17,6 +21,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod uses;
 
 use std::fs;
 use std::io::{self, Write};
@@ -25,6 +30,8 @@ use std::process::ExitCode;
 
 use unic_langid::LanguageIdentifier;
 
+use code::Code;
+use literals::Change;
 use pattern::BLANK;
 use tree::{Locale, Tree};
 
@@ -32,6 +39,10 @@ const USAGE: &str = "\
 cargo run -p i18n -- COMMAND
 
   check                          what is broken, and what is not translated
+  literals [--shrink]            words written into the desktop's code. --shrink
+                                 takes the ones that are gone off the lists
+  literals --after-merge         also adds the new ones. Only for the job that
+                                 combines branches written before the lists
   todo [--lang TAG] [--out PATH] a sheet per language of what it needs
   apply FILE...                  checks filled sheets and files them
   new-language TAG               a folder and a first sheet for a language
@@ -42,8 +53,10 @@ Sheets go to target/i18n/todo/TAG.ftl. --out names a file with --lang, a
 folder without it, and - prints the sheet.
 ";
 
-/// Where the words are, and where sheets go.
+/// Where the code and the words are, and where sheets go.
 struct Places {
+    /// The top of the repository.
+    repo: PathBuf,
     locales: PathBuf,
     made: PathBuf,
 }
@@ -54,6 +67,7 @@ fn main() -> ExitCode {
     let places = Places {
         locales: root.join("crates/i18n/locales"),
         made: root.join("target/i18n"),
+        repo: root,
     };
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let mut out = String::new();
@@ -78,6 +92,9 @@ fn run(arguments: &[String], places: &Places, out: &mut String) -> Result<bool, 
     };
     match (*command, rest) {
         ("check", []) => run_check(places, out),
+        ("literals", []) => run_literals(None, places, out),
+        ("literals", ["--shrink"]) => run_literals(Some(Change::Shrink), places, out),
+        ("literals", ["--after-merge"]) => run_literals(Some(Change::AddAll), places, out),
         ("todo", rest) => run_todo(rest, places, out),
         ("apply", files) if !files.is_empty() => run_apply(files, places, out),
         ("new-language", [tag]) => run_new(tag, places, out),
@@ -97,21 +114,47 @@ fn run(arguments: &[String], places: &Places, out: &mut String) -> Result<bool, 
 
 fn run_check(places: &Places, out: &mut String) -> Result<bool, String> {
     let tree = Tree::open(&places.locales)?;
-    let report = check::check(&tree);
+    let code = Code::open(&places.repo)?;
+    let mut report = check::check(&tree);
+    report.errors.extend(uses::check(&tree, &code));
+    let written = literals::check(&code, &literals::Lists::open(&places.literals())?);
     for warning in &report.warnings {
         out.push_str(&format!("warning: {warning}\n"));
     }
     for error in &report.errors {
         out.push_str(&format!("error: {error}\n"));
     }
+    for error in &written {
+        out.push_str(&format!("error: {error}\n"));
+    }
     out.push_str(&format!(
         "{} messages in {} languages: {} errors, {} warnings\n",
         tree.wanted().count(),
         tree.others.len() + 1,
-        report.errors.len(),
+        report.errors.len() + written.len(),
         report.warnings.len()
     ));
-    Ok(report.errors.is_empty())
+    Ok(report.errors.is_empty() && written.is_empty())
+}
+
+fn run_literals(change: Option<Change>, places: &Places, out: &mut String) -> Result<bool, String> {
+    let code = Code::open(&places.repo)?;
+    let mut lists = literals::Lists::open(&places.literals())?;
+    if let Some(change) = change {
+        let (added, removed) = lists.update(&code, change)?;
+        out.push_str(&format!("{added} added to the lists, {removed} removed\n"));
+    }
+    let errors = literals::check(&code, &lists);
+    for error in &errors {
+        out.push_str(&format!("error: {error}\n"));
+    }
+    out.push_str(&format!(
+        "{} literals to move in {} files: {} errors\n",
+        lists.count(),
+        lists.files(),
+        errors.len()
+    ));
+    Ok(errors.is_empty())
 }
 
 fn run_todo(options: &[&str], places: &Places, out: &mut String) -> Result<bool, String> {
@@ -286,6 +329,11 @@ fn run_pseudo(places: &Places, out: &mut String) -> Result<bool, String> {
 }
 
 impl Places {
+    /// The lists of words that are still written into the code.
+    fn literals(&self) -> PathBuf {
+        self.repo.join("tools/i18n/literals")
+    }
+
     /// Where the sheet for a language goes.
     fn sheet(&self, tag: &str) -> PathBuf {
         self.made.join("todo").join(format!("{tag}.ftl"))

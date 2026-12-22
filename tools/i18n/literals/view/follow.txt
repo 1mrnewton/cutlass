@@ -1,0 +1,64 @@
+A colour mask cannot follow a subject yet.
+Backward
+Blur canvas
+Body
+Both
+Both
+Both
+Box the subject again at the playhead
+Box the subject on the preview first
+Camera tracking
+Cancel
+Cancel
+Click or drag again to change the box.
+Click the subject on the preview, or drag a box around it
+Click the subject or draw a box around it
+Click the subject or draw a box on the preview first
+Custom
+Direction
+Distance
+Drag a box around the subject on the preview
+Drag the box onto the subject in {target}, or its corners to fit it, then Start tracking.
+Draw a box around what the mask follows
+Draw the box again at the playhead and track from there
+Face
+Fill what the moving picture uncovers with a blurred copy of it
+Find
+Find the {} at the playhead
+Find the {} at the playhead
+Fit to canvas
+Fix frame
+Follow what is under the box on the preview
+Follows {target}.
+Forward
+Hand
+Lock object size
+Motion tracking
+Pick Face, Body or Hand, or click the subject on the preview or drag a box around it.
+Pick Face, Body or Hand, or drag a box around the subject on the preview.
+Pick Motion tracking, then drag the box onto what the item follows.
+Pick what to hold still: a face, a body, a hand, or Custom.
+Scale
+Scale the picture so the subject keeps its size
+Start
+Start tracking
+Stop following
+Stop tracking
+The item grows and shrinks with what it follows
+The item's gap to what it follows grows and shrinks with it
+The picture moves so the subject holds still.
+The {} detector is not on this machine
+The {} detector is not on this machine
+To track, {error}.
+To track, {error}.
+Track
+Track again
+Track mask
+Tracking {:.0}%
+Zoom in just enough that the picture's edges never show
+camera tracking
+camera tracking
+track direction
+track direction
+{way} where it is at the playhead.
+{way}. The {what} keeps its place against it.

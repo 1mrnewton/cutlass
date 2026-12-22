@@ -1,0 +1,51 @@
+Back one frame
+Check for updates…
+Clear marks
+Clear undo history…
+Clip
+Copy
+Copy attributes
+Create compound clip
+Cut
+Cutlass
+Cutlass
+Delete
+Delete left of the playhead
+Delete right of the playhead
+Edit
+Export log…
+Export…
+Extract audio
+File
+Forward one frame
+Group
+Help
+Import captions…
+Import…
+Licenses
+Mark in
+Mark out
+Open…
+Paste
+Paste attributes
+Play or pause
+Playback
+Projects
+Redo
+Ripple delete
+Save
+Save as template…
+Select all
+Select tool
+Settings…
+Settings…
+Show variable speed animation
+Shuttle back
+Shuttle forward
+Shuttle stop
+Split at the playhead
+Split tool
+Turn the clip off or on
+Undo
+Ungroup
+Window

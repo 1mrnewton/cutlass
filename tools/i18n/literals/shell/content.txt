@@ -1,0 +1,8 @@
+Download {}
+Downloading {}
+content index
+no sticker set {id} is offered
+the check stopped
+the list of sticker sets has not come yet
+{} did not download: {error}
+{} is on the sticker shelf

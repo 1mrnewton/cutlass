@@ -1,0 +1,5 @@
+Measuring
+Normalize loudness
+Normalize loudness: the clips went while they were measured
+Normalize loudness: {error}
+a loudness target is from {low} to {high} LUFS

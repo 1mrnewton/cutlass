@@ -17,6 +17,10 @@ fluent-syntax = "0.12"
 # The plural rules Fluent itself uses, so a sheet asks for the forms that
 # will be looked up.
 intl_pluralrules = "7.0.2"
+# Read the app's Rust for the messages it uses and the words written into it.
+# Only this tool has them; both were already built for the derive macros.
+proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
+syn = { version = "3.0.9", default-features = false, features = ["full", "parsing", "printing", "visit"] }
 unic-langid = "0.9"
 
 [lints]

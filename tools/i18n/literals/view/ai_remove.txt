@@ -1,0 +1,16 @@
+AI remove
+Clear
+Click what to remove on the preview a few times, across all of it: one click can find only the part under it. Shift-click to take a part back.
+Done
+Download
+Downloading the models {:.0}%
+Grow
+Put the playhead on an unlocked video clip.
+Remove now
+Removing {:.0}%
+Removing {:.0}%, about {} left
+Select
+Select object
+The clip shows as it was until the object is removed.
+The selection model is not on this machine yet.
+Wait for the job that is running.

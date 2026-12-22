@@ -60,9 +60,9 @@ menu-moved =
 ";
 
 /// Folders of a test's own, removed after it.
-struct Temporary {
+pub(crate) struct Temporary {
     root: PathBuf,
-    places: Places,
+    pub(crate) places: Places,
 }
 
 impl Drop for Temporary {
@@ -73,15 +73,20 @@ impl Drop for Temporary {
 
 impl Temporary {
     /// English and an Arabic that only names itself.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let next = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("cutlass-i18n-{}-{next}", std::process::id()));
         let places = Places {
             locales: root.join("locales"),
             made: root.join("made"),
+            repo: root.join("repo"),
         };
         let folder = Self { root, places };
+        folder.code(
+            "apps/desktop/src/lib.rs",
+            "cutlass_i18n::keys!(\"menu-\");\n",
+        );
         folder.put("en/language.ftl", LANGUAGE);
         folder.put("en/menu.ftl", MENU);
         folder.put(
@@ -95,8 +100,16 @@ impl Temporary {
         folder
     }
 
-    fn put(&self, path: &str, text: &str) {
-        let path = self.places.locales.join(path);
+    pub(crate) fn put(&self, path: &str, text: &str) {
+        Self::write(&self.places.locales.join(path), text);
+    }
+
+    /// Writes a file of the made-up repository.
+    pub(crate) fn code(&self, path: &str, text: &str) {
+        Self::write(&self.places.repo.join(path), text);
+    }
+
+    fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
@@ -105,7 +118,7 @@ impl Temporary {
         fs::read_to_string(self.places.locales.join(path)).unwrap()
     }
 
-    fn run(&self, arguments: &[&str]) -> (Result<bool, String>, String) {
+    pub(crate) fn run(&self, arguments: &[&str]) -> (Result<bool, String>, String) {
         let arguments: Vec<String> = arguments.iter().map(|one| (*one).to_owned()).collect();
         let mut out = String::new();
         let result = run(&arguments, &self.places, &mut out);
@@ -113,7 +126,7 @@ impl Temporary {
     }
 
     /// Runs a command that must go well.
-    fn well(&self, arguments: &[&str]) -> String {
+    pub(crate) fn well(&self, arguments: &[&str]) -> String {
         let (result, out) = self.run(arguments);
         assert_eq!(result, Ok(true), "{arguments:?}: {out}");
         out
@@ -179,10 +192,15 @@ fn arabic_with(old: &str, new: &str) -> String {
     ARABIC.replacen(old, new, 1)
 }
 
+/// The app's own languages.
+pub(crate) fn own_tree() -> Tree {
+    let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/i18n/locales");
+    Tree::open(&locales).unwrap()
+}
+
 #[test]
 fn the_apps_own_translations_are_sound() {
-    let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/i18n/locales");
-    let report = check::check(&Tree::open(&locales).unwrap());
+    let report = check::check(&own_tree());
     let errors: Vec<String> = report.errors.iter().map(ToString::to_string).collect();
     assert!(
         errors.is_empty(),
@@ -715,6 +733,10 @@ fn a_new_language_starts_with_every_english_message() {
     folder.put(
         "en/settings.ftl",
         "# A row.\nsettings-language = Language\n",
+    );
+    folder.code(
+        "apps/desktop/src/view.rs",
+        "cutlass_i18n::keys!(\"settings-\");",
     );
     let out = folder.well(&["new-language", "ru"]);
     assert!(out.contains("7 to translate in "), "{out}");

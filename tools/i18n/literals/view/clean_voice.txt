@@ -1,0 +1,30 @@
+Bass
+Download
+Download the model, wait for the job that is running, or pick a clip at one speed.
+Downloading the model {:.0}%
+Drums
+Enhance voice
+Guitar
+Instruments
+Instruments and the rest
+Intensity
+Isolate
+Isolate voice
+Isolating {:.0}%
+Keep remaining audio
+Keep remaining audio
+Makes speech clearer and fuller: noise turned down, rumble cut, presence lifted and the level evened, more with more intensity.
+Others
+Processing {:.0}%
+Pull the voice out onto its own clip.
+Reduce noise
+Separate
+Separate audio
+Strings
+Takes out hum, hiss and background noise; the voice stays.
+The clip plays as it was until its sound is cleaned.
+Voice
+Wait for the job that is running.
+voice drop rest
+voice intensity held
+{key} seen

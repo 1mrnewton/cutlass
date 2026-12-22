@@ -1,0 +1,6 @@
+Relight
+depth {:?} {:?}
+only a video clip can be relit
+save the project before relighting a clip
+the clip's depth could not be read: {reason}
+the {RELIGHT_JOB} model is not on this machine

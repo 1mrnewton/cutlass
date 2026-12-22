@@ -1,0 +1,60 @@
+Apply
+Auto removal
+Blue
+Brush
+Cancel
+Chroma key
+Clean up edge
+Clean up edge
+Clean up edge
+Clear
+Click the object on the preview a few times, across all of it: one click can find only the part under it. Shift-click to take a part out.
+Color
+Color picker
+Color picker
+Custom removal
+Done
+Download
+Downloading the model {:.0}%
+Eraser
+Feather edge
+Feather edge
+Feather edge
+Green
+Green
+Intensity
+Intensity
+Make matte
+Move the playhead to this pick.
+Object texture
+Object texture
+Paint by hand
+Paint over the preview.
+Painting needs the model that follows the object.
+Picks
+Put the playhead on an unlocked video clip.
+Remove
+Removing the background {:.0}%
+Removing the background {:.0}%, about {} left
+Select
+Select object
+Shadow
+Shadow
+Size
+Size
+Size
+Smart brush
+Smart eraser
+Spacing
+Spacing
+Stroke
+Switch Chroma key on to key out a colour.
+Take the background off from behind the person or object.
+Take this pick out and make the clip again.
+The clip shows uncut until its matte is made.
+The selection model is not on this machine yet.
+Turn Auto removal or Custom removal on to outline what is kept.
+Undo stroke
+Wait for the job that is running.
+Wait for the job, or finish picking or painting.
+off the clip

@@ -1,0 +1,20 @@
+Added the template {name}
+Added {} templates
+a slot takes a photo or a video
+move the playhead onto the clip
+nothing is selected
+nothing is selected
+that is not a template
+that is not a template
+that is not a template
+that is not a template
+that slot's media fits its box already
+that sticker is not on the shelf
+the clip is not a template slot
+the drag could not be read
+the drag missed the lanes
+the file is not a picture or a sound
+the music takes a sound file
+the template has no music
+the template is gone
+the template plays nothing

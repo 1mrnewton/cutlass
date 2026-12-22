@@ -1,0 +1,11 @@
+Could not check for updates: {error}
+Cutlass does not update itself on this system
+Cutlass {RUNNING_VERSION} is the latest version
+Downloading Cutlass {}
+Installing the update
+Update to Cutlass {}
+Updates are off. Turn on Check for updates in Settings.
+no package for this system
+the update check stopped
+the update did not install: {error}
+update check

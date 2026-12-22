@@ -2559,6 +2559,8 @@ dependencies = [
  "cutlass-i18n",
  "fluent-syntax",
  "intl_pluralrules",
+ "proc-macro2",
+ "syn 3.0.9",
  "unic-langid",
 ]
 

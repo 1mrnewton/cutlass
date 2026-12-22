@@ -1,0 +1,110 @@
+Add audio track
+Add text track
+Add video track
+Alt
+Arrange
+Auto beats
+Bass
+Beat
+Bring forward
+Bring to front
+Cancel proxy
+Close gap
+Copy
+Copy attributes
+Create compound clip (subproject)
+Create multi-camera clip
+Crop
+Ctrl
+Cut
+Cutlass menu
+Deactivate clip
+Delete
+Delete
+Delete
+Delete
+Delete
+Delete track
+Drums
+Duration
+Edit
+Edit adjustment
+Edit effect
+Edit effects
+Edit filter
+Edit more
+Edit more
+Edit more
+Edit text
+Export selected clips
+Export selected clips
+Export selected clips
+Export selected clips
+Export selected clips
+Extract audio
+Extract audio
+Fade
+Freeze
+Full
+Group
+Guitar
+Instruments
+Later
+Link to media
+Link to media
+Link to media
+Link to media
+Make proxy
+Mirror
+Mirror
+Name
+New folder
+New folder with selected item
+New folder with selected item
+New folder with selected item
+Open compound clip
+Open compound clip
+Open file location
+Open file location
+Open file location
+Open file location
+Open file location
+Others
+Paste attributes
+Pre-process compound clip (subproject)
+Pre-process compound clip (subproject)
+Preview
+Range
+Recover audio
+Recover audio
+Rename
+Rename track
+Render
+Render
+Replace
+Replace clip
+Restore LUT
+Reverse
+Rotate
+Save preset
+Send backward
+Send to back
+Separate audio
+Set in
+Set out
+Show variable speed animation
+Solo track
+Sort
+Speed
+Split scenes
+Split scenes
+Split scenes
+Strings
+Style
+Sync video and audio
+Transcript
+Transcript
+Trim clip
+Ungroup
+Vocals
+Volume

@@ -33,6 +33,17 @@ It is free. There is no account, no watermark and no upload. Your footage stays 
 
 Under the editor, the codecs are our own. H.264, HEVC, AV1, ProRes, AAC, Opus and the rest are written in Rust in this repository. Cutlass does not bundle FFmpeg.
 
+<p align="center">
+  <img src="assets/screenshots/mac-editor.webp" alt="The Cutlass editor on a Mac: effects on the left, the video in the middle, text settings on the right and the timeline below" width="100%">
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/iphone-home.webp" alt="Cutlass on an iPhone: recent projects above a grid of clips to start from" width="24%">
+  <img src="assets/screenshots/iphone-editor.webp" alt="The iPhone editor with video, sound, text and effects on the timeline" width="24%">
+  <img src="assets/screenshots/iphone-effects.webp" alt="Choosing a video effect on the iPhone" width="24%">
+  <img src="assets/screenshots/iphone-backgrounds.webp" alt="A drawn daisy background behind a clip on the iPhone" width="24%">
+</p>
+
 ## Download
 
 | System | File |

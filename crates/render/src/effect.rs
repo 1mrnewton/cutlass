@@ -114,6 +114,7 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Rain
         | Block::Sparks
         | Block::Emitter
+        | Block::SubjectDust
         | Block::SubjectTrace
         | Block::SubjectWaves
         | Block::Filament
@@ -348,6 +349,8 @@ const GLOW_ADD: u32 = 105;
 const DRIFT_MAP: u32 = 110;
 const SUBJECT_SOFT: u32 = 111;
 const SUBJECT_MIDDLE: u32 = 112;
+const DUST_MAP: u32 = 113;
+const BEHIND_SUBJECT: u32 = 114;
 
 /// The short side, in pixels, at which a glow's finest level is the
 /// picture's own pixels. Its levels are set by this share of the short
@@ -379,6 +382,7 @@ pub(crate) fn plan(step: &Step, size: (u32, u32)) -> Plan {
         }
         Block::Glow => glow_plan(&step.values, size),
         Block::Focus => focus_plan(step, size),
+        Block::SubjectDust => dust_plan(step, size),
         Block::SubjectTrace => placed_subject_plan(step),
         Block::SubjectWaves => soft_subject_plan(step, size),
         Block::Filament => {
@@ -592,6 +596,44 @@ fn placed_subject_plan(step: &Step) -> Plan {
         work: vec![ONE_PIXEL],
         draws: vec![
             kernel(SUBJECT_MIDDLE, 0, Picture::Current, middle, &[]),
+            last,
+        ],
+    }
+}
+
+/// The threads' shapes a shorter side in dust.
+const DUST_THREADS: f32 = 14.0;
+
+/// The short side, in pixels, of the picture that covers a gone subject,
+/// and its blur in those pixels.
+const BEHIND_SIDE: u32 = 96;
+const BEHIND_SIGMA: f32 = 2.0;
+
+/// A subject carried off as dust: its middle found once, what is round it
+/// carried over it small and blurred, and the noises the dust goes by
+/// drawn beside that, then the block, which only reads them.
+fn dust_plan(step: &Step, size: (u32, u32)) -> Plan {
+    let [_, _, angle, _, _, _, seed, ..] = step.values;
+    let [middle, behind, across, map] = [0, 1, 2, 3].map(Picture::Work);
+    let mut noises = kernel(DUST_MAP, 0, behind, map, &[angle, DUST_THREADS, seed]);
+    noises.other = Some(middle);
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(map);
+    let small = shrink_to(size, BEHIND_SIDE);
+    Plan {
+        work: vec![ONE_PIXEL, small, small, shrink_to(size, DRIFT_SIDE)],
+        draws: vec![
+            kernel(SUBJECT_MIDDLE, 0, Picture::Current, middle, &[]),
+            kernel(BEHIND_SUBJECT, 0, Picture::Current, behind, &[]),
+            kernel(GAUSS, 0, behind, across, &[BEHIND_SIGMA]),
+            kernel(GAUSS, 1, across, behind, &[BEHIND_SIGMA]),
+            noises,
             last,
         ],
     }

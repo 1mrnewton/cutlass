@@ -24,6 +24,8 @@ pub(crate) const BODY: &str = concat!(
     "\n",
     include_str!("../shaders/effects/body/trace.wgsl"),
     "\n",
+    include_str!("../shaders/effects/body/dust.wgsl"),
+    "\n",
 );
 
 #[cfg(test)]
@@ -138,6 +140,7 @@ mod tests {
             step(Block::SubjectEcho, &[]),
             step(Block::SubjectWaves, &[(3, 1.0)]),
             step(Block::SubjectTrace, &[(1, 1.4)]),
+            step(Block::SubjectDust, &[(0, 0.5)]),
         ]
     }
 
@@ -318,6 +321,48 @@ mod tests {
         assert_eq!(sides(0.0, 0.0), [0; 4]);
         assert!(sides(0.8, 1.0)[3] > 90);
         assert_eq!(sides(1.3, 1.0), [0; 4]);
+    }
+
+    #[test]
+    fn a_subject_turns_to_dust_and_leaves_nothing_of_itself() {
+        let Some(renderer) = renderer() else { return };
+        // A white disc on grey, and the same disc cut out.
+        let cut = disc(12.0);
+        let mut uncut = flat(255);
+        for (pixel, cover) in uncut.chunks_exact_mut(4).zip(cut.chunks_exact(4)) {
+            if cover[3] > 128 {
+                pixel[..3].fill(255);
+            }
+        }
+        let alone: Vec<u8> = cut
+            .chunks_exact(4)
+            .flat_map(|cover| [if cover[3] > 128 { 255 } else { 0 }; 4])
+            .collect();
+        let dust = |under: &[u8], progress: f32, set: &[(usize, f32)]| {
+            let mut values = vec![(0, progress)];
+            values.extend_from_slice(set);
+            let steps = [step(Block::SubjectDust, &values)];
+            draw(&renderer, under, Some(&cut), &steps)
+        };
+        let middle = SIDE / 2;
+        // Dust goes up by default, so the top is taken first.
+        let half = dust(&uncut, 0.4, &[(3, 0.0)]);
+        assert!(at(&half, middle, middle + 9)[1] > 250);
+        let whole = (0..SIDE * SIDE)
+            .filter(|i| at(&half, i % SIDE, i / SIDE)[1] > 250)
+            .count();
+        assert!((40..400).contains(&whole), "{whole} still white");
+        // Gone: the grey round it covers the hole of a clip that is not
+        // cut out, and a cut out one is clear, not black.
+        for pixel in dust(&uncut, 1.0, &[]).chunks_exact(4) {
+            assert!(pixel[1].abs_diff(GREY) <= 3 && pixel[3] == 255, "{pixel:?}");
+        }
+        assert!(dust(&alone, 1.0, &[]).iter().all(|byte| *byte <= 2));
+        assert_eq!(at(&dust(&uncut, 1.0, &[(5, 0.0)]), middle, middle)[3], 0);
+        // Reversed it ends whole, and the same moment is the same dust.
+        assert_eq!(dust(&uncut, 1.0, &[(1, 1.0)]), dust(&uncut, 0.0, &[]));
+        assert_eq!(half, dust(&uncut, 0.4, &[(3, 0.0)]));
+        assert_ne!(half, dust(&uncut, 0.4, &[(3, 0.0), (6, 2.0)]));
     }
 
     #[test]

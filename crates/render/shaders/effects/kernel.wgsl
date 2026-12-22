@@ -76,6 +76,7 @@ fn kernel(uv: vec2<f32>) -> vec4<f32> {
         case 72u: { return filament(uv); }
         case 73u: { return subject_waves(uv); }
         case 74u: { return subject_trace(uv); }
+        case 75u: { return subject_dust(uv); }
         case 100u: { return gauss(uv); }
         case 101u: { return halve(uv); }
         case 102u: { return smooth_up(uv); }
@@ -85,6 +86,8 @@ fn kernel(uv: vec2<f32>) -> vec4<f32> {
         case 110u: { return drift_map(uv); }
         case 111u: { return subject_soft(uv); }
         case 112u: { return subject_middle(); }
+        case 113u: { return dust_map(uv); }
+        case 114u: { return behind_subject(uv); }
         default: { return fetch(uv); }
     }
 }

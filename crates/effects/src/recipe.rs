@@ -292,6 +292,9 @@ pub enum Block {
     /// A light that runs round the subject's edge with a fading tail
     /// behind it, round and round or a number of laps.
     SubjectTrace,
+    /// The subject carried off as dust: a ragged front crosses it, and what
+    /// it passes blows away in grains and fine threads until none is left.
+    SubjectDust,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -1224,9 +1227,27 @@ const SUBJECT_TRACE: &[Param] = &[
     param("colour", 5105151.0, 0.0, PACKED_WHITE),
 ];
 
+/// `progress` 0 is the whole subject and 1 none of it, its dust gone too;
+/// `reverse` 1 turns that round, so it gathers out of dust. The dust
+/// blows along `angle` (degrees, 0 to the right, 90 down) and `drift` is
+/// how far, in shorter sides; the side it blows to goes first. `grain` is
+/// how big a grain is, `colour` (`0xRRGGBB`) the light on the dust, and
+/// `fill` how much of the hole is covered by the picture round it; where
+/// that is clear, as round a cut out subject, the hole is too.
+const SUBJECT_DUST: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("reverse", 0.0, 0.0, 1.0),
+    param("angle", -70.0, -180.0, 180.0),
+    param("drift", 0.25, 0.0, 1.0),
+    param("grain", 1.0, 0.5, 4.0),
+    param("fill", 1.0, 0.0, 1.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("colour", 12_573_142.0, 0.0, PACKED_WHITE),
+];
+
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 75] = [
+    pub const ALL: [Self; 76] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1302,6 +1323,7 @@ impl Block {
         Self::Filament,
         Self::SubjectWaves,
         Self::SubjectTrace,
+        Self::SubjectDust,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1383,6 +1405,7 @@ impl Block {
             Self::Filament => FILAMENT,
             Self::SubjectWaves => SUBJECT_WAVES,
             Self::SubjectTrace => SUBJECT_TRACE,
+            Self::SubjectDust => SUBJECT_DUST,
         }
     }
 
@@ -1397,6 +1420,7 @@ impl Block {
                 | Self::SubjectFlames
                 | Self::SubjectSparks
                 | Self::SubjectEcho
+                | Self::SubjectDust
                 | Self::SubjectTrace
                 | Self::SubjectWaves
         )
@@ -1505,6 +1529,7 @@ impl Block {
             Self::Filament => 72,
             Self::SubjectWaves => 73,
             Self::SubjectTrace => 74,
+            Self::SubjectDust => 75,
         }
     }
 }
@@ -2675,7 +2700,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 281] = [
+const BUNDLED_FILES: [&str; 282] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2928,6 +2953,7 @@ const BUNDLED_FILES: [&str; 281] = [
     include_str!("../recipes/burn-from-corner.json"),
     include_str!("../recipes/neon-outline.json"),
     include_str!("../recipes/outline-trace.json"),
+    include_str!("../recipes/disintegrate.json"),
     include_str!("../recipes/electric-edge.json"),
     include_str!("../recipes/wavy-flame.json"),
     include_str!("../recipes/golden-aura.json"),

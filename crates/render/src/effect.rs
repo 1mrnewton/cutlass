@@ -114,6 +114,7 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Rain
         | Block::Sparks
         | Block::Emitter
+        | Block::Filament
         | Block::SlantSplit
         | Block::Fog
         | Block::Smoke
@@ -268,6 +269,10 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("../shaders/effects/shape/slant_split.wgsl"),
     "\n",
+    include_str!("../shaders/effects/noise/drift.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/noise/filament.wgsl"),
+    "\n",
     include_str!("../shaders/effects/base/entry.wgsl"),
     "\n",
     include_str!("../shaders/effects/kernel.wgsl"),
@@ -338,6 +343,7 @@ const SMOOTH_UP: u32 = 102;
 const GLOW_BRIGHT: u32 = 103;
 const GLOW_UP: u32 = 104;
 const GLOW_ADD: u32 = 105;
+const DRIFT_MAP: u32 = 110;
 
 /// The short side, in pixels, at which a glow's finest level is the
 /// picture's own pixels. Its levels are set by this share of the short
@@ -369,6 +375,15 @@ pub(crate) fn plan(step: &Step, size: (u32, u32)) -> Plan {
         }
         Block::Glow => glow_plan(&step.values, size),
         Block::Focus => focus_plan(step, size),
+        Block::Filament => {
+            let [progress, reverse, _, thread, _, _, seed, ..] = step.values;
+            let gone = if reverse < 0.5 {
+                progress
+            } else {
+                1.0 - progress
+            };
+            drift_plan(step, size, [3.5, 4.0, 6.0 / thread.max(0.01), gone, seed])
+        }
         _ => Plan {
             work: Vec::new(),
             draws: vec![Draw {
@@ -549,6 +564,42 @@ fn blur_plan(reach: f32) -> Plan {
     draws.push(kernel(GAUSS, 1, across, read, &[at_level]));
     draws.push(kernel(SMOOTH_UP, 0, read, Picture::Current, &[]));
     Plan { work, draws }
+}
+
+/// The short side, in pixels, a drift map is drawn at or just over: its
+/// finest shapes are still a few texels across, and a larger picture
+/// costs no more noise than this one.
+const DRIFT_SIDE: u32 = 540;
+
+/// A block that carries the picture away on noise: the noises drawn once
+/// into a smaller picture (`drift`: the shapes a shorter side of its flow,
+/// its front and its threads, how far the flow has changed, and the seed),
+/// then the block, which only reads them.
+fn drift_plan(step: &Step, size: (u32, u32), drift: [f32; 5]) -> Plan {
+    let shrink = shrink_to(size, DRIFT_SIDE);
+    let map = Picture::Work(0);
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(map);
+    Plan {
+        work: vec![shrink],
+        draws: vec![kernel(DRIFT_MAP, 0, Picture::Current, map, &drift), last],
+    }
+}
+
+/// The most times smaller than `size`, a power of two, a picture can be
+/// with its short side still `side` pixels or more.
+fn shrink_to(size: (u32, u32), side: u32) -> u32 {
+    let mut shrink = 1;
+    while shrink < MAX_SHRINK && size.0.min(size.1) / (shrink * 2) >= side {
+        shrink *= 2;
+    }
+    shrink
 }
 
 /// The widest a focus blur's taps reach on the picture they read, in its

@@ -281,6 +281,11 @@ pub enum Block {
     /// the picture is coloured dots of light on black, its colours pulled
     /// a little apart.
     SlantSplit,
+    /// The picture gone in threads: a ragged front crosses it, the bright
+    /// parts holding on longest, and behind the front only fine glowing
+    /// threads in the picture's own colours are left, drifting apart until
+    /// they go out too.
+    Filament,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -1169,9 +1174,26 @@ const SLANT_SPLIT: &[Param] = &[
     param("colour", 16_446_950.0, 0.0, PACKED_WHITE),
 ];
 
+/// `progress` 0 is the whole picture and 1 none of it; `reverse` 1 turns
+/// that round, so the picture comes in out of its threads. The front runs
+/// along `angle` (degrees, 0 to the right, 90 down). `size` is how big
+/// the threads' curls are, `glow` how strong their light is, `hold` how
+/// much longer bright parts stay, and `colour` (`0xRRGGBB`) tints the
+/// threads, white leaving them the picture's colours.
+const FILAMENT: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("reverse", 0.0, 0.0, 1.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("size", 1.0, 0.25, 4.0),
+    param("glow", 1.0, 0.0, 3.0),
+    param("hold", 1.0, 0.0, 2.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("colour", PACKED_WHITE, 0.0, PACKED_WHITE),
+];
+
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 72] = [
+    pub const ALL: [Self; 73] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1244,6 +1266,7 @@ impl Block {
         Self::Emitter,
         Self::EchoFrames,
         Self::SlantSplit,
+        Self::Filament,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1322,6 +1345,7 @@ impl Block {
             Self::Emitter => EMITTER,
             Self::EchoFrames => ECHO_FRAMES,
             Self::SlantSplit => SLANT_SPLIT,
+            Self::Filament => FILAMENT,
         }
     }
 
@@ -1356,7 +1380,7 @@ impl Block {
                 NOISE_VERSION
             }
             Self::Pattern | Self::Emitter => COPIES_VERSION,
-            Self::EchoFrames | Self::SlantSplit => LOOKS_VERSION,
+            Self::EchoFrames | Self::SlantSplit | Self::Filament => LOOKS_VERSION,
             _ => 1,
         }
     }
@@ -1437,6 +1461,7 @@ impl Block {
             Self::Emitter => 69,
             Self::EchoFrames => 70,
             Self::SlantSplit => 71,
+            Self::Filament => 72,
         }
     }
 }
@@ -2607,7 +2632,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 278] = [
+const BUNDLED_FILES: [&str; 279] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2882,6 +2907,7 @@ const BUNDLED_FILES: [&str; 278] = [
     include_str!("../recipes/caustics.json"),
     include_str!("../recipes/living-texture.json"),
     include_str!("../recipes/noise-dissolve.json"),
+    include_str!("../recipes/filament-dissolve.json"),
     include_str!("../recipes/smoke-reveal.json"),
     include_str!("../recipes/burning-edge.json"),
     include_str!("../recipes/endless-scroll.json"),

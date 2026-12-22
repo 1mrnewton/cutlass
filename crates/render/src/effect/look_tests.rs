@@ -73,7 +73,7 @@ fn a_look_at_no_amount_leaves_the_picture() {
     let Some(renderer) = renderer() else { return };
     let size = (48, 32);
     let scene = ramp(size);
-    for block in [Block::EchoFrames, Block::SlantSplit] {
+    for block in [Block::EchoFrames, Block::SlantSplit, Block::Filament] {
         let got = draw(&renderer, &scene, size, &[step(block, &[])]);
         assert!(worst(&got, &scene) <= 1, "{block:?}");
     }
@@ -115,4 +115,54 @@ fn a_slant_split_keeps_its_band_and_dots_the_rest() {
         &[step(Block::SlantSplit, &[(0, 1.0)])],
     );
     assert!(got.iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn a_filament_dissolve_goes_along_its_way_to_threads_then_nothing() {
+    let Some(renderer) = renderer() else { return };
+    let size = (160, 90);
+    let flat = grey(size);
+    let gone = |progress: f32, set: &[(usize, f32)]| {
+        let mut values = vec![(0, progress)];
+        values.extend_from_slice(set);
+        draw(&renderer, &flat, size, &[step(Block::Filament, &values)])
+    };
+    let cover = |bytes: &[u8], columns: std::ops::Range<u32>| {
+        let count = f64::from(columns.len() as u32 * 90);
+        columns
+            .flat_map(|x| (0..90).map(move |y| (x, y)))
+            .map(|(x, y)| f64::from(pixel(bytes, 160, x, y)[3]))
+            .sum::<f64>()
+            / count
+    };
+    // Halfway, the side the front came from is mostly clear, with threads
+    // in it, and the far side is still the picture.
+    let half = gone(0.4, &[]);
+    let (near, far) = (cover(&half, 0..30), cover(&half, 130..160));
+    assert!((3.0..140.0).contains(&near), "{near}");
+    assert!(far > 250.0, "{far}");
+    // Turned about, it comes from the other side.
+    let back = gone(0.4, &[(2, 180.0)]);
+    assert!(cover(&back, 130..160) < 140.0 && cover(&back, 0..30) > 250.0);
+    // At the end nothing is left, clear and not black; reversed, all is.
+    assert!(gone(1.0, &[]).iter().all(|byte| *byte == 0));
+    assert!(worst(&gone(1.0, &[(1, 1.0)]), &flat) <= 1);
+    assert!(gone(0.0, &[(1, 1.0)]).iter().all(|byte| *byte == 0));
+    // The same moment and seed draw the same threads; another seed not.
+    assert_eq!(half, gone(0.4, &[]));
+    assert_ne!(half, gone(0.4, &[(6, 2.0)]));
+}
+
+#[test]
+fn a_drift_map_is_no_bigger_on_a_bigger_picture() {
+    for (size, shrink) in [
+        ((288, 192), 1),
+        ((1080, 1920), 2),
+        ((1920, 1080), 2),
+        ((3840, 2160), 4),
+    ] {
+        let plan = super::plan(&step(Block::Filament, &[(0, 0.5)]), size);
+        assert_eq!(plan.work, [shrink], "{size:?}");
+        assert_eq!(plan.draws.len(), 2);
+    }
 }

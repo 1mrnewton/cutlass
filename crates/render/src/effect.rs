@@ -82,7 +82,8 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Displace
         | Block::Polar
         | Block::Offset
-        | Block::Pattern => None,
+        | Block::Pattern
+        | Block::EchoFrames => None,
         // Colour tuned by eye, and light whose thresholds and strengths
         // were tuned on encoded values.
         Block::Grade
@@ -261,6 +262,8 @@ const SHADER: &str = concat!(
     include_str!("../shaders/effects/distort/polar.wgsl"),
     "\n",
     include_str!("../shaders/effects/distort/offset.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/echo_frames.wgsl"),
     "\n",
     include_str!("../shaders/effects/base/entry.wgsl"),
     "\n",
@@ -1278,6 +1281,8 @@ impl Effects {
     }
 }
 
+#[cfg(test)]
+mod look_tests;
 #[cfg(test)]
 mod noise_tests;
 

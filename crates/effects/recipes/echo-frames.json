@@ -1,0 +1,24 @@
+{
+  "version": 7,
+  "id": "echo-frames",
+  "name": "Echo Frames",
+  "category": "Distort",
+  "preview": "city",
+  "poster": 0.6,
+  "controls": [
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
+    {"id": "copies", "name": "Copies", "default": 4, "min": 1, "max": 8, "set": [[0, "copies"]]},
+    {"id": "step", "name": "Step", "default": 0.55, "min": 0.2, "max": 0.9, "unit": "percent", "set": [[0, "step"]]},
+    {"id": "x", "name": "Across", "default": 0.5, "min": 0, "max": 1, "unit": "percent", "set": [[0, "x"]]},
+    {"id": "y", "name": "Down", "default": 0.5, "min": 0, "max": 1, "unit": "percent", "set": [[0, "y"]]}
+  ],
+  "passes": [
+    {
+      "block": "echo_frames",
+      "params": {
+        "amount": 1,
+        "time": {"clock": {"rate": 0.6}}
+      }
+    }
+  ]
+}

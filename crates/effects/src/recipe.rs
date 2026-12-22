@@ -29,8 +29,9 @@ use serde::{Deserialize, Serialize};
 /// version 3 kept pictures and [`Block::Blend`], version 4 the clock curve,
 /// version 5 the noise blocks ([`Block::Fractal`] and those that read a
 /// map), version 6 the blocks that lay copies ([`Block::Pattern`] and
-/// [`Block::Emitter`]) and colour controls.
-pub const RECIPE_VERSION: u32 = 6;
+/// [`Block::Emitter`]) and colour controls, version 7 the blocks from
+/// [`Block::EchoFrames`] on.
+pub const RECIPE_VERSION: u32 = 7;
 /// The first version whose keys may name an [`Ease`].
 pub const EASE_VERSION: u32 = 2;
 /// The first version whose passes may save and blend pictures.
@@ -42,6 +43,9 @@ pub const NOISE_VERSION: u32 = 5;
 /// The first version whose passes may run the blocks that lay copies,
 /// and whose controls may be colours.
 pub const COPIES_VERSION: u32 = 6;
+/// The first version whose passes may run the blocks from
+/// [`Block::EchoFrames`] on.
+pub const LOOKS_VERSION: u32 = 7;
 /// The most names one list of passes may save pictures under.
 pub const MAX_SAVED: usize = 3;
 /// The picture as it entered the effect, which a blend may always read.
@@ -269,6 +273,10 @@ pub enum Block {
     /// by gravity and slowed by the air, changing size and colour as it
     /// ages. The same seed and time always draw the same particles.
     Emitter,
+    /// The picture again inside itself, each copy smaller than the last
+    /// and all of them growing, until the first has become the whole
+    /// frame and it starts over without a seam.
+    EchoFrames,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -1128,9 +1136,21 @@ const SUBJECT_ECHO: &[Param] = &[
     param("blue2", 0.75, 0.0, 1.0),
 ];
 
+/// `time` is how many copies have grown to fill the frame, so a clock
+/// loops it. Each copy is `step` the size of the one it sits in, `copies`
+/// deep, round `x` and `y`, shares of the frame from its top left.
+const ECHO_FRAMES: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("copies", 4.0, 1.0, 8.0),
+    param("step", 0.55, 0.2, 0.9),
+    param("x", 0.5, 0.0, 1.0),
+    param("y", 0.5, 0.0, 1.0),
+];
+
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 70] = [
+    pub const ALL: [Self; 71] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1201,6 +1221,7 @@ impl Block {
         Self::Offset,
         Self::Pattern,
         Self::Emitter,
+        Self::EchoFrames,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1277,6 +1298,7 @@ impl Block {
             Self::Offset => OFFSET,
             Self::Pattern => PATTERN,
             Self::Emitter => EMITTER,
+            Self::EchoFrames => ECHO_FRAMES,
         }
     }
 
@@ -1311,6 +1333,7 @@ impl Block {
                 NOISE_VERSION
             }
             Self::Pattern | Self::Emitter => COPIES_VERSION,
+            Self::EchoFrames => LOOKS_VERSION,
             _ => 1,
         }
     }
@@ -1389,6 +1412,7 @@ impl Block {
             Self::Offset => 67,
             Self::Pattern => 68,
             Self::Emitter => 69,
+            Self::EchoFrames => 70,
         }
     }
 }
@@ -2559,7 +2583,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 276] = [
+const BUNDLED_FILES: [&str; 277] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2753,6 +2777,7 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/six-grid.json"),
     include_str!("../recipes/nine-grid.json"),
     include_str!("../recipes/pattern.json"),
+    include_str!("../recipes/echo-frames.json"),
     include_str!("../recipes/prism.json"),
     include_str!("../recipes/mandala.json"),
     include_str!("../recipes/lens-fringe.json"),

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use cutlass_encode::CodecError;
 use cutlass_glb::testing::{BYTE, FLOAT, Glb, UNSIGNED_INT, container, cube, everything, triangle};
-use cutlass_glb::{GlbError, Model};
+use cutlass_glb::{GlbError, Model, Play};
 use serde_json::{Value, json};
 
 /// Long enough for a busy machine; a refusal takes well under a
@@ -97,6 +97,25 @@ fn sound(model: &Model) -> bool {
         && sides.into_iter().all(|(low, high)| *low <= high)
 }
 
+/// Every number of every moment tried is finite, and every list as long as
+/// the model says.
+fn poses(model: &Model) -> bool {
+    let plays = (0..model.animations.len()).map(Play::Number);
+    plays.chain([Play::Still]).all(|play| {
+        [-1.0, 0.0, 0.3, 0.5, 1.0, 1e9].into_iter().all(|seconds| {
+            let pose = model.pose(seconds, play, seconds > 0.4);
+            let sides = pose.bounds.min.iter().zip(pose.bounds.max);
+            let numbers = pose.nodes.iter().chain(&pose.joints).flatten();
+            pose.nodes.len() == model.nodes.len()
+                && pose.draws.len() == model.draws.len()
+                && numbers
+                    .chain(&pose.weights)
+                    .all(|number| number.is_finite())
+                && sides.into_iter().all(|(low, high)| *low <= high)
+        })
+    })
+}
+
 /// The refusal, which must come soon, or `None` for a sound model.
 fn refusal(bytes: &[u8]) -> Option<GlbError> {
     let start = Instant::now();
@@ -105,7 +124,7 @@ fn refusal(bytes: &[u8]) -> Option<GlbError> {
     assert!(took < SOON, "took {took:?}");
     match model {
         Ok(model) => {
-            assert!(sound(&model));
+            assert!(sound(&model) && poses(&model));
             None
         }
         Err(error) => {

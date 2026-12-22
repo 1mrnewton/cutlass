@@ -31,7 +31,7 @@ pub(crate) fn transform(matrix: &Mat4, point: [f32; 3]) -> [f32; 3] {
 
 /// Scale, then turn, then move. The turn need not be a unit quaternion.
 pub(crate) fn compose(translation: [f32; 3], rotation: [f32; 4], scale: [f32; 3]) -> Mat4 {
-    let [x, y, z, w] = unit_turn(rotation);
+    let [x, y, z, w] = unit_turn(rotation).map(|part| part as f32);
     let columns = [
         [
             1.0 - 2.0 * (y * y + z * z),
@@ -66,14 +66,35 @@ pub(crate) fn compose(translation: [f32; 3], rotation: [f32; 4], scale: [f32; 3]
 }
 
 /// `turn` at length one, or no turn when it has no length.
-fn unit_turn(turn: [f32; 4]) -> [f32; 4] {
-    let wide = turn.map(f64::from);
-    let length = wide.iter().map(|part| part * part).sum::<f64>().sqrt();
+fn unit_turn(turn: [f32; 4]) -> [f64; 4] {
+    let turn = turn.map(f64::from);
+    let length = turn.iter().map(|part| part * part).sum::<f64>().sqrt();
     if length > 0.0 {
-        wide.map(|part| (part / length) as f32)
+        turn.map(|part| part / length)
     } else {
         [0.0, 0.0, 0.0, 1.0]
     }
+}
+
+/// Part of the way from one turn to another, the short way round and at an
+/// even speed.
+pub(crate) fn slerp(from: [f32; 4], to: [f32; 4], along: f64) -> [f32; 4] {
+    let (from, to) = (unit_turn(from), unit_turn(to));
+    let cos: f64 = from.iter().zip(to).map(|(from, to)| from * to).sum();
+    // A turn and its negative are the same turn.
+    let side = if cos < 0.0 { -1.0 } else { 1.0 };
+    let angle = (cos * side).min(1.0).acos();
+    let sin = angle.sin();
+    // Too close for the angle to matter: a straight line.
+    let (first, second) = if sin < 1e-6 {
+        (1.0 - along, along)
+    } else {
+        (
+            ((1.0 - along) * angle).sin() / sin,
+            (along * angle).sin() / sin,
+        )
+    };
+    [0, 1, 2, 3].map(|at| (from[at] * first + to[at] * side * second) as f32)
 }
 
 pub(crate) fn wide(vector: [f32; 3]) -> [f64; 3] {

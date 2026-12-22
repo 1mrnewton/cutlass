@@ -20,6 +20,8 @@
 //! Worked out when the file has none: flat normals, and tangents for a
 //! normal map.
 //!
+//! [`Model::pose`] says where everything stands at a moment of an animation.
+//!
 //! Skipped: points and lines, cameras, lights, and any other extension the
 //! file says it can do without. Refused by name: compressed geometry (Draco
 //! and meshopt) and Basis textures with no plain copy beside them, any other
@@ -41,9 +43,11 @@ mod mesh;
 mod model;
 mod nodes;
 mod pose;
+mod reach;
 mod tangent;
 #[cfg(feature = "test-support")]
 pub mod testing;
+mod track;
 
 pub use error::{Compression, GlbError};
 pub use model::{
@@ -51,3 +55,4 @@ pub use model::{
     Material, Mesh, Model, Morph, Node, Primitive, Sampler, Skin, Target, Texture, TextureUse,
     Track, UvTransform, Wrap,
 };
+pub use pose::{Play, Pose, PosedDraw};

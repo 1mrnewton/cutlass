@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::limits::Limits;
+use crate::reach::{self, Reach};
 use crate::{GlbError, load, math};
 
 /// One 3D model. Nothing in it changes after it is read.
@@ -27,6 +28,8 @@ pub struct Model {
     pub animations: Vec<Animation>,
     /// The box around the model as it stands with no animation playing.
     pub bounds: Bounds,
+    /// One for each mesh, for the box around a pose.
+    pub(crate) reach: Vec<Reach>,
 }
 
 /// What reading a file gathers before the model is numbered.
@@ -65,6 +68,7 @@ impl Model {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
+            reach: reach::measure(&parts.meshes),
             nodes: parts.nodes,
             draws: parts.draws,
             meshes: parts.meshes,

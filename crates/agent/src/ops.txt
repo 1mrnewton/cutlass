@@ -483,6 +483,9 @@ set_inside: Replace the draft a compound material plays (a whole draft with id, 
 replace_media: Play material_id (already in the library) in clip segment_id in place of its media, keeping the clip's edits; picture for picture, sound for sound; the new media must be at least as long as the part the clip plays.
 {"op":"replace_media","segment_id":"a","material_id":"m-c"}
 
+replace_media_everywhere: Swap footage used by several clips in one go: every clip that plays the same file as segment_id plays material_id (already in the library) instead, each from its own place in the media, with its crop, freeze, mask, keys and effects kept, and no cut moves. scope "project" (the default) is the whole project, inside compound clips too, and segment_id may then be a clip inside a compound; scope "group" is the clips that share segment_id's group and what compounds in that group hold. A closed template clip is left as it is. Refused, with nothing changed, when the new media ends before one of the clips does or one is on a locked track.
+{"op":"replace_media_everywhere","segment_id":"a","material_id":"m-c","scope":"project"}
+
 link_media: Point a material at its file at path after the media moved; width and height in pixels, duration in microseconds, long enough for its clips; a reversed copy is forgotten.
 {"op":"link_media","material_id":"m-a","path":"/Users/me/Movies/beach.mp4","width":1920,"height":1080,"duration":8000000}
 

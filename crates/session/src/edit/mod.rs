@@ -403,6 +403,17 @@ pub enum EditError {
         plays: Micros,
         needs: Micros,
     },
+    /// Clip `clip` plays its media up to `reach`, past the end of the new
+    /// media, which is `length` long.
+    ShortMedia {
+        clip: SegmentId,
+        reach: Micros,
+        length: Micros,
+    },
+    /// The clip named for its group is in none.
+    NoGroup {
+        clip: SegmentId,
+    },
     /// A slip moves which part of the media a clip plays: a still, a
     /// title, an effect or any clip without a source range has none.
     NothingToSlip,
@@ -763,6 +774,24 @@ impl std::fmt::Display for EditError {
                     seconds(*plays),
                     needs.0,
                     seconds(*needs)
+                );
+            }
+            Self::ShortMedia {
+                clip,
+                reach,
+                length,
+            } => {
+                return write!(
+                    formatter,
+                    "clip \"{clip}\" plays its media up to {} s and the new media is {} s long; use longer media, or replace_media on one clip at a time, which starts at the beginning when it has to",
+                    seconds(*reach),
+                    seconds(*length)
+                );
+            }
+            Self::NoGroup { clip } => {
+                return write!(
+                    formatter,
+                    "clip \"{clip}\" is in no group; group the clips with set_group first, or use the project scope"
                 );
             }
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
@@ -1772,6 +1801,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             material_id,
         } => replace::replace_media(draft, segment_id, material_id),
+        Request::ReplaceMediaEverywhere {
+            segment_id,
+            material_id,
+            scope,
+        } => replace::replace_everywhere(draft, segment_id, material_id, *scope),
         Request::LinkMedia {
             material_id,
             path,

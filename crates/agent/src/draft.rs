@@ -890,6 +890,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::KeyPose { .. } => "key_pose",
         Request::Import { .. } => "import",
         Request::ReplaceMedia { .. } => "replace_media",
+        Request::ReplaceMediaEverywhere { .. } => "replace_media_everywhere",
         Request::LinkMedia { .. } => "link_media",
         Request::CreateCompound { .. } => "create_compound",
         Request::Ungroup { .. } => "ungroup",

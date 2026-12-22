@@ -258,6 +258,8 @@ fn edit_cause(error: &EditError) -> String {
         EditError::ShortSource { .. } => {
             "the clip's source range is shorter than the clip".to_owned()
         }
+        EditError::ShortMedia { .. } => "the new media is too short for a clip".to_owned(),
+        EditError::NoGroup { .. } => "the clip is in no group".to_owned(),
         EditError::TooLong => "a clip would end past 24 hours".to_owned(),
         EditError::NothingToSlip => "that clip has no media to slip".to_owned(),
     }

@@ -62,7 +62,8 @@ Every buffer is bounded. The `Limits` given to `open_limited` and in `MuxOptions
 
 | Constant | Value | What it bounds |
 | --- | --- | --- |
-| `MAX_RESYNC_BYTES` | 1 MiB | bytes searched for the grid in one read call |
+| `MAX_RESYNC_BYTES` | 1 MiB | bytes searched for the grid in one step; open searches at most `MAX_OPEN_SCAN_BYTES` without a packet and a bisection probe `MAX_PROBE_WINDOW_BYTES` |
+| `MAX_SEEK_RESYNC_BYTES` | 64 MiB | bytes without a packet the rest of a seek searches |
 | `MAX_SECTION_BYTES` | 4096 | one PSI section |
 | `MAX_PROGRAMS`, `MAX_DESCRIPTORS` | 256, 256 | programs read from the PAT, descriptors in one loop |
 | `MAX_OPEN_SCAN_BYTES` | 16 MiB | bytes open reads for tables, parameters and the start |

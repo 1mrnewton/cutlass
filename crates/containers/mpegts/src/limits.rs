@@ -18,9 +18,10 @@ pub const PROBE_BYTES: usize = 1024;
 /// Consecutive sync bytes at one stride that settle the packet size.
 pub const SYNC_RUN: usize = 5;
 
-/// Bytes searched for sync bytes after a lost sync before a read fails.
-/// The next read continues the search, so a long run of garbage costs a
-/// bounded amount of work per call.
+/// Bytes searched for sync bytes in one step after a lost sync. The open
+/// searches at most [`MAX_OPEN_SCAN_BYTES`] in all, one bisection probe
+/// [`MAX_PROBE_WINDOW_BYTES`] and the rest of a seek
+/// [`MAX_SEEK_RESYNC_BYTES`]; a plain read searches on to the next packet.
 pub const MAX_RESYNC_BYTES: usize = 1 << 20;
 
 /// Largest PSI section, `section_length` 4093 plus its three header bytes
@@ -48,6 +49,10 @@ pub const MAX_SEEK_PROBES: u32 = 64;
 /// Bytes one bisection probe reads before it gives up on finding a
 /// timestamp of the track it seeks.
 pub const MAX_PROBE_WINDOW_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Bytes without a packet one seek searches outside its bisection probes.
+/// Past them the seek takes the input as ended there.
+pub const MAX_SEEK_RESYNC_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Seek windows widened backwards, each twice the last, while looking for
 /// the keyframe before the target.

@@ -59,7 +59,8 @@ use cutlass_container::{
 use crate::es::{Unit, unknown};
 use crate::limits::{
     MAX_BUFFERED_BYTES, MAX_HELD_PACKETS, MAX_OPEN_SCAN_BYTES, MAX_PROBE_WINDOW_BYTES,
-    MAX_RANDOM_ACCESS_SCAN_BYTES, MAX_SEEK_PROBES, MAX_SEEK_WIDENINGS, MAX_TAIL_SCAN_BYTES,
+    MAX_RANDOM_ACCESS_SCAN_BYTES, MAX_SEEK_PROBES, MAX_SEEK_RESYNC_BYTES, MAX_SEEK_WIDENINGS,
+    MAX_TAIL_SCAN_BYTES,
 };
 use crate::packet::{self, PAT_PID, PacketSize};
 use crate::pes::pes_times;
@@ -265,6 +266,7 @@ impl<R: Read + Seek> TsDemux<R> {
         wanted: Option<u16>,
     ) -> Result<Self, OpenError> {
         source.keep_from_here();
+        source.limit_search(Some(MAX_OPEN_SCAN_BYTES));
         let mut sdt = SdtReader::default();
         let (data_start, mut programs, leading) = read_tables(&mut source, wanted, &mut sdt)?;
         let Some(data_start) = data_start else {
@@ -286,12 +288,16 @@ impl<R: Read + Seek> TsDemux<R> {
         let limit = usize::try_from(limits.max_packet_bytes).unwrap_or(usize::MAX);
 
         source.rewind(data_start);
+        source.limit_search(Some(MAX_OPEN_SCAN_BYTES));
         sniff::name_private_streams(&mut source, data_start, &mut elementaries)
             .map_err(OpenError::from_header)?;
         // Read the kept bytes again through the program's streams.
         source.rewind(data_start);
+        source.limit_search(Some(MAX_OPEN_SCAN_BYTES));
         let mut pipeline = Pipeline::new(&elementaries, limit);
         let start = learn(&mut source, &mut pipeline, data_start, &mut sdt)?;
+        // What follows reads the end of the input only, or keeps nothing.
+        source.limit_search(None);
         sdt.name(&mut programs);
 
         let random = length.is_some();
@@ -415,6 +421,19 @@ impl<R: Read + Seek> TsDemux<R> {
     /// [`MAX_PROBE_WINDOW_BYTES`]: its packet's position and its DTS, or
     /// PTS, unwrapped near `reference`.
     fn probe(
+        &mut self,
+        from: u64,
+        pid: u16,
+        reference: i64,
+    ) -> Result<Option<(u64, i64)>, ReadError> {
+        let left = self.source.search_left();
+        self.source.limit_search(Some(MAX_PROBE_WINDOW_BYTES));
+        let found = self.probe_window(from, pid, reference);
+        self.source.limit_search(left);
+        found
+    }
+
+    fn probe_window(
         &mut self,
         from: u64,
         pid: u16,
@@ -1073,7 +1092,9 @@ impl<R: Read + Seek + Send> Demux for TsDemux<R> {
         let before = self.source.consumed();
         let saved = self.source.save();
         let mut cost = SeekCost::default();
+        self.source.limit_search(Some(MAX_SEEK_RESYNC_BYTES));
         let result = self.seek_inner(to, &mut cost);
+        self.source.limit_search(None);
         if result.is_err() {
             // The pipeline was not touched; only the input moved.
             self.source.restore(saved).map_err(ReadError::from_packet)?;

@@ -5,7 +5,8 @@
 //! handed out in place, so no transport packet is copied. When a packet
 //! does not start with the sync byte where the grid says, the bytes are
 //! searched for the next run of [`SYNC_RUN`] sync bytes at any of the three
-//! strides, and the skipped bytes are counted.
+//! strides, and the skipped bytes are counted. The open and a seek bound
+//! how many bytes that search may take, with [`Source::limit_search`].
 //!
 //! While a file is opened every byte read is kept, so the first packets can
 //! be read again without a second pass over the input: a forward input
@@ -42,6 +43,8 @@ pub struct Source<R> {
     eof: bool,
     /// Keep every byte read, for [`Source::rewind`].
     keep: bool,
+    /// Bytes that may still be searched for the grid, `None` for no bound.
+    search: Option<u64>,
     pub resyncs: u64,
     pub skipped: u64,
     /// Bytes at the end of the input too short for a packet.
@@ -67,6 +70,7 @@ impl<R: Read> Source<R> {
             synced: false,
             eof: false,
             keep: false,
+            search: None,
             resyncs: 0,
             skipped: 0,
             tail: 0,
@@ -150,11 +154,40 @@ impl<R: Read> Source<R> {
         Ok(())
     }
 
-    /// Finds the packet grid from `at`, skipping what is not on it.
+    /// Sets how many bytes may be searched for a lost grid from here on.
+    /// Past them [`Source::next`] gives [`Next::End`], as at the end of the
+    /// input. A plain read has no bound: it searches each byte once and
+    /// keeps none. The open, which keeps every byte, and a seek, which may
+    /// come over the same bytes again and again, need one.
+    pub const fn limit_search(&mut self, bytes: Option<u64>) {
+        self.search = bytes;
+    }
+
+    /// What [`Source::limit_search`] set, less what was searched since.
+    pub const fn search_left(&self) -> Option<u64> {
+        self.search
+    }
+
+    /// Moves past `count` bytes that hold no packet.
+    const fn pass(&mut self, count: usize) {
+        self.skipped += count as u64;
+        self.at += count;
+        if let Some(left) = &mut self.search {
+            *left = left.saturating_sub(count as u64);
+        }
+    }
+
+    /// Finds the packet grid from `at`, skipping what is not on it. `false`
+    /// at the end of the input, or of the bytes that may be searched.
     fn sync(&mut self) -> Result<bool, SourceError> {
         // A full run at the largest stride.
         let need = SYNC_RUN * PacketSize::Fec.stride();
         loop {
+            let allowed = match self.search {
+                Some(0) => return Ok(false),
+                Some(left) => usize::try_from(left).unwrap_or(usize::MAX),
+                None => usize::MAX,
+            };
             self.fill(need + PacketSize::Fec.stride())?;
             let window = &self.buf[self.at..];
             if window.len() < TS_PACKET_BYTES {
@@ -169,24 +202,22 @@ impl<R: Read> Source<R> {
             } else {
                 window.len() - need
             }
-            .min(MAX_RESYNC_BYTES);
+            .min(MAX_RESYNC_BYTES)
+            .min(allowed);
             match find_grid(window, search, SYNC_RUN) {
                 Some(grid) if grid.sync_at >= grid.size.sync_offset() => {
                     let start = grid.sync_at - grid.size.sync_offset();
-                    self.skipped += start as u64;
-                    self.at += start;
+                    self.pass(start);
                     self.size = grid.size;
                     self.synced = true;
                     return Ok(true);
                 }
                 Some(grid) => {
                     // The prefix of the first packet is not buffered.
-                    self.skipped += grid.sync_at as u64 + 1;
-                    self.at += grid.sync_at + 1;
+                    self.pass(grid.sync_at + 1);
                 }
                 None => {
-                    self.skipped += search as u64;
-                    self.at += search;
+                    self.pass(search);
                 }
             }
         }

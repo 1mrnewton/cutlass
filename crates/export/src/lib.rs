@@ -24,6 +24,7 @@ mod run;
 mod sidecars;
 mod sound;
 mod still;
+mod tags;
 
 pub use card::{
     CARD_ROWS, card_file, card_is_stale, on_black, shrink, template_preview, write_card,

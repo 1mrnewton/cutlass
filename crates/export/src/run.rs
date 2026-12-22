@@ -32,6 +32,7 @@ use crate::config::{
     output_size, validate,
 };
 use crate::sidecars::{file_name, sidecar_text, write_sidecar};
+use crate::tags::{tag_encoder, track_color};
 
 const MAX_SAMPLES_PER_FRAME: u32 = 480_000;
 
@@ -667,6 +668,7 @@ fn open_video(
         CodecParams::with_format(request.codec, output.0, output.1, PixelFormat::Rgba8);
     params.bitrate = request.bitrate;
     params.constant_rate = request.constant_rate;
+    tag_encoder(&mut params);
     if request.codec == cutlass_codec::CodecId::Prores {
         params.extra = request.prores.code().to_vec();
     }
@@ -718,7 +720,8 @@ fn add_tracks<M: Mux>(
                 StreamCodec::Known(request.codec),
                 size,
                 picture_extra(request),
-            ),
+            )
+            .with_color(track_color(request.codec)),
             timescale: Timescale::new(request.frame_rate.numerator),
             language: None,
         })

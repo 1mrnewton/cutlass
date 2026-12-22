@@ -20,6 +20,7 @@ use cutlass_model::{FrameRate, Micros};
 use crate::config::{ExportError, MAX_EDGE, MAX_FRAMES};
 use crate::movie::part_path;
 use crate::run::{stop, video_time, write_packets};
+use crate::tags::{tag_encoder, track_color};
 
 /// The shape of a picture movie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,13 +168,15 @@ fn write_part(
     let mut params =
         CodecParams::with_format(CodecId::H264, movie.width, movie.height, PixelFormat::Rgba8);
     params.bitrate = movie.bitrate;
+    tag_encoder(&mut params);
     let mut encoder = encoders.open(&params).map_err(ExportError::Encoder)?;
     let file = File::create(part).map_err(io)?;
     let mut mux = Mp4Mux::with_brand(BufWriter::new(file), FileBrand::Mp4);
     let size = FrameSize::try_new(movie.width, movie.height).map_err(|_| ExportError::Canvas)?;
     let track = mux
         .add_stream(NewStream {
-            params: StreamParams::video(StreamCodec::Known(CodecId::H264), size, Vec::new()),
+            params: StreamParams::video(StreamCodec::Known(CodecId::H264), size, Vec::new())
+                .with_color(track_color(CodecId::H264)),
             timescale: Timescale::new(clock.timescale()),
             language: None,
         })

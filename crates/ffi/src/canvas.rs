@@ -1,10 +1,12 @@
 //! The canvas ratios and backgrounds the phone offers.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use cutlass_model::{Draft, MaterialId, MaterialRef, SegmentId};
 use cutlass_session::{CANVAS_SHAPES, Request, canvas_for};
 
+use crate::FfiError;
 use crate::media::fresh;
 
 /// The swatches the background picker shows, as `#RRGGBB`.
@@ -102,6 +104,30 @@ pub fn phone_ratios(draft: &Draft) -> Vec<PhoneRatio> {
             }
         })
         .collect()
+}
+
+/// The ratios a new project can start in: the editor's own list, sized for
+/// a project with nothing in it, none of them chosen yet.
+pub fn new_project_ratios() -> Vec<PhoneRatio> {
+    phone_ratios(&Draft::empty("new"))
+        .into_iter()
+        .map(|ratio| PhoneRatio {
+            chosen: false,
+            ..ratio
+        })
+        .collect()
+}
+
+/// Write a new empty project under `root` whose canvas has `ratio`, one of
+/// [`new_project_ratios`], and return its folder.
+pub fn create_project_in(root: &Path, ratio: &str) -> Result<PathBuf, FfiError> {
+    let shape = canvas_for(&Draft::empty("new"), ratio)?;
+    Ok(cutlass_store::create_project_sized(
+        root,
+        shape.width,
+        shape.height,
+        shape.ratio,
+    )?)
 }
 
 /// The background the panel shows as chosen: a blur when every main

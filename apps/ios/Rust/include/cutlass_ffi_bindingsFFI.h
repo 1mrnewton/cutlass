@@ -1935,6 +1935,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_clock(int64_t time_us, RustCallSt
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_create_project(RustBuffer root, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CREATE_PROJECT_IN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CREATE_PROJECT_IN
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_create_project_in(RustBuffer root, RustBuffer ratio, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CROP_RATIOS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CROP_RATIOS
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_crop_ratios(RustCallStatus *_Nonnull out_status
@@ -2040,6 +2045,12 @@ void uniffi_cutlass_ffi_bindings_fn_func_log_warning(RustBuffer message, RustCal
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_MASK_SHAPES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_MASK_SHAPES
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_NEW_PROJECT_RATIOS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_NEW_PROJECT_RATIOS
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_new_project_ratios(RustCallStatus *_Nonnull out_status
     
 );
 #endif
@@ -2283,6 +2294,16 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_grade_remove_point(RustBuffer poi
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_HSL_COLOR_NAMES
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_EDITED_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_EDITED_LABEL
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_edited_label(int64_t modified_ms, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PROJECT_GLOW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PROJECT_GLOW
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_project_glow(uint32_t width, uint32_t height, RustBuffer rgba, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_MEDIA_LENGTH
@@ -2860,6 +2881,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_create_project(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CREATE_PROJECT_IN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CREATE_PROJECT_IN
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_create_project_in(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CROP_RATIOS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CROP_RATIOS
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_crop_ratios(void
@@ -2977,6 +3004,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_log_warning(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_MASK_SHAPES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_MASK_SHAPES
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_NEW_PROJECT_RATIOS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_NEW_PROJECT_RATIOS
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_new_project_ratios(void
     
 );
 #endif
@@ -3247,6 +3280,18 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_grade_remove_point(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_HSL_COLOR_NAMES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_HSL_COLOR_NAMES
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_EDITED_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_EDITED_LABEL
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_edited_label(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PROJECT_GLOW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PROJECT_GLOW
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_project_glow(void
     
 );
 #endif

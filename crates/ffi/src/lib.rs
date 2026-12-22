@@ -29,6 +29,7 @@ mod error;
 mod export;
 mod gpu;
 mod grade;
+mod home;
 mod host;
 mod keys;
 mod layer;
@@ -79,7 +80,8 @@ pub use blend::{PhoneBlend, blend_modes};
 pub use cache::ResourceCache;
 pub use canvas::{
     BACKGROUND_BLURS, BACKGROUND_COLORS, BackgroundDesign, PhoneBackground, PhoneRatio,
-    background_design_poster, background_designs, phone_background, phone_ratios,
+    background_design_poster, background_designs, create_project_in, new_project_ratios,
+    phone_background, phone_ratios,
 };
 pub use card::project_card;
 pub use chroma::PhoneChroma;
@@ -145,6 +147,7 @@ pub use grade::{
     CURVE_SAMPLES, PhoneCurve, PhoneGrade, PhoneWheel, curve_shape, grade_add_point,
     grade_curve_points, grade_move_point, grade_remove_point, hsl_colors,
 };
+pub use home::{Glow, edited_label, project_glow};
 pub use host::Commands;
 pub use keys::{PhoneGraph, PhoneKeys, graphs};
 pub use layer::{

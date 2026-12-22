@@ -79,8 +79,7 @@ struct StageOverlay: View {
             .allowsHitTesting(false)
             .overlay(alignment: .topLeading) {
                 Button { model.deleteClip() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
+                    HugeIcon("close", size: 14)
                         .foregroundStyle(.black)
                         .frame(width: 20, height: 20)
                         .background(.white, in: Circle())
@@ -91,8 +90,10 @@ struct StageOverlay: View {
                 .accessibilityLabel("Delete clip")
             }
             .overlay(alignment: .bottomTrailing) {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 9, weight: .bold))
+                // The glyph points up-right and down-left; this corner scales
+                // the other way.
+                HugeIcon("scaleCorner", size: 13)
+                    .scaleEffect(x: -1)
                     .foregroundStyle(.black)
                     .frame(width: 20, height: 20)
                     .background(.white, in: Circle())

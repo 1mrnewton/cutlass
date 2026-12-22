@@ -50,8 +50,7 @@ struct MaskPanel: View {
                         model.addMask(shape.key)
                     } label: {
                         VStack(spacing: 6) {
-                            Image(systemName: MaskPanel.symbol(shape.key))
-                                .font(.system(size: 20))
+                            HugeIcon(MaskPanel.icon(shape.key))
                                 .frame(width: 44, height: 36)
                             Text(shape.label).font(.caption2)
                         }
@@ -64,18 +63,18 @@ struct MaskPanel: View {
         }
     }
 
-    static func symbol(_ shape: String) -> String {
+    static func icon(_ shape: String) -> String {
         switch shape {
-        case "linear": "line.diagonal"
-        case "mirror": "equal"
-        case "circle": "circle"
-        case "rectangle": "rectangle"
-        case "heart": "heart"
+        case "linear": "maskLinear"
+        case "mirror": "maskMirror"
+        case "circle": "maskCircle"
+        case "rectangle": "maskRectangle"
+        case "heart": "maskHeart"
         case "star": "star"
-        case "text": "textformat"
-        case "brush": "paintbrush"
-        case "pen": "pencil.tip"
-        default: "questionmark"
+        case "text": "text"
+        case "brush": "draw"
+        case "pen": "penTool"
+        default: "mask"
         }
     }
 
@@ -90,7 +89,11 @@ struct MaskPanel: View {
                         Button {
                             model.maskIndex = index
                         } label: {
-                            Label("\(index + 1)", systemImage: MaskPanel.symbol(mask.shape))
+                            Label {
+                                Text("\(index + 1)")
+                            } icon: {
+                                HugeIcon(MaskPanel.icon(mask.shape), size: 14)
+                            }
                                 .font(.caption)
                                 .padding(.horizontal, 10)
                                 .frame(height: 30)
@@ -104,13 +107,13 @@ struct MaskPanel: View {
                     }
                 }
             }
-            Button { model.moveMask(up: true) } label: { Image(systemName: "chevron.left") }
+            Button { model.moveMask(up: true) } label: { HugeIcon("chevronLeft") }
                 .disabled(model.maskIndex == 0)
                 .accessibilityLabel("Move up")
-            Button { model.moveMask(up: false) } label: { Image(systemName: "chevron.right") }
+            Button { model.moveMask(up: false) } label: { HugeIcon("chevron") }
                 .disabled(model.maskIndex + 1 >= model.masks.count)
                 .accessibilityLabel("Move down")
-            Button { model.removeMask() } label: { Image(systemName: "trash") }
+            Button { model.removeMask() } label: { HugeIcon("delete") }
                 .accessibilityLabel("Delete mask")
         }
         .frame(height: 32)
@@ -234,7 +237,11 @@ struct MaskPanel: View {
                     model.penPoints = []
                     model.maskTool = .pen
                 } label: {
-                    Label("Draw outline", systemImage: "pencil.tip")
+                    Label {
+                        Text("Draw outline")
+                    } icon: {
+                        HugeIcon("penTool", size: 16)
+                    }
                 }
                 Spacer()
             }

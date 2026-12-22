@@ -827,6 +827,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_create_project(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_create_project_in(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_crop_ratios(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_cutlass_license(
@@ -866,6 +868,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_log_warning(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_new_project_ratios(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_notice_text(
     ): Int
@@ -956,6 +960,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_grade_remove_point(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_edited_label(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_project_glow(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_media_length(
     ): Int
@@ -2280,6 +2288,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_create_project(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_create_project_in(`root`: RustBuffer.ByValue,`ratio`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_crop_ratios(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_cutlass_license(uniffi_out_err: UniffiRustCallStatus, 
@@ -2319,6 +2329,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_func_log_warning(`message`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_new_project_ratios(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_notice_text(`index`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2409,6 +2421,10 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_func_grade_remove_point(`points`: RustBuffer.ByValue,`index`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_edited_label(`modifiedMs`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_project_glow(`width`: Int,`height`: Int,`rgba`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_media_length(`lengthUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2654,6 +2670,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_create_project() and 0xFFFF) != 16508) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_create_project_in() and 0xFFFF) != 48959) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_crop_ratios() and 0xFFFF) != 30681) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2712,6 +2731,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes() and 0xFFFF) != 62227) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_new_project_ratios() and 0xFFFF) != 61154) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_notice_text() and 0xFFFF) != 58668) {
@@ -2847,6 +2869,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() and 0xFFFF) != 4597) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_edited_label() and 0xFFFF) != 13360) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_project_glow() and 0xFFFF) != 24094) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_media_length() and 0xFFFF) != 1690) {
@@ -17315,6 +17343,13 @@ data class ProjectSummary (
     var `durationUs`: kotlin.Long
     , 
     var `modifiedMs`: kotlin.Long
+    , 
+    /**
+     * The canvas in pixels, for the shape of the card's picture.
+     */
+    var `width`: kotlin.Int
+    , 
+    var `height`: kotlin.Int
     
 ){
     
@@ -17335,6 +17370,8 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterString.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterLong.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
         )
     }
 
@@ -17342,7 +17379,9 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterString.allocationSize(value.`path`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterLong.allocationSize(value.`durationUs`) +
-            FfiConverterLong.allocationSize(value.`modifiedMs`)
+            FfiConverterLong.allocationSize(value.`modifiedMs`) +
+            FfiConverterInt.allocationSize(value.`width`) +
+            FfiConverterInt.allocationSize(value.`height`)
     )
 
     override fun write(value: ProjectSummary, buf: ByteBuffer) {
@@ -17350,6 +17389,8 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterString.write(value.`name`, buf)
             FfiConverterLong.write(value.`durationUs`, buf)
             FfiConverterLong.write(value.`modifiedMs`, buf)
+            FfiConverterInt.write(value.`width`, buf)
+            FfiConverterInt.write(value.`height`, buf)
     }
 }
 
@@ -25192,6 +25233,23 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
+         * [`create_project`] with the canvas in `ratio`, one of
+         * [`new_project_ratios`].
+         */
+    @Throws(EditorException::class) fun `createProjectIn`(`root`: kotlin.String, `ratio`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_create_project_in(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`ratio`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The ratios the Crop panel offers after the whole frame, as `w:h`.
          */ fun `cropRatios`(): List<kotlin.String> {
             return FfiConverterSequenceString.lift(
@@ -25484,6 +25542,20 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterSequenceTypeMaskShapeChoice.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The ratios a new project can start in: the ones the editor offers,
+         * Original first, none chosen.
+         */ fun `newProjectRatios`(): List<CanvasRatio> {
+            return FfiConverterSequenceTypeCanvasRatio.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_new_project_ratios(
     
         _status)
 }
@@ -26167,6 +26239,41 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * How long ago a project saved at `modified_ms` was edited, as its card
+         * says it at `now_ms`, both milliseconds since 1970.
+         */ fun `editedLabel`(`modifiedMs`: kotlin.Long, `nowMs`: kotlin.Long): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_edited_label(
+    
+        
+        FfiConverterLong.lower(`modifiedMs`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The soft color behind the top of the home screen, from the last project's
+         * card picture as `rgba`, `width` by `height` opaque sRGB pixels; a small
+         * copy is enough. The answer is a tiny picture to stretch over the screen,
+         * or `None` when the picture is too dark or gray to give one.
+         */ fun `projectGlow`(`width`: kotlin.UInt, `height`: kotlin.UInt, `rgba`: kotlin.ByteArray): Frame? {
+            return FfiConverterOptionalTypeFrame.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_project_glow(
+    
+        
+        FfiConverterUInt.lower(`width`),
+        FfiConverterUInt.lower(`height`),
+        FfiConverterByteArray.lower(`rgba`),_status)
 }
     )
     }

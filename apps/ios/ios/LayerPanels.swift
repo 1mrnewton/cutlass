@@ -76,7 +76,7 @@ struct StickersPanel: View {
                     case .yours:
                         Button { importing = true } label: {
                             VStack(spacing: 2) {
-                                Image(systemName: "plus")
+                                HugeIcon("plus", size: 20)
                                 Text("Import").font(.caption2)
                             }
                             .frame(maxWidth: .infinity)
@@ -159,9 +159,8 @@ struct StickersPanel: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .bottomTrailing) {
             if animated {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 7))
-                    .padding(3)
+                HugeIcon("play", size: 10)
+                    .padding(2)
                     .background(.black.opacity(0.5), in: Circle())
                     .padding(3)
             }

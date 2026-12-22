@@ -12518,14 +12518,24 @@ nonisolated public struct ProjectSummary: Equatable, Hashable {
     public var name: String
     public var durationUs: Int64
     public var modifiedMs: Int64
+    /**
+     * The canvas in pixels, for the shape of the card's picture.
+     */
+    public var width: Int32
+    public var height: Int32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(path: String, name: String, durationUs: Int64, modifiedMs: Int64) {
+    public init(path: String, name: String, durationUs: Int64, modifiedMs: Int64, 
+        /**
+         * The canvas in pixels, for the shape of the card's picture.
+         */width: Int32, height: Int32) {
         self.path = path
         self.name = name
         self.durationUs = durationUs
         self.modifiedMs = modifiedMs
+        self.width = width
+        self.height = height
     }
 
     
@@ -12547,7 +12557,9 @@ nonisolated public struct FfiConverterTypeProjectSummary: FfiConverterRustBuffer
                 path: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 durationUs: FfiConverterInt64.read(from: &buf), 
-                modifiedMs: FfiConverterInt64.read(from: &buf)
+                modifiedMs: FfiConverterInt64.read(from: &buf), 
+                width: FfiConverterInt32.read(from: &buf), 
+                height: FfiConverterInt32.read(from: &buf)
         )
     }
 
@@ -12556,6 +12568,8 @@ nonisolated public struct FfiConverterTypeProjectSummary: FfiConverterRustBuffer
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterInt64.write(value.durationUs, into: &buf)
         FfiConverterInt64.write(value.modifiedMs, into: &buf)
+        FfiConverterInt32.write(value.width, into: &buf)
+        FfiConverterInt32.write(value.height, into: &buf)
     }
 }
 
@@ -21622,6 +21636,19 @@ nonisolated public func createProject(root: String)throws  -> String  {
 })
 }
 /**
+ * [`create_project`] with the canvas in `ratio`, one of
+ * [`new_project_ratios`].
+ */
+nonisolated public func createProjectIn(root: String, ratio: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_create_project_in(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(ratio),uniffiCallStatus
+    )
+})
+}
+/**
  * The ratios the Crop panel offers after the whole frame, as `w:h`.
  */
 nonisolated public func cropRatios() -> [String]  {
@@ -21854,6 +21881,17 @@ nonisolated public func maskShapes() -> [MaskShapeChoice]  {
     return try!  FfiConverterSequenceTypeMaskShapeChoice.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_mask_shapes(uniffiCallStatus
+    )
+})
+}
+/**
+ * The ratios a new project can start in: the ones the editor offers,
+ * Original first, none chosen.
+ */
+nonisolated public func newProjectRatios() -> [CanvasRatio]  {
+    return try!  FfiConverterSequenceTypeCanvasRatio.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_new_project_ratios(uniffiCallStatus
     )
 })
 }
@@ -22393,6 +22431,35 @@ nonisolated public func hslColorNames() -> [String]  {
     return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(uniffiCallStatus
+    )
+})
+}
+/**
+ * How long ago a project saved at `modified_ms` was edited, as its card
+ * says it at `now_ms`, both milliseconds since 1970.
+ */
+nonisolated public func editedLabel(modifiedMs: Int64, nowMs: Int64) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_edited_label(
+        FfiConverterInt64.lower(modifiedMs),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+/**
+ * The soft color behind the top of the home screen, from the last project's
+ * card picture as `rgba`, `width` by `height` opaque sRGB pixels; a small
+ * copy is enough. The answer is a tiny picture to stretch over the screen,
+ * or `None` when the picture is too dark or gray to give one.
+ */
+nonisolated public func projectGlow(width: UInt32, height: UInt32, rgba: Data) -> Frame?  {
+    return try!  FfiConverterOptionTypeFrame.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_project_glow(
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),
+        FfiConverterData.lower(rgba),uniffiCallStatus
     )
 })
 }
@@ -23031,6 +23098,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_create_project() != 16508) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_create_project_in() != 48959) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_crop_ratios() != 30681) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23089,6 +23159,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_mask_shapes() != 62227) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_new_project_ratios() != 61154) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_notice_text() != 58668) {
@@ -23224,6 +23297,12 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() != 4597) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_edited_label() != 13360) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_project_glow() != 24094) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_media_length() != 1690) {

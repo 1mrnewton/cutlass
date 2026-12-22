@@ -12,27 +12,40 @@ enum Places {
     nonisolated static let fontFolders = ["/System/Library/Fonts"]
 }
 
-/// The whole app: the project list, or one open project in the editor.
-/// There is no stack to go back through; the editor's home button returns
-/// here, and the list is read again.
+/// The whole app: the home screen, with one open project in the editor as a
+/// cover over it. Home stays as it was underneath, so closing the editor
+/// comes back to the same place; only the projects are read again.
 struct AppScreen: View {
-    @State private var open: ProjectSummary?
+    /// A project being opened, with the clips picked at home for it.
+    private struct Opened: Identifiable {
+        let project: ProjectSummary
+        var bringing: [PickedMedia] = []
+        var tool: QuickTool?
+        var id: String { project.path }
+    }
+
+    @State private var open: Opened?
+    @State private var picks = HomePicks()
+    /// Changes when an editor closes, for the lists under it to read the
+    /// projects again.
+    @State private var closed = 0
 
     var body: some View {
-        Group {
-            if let project = open {
-                EditorScreen(project: project) { open = nil }
-                    .id(project.path)
-                    .transition(.opacity)
-            } else {
-                ProjectsScreen { open = $0 }
-                    .transition(.opacity)
-            }
+        HomeScreen(picks: picks, closed: closed) { project, items, tool in
+            open = Opened(project: project, bringing: items, tool: tool)
         }
-        .animation(.easeOut(duration: 0.2), value: open?.path)
-        .onAppear { if open == nil { open = PicksBench.summary() } }
+        // Read once more after the editor is gone: letting go of the
+        // project can still write to it.
+        .fullScreenCover(item: $open, onDismiss: { closed += 1 }) { opened in
+            EditorScreen(project: opened.project, bringing: opened.bringing, tool: opened.tool) {
+                closed += 1
+                open = nil
+            }
+            .preferredColorScheme(.dark)
+        }
+        .onAppear { if open == nil { open = PicksBench.summary().map { Opened(project: $0) } } }
         #if DEBUG
-        .onAppear { if open == nil { open = Bench.summary() } }
+        .onAppear { if open == nil { open = Bench.summary().map { Opened(project: $0) } } }
         .task { await GapsBenchB.run() }
         .task { await CoreMLBench.run() }
         .task { await PreviewBench.run() }
@@ -40,106 +53,77 @@ struct AppScreen: View {
     }
 }
 
-/// The launch screen: a new-project button and the saved projects, newest
-/// first, as on the desktop. A tap opens the project.
+/// The Projects tab: a + for a new one, and every project newest first, as
+/// on the desktop. A tap opens the project.
 struct ProjectsScreen: View {
+    /// Changes when an editor closes over this page.
+    let closed: Int
     let onOpen: (ProjectSummary) -> Void
+    /// A project was saved as a template, which shows on another tab.
+    let onTemplate: () -> Void
     @State private var projects: [ProjectSummary] = []
     @State private var failure: String?
+    @State private var showsRatios = false
     /// The project being renamed, and the name typed so far.
     @State private var renaming: ProjectSummary?
     @State private var newName = ""
     /// The project waiting for its delete to be confirmed.
     @State private var deleting: ProjectSummary?
-    @State private var showsAbout = false
-    @State private var templates: [TemplateSummary] = []
     /// The project being saved as a template, and the name typed so far.
     @State private var templating: ProjectSummary?
     @State private var templateName = ""
-    /// The template waiting for its delete to be confirmed.
-    @State private var deletingTemplate: TemplateSummary?
 
     private let columns = [GridItem(.adaptive(minimum: 160), spacing: 12)]
 
     var body: some View {
-        VStack(spacing: 0) {
-            TitleBar(title: "Projects")
-                .overlay(alignment: .trailing) {
-                    Button { showsAbout = true } label: {
-                        HugeIcon("settings", size: 20)
-                            .foregroundStyle(Palette.text)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .padding(.trailing, 6)
-                    .accessibilityLabel("About")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if let failure {
+                    Text(failure)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Button(action: newProject) {
-                        Text("New project")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Palette.exportInk)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 48)
-                            .background(Palette.export, in: RoundedRectangle(cornerRadius: 8))
-                    }
-                    if let failure {
-                        Text(failure)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                    if !templates.isEmpty {
-                        Text("Templates")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Palette.text)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 12) {
-                                ForEach(templates, id: \.path) { template in
-                                    Button { use(template) } label: { TemplateCard(template: template) }
-                                        .buttonStyle(.plain)
-                                        .contextMenu {
-                                            Button(role: .destructive) { deletingTemplate = template } label: {
-                                                Label("Delete", image: HugeIcon.asset("delete"))
-                                            }
-                                        }
-                                        .accessibilityHint("Starts a new project from this template")
-                                }
+                if projects.isEmpty {
+                    Text("No projects yet.")
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.muted)
+                }
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(projects, id: \.path) { project in
+                        // The more button sits beside the name and date, off
+                        // the picture.
+                        ZStack(alignment: .bottomTrailing) {
+                            Button { onOpen(project) } label: { ProjectCard(project: project) }
+                                .buttonStyle(.plain)
+                                .contextMenu { actions(for: project) }
+                            Menu { actions(for: project) } label: {
+                                HugeIcon("more", size: 18)
+                                    .foregroundStyle(Palette.muted)
+                                    .frame(width: 40, height: ProjectCard.footHeight)
+                                    .contentShape(Rectangle())
                             }
-                        }
-                        Text("Projects")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Palette.text)
-                    }
-                    if projects.isEmpty {
-                        Text("No projects yet.")
-                            .font(.subheadline)
-                            .foregroundStyle(Palette.muted)
-                    }
-                    LazyVGrid(columns: columns, spacing: 12) {
-                        ForEach(projects, id: \.path) { project in
-                            // The more button sits beside the name and date, off
-                            // the picture.
-                            ZStack(alignment: .bottomTrailing) {
-                                Button { onOpen(project) } label: { ProjectCard(project: project) }
-                                    .buttonStyle(.plain)
-                                    .contextMenu { actions(for: project) }
-                                Menu { actions(for: project) } label: {
-                                    HugeIcon("more", size: 18)
-                                        .foregroundStyle(Palette.muted)
-                                        .frame(width: 40, height: ProjectCard.footHeight)
-                                        .contentShape(Rectangle())
-                                }
-                                .accessibilityLabel("More for \(project.name)")
-                            }
+                            .accessibilityLabel("More for \(project.name)")
                         }
                     }
                 }
-                .padding(16)
+            }
+            .padding(16)
+        }
+        .softTitleEdge()
+        .reopensTabBar()
+        .background(Palette.ink)
+        .modifier(FixedTitle(name: "Projects"))
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showsRatios = true } label: { HugeIcon("plus") }
+                    .tint(.white)
+                    .accessibilityLabel("New project")
+                    .accessibilityHint("Asks for its aspect ratio")
             }
         }
-        .background(Palette.panel)
+        .newProjectRatio(isPresented: $showsRatios, start: newProject)
         .onAppear(perform: reload)
+        .onChange(of: closed) { reload() }
         // The dialogs hand their project to the buttons: the binding is
         // cleared before a button's action runs.
         .alert(
@@ -173,21 +157,6 @@ struct ProjectsScreen: View {
         } message: { _ in
             Text("Clips marked Replaceable become the places to fill.")
         }
-        .confirmationDialog(
-            "Delete \(deletingTemplate?.name ?? "")?",
-            isPresented: Binding(
-                get: { deletingTemplate != nil }, set: { if !$0 { deletingTemplate = nil } }),
-            titleVisibility: .visible,
-            presenting: deletingTemplate
-        ) { template in
-            Button("Delete", role: .destructive) {
-                change { try deleteTemplate(root: Places.root, template: template.path) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Projects made from it keep their clips.")
-        }
-        .sheet(isPresented: $showsAbout) { AboutSheet() }
     }
 
     @ViewBuilder private func actions(for project: ProjectSummary) -> some View {
@@ -235,7 +204,6 @@ struct ProjectsScreen: View {
 
     private func reload() {
         projects = listProjects(root: Places.root)
-        templates = listTemplates(root: Places.root)
     }
 
     private func saveTemplate(_ project: ProjectSummary) {
@@ -244,25 +212,12 @@ struct ProjectsScreen: View {
             _ = try saveAsTemplate(
                 root: Places.root, project: project.path, name: name, category: "Mine")
         }
+        if failure == nil { onTemplate() }
     }
 
-    /// Start a new project from the template and open it.
-    private func use(_ template: TemplateSummary) {
+    private func newProject(ratio: String) {
         do {
-            let path = try useTemplate(root: Places.root, template: template.path)
-            failure = nil
-            reload()
-            if let made = projects.first(where: { $0.path == path }) { onOpen(made) }
-        } catch let EditorError.Failed(message) {
-            failure = message
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
-
-    private func newProject() {
-        do {
-            let path = try createProject(root: Places.root)
+            let path = try createProjectIn(root: Places.root, ratio: ratio)
             failure = nil
             reload()
             if let made = projects.first(where: { $0.path == path }) {
@@ -273,43 +228,6 @@ struct ProjectsScreen: View {
         } catch {
             failure = error.localizedDescription
         }
-    }
-}
-
-/// A slim bar with a centered title, and an optional button on the left.
-struct TitleBar<Leading: View>: View {
-    let title: String
-    let background: Color
-    @ViewBuilder let leading: Leading
-
-    init(title: String, background: Color = Palette.bar, @ViewBuilder leading: () -> Leading) {
-        self.title = title
-        self.background = background
-        self.leading = leading()
-    }
-
-    var body: some View {
-        ZStack {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(Palette.text)
-                .lineLimit(1)
-                .padding(.horizontal, 60)
-            HStack {
-                leading
-                Spacer()
-            }
-            .padding(.horizontal, 8)
-        }
-        .frame(height: 48)
-        .frame(maxWidth: .infinity)
-        .background(background.ignoresSafeArea(edges: .top))
-    }
-}
-
-extension TitleBar where Leading == EmptyView {
-    init(title: String, background: Color = Palette.bar) {
-        self.init(title: title, background: background) { EmptyView() }
     }
 }
 
@@ -355,7 +273,7 @@ struct ProjectCard: View {
             .padding(.trailing, 38)
             .frame(maxWidth: .infinity, minHeight: Self.footHeight, alignment: .leading)
         }
-        .background(Palette.bar)
+        .background(Palette.inkCard)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .contentShape(RoundedRectangle(cornerRadius: 12))
         // Asked again after each save, which may have drawn a new picture.
@@ -404,28 +322,6 @@ nonisolated enum ProjectPictures {
                 done.resume(returning: file.flatMap { UIImage(contentsOfFile: $0)?.preparingForDisplay() })
             }
         }
-    }
-}
-
-/// One saved template: its name, how many places it has and its length.
-struct TemplateCard: View {
-    let template: TemplateSummary
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(template.name)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Palette.text)
-                .lineLimit(1)
-            Text("\(template.slots) \(template.slots == 1 ? "clip" : "clips")  \(ProjectCard.length(template.durationUs))")
-                .font(.caption)
-                .foregroundStyle(Palette.muted)
-        }
-        .frame(width: 150, alignment: .topLeading)
-        .padding(12)
-        .background(Palette.bar, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.accent.opacity(0.5), lineWidth: 1))
-        .contentShape(RoundedRectangle(cornerRadius: 12))
     }
 }
 

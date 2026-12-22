@@ -115,8 +115,7 @@ struct NoneTile: View {
 
     var body: some View {
         Button(action: tap) {
-            Image(systemName: "nosign")
-                .font(.system(size: 22))
+            HugeIcon("unavailable", size: 24)
                 .foregroundStyle(Palette.muted)
                 .frame(width: size, height: size)
                 .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 8))

@@ -27,7 +27,7 @@ final class TileFrames {
 struct MediaPreview: View {
     /// The grid's items, in its order.
     let items: PHFetchResult<PHAsset>
-    /// The tile's frame in the browser, by id, or nil when it is off screen.
+    /// The tile's frame on the screen, by id, or nil when it is off it.
     let tile: (String) -> CGRect?
     let number: (String) -> UInt32?
     let used: (String) -> Bool
@@ -73,7 +73,8 @@ struct MediaPreview: View {
 
     init(
         items: PHFetchResult<PHAsset>, first: PHAsset,
-        tile: @escaping (String) -> CGRect?, number: @escaping (String) -> UInt32?,
+        tile: @escaping (String) -> CGRect?,
+        number: @escaping (String) -> UInt32?,
         used: @escaping (String) -> Bool, trims: Bool, part: @escaping (String) -> ClipPart?,
         toggle: @escaping (String) -> Void,
         setPart: @escaping (PHAsset, Int64, Int64) -> ClipPart,
@@ -100,7 +101,7 @@ struct MediaPreview: View {
 
     var body: some View {
         GeometryReader { geo in
-            let origin = geo.frame(in: .named(MediaBrowser.space)).origin
+            let origin = geo.frame(in: .global).origin
             let bounds = CGRect(origin: .zero, size: geo.size)
             let full = fit(current, in: bounds)
             let from = tile(id).map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }

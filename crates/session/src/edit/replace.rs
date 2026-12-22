@@ -115,12 +115,15 @@ impl File {
         made.crop_scale = old.crop_scale;
         made.crop = old.crop;
         made.has_sound_separated = old.has_sound_separated;
-        made.freeze = old.freeze.clone().map(|freeze| FreezeInfo {
-            source_material_id: new.id.as_str().to_owned(),
-            source_material_path: new.path.clone(),
-            reverse_material_path: String::new(),
-            ..freeze
-        });
+        // A still is one frame already, and its range starts at 0.
+        if !new.is_still() {
+            made.freeze = old.freeze.clone().map(|freeze| FreezeInfo {
+                source_material_id: new.id.as_str().to_owned(),
+                source_material_path: new.path.clone(),
+                reverse_material_path: String::new(),
+                ..freeze
+            });
+        }
         (made != *new).then_some(Self::Picture(made))
     }
 
@@ -340,7 +343,7 @@ pub fn link_media(
 #[cfg(test)]
 mod tests {
     use cutlass_model::{
-        Draft, MaterialAudio, MaterialVideo, Micros, Segment, TimeRange, TrackAttribute,
+        Draft, FreezeInfo, MaterialAudio, MaterialVideo, Micros, Segment, TimeRange, TrackAttribute,
     };
 
     use crate::edit::EditError;
@@ -501,6 +504,34 @@ mod tests {
             .apply(3, &[everywhere("c", "new", ReplaceScope::Project)])
             .unwrap();
         assert_eq!(plays(session.draft(), "a").0, "new");
+    }
+
+    #[test]
+    fn a_frozen_copy_stays_frozen_on_a_video_and_not_on_a_still() {
+        let mut session = copies();
+        let freeze = Request::SetFreeze {
+            segment_id: "a".into(),
+            freeze: Some(FreezeInfo {
+                timestamp: Micros(700_000),
+                ..FreezeInfo::default()
+            }),
+        };
+        session.apply(1, &[freeze]).unwrap();
+        for (revision, material, held) in [(2, "new", Some(Micros(700_000))), (3, "png", None)] {
+            let png = video("png", "image", 3_000_000);
+            let swap = everywhere("a", material, ReplaceScope::Project);
+            let requests = if material == "png" {
+                vec![png, swap]
+            } else {
+                vec![swap]
+            };
+            session.apply(revision, &requests).unwrap();
+            let id = plays(session.draft(), "a").0;
+            let videos = &session.draft().materials.videos;
+            let shown = videos.iter().find(|video| video.id.as_str() == id).unwrap();
+            let kept = shown.freeze.as_ref().map(|freeze| freeze.timestamp);
+            assert_eq!(kept, held, "{material}");
+        }
     }
 
     #[test]

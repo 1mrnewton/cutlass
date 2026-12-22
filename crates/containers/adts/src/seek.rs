@@ -25,7 +25,7 @@ use cutlass_container::{
 use crate::shared::{map_streams, read_codec, read_source, to_shared};
 use crate::{
     AdtsDemuxer, Demuxer, Header, MAX_RESYNC, Sniff, StreamInfo, layout_of, named_profile, rate_of,
-    sniff,
+    raw_blocks, sniff,
 };
 
 /// Bytes read per pull, while indexing and while reading packets.
@@ -371,6 +371,9 @@ fn walk<R: Read>(input: &mut Input<R>, start: u64, limits: &Limits) -> Result<Fr
         };
         let (rate, layout) = check(&header, config.as_ref())?;
         config = Some((rate, layout, header.mpeg2));
+        if header.blocks != 0 {
+            raw_blocks(&window[at..at + header.frame_len], &header).map_err(codec)?;
+        }
         if u64::try_from(index.len()).unwrap_or(u64::MAX) >= u64::from(limits.max_index_entries) {
             return Err(OpenError::HostileSize {
                 declared: u64::try_from(index.len())
@@ -682,6 +685,28 @@ mod tests {
         let next = file.read_packet().unwrap().unwrap();
         assert_eq!(next.bytes(), &[9; 4]);
         assert_eq!(next.timestamp().presentation(), Some(3 * 1024));
+    }
+
+    #[test]
+    fn a_frame_with_a_bad_block_position_refuses_the_file() {
+        use crate::tests::three_blocks;
+        let around = |middle: Vec<u8>| {
+            let mut bytes = frames(1, ChannelLayout::mono());
+            bytes.extend(middle);
+            bytes.extend(frames(2, ChannelLayout::mono()));
+            open(bytes)
+        };
+        let mut file = around(three_blocks([4, 8])).unwrap();
+        assert_eq!(file.samples(), 6 * 1024);
+        assert_eq!(read_all(&mut file).len(), 6);
+        let error = around(three_blocks([4, 40])).err().unwrap();
+        assert!(
+            matches!(&error, OpenError::Source { message } if message.contains("position")),
+            "{error:?}"
+        );
+        let mut damaged = three_blocks([4, 8]);
+        damaged[12] ^= 1;
+        assert!(around(damaged).is_err());
     }
 
     #[test]

@@ -28,6 +28,7 @@ pub use seek::{AdtsSeekFile, probe};
 pub use shared::{AdtsFile, LatmFile};
 
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use cutlass_codec::access::{Channel, ChannelLayout, CodecError, CodecParams, Packet, SideData};
 use cutlass_codec::{CodecId, ContainerId};
@@ -238,40 +239,10 @@ impl AdtsDemuxer {
             );
             return Ok(());
         }
-        let count = usize::from(header.blocks);
-        let mut positions = vec![0usize];
-        for index in 0..count {
-            let at = 7 + index * 2;
-            positions.push(usize::from(u16::from_be_bytes([frame[at], frame[at + 1]])));
-        }
-        let crc_at = 7 + count * 2;
-        let found = u16::from_be_bytes([frame[crc_at], frame[crc_at + 1]]);
-        if mpeg_crc(&frame[..crc_at]) != found {
-            return Err(CodecError::Malformed {
-                at_bit: 0,
-                what: "crc",
-            });
-        }
-        let base = header.header_len;
-        let end = frame.len() - base;
-        let blocks = usize::from(header.blocks) + 1;
-        for index in 0..blocks {
-            let start = positions[index];
-            let next = if index + 1 < blocks {
-                positions[index + 1]
-            } else {
-                end
-            };
-            if next < start.saturating_add(2) || next > end {
-                return Err(CodecError::Malformed {
-                    at_bit: 0,
-                    what: "raw data block position",
-                });
-            }
-            let crc_pos = base + next - 2;
-            let crc = u16::from_be_bytes([frame[crc_pos], frame[crc_pos + 1]]);
+        // Every position is checked before the first block goes out.
+        for (block, crc) in raw_blocks(frame, header)? {
             self.push_unit(
-                &frame[base + start..crc_pos],
+                &frame[block],
                 Some(SideData::Protection { crc, header: None }),
                 rate,
             );
@@ -513,6 +484,43 @@ impl Muxer for AdtsMuxer {
     }
 }
 
+/// Where each raw block of a frame with several lies, and its checksum. The
+/// header checksum covers the positions, which must be in order and inside
+/// the frame. `frame` is the whole frame `header` was read from.
+fn raw_blocks(frame: &[u8], header: &Header) -> Result<Vec<(Range<usize>, u16)>, CodecError> {
+    let count = usize::from(header.blocks);
+    let mut positions = vec![0usize];
+    for index in 0..count {
+        let at = 7 + index * 2;
+        positions.push(usize::from(u16::from_be_bytes([frame[at], frame[at + 1]])));
+    }
+    let crc_at = 7 + count * 2;
+    let found = u16::from_be_bytes([frame[crc_at], frame[crc_at + 1]]);
+    if mpeg_crc(&frame[..crc_at]) != found {
+        return Err(CodecError::Malformed {
+            at_bit: 0,
+            what: "crc",
+        });
+    }
+    let base = header.header_len;
+    let end = frame.len() - base;
+    positions.push(end);
+    let mut blocks = Vec::with_capacity(count + 1);
+    for pair in positions.windows(2) {
+        let (start, next) = (pair[0], pair[1]);
+        if next < start.saturating_add(2) || next > end {
+            return Err(CodecError::Malformed {
+                at_bit: 0,
+                what: "raw data block position",
+            });
+        }
+        let crc_pos = base + next - 2;
+        let crc = u16::from_be_bytes([frame[crc_pos], frame[crc_pos + 1]]);
+        blocks.push((base + start..crc_pos, crc));
+    }
+    Ok(blocks)
+}
+
 enum Sniff {
     NeedMore,
     Skip,
@@ -728,7 +736,7 @@ fn named_profile(profile: u8) -> CodecError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{AdtsDemuxer, AdtsMuxer, Demuxer, Muxer};
     use cutlass_codec::CodecId;
     use cutlass_codec::access::{ChannelLayout, CodecError, CodecParams, Packet, SideData};
@@ -957,6 +965,37 @@ mod tests {
                 what: "crc"
             }
         );
+    }
+
+    /// A frame of three raw blocks in 25 bytes, with a header checksum that
+    /// is right and the last two blocks at `positions`.
+    pub(crate) fn three_blocks(positions: [u16; 2]) -> Vec<u8> {
+        let mut frame = super::encode_header(18, 3, 1, false, true, 2)
+            .unwrap()
+            .to_vec();
+        for position in positions {
+            frame.extend(position.to_be_bytes());
+        }
+        frame.extend(super::mpeg_crc(&frame).to_be_bytes());
+        frame.extend([0xAA; 12]);
+        frame
+    }
+
+    #[test]
+    fn a_frame_with_one_bad_block_position_gives_no_block() {
+        assert_eq!(packets_from(&three_blocks([4, 8])).len(), 3);
+        for positions in [[4, 40], [1, 8], [8, 4], [4, 11]] {
+            let mut demux = AdtsDemuxer::new();
+            let error = demux.push_bytes(&three_blocks(positions)).unwrap_err();
+            assert_eq!(
+                error,
+                CodecError::Malformed {
+                    at_bit: 0,
+                    what: "raw data block position"
+                }
+            );
+            assert!(matches!(demux.next_packet(), Err(CodecError::NeedMoreData)));
+        }
     }
 
     #[test]

@@ -13,6 +13,7 @@ struct Cross {
 @group(0) @binding(0) var outgoing_picture: texture_2d<f32>;
 @group(0) @binding(1) var incoming_picture: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> cx: Cross;
+@group(0) @binding(3) var both_sampler: sampler;
 
 @vertex
 fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -124,6 +125,9 @@ fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     }
     if (kind == 17u) {
         return cards(position.xy);
+    }
+    if (kind >= 22u) {
+        return moving_cross(kind, position.xy, a, b);
     }
     let size = cx.size.xy;
     let short = min(size.x, size.y);

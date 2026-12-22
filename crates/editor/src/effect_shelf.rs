@@ -6,7 +6,7 @@
 //! that clip alone, and is linked to it so it moves with it. Every screen
 //! places an effect through here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cutlass_effects::bundled;
 use cutlass_model::{
@@ -151,6 +151,13 @@ pub struct EffectPlace {
 /// effect as a movie does.
 #[must_use]
 pub fn effect_target(draft: &Draft, clip: &SegmentId) -> Option<(Micros, Micros)> {
+    effect_clips(draft)
+        .find(|segment| &segment.id == clip)
+        .map(|segment| (segment.target.start, segment.target.duration))
+}
+
+/// The clips an effect can run over: pictures, stickers and texts that last.
+fn effect_clips(draft: &Draft) -> impl Iterator<Item = &Segment> {
     draft
         .tracks
         .iter()
@@ -161,8 +168,7 @@ pub fn effect_target(draft: &Draft, clip: &SegmentId) -> Option<(Micros, Micros)
             )
         })
         .flat_map(|track| &track.segments)
-        .find(|segment| &segment.id == clip && segment.target.duration.0 > 0)
-        .map(|segment| (segment.target.start, segment.target.duration))
+        .filter(|segment| segment.target.duration.0 > 0)
 }
 
 /// The effect row a clip-long effect over `clip` goes on: the first one
@@ -202,12 +208,19 @@ pub fn rides_on_clip(draft: &Draft, segment: &Segment) -> bool {
 /// timeline draws no row for it.
 #[must_use]
 pub fn carries_clip_effects(draft: &Draft, track: &Track) -> bool {
-    track.kind == TrackType::Effect
-        && !track.segments.is_empty()
-        && track
-            .segments
-            .iter()
-            .all(|segment| rides_on_clip(draft, segment))
+    if track.kind != TrackType::Effect || track.segments.is_empty() {
+        return false;
+    }
+    let bound: Option<HashSet<SegmentId>> =
+        track.segments.iter().map(Segment::bound_clip).collect();
+    // One pass over the clips, however many effects the row holds: the rows
+    // are worked out again on every move of a held clip.
+    bound.is_some_and(|mut clips| {
+        effect_clips(draft).any(|segment| {
+            clips.remove(&segment.id);
+            clips.is_empty()
+        })
+    })
 }
 
 /// Every clip's own effects, by the clip they run over, each list in the
@@ -604,6 +617,56 @@ mod tests {
             crate::append_placement(&only_riding, TrackType::Effect).lane,
             crate::AppendLane::New(TrackType::Effect)
         );
+    }
+
+    #[test]
+    fn a_row_is_carried_only_when_every_effect_on_it_rides_on_a_clip() {
+        let mut draft = with_rows(&[
+            (
+                "both on one",
+                &[("a", Some("clip"), 0, 1), ("b", Some("clip"), 1, 1)],
+            ),
+            (
+                "one lost",
+                &[("c", Some("clip"), 0, 1), ("d", Some("lost"), 1, 1)],
+            ),
+            ("one free", &[("e", Some("clip"), 0, 1), ("f", None, 1, 1)]),
+            ("on nothing long", &[("g", Some("still"), 0, 1)]),
+            ("on a sound", &[("h", Some("song"), 0, 1)]),
+            ("empty", &[]),
+        ]);
+        let mut titles = Track::main("titles");
+        titles.kind = TrackType::Text;
+        titles
+            .segments
+            .push(Segment::new("still", "m", TimeRange::new(0, 0)));
+        draft.tracks.push(titles);
+        let mut sounds = Track::main("sounds");
+        sounds.kind = TrackType::Audio;
+        sounds
+            .segments
+            .push(Segment::new("song", "m", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(sounds);
+        let carried: Vec<&str> = draft
+            .tracks
+            .iter()
+            .filter(|track| carries_clip_effects(&draft, track))
+            .map(|track| track.id.as_str())
+            .collect();
+        assert_eq!(carried, ["both on one"]);
+        for track in draft
+            .tracks
+            .iter()
+            .filter(|track| track.kind == TrackType::Effect && !track.segments.is_empty())
+        {
+            assert_eq!(
+                carries_clip_effects(&draft, track),
+                track
+                    .segments
+                    .iter()
+                    .all(|segment| rides_on_clip(&draft, segment))
+            );
+        }
     }
 
     #[test]

@@ -113,6 +113,7 @@ To run it again: `cargo build --release -p media-bench`, then `python3 scripts/b
 | One chunk | 16 MiB |
 | All `IDAT` data together | 128 MiB |
 | One text or ICC profile after inflating | 1 MiB |
+| Text chunks in one file | 65 536 |
 | Palette | 256 entries |
 
 - The whole file must be in one packet. A short packet is `Truncated`; there is no incremental decoding.

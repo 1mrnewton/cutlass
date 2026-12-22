@@ -65,6 +65,9 @@ pub enum GpuSource {
     Cut(CanvasMasks),
     /// Every layer before it, kept only where a clip's selection is.
     Select(SelectionCut),
+    /// Every layer before it, cut to a clip's round corners with its
+    /// border over it.
+    Edge(crate::EdgeField),
     /// Every layer before it, softened as a clip off the camera's focus
     /// is: each pixel the mean of a disc as wide as the field says there.
     Defocus(DefocusField),
@@ -501,6 +504,18 @@ impl GpuLayer {
             source,
             placement: Placement::canvas(width, height),
             backdrop: None,
+        }
+    }
+
+    /// This layer as a pass over a clip's subject: a border is not part of
+    /// who is in the picture.
+    pub(crate) fn unlit(self) -> Self {
+        match self.source {
+            GpuSource::Edge(edge) => Self {
+                source: GpuSource::Edge(edge.unlit()),
+                ..self
+            },
+            _ => self,
         }
     }
 

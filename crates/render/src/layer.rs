@@ -172,6 +172,9 @@ pub enum Layer<'a> {
     /// Everything drawn before it in the same list, kept only where a
     /// clip's selection is.
     Select(crate::Selected<'a>),
+    /// Everything drawn before it in the same list, cut to a clip's round
+    /// corners with its border over it, for the full canvas.
+    Edge(cutlass_eval::EdgeField),
     /// Everything drawn before it in the same list, softened as a clip off
     /// the camera's focus is: each pixel the mean of a disc as wide as the
     /// field says there, for the full canvas.

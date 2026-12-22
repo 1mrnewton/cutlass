@@ -9,7 +9,7 @@ use cutlass_picture::{CpuBytes, Picture, Sample};
 
 use crate::canvas::canvas_rgba;
 use crate::effect::{
-    RecipeMark, StackLayer, clip_package, clip_passes, colour_marks, present, recipe_marks,
+    Done, RecipeMark, StackLayer, clip_package, clip_passes, colour_marks, present, recipe_marks,
 };
 use crate::gpu::{FrameLayers, GpuLayer};
 use crate::lottie::{LottieLayer, PlacedLottie, lottie_layers, shape_layers};
@@ -225,14 +225,14 @@ pub(crate) fn compose_layers<D: Device>(
         ancestors,
         true,
         |draft, _device, extent, layers, sources| {
-            let stack = stack_of(layers);
+            let stack = stack_of(draft, time, extent, layers);
             let effects = recipe_marks(draft, time, extent, &stack);
             let colours = colour_marks(draft, store, time, extent, &stack);
             // The effects bound to a clip drawn only as a matte.
             let source_bound = if sources.is_empty() {
                 Vec::new()
             } else {
-                recipe_marks(draft, time, extent, &stack_of(sources))
+                recipe_marks(draft, time, extent, &stack_of(draft, time, extent, sources))
                     .into_iter()
                     .filter(|mark| mark.bound.is_some())
                     .collect()
@@ -334,8 +334,16 @@ fn gpu_layers(
             out.push(with_subjects(mark, &below));
         }
         let mut drawn = drawn_layers(layer, time);
-        let mixed = matches!(layer.paint, Paint::Mixed(_));
-        let mut own = clip_passes(draft, time, extent, layer.key.1, layer.key.2, mixed);
+        let edge = layer.edge(draft, time, extent);
+        let mut own = clip_passes(
+            draft,
+            time,
+            extent,
+            layer.key.1,
+            layer.key.2,
+            layer.done(),
+            edge,
+        );
         let package = clip_package(draft, store, time, layer.key.1, layer.key.2);
         let package_blend = package.as_ref().and_then(|pass| pass.blend);
         // A blend package's own pass is its fade, left out when it has none.
@@ -373,7 +381,7 @@ fn gpu_layers(
             })
             .flatten()
             .map(|(mut subject, frame)| {
-                subject.extend(own.iter().cloned());
+                subject.extend(own.iter().cloned().map(GpuLayer::unlit));
                 // Faint over the subject, the frame leaves the subject's
                 // alpha the same once the mark is taken off; the clip's
                 // own masks do not cut it.
@@ -646,8 +654,16 @@ fn matte_source_layers(
     // Noise is laid over the clip's own box, as when it is drawn.
     let clip_box = crate::effect::drawn_box(&drawn, extent.width, extent.height);
     let (track, place) = (layer.key.1, layer.key.2);
-    let mixed = matches!(layer.paint, Paint::Mixed(_));
-    drawn.extend(clip_passes(draft, time, extent, track, place, mixed));
+    let edge = layer.edge(draft, time, extent);
+    drawn.extend(clip_passes(
+        draft,
+        time,
+        extent,
+        track,
+        place,
+        layer.done(),
+        edge,
+    ));
     if let Some(pass) =
         clip_package(draft, store, time, track, place).filter(|pass| pass.blend.is_none())
     {
@@ -771,8 +787,8 @@ pub(crate) fn compose<D: Device>(
         ancestors,
         false,
         |draft, device, extent, layers, sources| {
-            let stack = stack_of(layers);
-            let sources = stack_of(sources);
+            let stack = stack_of(draft, time, extent, layers);
+            let sources = stack_of(draft, time, extent, sources);
             present(
                 draft,
                 snapshot.packages(),
@@ -891,13 +907,19 @@ fn with_layers<D: Device, T>(
     finish(draft, pass.device, extent, &layers, &sources)
 }
 
-fn stack_of<'a>(layers: &'a [Ordered<'a>]) -> Vec<StackLayer<'a>> {
+fn stack_of<'a>(
+    draft: &Draft,
+    time: Micros,
+    extent: Extent,
+    layers: &'a [Ordered<'a>],
+) -> Vec<StackLayer<'a>> {
     layers
         .iter()
         .map(|layer| {
             StackLayer::new(layer.key.0, layer.key.1, layer.key.2, layer.source())
                 .with_depth(layer.depth_row())
-                .mixed(matches!(layer.paint, Paint::Mixed(_)))
+                .done(layer.done())
+                .with_edge(layer.edge(draft, time, extent))
         })
         .collect()
 }
@@ -915,6 +937,8 @@ enum Paint<'a> {
 /// the frame is drawn there and on the CPU when it is composed.
 struct Mixed {
     moment: crate::transition::Moment,
+    /// What each side had of its clip's own work before the mix.
+    done: Done,
     sides: Sides,
 }
 
@@ -951,6 +975,27 @@ struct Ordered<'a> {
 }
 
 impl Ordered<'_> {
+    /// What the picture already has of the clip's own work.
+    fn done(&self) -> Done {
+        match &self.paint {
+            Paint::Mixed(mixed) => mixed.done,
+            _ => Done::Nothing,
+        }
+    }
+
+    /// The clip's round corners and border at `time`, for a video, photo
+    /// or compound that has some and is not in a transition.
+    fn edge(&self, draft: &Draft, time: Micros, extent: Extent) -> Option<crate::EdgeField> {
+        let segment = segment_at(draft, self.key.1, self.key.2)?;
+        let look = crate::edge::look(draft, segment, time)?;
+        let card = match &self.paint {
+            Paint::Video(video) => video.card()?,
+            Paint::Nest(nested) => nested.card()?,
+            Paint::Solid(_) | Paint::Text(_) | Paint::Lottie(_) | Paint::Mixed(_) => return None,
+        };
+        crate::EdgeField::of(look, card, (extent.width, extent.height))
+    }
+
     /// How the clip's depth runs across the canvas as it is drawn; see
     /// [`crate::media::depth_row`].
     fn depth_row(&self) -> Option<[f64; 3]> {
@@ -1015,21 +1060,31 @@ fn apply_transitions(
         };
         // Each side is cut by its own masks before the mix, each at its
         // own time, so a masked clip keeps its shape through the
-        // transition and its mask does not cut the other side.
-        let clip = |track: usize, segment: usize| segment_at(draft, track, segment);
-        let covering = masked_side(
+        // transition and its mask does not cut the other side. With round
+        // corners or a border on either, each has all its own work by
+        // then, so no colour work or cut-out runs over a border.
+        let covering_edge = layers[index].edge(draft, time, extent);
+        let partner_edge = prepared.edge(partner_track, partner_segment);
+        let done = if covering_edge.is_some() || partner_edge.is_some() {
+            Done::All
+        } else {
+            Done::Masks
+        };
+        let covering = own_side(
             draft,
-            clip(cover_track, cover_segment),
+            (cover_track, cover_segment),
             covering,
             time,
             extent,
+            (done, covering_edge),
         );
-        let partner = masked_side(
+        let partner = own_side(
             draft,
-            clip(partner_track, partner_segment),
+            (partner_track, partner_segment),
             partner,
             partner_time,
             extent,
+            (done, partner_edge),
         );
         let (outgoing, incoming) = if cut.covers_outgoing() {
             (covering, partner)
@@ -1039,7 +1094,11 @@ fn apply_transitions(
         let Some(sides) = sides_of(outgoing, incoming, extent) else {
             continue;
         };
-        layers[index].paint = Paint::Mixed(Mixed { moment, sides });
+        layers[index].paint = Paint::Mixed(Mixed {
+            moment,
+            done,
+            sides,
+        });
     }
 }
 
@@ -1053,18 +1112,41 @@ fn side_of(layer: &Ordered<'_>, time: Micros, gpu: bool) -> Option<Side> {
     cpu_at(layer.source(), time).map(Side::Cpu)
 }
 
-/// `side` cut by `clip`'s own masks at `time`.
-fn masked_side(
+/// `side` with the own work at `time` of the clip at `track` and `place`
+/// that is to be `done` before the mix: its masks alone, or all of it with
+/// its `edge`.
+fn own_side(
     draft: &Draft,
-    clip: Option<&cutlass_model::Segment>,
+    (track, place): (usize, usize),
     side: Side,
     time: Micros,
     extent: Extent,
+    (done, edge): (Done, Option<crate::EdgeField>),
 ) -> Side {
-    let Some(clip) = clip else {
+    let Some(clip) = segment_at(draft, track, place) else {
         return side;
     };
     match side {
+        Side::Cpu(picture) if done == Done::All => Side::Cpu(crate::effect::own_worked(
+            draft,
+            clip,
+            picture,
+            time,
+            Done::Nothing,
+            edge.as_ref(),
+        )),
+        Side::Gpu(mut layers) if done == Done::All => {
+            layers.extend(clip_passes(
+                draft,
+                time,
+                extent,
+                track,
+                place,
+                Done::Nothing,
+                edge,
+            ));
+            Side::Gpu(layers)
+        }
         Side::Cpu(picture) => Side::Cpu(crate::effect::own_masked(draft, clip, picture, time)),
         Side::Gpu(mut layers) => {
             layers.extend(crate::effect::own_mask_pass(draft, clip, time, extent));

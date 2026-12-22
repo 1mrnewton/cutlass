@@ -1180,6 +1180,48 @@ pub(crate) fn depth_row(
     Some([g, h, i])
 }
 
+/// A picture `picture` pixels wide and tall placed by `transform`: the
+/// card a clip is drawn as.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CardPlace {
+    pub(crate) transform: PictureTransform,
+    pub(crate) picture: (u32, u32),
+}
+
+impl CardPlace {
+    /// Canvas pixel centre to the card's own pixels from its middle, y
+    /// down, a pixel being one of the canvas's when the clip is at scale
+    /// 1; and half the card's width and height in them.
+    pub(crate) fn frame(self, canvas: (u32, u32)) -> Option<(Projective, [f64; 2])> {
+        let [a, b, c, d, e, f, g, h, i] = gpu_place(self.transform, self.picture, canvas)?.0;
+        let (fw, fh) = self.transform.drawn_size(self.picture, canvas)?;
+        let half = [f64::from(fw) / 2.0, f64::from(fh) / 2.0];
+        let kx = f64::from(fw) / f64::from(self.picture.0);
+        let ky = f64::from(fh) / f64::from(self.picture.1);
+        let frame = Projective([
+            a * kx - g * half[0],
+            b * kx - h * half[0],
+            c * kx - i * half[0],
+            d * ky - g * half[1],
+            e * ky - h * half[1],
+            f * ky - i * half[1],
+            g,
+            h,
+            i,
+        ]);
+        frame
+            .0
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some((frame, half))
+    }
+
+    /// The clip's opacity, 0 to 1, as its picture is faded.
+    pub(crate) fn opacity(self) -> f64 {
+        f64::from(self.transform.opacity) / 255.0
+    }
+}
+
 /// One over the distance from the camera, along its line of sight, of the
 /// point of clip `segment` drawn at each canvas pixel centre `(x, y)` at
 /// `time`: `[g, h, i]` with that `g x + h y + i`. A flat card seen in
@@ -1353,6 +1395,18 @@ pub(crate) fn video_side(
 ) -> Option<Vec<GpuLayer>> {
     let placed = placed_alone(draft, segment, media, canvas, time, clips)?;
     placed.gpu(time).or_else(|| placed.on_cpu(time))
+}
+
+/// Where [`video_side`] puts the clip: its card.
+pub(crate) fn video_card(
+    draft: &Draft,
+    segment: &Segment,
+    media: &ReaderFactory,
+    canvas: (u32, u32),
+    time: Micros,
+    clips: &mut OpenClips,
+) -> Option<CardPlace> {
+    placed_alone(draft, segment, media, canvas, time, clips)?.card()
 }
 
 /// One video segment placed on the canvas at `time`, whether or not it
@@ -1731,14 +1785,26 @@ impl Placed<'_> {
     /// is drawn upright on its own canvas, lit and cut there.
     /// See [`depth_row`]: the picture as decoded, turned and cropped.
     pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        depth_row(self.transform, self.shown()?, (self.width, self.height))
+    }
+
+    /// Where the clip is drawn, and the size of what is drawn there.
+    pub(crate) fn card(&self) -> Option<CardPlace> {
+        Some(CardPlace {
+            transform: self.transform,
+            picture: self.shown()?,
+        })
+    }
+
+    /// The picture's size as decoded, turned and cropped.
+    fn shown(&self) -> Option<(u32, u32)> {
         let info = self.source.info();
         let (width, height) = (info.width?, info.height?);
         let oriented = match self.source.display() {
             DisplayQuarter::Zero | DisplayQuarter::Half => (width, height),
             DisplayQuarter::Clockwise90 | DisplayQuarter::Clockwise270 => (height, width),
         };
-        let (_, picture) = gpu_crop(self.crop, self.crop_scale, oriented)?;
-        depth_row(self.transform, picture, (self.width, self.height))
+        gpu_crop(self.crop, self.crop_scale, oriented).map(|(_, picture)| picture)
     }
 
     pub(crate) fn gpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {

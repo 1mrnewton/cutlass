@@ -104,6 +104,7 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 frame: cut.frame,
             }),
             GpuSource::Package(pass) => Layer::Package(pass),
+            GpuSource::Edge(field) => Layer::Edge(*field),
             GpuSource::Defocus(field) => Layer::Defocus(*field),
             GpuSource::MoveBlur(field) => Layer::MoveBlur(field),
             GpuSource::Relight { depth, lighting } => Layer::Relight(crate::Relit {

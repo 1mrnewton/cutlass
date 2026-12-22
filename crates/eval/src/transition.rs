@@ -26,7 +26,7 @@ use cutlass_picture::CpuBytes;
 
 use crate::EvalError;
 use crate::gpu::GpuLayer;
-use crate::media::{video_picture, video_side};
+use crate::media::{video_card, video_picture, video_side};
 use crate::nest::{NestPass, picture_at, side_at};
 
 pub(crate) struct Cut {
@@ -73,6 +73,7 @@ impl Cut {
 pub(crate) struct Prepared {
     cuts: Vec<Cut>,
     sides: HashMap<(usize, usize), Side>,
+    edges: HashMap<(usize, usize), crate::EdgeField>,
 }
 
 /// One clip of a transition over the whole canvas.
@@ -94,6 +95,12 @@ impl Prepared {
     pub(crate) fn side(&self, track: usize, segment: usize) -> Option<&Side> {
         self.sides.get(&(track, segment))
     }
+
+    /// The round corners and border of a side that does not cover the
+    /// time, when it has some.
+    pub(crate) fn edge(&self, track: usize, segment: usize) -> Option<crate::EdgeField> {
+        self.edges.get(&(track, segment)).copied()
+    }
 }
 
 /// The side of each cut that does not cover `time`, which no layer of the
@@ -109,6 +116,7 @@ pub(crate) fn prepare<D: Device>(
     let mut cuts = cuts_at(draft, time);
     cuts.retain(|cut| is_fade(store, draft, cut));
     let mut sides = HashMap::new();
+    let mut edges = HashMap::new();
     for cut in &cuts {
         let (track, segment, when) = cut.partner();
         let Some(partner) = draft
@@ -119,6 +127,17 @@ pub(crate) fn prepare<D: Device>(
             continue;
         };
         let canvas = (pass.width, pass.height);
+        if let Some(look) = crate::edge::look(draft, partner, when)
+            && let Some(card) = match draft.materials.get(partner.material_id.as_str()) {
+                Some(MaterialRef::Video(_)) => {
+                    video_card(draft, partner, pass.media, canvas, when, pass.clips)
+                }
+                _ => crate::nest::card_at(draft, partner, when, canvas),
+            }
+            && let Some(edge) = crate::EdgeField::of(look, card, canvas)
+        {
+            edges.insert((track, segment), edge);
+        }
         let side = match draft.materials.get(partner.material_id.as_str()) {
             Some(MaterialRef::Video(_)) if pass.gpu => {
                 video_side(draft, partner, pass.media, canvas, when, pass.clips).map(Side::Gpu)
@@ -147,7 +166,7 @@ pub(crate) fn prepare<D: Device>(
             sides.insert(cover, Side::Gpu(layers));
         }
     }
-    Ok(Prepared { cuts, sides })
+    Ok(Prepared { cuts, sides, edges })
 }
 
 /// One moment of the transition on a cut: what it draws and how far along

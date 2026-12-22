@@ -19,6 +19,7 @@
 mod audio;
 mod canvas;
 mod clean_voice;
+mod edge;
 mod effect;
 mod enhance;
 mod frame;
@@ -54,6 +55,7 @@ pub use cutlass_engine::{
 pub use cutlass_gpu::{ToneCurve, YuvMatrix, YuvTone};
 pub use cutlass_model::{MatteMode, Micros};
 pub use cutlass_motion::Guide;
+pub use edge::EdgeField;
 pub use effect::{body_bound, effect_stack, recipe_effect_clips};
 pub use enhance::{
     Blend, CopyLevels, DEFLICKER_MODEL, DENOISE_MODEL, ENHANCE_MODEL, EnhanceAsk, EnhanceError,

@@ -151,6 +151,11 @@ fn placed(path: &Path) -> Draft {
 
 /// The frame on both paths, and the GPU layers' sources.
 fn both(renderer: &Renderer, draft: &Draft) -> (Vec<u8>, Vec<u8>, Vec<GpuSource>) {
+    both_at(renderer, draft, Micros(0))
+}
+
+/// [`both`] at `time`.
+fn both_at(renderer: &Renderer, draft: &Draft, time: Micros) -> (Vec<u8>, Vec<u8>, Vec<GpuSource>) {
     let media = stills();
     let snapshot = Snapshot::new(draft);
     let mut device = SoftwareDevice::new();
@@ -159,18 +164,10 @@ fn both(renderer: &Renderer, draft: &Draft) -> (Vec<u8>, Vec<u8>, Vec<GpuSource>
         draft.canvas_config.width.cast_unsigned(),
         draft.canvas_config.height.cast_unsigned(),
     );
-    let cpu = cutlass_eval::frame(&snapshot, Micros(0), &mut device, &media, &mut clips, 0)
+    let cpu = cutlass_eval::frame(&snapshot, time, &mut device, &media, &mut clips, 0)
         .expect("cpu frame");
-    let layers = cutlass_eval::layers_in(
-        &snapshot,
-        Micros(0),
-        &mut device,
-        &media,
-        &mut clips,
-        0,
-        None,
-    )
-    .expect("layers");
+    let layers = cutlass_eval::layers_in(&snapshot, time, &mut device, &media, &mut clips, 0, None)
+        .expect("layers");
     let canvas = renderer.canvas(width, height).expect("canvas");
     renderer.draw_frame(&canvas, &layers).expect("draw");
     let sources = layers
@@ -377,6 +374,252 @@ fn a_turned_mask_on_a_tall_photo_leans_as_asked_and_an_old_one_as_it_did() {
             ..Mask::new(shape)
         };
         draw(name, soft, None);
+    }
+    let _ = std::fs::remove_dir_all(path.parent().expect("folder"));
+}
+
+/// The photo at `path`, 240 by 150, on a dark canvas with `corners` and a
+/// red border.
+fn card(path: &Path, corners: f64, border: f64) -> Draft {
+    let mut draft = placed(path);
+    (draft.canvas_config.width, draft.canvas_config.height) = (240, 200);
+    draft.materials.videos[0].width = 240;
+    draft.materials.videos[0].height = 150;
+    let clip = &mut draft.tracks[0].segments[0];
+    clip.clip = cutlass_model::Clip::default();
+    clip.edge = Some(cutlass_model::ClipEdge {
+        corners,
+        border_width: border,
+        border_color: "#ff0000".to_owned(),
+        ..cutlass_model::ClipEdge::default()
+    });
+    draft
+}
+
+/// A border is as wide as asked inside the clip's edge, the corners are
+/// round and clear, and both halve with the clip.
+#[test]
+fn a_clips_corners_and_border_are_canvas_pixels_that_scale_with_it() {
+    let Some(renderer) = renderer() else { return };
+    let path = photo("card", 240, 150);
+    for scale in [1.0, 0.5] {
+        let mut draft = card(&path, 24.0, 12.0);
+        draft.tracks[0].segments[0].clip.scale = cutlass_model::Point::new(scale, scale);
+        draft.tracks[0].segments[0].uniform_scale.value = scale;
+        let (gpu, cpu, _) = both(&renderer, &draft);
+        look(&format!("edge-{scale}"), (240, 200), &gpu);
+        // A preview at half the size shows the same card, half as large.
+        let layers = cutlass_eval::layers_in(
+            &Snapshot::new(&draft),
+            Micros(0),
+            &mut SoftwareDevice::new(),
+            &stills(),
+            &mut OpenClips::new(),
+            0,
+            None,
+        )
+        .expect("layers");
+        let small = renderer.canvas(120, 100).expect("canvas");
+        renderer.draw_frame_scaled(&small, &layers).expect("draw");
+        let small = renderer.read(&small).expect("read");
+        let small_at = |x: f64, y: f64| {
+            let (x, y) = (60.0 + x * scale / 2.0, 50.0 + y * scale / 2.0);
+            small[(y as usize * 120 + x as usize) * 4..][..3].to_vec()
+        };
+        assert_eq!(small_at(-114.0, 0.0), [255, 0, 0], "small {scale}: border");
+        assert_eq!(small_at(-117.0, -73.0), [0x20; 3], "small {scale}: corner");
+        for (path, frame) in [("GPU", &gpu), ("CPU", &cpu)] {
+            let at = |x: f64, y: f64| {
+                let (x, y) = (120.0 + x * scale, 100.0 + y * scale);
+                let index = (y as usize * 240 + x as usize) * 4;
+                [frame[index], frame[index + 1], frame[index + 2]]
+            };
+            let (red, dark) = ([255, 0, 0], [0x20; 3]);
+            // The card is 240 by 150 round the canvas's middle.
+            assert_eq!(at(-119.0, 0.0), red, "{path} {scale}: at the edge");
+            assert_eq!(at(-110.0, 0.0), red, "{path} {scale}: 10 in");
+            assert_ne!(at(-105.0, 0.0), red, "{path} {scale}: 15 in");
+            assert_eq!(at(0.0, 73.0), red, "{path} {scale}: at the foot");
+            assert_eq!(at(-117.0, -73.0), dark, "{path} {scale}: a corner");
+            assert_eq!(at(0.0, -79.0), dark, "{path} {scale}: past the top");
+            // On the corner's own diagonal: 24 round, so 7 px in from it.
+            assert_eq!(at(-109.0, -64.0), red, "{path} {scale}: in the bend");
+        }
+    }
+    let _ = std::fs::remove_dir_all(path.parent().expect("folder"));
+}
+
+/// Both paths draw the edge alike however the clip is placed and whatever
+/// else is on it, and a clip with its edge taken off is drawn as one that
+/// never had one.
+#[test]
+fn a_clips_edge_is_the_same_on_both_paths() {
+    let Some(renderer) = renderer() else { return };
+    let path = photo("cards", 240, 150);
+    let mut cases: Vec<(&str, Draft)> = Vec::new();
+    let mut add = |name, change: &dyn Fn(&mut Draft)| {
+        let mut draft = card(&path, 30.0, 8.0);
+        change(&mut draft);
+        cases.push((name, draft));
+    };
+    let turn = |draft: &mut Draft| {
+        let clip = &mut draft.tracks[0].segments[0];
+        clip.uniform_scale.value = 0.7;
+        clip.clip.scale = cutlass_model::Point::new(0.7, 0.7);
+        clip.clip.rotation = 9.0;
+        clip.clip.transform = cutlass_model::Point::new(0.15, -0.1);
+    };
+    add("whole", &|_| {});
+    add("turned", &turn);
+    add("faded", &|draft| {
+        turn(draft);
+        draft.tracks[0].segments[0].clip.alpha = 0.5;
+    });
+    add("cropped", &|draft| {
+        turn(draft);
+        let crop = &mut draft.materials.videos[0].crop;
+        (crop.upper_left_x, crop.lower_left_x) = (0.3, 0.3);
+        (crop.upper_right_x, crop.lower_right_x) = (0.7, 0.7);
+        (crop.upper_left_y, crop.upper_right_y) = (0.0, 0.0);
+        (crop.lower_left_y, crop.lower_right_y) = (1.0, 1.0);
+    });
+    add("tilted", &|draft| {
+        turn(draft);
+        let space = &mut draft.tracks[0].segments[0].clip.space;
+        space.on = true;
+        space.rotation_y = 40.0;
+        space.rotation_x = 15.0;
+    });
+    add("masked", &|draft| {
+        turn(draft);
+        let mask = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Linear);
+        draft
+            .materials
+            .common_mask
+            .push(cutlass_model::RawMaterial {
+                id: "round".into(),
+                kind: cutlass_effects::MASK.to_owned(),
+                fields: mask.to_fields(),
+            });
+        draft.tracks[0].segments[0]
+            .extra_material_refs
+            .push("round".into());
+    });
+    let nest = |draft: &mut Draft| {
+        let mut child = draft.clone();
+        child.id = cutlass_model::DraftId::new("child");
+        child.tracks[0].segments[0].edge = None;
+        child.canvas_config.width = 90;
+        child.canvas_config.height = 120;
+        child.canvas_config.background = Some("#3060a0".to_owned());
+        draft.materials.videos.clear();
+        draft
+            .materials
+            .drafts
+            .push(cutlass_model::MaterialDraft::compound(
+                "photo".into(),
+                "Card",
+                child,
+            ));
+    };
+    add("compound", &|draft| {
+        nest(draft);
+        turn(draft);
+    });
+    add("matte", &|draft| {
+        // The card is what shows of a clip filling the canvas.
+        turn(draft);
+        let mut under = draft.tracks[0].segments[0].clone();
+        under.id = cutlass_model::SegmentId::new("under");
+        under.edge = None;
+        under.clip = cutlass_model::Clip::default();
+        under.matte = Some(cutlass_model::Matte::new(
+            "photo",
+            cutlass_model::MatteMode::Alpha,
+            false,
+        ));
+        let mut track = draft.tracks[0].clone();
+        track.id = cutlass_model::TrackId::new("second");
+        track.segments = vec![under];
+        draft.tracks.push(track);
+    });
+    for (name, draft) in &cases {
+        let (gpu, cpu, _) = both(&renderer, draft);
+        look(&format!("edge-{name}"), (240, 200), &gpu);
+        for (index, (a, b)) in gpu.iter().zip(&cpu).enumerate() {
+            assert!(
+                a.abs_diff(*b) <= 3,
+                "{name}: byte {index} is {a} on the GPU and {b} on the CPU"
+            );
+        }
+        let mut bare = draft.clone();
+        for track in &mut bare.tracks {
+            for clip in &mut track.segments {
+                clip.edge = None;
+            }
+        }
+        let (plain, _, _) = both(&renderer, &bare);
+        assert!(plain != gpu, "{name}: the edge shows");
+    }
+    let _ = std::fs::remove_dir_all(path.parent().expect("folder"));
+}
+
+/// In a transition each side keeps its own corners, on both paths, and the
+/// colour work on a clip leaves its border the colour asked.
+#[test]
+fn a_card_keeps_its_edge_through_a_transition_and_a_grade() {
+    let Some(renderer) = renderer() else { return };
+    let path = photo("mixed", 240, 150);
+    let mut draft = card(&path, 40.0, 10.0);
+    let mut second = draft.tracks[0].segments[0].clone();
+    second.id = cutlass_model::SegmentId::new("next");
+    second.target = TimeRange::new(1_000_000, 1_000_000);
+    second.clip.scale = cutlass_model::Point::new(0.5, 0.5);
+    second.uniform_scale.value = 0.5;
+    if let Some(edge) = second.edge.as_mut() {
+        edge.border_color = "#00ff00".to_owned();
+    }
+    draft.tracks[0].segments.push(second);
+    draft
+        .materials
+        .transitions
+        .push(cutlass_model::MaterialTransition {
+            id: "blend".into(),
+            effect_id: "cutlass-dissolve".to_owned(),
+            duration: Micros(500_000),
+            is_overlap: false,
+            ..cutlass_model::MaterialTransition::default()
+        });
+    draft.tracks[0].segments[0]
+        .extra_material_refs
+        .push("blend".into());
+    // The first clip is drawn dark: its border is not.
+    let mut session = cutlass_session::Session::open(draft);
+    let dark = cutlass_session::Request::SetAdjust {
+        segment_id: "photo".into(),
+        material_id: "adjust".into(),
+        key: "brightness".to_owned(),
+        value: -1.0,
+    };
+    session.apply(0, &[dark]).expect("graded");
+    let draft = session.draft().clone();
+    let (whole, _, _) = both(&renderer, &draft);
+    look("edge-graded", (240, 200), &whole);
+    assert_eq!(
+        whole[(100 * 240 + 4) * 4..][..3],
+        [255, 0, 0],
+        "a graded card"
+    );
+    let (gpu, cpu, sources) = both_at(&renderer, &draft, Micros(750_000));
+    look("edge-transition", (240, 200), &gpu);
+    assert!(
+        sources
+            .iter()
+            .any(|source| matches!(source, GpuSource::Transition { .. })),
+        "{sources:?}"
+    );
+    for (index, (a, b)) in gpu.iter().zip(&cpu).enumerate() {
+        assert!(a.abs_diff(*b) <= 3, "byte {index}: {a} and {b}");
     }
     let _ = std::fs::remove_dir_all(path.parent().expect("folder"));
 }

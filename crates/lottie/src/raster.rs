@@ -46,17 +46,33 @@ fn over(slot: &mut [u8], source: [f32; 4]) {
 
 fn draw_fill(canvas: &mut [u8], width: u32, fill: &Fill) {
     let stride = width as usize * 4;
+    let solid = matches!(fill.paint, Paint::Solid(_)).then(|| shade(&fill.paint, 0.0, 0.0));
     sample_counts(&fill.edges, fill.rule, fill.bounds, |y, x0, counts| {
+        // One colour over pixels alike comes to the same bytes, and a
+        // shape is mostly that: the last pixel's are written again.
+        let mut last: Option<(u8, [u8; 4], [u8; 4])> = None;
         for (offset, &count) in counts.iter().enumerate() {
             if count == 0 {
                 continue;
             }
             let x = x0 + offset as u32;
-            let coverage = f32::from(count) / SAMPLES;
-            let color = shade(&fill.paint, x as f32 + 0.5, y as f32 + 0.5);
             let at = y as usize * stride + x as usize * 4;
-            if let Some(slot) = canvas.get_mut(at..at + 4) {
-                over(slot, color.map(|channel| channel * coverage));
+            let Some(slot) = canvas.get_mut(at..at + 4) else {
+                continue;
+            };
+            let under = [slot[0], slot[1], slot[2], slot[3]];
+            if let Some((covered, was, now)) = last
+                && covered == count
+                && was == under
+            {
+                slot.copy_from_slice(&now);
+                continue;
+            }
+            let coverage = f32::from(count) / SAMPLES;
+            let color = solid.unwrap_or_else(|| shade(&fill.paint, x as f32 + 0.5, y as f32 + 0.5));
+            over(slot, color.map(|channel| channel * coverage));
+            if solid.is_some() {
+                last = Some((count, under, [slot[0], slot[1], slot[2], slot[3]]));
             }
         }
     });
@@ -149,6 +165,25 @@ fn draw_group(canvas: &mut [u8], width: u32, height: u32, group: &Group) {
     }
 }
 
+/// Count the samples `left..right` of one sample row, [`GRID`] to a pixel,
+/// into the pixels they fall in.
+fn add_samples(counts: &mut [u8], left: u32, right: u32) {
+    let (first, last) = ((left / GRID) as usize, (right / GRID) as usize);
+    let (before, after) = ((left % GRID) as u8, (right % GRID) as u8);
+    if first == last {
+        counts[first] += after - before;
+        return;
+    }
+    // The pixels wholly inside, then what the first lacks and the last has.
+    for count in &mut counts[first..last] {
+        *count += GRID as u8;
+    }
+    counts[first] -= before;
+    if after > 0 {
+        counts[last] += after;
+    }
+}
+
 /// Visit each row of `bounds` with the sample count of each of its pixels.
 fn sample_counts(
     edges: &[Edge],
@@ -208,9 +243,11 @@ fn sample_counts(
                     FillRule::EvenOdd => winding % 2 != 0,
                 };
                 if inside && right > left {
-                    for sample in left as u32..right as u32 {
-                        counts[(sample / GRID - x0) as usize] += 1;
-                    }
+                    add_samples(
+                        &mut counts,
+                        left as u32 - x0 * GRID,
+                        right as u32 - x0 * GRID,
+                    );
                 }
                 if let Some(crossing) = crossings.get(at) {
                     winding -= crossing.1;
@@ -328,6 +365,102 @@ mod tests {
     fn pixel(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
         let at = (y * width + x) as usize * 4;
         [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+    }
+
+    /// Whole runs of a shape are filled at once and its colour worked out
+    /// once: the bytes are those of counting each sample and painting each
+    /// pixel on its own.
+    #[test]
+    fn runs_paint_what_each_sample_and_pixel_would() {
+        const SIZE: u32 = 40;
+        let mut seed = 9_u32;
+        let mut next = |most: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 65_536.0 * most
+        };
+        for round in 0..60 {
+            let items: Vec<(Vec<Edge>, FillRule, [f32; 4])> = (0..3)
+                .map(|_| {
+                    let points: Vec<[f32; 2]> = (0..3 + round % 5)
+                        .map(|_| [next(50.0) - 5.0, next(50.0) - 5.0])
+                        .collect();
+                    let edges = (0..points.len())
+                        .map(|at| {
+                            let (from, to) = (points[at], points[(at + 1) % points.len()]);
+                            Edge {
+                                x0: from[0],
+                                y0: from[1],
+                                x1: to[0],
+                                y1: to[1],
+                            }
+                        })
+                        .collect();
+                    let rule = if next(1.0) < 0.5 {
+                        FillRule::NonZero
+                    } else {
+                        FillRule::EvenOdd
+                    };
+                    (
+                        edges,
+                        rule,
+                        [next(1.0), next(1.0), next(1.0), next(1.4).min(1.0)],
+                    )
+                })
+                .collect();
+            let mut plain = vec![0_u8; (SIZE * SIZE * 4) as usize];
+            for (edges, rule, color) in &items {
+                for (index, slot) in plain.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let (x, y) = (index as u32 % SIZE, index as u32 / SIZE);
+                    let inside = (0..GRID * GRID)
+                        .filter(|sample| {
+                            let sx = f64::from(x * GRID + sample % GRID);
+                            let sy = y as f32 + ((sample / GRID) as f32 + 0.5) * 0.25;
+                            let winding: i32 = edges
+                                .iter()
+                                .filter(|edge| {
+                                    (edge.y0 <= sy && sy < edge.y1)
+                                        || (edge.y1 <= sy && sy < edge.y0)
+                                })
+                                .filter(|edge| {
+                                    let at = edge.x0
+                                        + (sy - edge.y0) * (edge.x1 - edge.x0)
+                                            / (edge.y1 - edge.y0);
+                                    sx < (4.0 * f64::from(at) - 0.5).ceil()
+                                })
+                                .map(|edge| if edge.y1 > edge.y0 { 1 } else { -1 })
+                                .sum();
+                            match rule {
+                                FillRule::NonZero => winding != 0,
+                                FillRule::EvenOdd => winding % 2 != 0,
+                            }
+                        })
+                        .count();
+                    if inside > 0 {
+                        let cover = inside as f32 / SAMPLES;
+                        let paint = shade(&Paint::Solid(*color), 0.0, 0.0);
+                        over(slot, paint.map(|channel| channel * cover));
+                    }
+                }
+            }
+            let items = items
+                .into_iter()
+                .filter_map(|(edges, rule, color)| {
+                    let bounds = Bounds::of(&edges, SIZE, SIZE)?;
+                    Some(Item::Fill(Fill {
+                        edges,
+                        rule,
+                        paint: Paint::Solid(color),
+                        bounds,
+                    }))
+                })
+                .collect();
+            let scene = Scene {
+                width: SIZE,
+                height: SIZE,
+                items,
+            };
+            assert!(rasterize(&scene) == plain, "round {round}");
+        }
     }
 
     #[test]

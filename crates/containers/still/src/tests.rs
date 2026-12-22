@@ -1131,3 +1131,39 @@ fn a_heic_without_a_picture_is_refused_and_not_a_panic() {
     let input = Input::random(Cursor::new(file), length, still_limits());
     assert!(StillDemux::open(input).is_err());
 }
+
+fn full_box(kind: &[u8; 4], flags: u32, body: &[u8]) -> Vec<u8> {
+    mp4_box(kind, &[&flags.to_be_bytes(), body].concat())
+}
+
+fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = u32::try_from(body.len() + 8)
+        .unwrap()
+        .to_be_bytes()
+        .to_vec();
+    out.extend(kind);
+    out.extend(body);
+    out
+}
+
+fn heif_error(file: &[u8]) -> String {
+    crate::heif::read(file).unwrap_err().to_string()
+}
+
+#[test]
+fn iloc_extents_that_cost_no_bytes_are_refused() {
+    // Offsets, lengths and bases are 0 bytes wide, so each 6-byte entry
+    // could list 65,535 extents for free.
+    let mut places = vec![0, 0];
+    places.extend(2_u16.to_be_bytes());
+    for id in [1_u16, 2] {
+        places.extend(id.to_be_bytes());
+        places.extend([0, 0, 0xFF, 0xFF]);
+    }
+    let mut file = ftyp(b"heic", &[]);
+    file.extend(full_box(b"meta", 0, &full_box(b"iloc", 0, &places)));
+    assert_eq!(
+        heif_error(&file),
+        "heif declares 131070, past the limit of 65536"
+    );
+}

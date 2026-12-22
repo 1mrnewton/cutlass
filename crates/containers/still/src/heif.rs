@@ -24,7 +24,9 @@ use crate::frame::{Frame, Sequence, StillKind};
 
 /// The most boxes read at one level, and the most items, properties and
 /// associations: far more than a photo stores, and few enough that a
-/// hostile count is refused before it is walked.
+/// hostile count is refused before it is walked. It is also the most
+/// extents an `iloc` lists over all its items: an extent whose fields are
+/// zero bytes wide costs the file nothing.
 const MAX_ENTRIES: usize = 65_536;
 
 /// The most tiles in a grid. A 48 megapixel photo is 192 tiles of 512.
@@ -597,6 +599,7 @@ fn read_iloc(payload: &[u8]) -> Result<Vec<Location>, Fail> {
         return Err(hostile(as_u64(count), as_u64(MAX_ENTRIES)));
     }
     let mut locations = Vec::with_capacity(count);
+    let mut total = 0_usize;
     for _ in 0..count {
         let id = fields.id(version == 2)?;
         let method = if version == 0 {
@@ -607,6 +610,10 @@ fn read_iloc(payload: &[u8]) -> Result<Vec<Location>, Fail> {
         let _reference = fields.u16()?;
         let base = fields.number(base_size)?;
         let extents = usize::from(fields.u16()?);
+        total += extents;
+        if total > MAX_ENTRIES {
+            return Err(hostile(as_u64(total), as_u64(MAX_ENTRIES)));
+        }
         let mut ranges = Vec::with_capacity(extents);
         for _ in 0..extents {
             let _index = fields.number(index_size)?;

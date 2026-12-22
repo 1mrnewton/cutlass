@@ -80,6 +80,7 @@ Not measured. A still file is one packet, or one packet per picture for a GIF or
 | File, and so one packet (`MAX_FILE_BYTES`) | 128 MiB |
 | Frames in a GIF or animated WebP (`MAX_FRAMES`) | 4096 |
 | WebP chunk nesting (`MAX_CHUNK_DEPTH`) | 2 |
+| Extents over all of a HEIC's items | 65 536 |
 | Probe window | 12 bytes |
 
 The demuxer reads the whole file into memory at open and keeps it. Each packet read copies its bytes out of that buffer. The muxer also holds every packet in memory. A picture file above 128 MiB does not open at all.

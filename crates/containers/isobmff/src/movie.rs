@@ -4,7 +4,9 @@
 
 use cutlass_container::DisplayQuarter;
 
-use crate::index::{self, ChunkMap, CtsRun, Framing, Grouped, Run, Sample, Sizes, Sync, Tables};
+use crate::index::{
+    self, Allowance, ChunkMap, CtsRun, Framing, Grouped, Run, Sample, Sizes, Sync, Tables,
+};
 use crate::legacy::{
     AudioParams, CodecId, Edit, Error, Gapless, MediaKind, Stream, StreamParams, Timescale,
     VideoParams,
@@ -65,7 +67,12 @@ struct Draft {
     matrix: [i32; 9],
 }
 
-pub fn parse_moov(payload: &[u8], budget: &mut u32, depth: u32) -> Result<Built, Error> {
+pub fn parse_moov(
+    payload: &[u8],
+    allowance: &mut Allowance,
+    budget: &mut u32,
+    depth: u32,
+) -> Result<Built, Error> {
     let depth = parse::enter(depth)?;
     let mut note = None;
     let mut built = Built {
@@ -87,7 +94,7 @@ pub fn parse_moov(payload: &[u8], budget: &mut u32, depth: u32) -> Result<Built,
                         value: u64::try_from(built.tracks.len()).unwrap_or(u64::MAX),
                     });
                 }
-                let (track, grouped) = parse_trak(atom.payload, budget, depth)?;
+                let (track, grouped) = parse_trak(atom.payload, allowance, budget, depth)?;
                 built.tracks.push(track);
                 built.grouped.push(grouped);
             }
@@ -190,6 +197,7 @@ fn parse_mvex(
 
 fn parse_trak(
     payload: &[u8],
+    allowance: &mut Allowance,
     budget: &mut u32,
     depth: u32,
 ) -> Result<(BuiltTrack, Option<Grouped>), Error> {
@@ -268,7 +276,8 @@ fn parse_trak(
         (kind, _) => kind,
     };
     let mut grouped = None;
-    let samples = if tables.sizes.count() == 0 {
+    // A movie with a track in another file is refused whole.
+    let samples = if tables.sizes.count() == 0 || !self_contained {
         Vec::new()
     } else if matches!(kind, MediaKind::Audio(_)) && index::groupable(&tables) {
         // One table sample is one audio frame. The entry's frame size wins
@@ -284,7 +293,7 @@ fn parse_trak(
         grouped = Some(index::group(&tables, framing)?);
         Vec::new()
     } else {
-        index::build(&tables)?
+        index::build(&tables, allowance)?
     };
     let duration_ticks = match &grouped {
         Some(grouped) => grouped.frames(),

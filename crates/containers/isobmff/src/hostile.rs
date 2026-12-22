@@ -1,0 +1,111 @@
+//! Small files that ask for far more work or memory than they hold.
+
+use crate::IsoBmff;
+use crate::legacy::{Demux, Error, SliceSource};
+use crate::limits::MAX_SAMPLES;
+
+/// The three words of a sample table that states a constant size.
+#[derive(Clone, Copy)]
+struct Stated {
+    size: u32,
+    count: u32,
+}
+
+fn boxed(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut out = words(&[u32::try_from(payload.len() + 8).unwrap()]);
+    out.extend_from_slice(kind);
+    out.extend_from_slice(payload);
+    out
+}
+
+/// A box with a zero version and flags word before `rows`.
+fn full(kind: &[u8; 4], rows: &[u32]) -> Vec<u8> {
+    let mut body = vec![0; 4];
+    body.extend(words(rows));
+    boxed(kind, &body)
+}
+
+fn words(values: &[u32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_be_bytes())
+        .collect()
+}
+
+fn ftyp() -> Vec<u8> {
+    boxed(b"ftyp", b"isom\0\0\0\0isom")
+}
+
+fn mvhd() -> Vec<u8> {
+    full(b"mvhd", &[0, 0, 1000, 0])
+}
+
+/// A `video` track of `stated` samples in one chunk at `chunk`.
+fn trak(id: u32, chunk: u32, stated: Stated, before_mdia: &[u8]) -> Vec<u8> {
+    let mut tkhd = vec![0, 0, id, 0, 0];
+    tkhd.extend([0; 15]);
+    let mut entry = vec![0; 78];
+    entry[7] = 1;
+    let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
+    stsd.extend(boxed(b"avc1", &entry));
+    let mut stbl = boxed(b"stsd", &stsd);
+    if stated.count > 0 {
+        stbl.extend(full(b"stts", &[1, stated.count, 1]));
+        stbl.extend(full(b"stsc", &[1, 1, stated.count, 1]));
+        stbl.extend(full(b"stco", &[1, chunk]));
+    }
+    stbl.extend(full(b"stsz", &[stated.size, stated.count]));
+    let mut mdia = full(b"mdhd", &[0, 0, 1000, 0, 0]);
+    mdia.extend(boxed(b"hdlr", b"\0\0\0\0\0\0\0\0vide"));
+    mdia.extend(boxed(b"minf", &boxed(b"stbl", &stbl)));
+    let mut body = full(b"tkhd", &tkhd);
+    body.extend_from_slice(before_mdia);
+    body.extend(boxed(b"mdia", &mdia));
+    boxed(b"trak", &body)
+}
+
+fn moov(children: &[Vec<u8>]) -> Vec<u8> {
+    let mut body = mvhd();
+    body.extend(children.concat());
+    boxed(b"moov", &body)
+}
+
+fn open(bytes: &[u8]) -> Result<IsoBmff, Error> {
+    IsoBmff::open(&mut SliceSource::new(bytes))
+}
+
+fn refused(bytes: &[u8]) -> Error {
+    match open(bytes) {
+        Ok(_) => panic!("the file opened"),
+        Err(error) => error,
+    }
+}
+
+#[test]
+fn a_constant_size_claims_no_more_samples_than_the_file_has_bytes() {
+    let count = u32::try_from(MAX_SAMPLES).unwrap();
+    let mut file = ftyp();
+    file.extend(moov(&[trak(1, 0, Stated { size: 1, count }, &[])]));
+    assert_eq!(
+        refused(&file),
+        Error::HostileSize {
+            at: 0,
+            claimed: MAX_SAMPLES
+        }
+    );
+    // A size the file does hold still opens and reads.
+    let stated = Stated { size: 2, count: 3 };
+    let mut file = ftyp();
+    let data_at = u32::try_from(file.len() + 8).unwrap();
+    file.extend(boxed(b"mdat", b"aabbcc"));
+    file.extend(moov(&[trak(1, data_at, stated, &[])]));
+    let mut movie = open(&file).unwrap();
+    let mut source = SliceSource::new(&file);
+    for want in [b"aa", b"bb", b"cc"] {
+        assert_eq!(
+            movie.read_packet(&mut source).unwrap().unwrap().payload,
+            want
+        );
+    }
+    assert!(movie.read_packet(&mut source).unwrap().is_none());
+}

@@ -4,7 +4,7 @@
 use crate::brand::{self, parse_ftyp};
 use crate::fragment::{self, SidxRef, Tfra};
 use crate::heif;
-use crate::index::{Grouped, Samples};
+use crate::index::{Allowance, Grouped, Samples};
 use crate::legacy::{Demux, Error, Packet, SeekAt, Source, Stream, Timescale};
 use crate::limits::{MAX_ATOMS, MAX_METADATA_BYTES, MAX_SAMPLES};
 use crate::movie::{self, BuiltTrack, Trex};
@@ -61,6 +61,7 @@ impl IsoBmff {
         }
         let mut at = 0u64;
         let mut budget = 0u32;
+        let mut allowance = Allowance::new(file_len);
         let mut brands = Vec::new();
         let mut saw_ftyp = false;
         let mut movie = None;
@@ -84,7 +85,10 @@ impl IsoBmff {
                 }
                 b"moov" => {
                     let payload = parse::load_payload(source, &header, MAX_METADATA_BYTES)?;
-                    movie = Some(movie::parse_moov(&payload, &mut budget, 0)?);
+                    // The last movie counts, so the one before it is let go first.
+                    drop(movie.take());
+                    let built = movie::parse_moov(&payload, &mut allowance, &mut budget, 0)?;
+                    movie = Some(built);
                 }
                 b"moof" if movie.is_some() => {
                     first_moof = Some(header.start);

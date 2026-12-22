@@ -16,6 +16,13 @@ pub const MAX_PAGE_BYTES: usize = PAGE_HEADER_BYTES + 255 + 255 * 255;
 /// whose checksum fails. A larger run of garbage ends the read.
 pub const MAX_RESYNC_BYTES: u64 = 256 * 1024;
 
+/// Bytes of failing checksums a reader may owe at once: sixteen pages of the
+/// largest size.
+pub const MAX_CHECK_CREDIT: u64 = 1024 * 1024;
+
+/// Bytes of failing checksums each byte moved past pays for.
+pub const CHECK_CREDIT_PER_BYTE: u64 = 4;
+
 /// Largest Opus audio packet per Opus stream inside one Ogg packet
 /// (RFC 7845 section 6). A larger packet is refused, not allocated.
 pub const MAX_OPUS_PACKET_PER_STREAM: u64 = 61_440;

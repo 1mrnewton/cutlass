@@ -538,13 +538,8 @@ impl<R: Read + Seek> OggDemux<R> {
         self.source.seek(from)?;
         let mut pages = Vec::new();
         loop {
-            match self.source.read_page() {
-                Ok(PageRead::Page(page)) => {
-                    if page.offset >= to {
-                        break;
-                    }
-                    pages.push(page);
-                }
+            match self.source.read_page_before(to) {
+                Ok(PageRead::Page(page)) => pages.push(page),
                 Ok(PageRead::End | PageRead::Truncated { .. })
                 | Err(Fault::Ogg(_) | Fault::Seek(_)) => break,
                 Err(Fault::Source(error)) => return Err(error.into()),

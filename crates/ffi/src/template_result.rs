@@ -416,4 +416,56 @@ mod tests {
         assert!(host.set_result_volume(&clip, &slot, f64::NAN).is_err());
         assert!(host.trim_result(&gone, &slot, Micros(0)).is_err());
     }
+
+    /// Every file under `folder` with its bytes, by path.
+    fn files(folder: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            if entry.path().is_dir() {
+                found.extend(files(&entry.path()));
+            } else {
+                found.push((entry.path(), std::fs::read(entry.path()).unwrap()));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn looking_at_a_template_plays_it_and_leaves_its_folder_alone() {
+        let temp = Temp::new();
+        drop(used(&temp));
+        let template = temp.path.join("templates").join("Mine");
+        let (bundle, cache) = (temp.path.join("bundle"), temp.path.join("cache"));
+        let listed = &crate::list_templates(&temp.path.join("templates"))[0];
+        assert_eq!((listed.slots, listed.clips), (2, 3), "linked clips count");
+
+        // Also without the files an ordinary open would write back.
+        for part in ["", "project.json", "Timelines"] {
+            let gone = template.join(part);
+            if gone.is_file() {
+                std::fs::remove_file(gone).unwrap();
+            } else if !part.is_empty() {
+                std::fs::remove_dir_all(gone).unwrap();
+            }
+            let before = files(&template);
+            let mut host = PhoneHost::look_at_template(&template, &bundle, &cache, 0).unwrap();
+            assert_eq!(host.draft().tracks[0].segments.len(), 3);
+            assert_eq!(host.draft().duration, listed.duration);
+            host.frame(Micros(500_000)).unwrap();
+            assert!(host.save().is_err());
+            assert!(host.save_soon().is_err());
+            drop(host);
+            assert_eq!(files(&template), before, "{part}");
+        }
+    }
+
+    #[test]
+    fn a_project_is_not_looked_at_as_a_template() {
+        let temp = Temp::new();
+        drop(used(&temp));
+        let (bundle, cache) = (temp.path.join("bundle"), temp.path.join("cache"));
+        let project = temp.path.join("project");
+        assert!(PhoneHost::look_at_template(&project, &bundle, &cache, 0).is_err());
+    }
 }

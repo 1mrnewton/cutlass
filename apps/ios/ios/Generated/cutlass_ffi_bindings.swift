@@ -2723,6 +2723,21 @@ nonisolated open class Editor: EditorProtocol, @unchecked Sendable {
 
     
     /**
+     * Open template `template` in the Cutlass folder at `root` to play it
+     * before it is used. Its folder is never written: a save is refused.
+     */
+public static func lookAtTemplate(root: String, bundle: String, template: String)throws  -> Editor  {
+    return try  FfiConverterTypeEditor_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_constructor_editor_look_at_template(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(bundle),
+        FfiConverterString.lower(template),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Open a project folder in the Cutlass folder at `root`, or create an
      * empty one when it has no draft. `bundle` is the app's read-only
      * resources and must be a directory. The cache is the root's.
@@ -15074,9 +15089,21 @@ nonisolated public struct TemplateSummary: Equatable, Hashable {
     public var category: String
     public var durationUs: Int64
     /**
-     * How many photos or videos it takes.
+     * How many photos or videos it takes, linked ones counted once.
      */
     public var slots: UInt32
+    /**
+     * How many clips it takes, as the clip picker shows them.
+     */
+    public var clips: UInt32
+    /**
+     * How many of its texts can be changed.
+     */
+    public var texts: UInt32
+    /**
+     * Whether its music can be swapped.
+     */
+    public var music: Bool
     public var width: Int32
     public var height: Int32
     public var modifiedMs: Int64
@@ -15085,13 +15112,25 @@ nonisolated public struct TemplateSummary: Equatable, Hashable {
     // declare one manually.
     public init(path: String, name: String, category: String, durationUs: Int64, 
         /**
-         * How many photos or videos it takes.
-         */slots: UInt32, width: Int32, height: Int32, modifiedMs: Int64) {
+         * How many photos or videos it takes, linked ones counted once.
+         */slots: UInt32, 
+        /**
+         * How many clips it takes, as the clip picker shows them.
+         */clips: UInt32, 
+        /**
+         * How many of its texts can be changed.
+         */texts: UInt32, 
+        /**
+         * Whether its music can be swapped.
+         */music: Bool, width: Int32, height: Int32, modifiedMs: Int64) {
         self.path = path
         self.name = name
         self.category = category
         self.durationUs = durationUs
         self.slots = slots
+        self.clips = clips
+        self.texts = texts
+        self.music = music
         self.width = width
         self.height = height
         self.modifiedMs = modifiedMs
@@ -15118,6 +15157,9 @@ nonisolated public struct FfiConverterTypeTemplateSummary: FfiConverterRustBuffe
                 category: FfiConverterString.read(from: &buf), 
                 durationUs: FfiConverterInt64.read(from: &buf), 
                 slots: FfiConverterUInt32.read(from: &buf), 
+                clips: FfiConverterUInt32.read(from: &buf), 
+                texts: FfiConverterUInt32.read(from: &buf), 
+                music: FfiConverterBool.read(from: &buf), 
                 width: FfiConverterInt32.read(from: &buf), 
                 height: FfiConverterInt32.read(from: &buf), 
                 modifiedMs: FfiConverterInt64.read(from: &buf)
@@ -15130,6 +15172,9 @@ nonisolated public struct FfiConverterTypeTemplateSummary: FfiConverterRustBuffe
         FfiConverterString.write(value.category, into: &buf)
         FfiConverterInt64.write(value.durationUs, into: &buf)
         FfiConverterUInt32.write(value.slots, into: &buf)
+        FfiConverterUInt32.write(value.clips, into: &buf)
+        FfiConverterUInt32.write(value.texts, into: &buf)
+        FfiConverterBool.write(value.music, into: &buf)
         FfiConverterInt32.write(value.width, into: &buf)
         FfiConverterInt32.write(value.height, into: &buf)
         FfiConverterInt64.write(value.modifiedMs, into: &buf)
@@ -25561,6 +25606,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stopped() != 26479) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_constructor_editor_look_at_template() != 54657) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open() != 960) {

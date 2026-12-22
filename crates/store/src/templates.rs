@@ -71,6 +71,9 @@ pub struct ListedTemplate {
     pub duration: Micros,
     /// How many places a person fills: a group of slots counts once.
     pub slots: usize,
+    /// How many clips a person may change, each of a group on its own: the
+    /// places a phone's clip picker shows.
+    pub clips: usize,
     /// What it asks for, as the card says it.
     pub summary: TemplateSummary,
     pub width: i32,
@@ -227,12 +230,14 @@ pub fn listed_template(path: &Path) -> Option<ListedTemplate> {
         .unwrap_or(UNIX_EPOCH);
     // What it plays, whether or not the file's length was kept up to date.
     let duration = folder.draft.duration.max(template_length(&folder.draft));
+    let slots = template_slots(&folder.draft);
     Some(ListedTemplate {
         path: path.to_path_buf(),
         name: info.name,
         category: info.category,
         duration,
-        slots: template_places(&template_slots(&folder.draft)).len(),
+        slots: template_places(&slots).len(),
+        clips: slots.len(),
         summary: TemplateSummary::of(&folder.draft),
         width: folder.draft.canvas_config.width,
         height: folder.draft.canvas_config.height,

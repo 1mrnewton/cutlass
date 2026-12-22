@@ -132,8 +132,8 @@ pub use cutlass_speech::model::Speech;
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
     ListedProject, ListedTemplate, create_project, delete_project, delete_template,
-    duplicate_project, list_projects, list_templates, rename_project, save_as_template,
-    use_template,
+    duplicate_project, list_projects, list_templates, listed_template, rename_project,
+    save_as_template, use_template,
 };
 pub use cutlass_vision::{Compute, Part};
 pub use effect::{
@@ -326,6 +326,22 @@ impl PhoneHost {
     /// Open a project folder that is already on disk.
     pub fn open(project: &Path, bundle: &Path, cache: &Path, limit: u64) -> Result<Self, FfiError> {
         Self::from_project(Project::open(project)?, bundle, cache, limit)
+    }
+
+    /// Open the template at `template` to play it before it is used. Its
+    /// folder is not written, and a save is refused.
+    pub fn look_at_template(
+        template: &Path,
+        bundle: &Path,
+        cache: &Path,
+        limit: u64,
+    ) -> Result<Self, FfiError> {
+        if listed_template(template).is_none() {
+            return Err(FfiError::Refused {
+                reason: "this folder holds no template this version can read".to_owned(),
+            });
+        }
+        Self::from_project(Project::look_at(template)?, bundle, cache, limit)
     }
 
     fn from_project(

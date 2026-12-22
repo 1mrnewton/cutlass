@@ -952,19 +952,14 @@ fn axis_name(tag: [u8; 4]) -> String {
     }
 }
 
-/// The faces of `faces`, each a name and its label, whose labels have
-/// every word of `query`, in the order they were given; all of them for
-/// no words. Case does not matter.
+/// The faces of `faces`, each a name and its label, that every word of
+/// `query` finds by label or by its family's other names (script, wide),
+/// the closest first; all of them in the order given for no words.
 #[must_use]
 pub fn matching_faces<'f>(faces: &'f [(String, String)], query: &str) -> Vec<&'f (String, String)> {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    faces
-        .iter()
-        .filter(|(_, label)| {
-            let label = label.to_lowercase();
-            words.iter().all(|word| label.contains(word.as_str()))
-        })
-        .collect()
+    cutlass_model::Search::new(query).pick(faces, |search, (_, label)| {
+        cutlass_editor::font_rank(search, label)
+    })
 }
 
 /// Whether a scanned face's file is one of [`FALLBACK_FACES`], as its only
@@ -1742,10 +1737,13 @@ mod tests {
                 .collect()
         };
         assert_eq!(found(""), ["a.ttf", "b.ttf", "c.ttf"]);
-        assert_eq!(found("  noto "), ["a.ttf", "b.ttf"]);
+        // The label with the fewest other words is the closest.
+        assert_eq!(found("  noto "), ["b.ttf", "a.ttf"]);
         assert_eq!(found("SANS noto"), ["a.ttf"]);
-        assert_eq!(found("ari"), ["a.ttf"]);
+        assert_eq!(found("deva"), ["a.ttf"]);
+        assert!(found("ari").is_empty(), "not inside a word");
         assert_eq!(found("bold inter"), ["c.ttf"]);
+        assert_eq!(found("clean"), ["c.ttf"], "Inter's other name");
         assert!(found("comic").is_empty());
         assert!(found("noto comic").is_empty());
         assert_eq!(found("   ").len(), 3);

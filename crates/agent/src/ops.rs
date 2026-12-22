@@ -275,6 +275,28 @@ mod tests {
         }
     }
 
+    /// The listing is what a model reads before it says a thing cannot be
+    /// done, so it says there that a control is animated with keys, and a
+    /// freeze asks for no more than the moment to hold.
+    #[test]
+    fn the_listing_says_how_to_key_a_control_and_what_a_freeze_needs() {
+        let all = describe(&[]).unwrap();
+        let line = |name: &str| {
+            all.lines()
+                .find(|line| line.starts_with(&format!("{name}: ")))
+                .unwrap_or_else(|| panic!("{name} is not listed"))
+        };
+        let control = line("set_effect_control");
+        assert!(
+            control.contains("key_values with KFTypeEffectControl_"),
+            "{control}"
+        );
+        let freeze = super::example_of("set_freeze").unwrap();
+        let freeze: serde_json::Value = serde_json::from_str(freeze).unwrap();
+        let fields: Vec<&String> = freeze["freeze"].as_object().unwrap().keys().collect();
+        assert_eq!(fields, ["timestamp"]);
+    }
+
     /// The draft every example is applied to, built by requests so it is a
     /// draft the session itself made. Its ids are the ones the examples
     /// use: picture clips `a` (0 to 5 s, material `m-a`, with sound) and

@@ -42,6 +42,7 @@ mod lane;
 mod library;
 mod mask;
 mod media_place;
+mod other_names;
 mod pen;
 mod project_choices;
 mod reorder;
@@ -119,7 +120,7 @@ pub use effect_shelf::{
     ADJUSTMENT_CARD, ClipEffect, EFFECT_CARD_PREFIX, EFFECT_LENGTH, EffectCard, EffectPlace,
     FILTER_CARD_PREFIX, carries_clip_effects, effect_cards, effect_categories, effect_of_card,
     effect_requests, effect_row_for, effect_target, effect_title, effects_by_clip, effects_on,
-    filter_cards, filter_categories, filter_of_card, rides_on_clip,
+    filter_cards, filter_categories, filter_of_card, found_effects, found_filters, rides_on_clip,
 };
 pub use filmstrip::{FilmTile, MAX_TILES, film_tiles};
 pub use fling::{
@@ -162,6 +163,7 @@ pub use mask::{
     mask_edit_requests, mask_handles, mask_pick, pen_art, text_box,
 };
 pub use media_place::{MediaPlace, extract_request, media_requests, sound_row};
+pub use other_names::{Shelved, font_rank, shelf_rank};
 pub use pen::{
     FREEHAND_TOLERANCE, PEN_DRAG_MIN, PenPath, PenPress, STROKE_COLORS, STROKE_WIDTHS, freehand,
     stroke_requests,
@@ -234,9 +236,9 @@ pub use tools::{Bar, Tool, ToolId, clip_bar, tools};
 pub use transition_shelf::{
     BarEdge, MainCut, TRANSITION_CARD_PREFIX, TRANSITION_LONGEST, TRANSITION_SHORTEST,
     TransitionBar, TransitionMiss, TransitionOffer, bar_length, blend_of, drop_cut, fit_transition,
-    main_cut, offer_of, transition_bars, transition_categories, transition_everywhere,
-    transition_length_request, transition_limits, transition_of_card, transition_offers,
-    transition_on_cut, transition_request,
+    found_transitions, main_cut, offer_of, transition_bars, transition_categories,
+    transition_everywhere, transition_length_request, transition_limits, transition_of_card,
+    transition_offers, transition_on_cut, transition_request,
 };
 pub use transport::{Marks, SHUTTLE_TOP, Shuttle, shuttle_rate};
 pub use view_zoom::{

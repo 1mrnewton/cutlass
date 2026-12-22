@@ -1583,7 +1583,10 @@ fn description(name: &str) -> &'static str {
         }
         "draft.apply" => {
             "Session requests as one combo, or a dry run. JSON: {\"expected_revision\":N, \
-             \"requests\":[{\"op\":\"move\",...}], \"dry_run\":false, \"request_id\":\"...\"}."
+             \"requests\":[{\"op\":\"move\",...}], \"dry_run\":false, \"request_id\":\"...\"}. \
+             There are nearly 200 kinds, from split and add_text to set_freeze, set_matte and \
+             set_shape_corners; draft.query \"ops\" lists every one, so read it before you \
+             build by hand what one of them does, or say it cannot be done."
         }
         "draft.undo" => {
             "Restore the draft from before the last committed combo. Undo reaches back past \
@@ -1732,13 +1735,16 @@ fn description(name: &str) -> &'static str {
              {\"op\":\"untrack\",\"segment_id\":\"<clip id>\"}."
         }
         "catalog.search" => {
-            "Search the bundled effects, filters, transitions and animations by a word or \
-             two; an empty search lists them all. The answer says how many, then one \
-             \"<kind> <id> <name>\" a line: the id is what add_effect, add_filter, \
-             set_transition and set_animation take. A recipe effect's line ends with its \
+            "Search the bundled effects, filters, transitions, animations and fonts by a word or \
+             two, everyday names too (negative finds Invert); an empty search lists them all. \
+             Name the kind to see one alone (\"effect blur\", \"font wide\"). The answer \
+             says how many, then one \"<kind> <id> <name>\" a line, the closest first: the id is \
+             what add_effect, add_filter, set_transition and set_animation take, and a font's is \
+             the face add_text and set_text_font take. A recipe effect's line ends with its \
              controls (id, range, default) for set_effect_control and how long it runs on \
              its own clock (\"runs 3 s, fits\" takes set_effect_fit; \"runs without end\" \
-             does not). An \
+             does not). A control with \"keys: KFTypeEffectControl_<control>\" can be animated: \
+             key that name with key_values on the effect clip. An \
              animation's kind is its side: animation-in goes with set_animation kind in, \
              animation-out with out, animation-loop with loop or caption. One ending \
              (text only) moves letters and is refused on a shape, sticker or video clip."
@@ -3253,7 +3259,8 @@ fn unquoted(text: &str) -> &str {
 pub fn catalog_answer(ids: &[String]) -> String {
     if ids.is_empty() {
         "0 found (nothing matches; search one word, such as blur or dissolve, \
-         or nothing at all for the whole catalog)"
+         or nothing at all for the whole catalog; shapes, masks, text styling and other \
+         edits are requests: draft.query \"ops\" lists them)"
             .to_owned()
     } else {
         format!("{} found:\n{}", ids.len(), ids.join("\n"))

@@ -3,8 +3,8 @@
 //! its tile's picture.
 
 use cutlass_model::{
-    AnimType, Bubble, Draft, MaterialId, MaterialText, Micros, Segment, SegmentId, TimeRange,
-    Track, TrackFlag, TrackType,
+    AnimType, Bubble, Draft, MaterialId, MaterialText, Micros, Search, Segment, SegmentId,
+    TimeRange, Track, TrackFlag, TrackType, Words,
 };
 use cutlass_session::{Request, Session};
 
@@ -218,23 +218,16 @@ pub fn bubble_look_of(look: &TextLook) -> Option<&'static BubbleLook> {
     })
 }
 
-/// An item is shown when it is in `category` (any, when empty) and every
-/// word of `query` starts a word of its name or one of its categories,
-/// ignoring case.
+/// An item is shown when it is in `category` (any, when empty) and
+/// [`Search`] finds every word of `query` in its name or its categories.
 #[must_use]
 pub fn catalog_shows(name: &str, categories: &[&str], query: &str, category: &str) -> bool {
     if !category.is_empty() && !categories.contains(&category) {
         return false;
     }
-    let words: Vec<String> = std::iter::once(name)
-        .chain(categories.iter().copied())
-        .flat_map(str::split_whitespace)
-        .map(str::to_lowercase)
-        .collect();
-    query
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .all(|asked| words.iter().any(|word| word.starts_with(&asked)))
+    let groups: Vec<Words> = categories.iter().map(|group| Words::new(group)).collect();
+    let groups: Vec<&Words> = groups.iter().collect();
+    Search::new(query).rank(name, &[], &groups).is_some()
 }
 
 /// What one tile shows.

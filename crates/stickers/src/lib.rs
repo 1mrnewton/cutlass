@@ -14,6 +14,8 @@
 
 #![forbid(unsafe_code)]
 
+use cutlass_model::{Search, Words};
+
 mod bundled;
 mod draw;
 mod own;
@@ -109,19 +111,54 @@ const fn own(
 
 /// The drawn stickers, in shelf order; they need no download.
 pub const DRAWN: &[Sticker] = &[
-    own("heart", "Heart", "love like", draw::Shape::Heart),
-    own("star", "Star", "favourite gold", draw::Shape::Star),
+    own(
+        "heart",
+        "Heart",
+        "love like valentine romance wedding",
+        draw::Shape::Heart,
+    ),
+    own(
+        "star",
+        "Star",
+        "favourite favorite gold rating review",
+        draw::Shape::Star,
+    ),
     own(
         "sparkle",
         "Sparkle",
-        "shine magic new",
+        "shine magic new glitter twinkle",
         draw::Shape::Sparkle,
     ),
-    own("arrow", "Arrow", "point look here", draw::Shape::Arrow),
-    own("burst", "Burst", "wow pop boom", draw::Shape::Burst),
-    own("check", "Check", "tick yes done", draw::Shape::Check),
-    own("smile", "Smile", "happy face emoji", draw::Shape::Smile),
-    own("bolt", "Bolt", "lightning flash energy", draw::Shape::Bolt),
+    own(
+        "arrow",
+        "Arrow",
+        "point look here direction pointer",
+        draw::Shape::Arrow,
+    ),
+    own(
+        "burst",
+        "Burst",
+        "wow pop boom explosion comic sale",
+        draw::Shape::Burst,
+    ),
+    own(
+        "check",
+        "Check",
+        "tick yes done correct right ok",
+        draw::Shape::Check,
+    ),
+    own(
+        "smile",
+        "Smile",
+        "happy face emoji smiley laugh",
+        draw::Shape::Smile,
+    ),
+    own(
+        "bolt",
+        "Bolt",
+        "lightning flash energy electric power thunder",
+        draw::Shape::Bolt,
+    ),
 ];
 
 /// Every sticker the shelf offers, in shelf order: the drawn ones, then
@@ -146,19 +183,15 @@ pub fn sticker_of_file(file_name: &str) -> Option<&'static Sticker> {
         .find(|sticker| sticker.file_name() == file_name)
 }
 
-/// Stickers whose name or tags hold `query`, ignoring case. An empty
-/// query is every sticker.
+/// The stickers every word of `query` finds by name or tags, as
+/// [`Search`] matches words, the closest first. An empty query is every
+/// sticker, in shelf order.
 #[must_use]
 pub fn search(query: &str) -> Vec<&'static Sticker> {
-    let query = query.trim().to_lowercase();
-    stickers()
-        .into_iter()
-        .filter(|sticker| {
-            query.is_empty()
-                || sticker.name.to_lowercase().contains(&query)
-                || sticker.tags.contains(&query)
-        })
-        .collect()
+    let search = Search::new(query);
+    search.pick(stickers(), |search, sticker| {
+        search.rank(sticker.name, &[&Words::new(sticker.tags)], &[])
+    })
 }
 
 /// The sets the catalog holds, in its order: the shelf's categories.
@@ -173,8 +206,8 @@ pub fn sets() -> Vec<&'static str> {
     sets
 }
 
-/// The stickers of `set` (every set, when empty) whose name or tags hold
-/// `query`, ignoring case.
+/// The stickers of `set` (every set, when empty) that `query` finds, as
+/// [`search`] finds them.
 #[must_use]
 pub fn search_in(query: &str, set: &str) -> Vec<&'static Sticker> {
     search(query)
@@ -462,8 +495,12 @@ mod tests {
         assert_eq!(search("HEART")[0].id, "heart");
         assert_eq!(search("wow")[0].id, "burst");
         assert!(search("nothing like this").is_empty());
+        // Every word typed counts, in any order, and none inside another.
+        assert_eq!(search("boom wow")[0].id, "burst");
+        assert!(search("oom").iter().all(|item| item.id != "burst"));
         let fire: Vec<_> = search("fire").iter().map(|item| item.id).collect();
-        assert_eq!(fire, ["cutlass-anim-fire", "noto-anim-1f525", "noto-1f525"]);
+        // The one named just "Fire" comes before those with more to their name.
+        assert_eq!(fire, ["noto-1f525", "cutlass-anim-fire", "noto-anim-1f525"]);
         assert!(search("animated").iter().all(|item| item.animated()));
         if whole() {
             assert_eq!(search("Animated").len(), 26);

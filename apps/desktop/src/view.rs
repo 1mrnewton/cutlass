@@ -4754,10 +4754,7 @@ fn bin_cards(
             }
         }
         Shelf::Transitions => {
-            for offer in crate::shell::transition_offers() {
-                if !query.is_empty() && !offer.name.to_lowercase().contains(&query) {
-                    continue;
-                }
+            for offer in cutlass_editor::found_transitions(&query) {
                 cards.push(BinCard {
                     id: offer.card_id(),
                     name: offer.name.to_owned(),
@@ -4776,10 +4773,7 @@ fn bin_cards(
             }
         }
         Shelf::Effects => {
-            for effect in cutlass_editor::effect_cards() {
-                if !query.is_empty() && !effect.name.to_lowercase().contains(&query) {
-                    continue;
-                }
+            for effect in cutlass_editor::found_effects(&query) {
                 cards.push(effect_card(effect));
             }
         }
@@ -4795,10 +4789,7 @@ fn bin_cards(
             }
         }
         Shelf::Filters => {
-            for (id, name) in cutlass_editor::filter_cards() {
-                if !query.is_empty() && !name.to_lowercase().contains(&query) {
-                    continue;
-                }
+            for (id, name) in cutlass_editor::found_filters(&query) {
                 cards.push(BinCard {
                     id,
                     name: name.to_owned(),
@@ -15387,6 +15378,31 @@ mod tests {
     }
 
     #[test]
+    fn the_looks_are_searched_by_other_names_with_the_name_typed_first() {
+        let draft = cutlass_model::Draft::empty("draft");
+        let names = |shelf: Shelf, query: &str| -> Vec<String> {
+            let cards = top_cards(&draft, shelf, query);
+            cards.into_iter().map(|card| card.name).collect()
+        };
+        let has = |shelf: Shelf, query: &str, name: &str| {
+            let names = names(shelf, query);
+            assert!(
+                names.iter().any(|found| found == name),
+                "{query}: {names:?}"
+            );
+        };
+        has(Shelf::Effects, "negative", "Invert");
+        has(Shelf::Transitions, "whip", "Motion Blur Left");
+        has(Shelf::Filters, "black", "Noir");
+        assert_eq!(names(Shelf::Effects, "BLUR")[0], "Blur");
+        assert_eq!(names(Shelf::Transitions, "blur")[0], "Blur");
+        assert_eq!(
+            names(Shelf::Effects, "").len(),
+            cutlass_editor::effect_cards().len()
+        );
+    }
+
+    #[test]
     fn a_video_on_the_main_lane_is_a_media_card() {
         let mut draft = cutlass_model::Draft::empty("draft");
         let mut video = cutlass_model::MaterialVideo::new("mat");
@@ -15425,10 +15441,17 @@ mod tests {
         );
         assert_eq!(blends[0].meta, "0.5s");
         assert!(!blends[0].on_timeline);
-        // The dips, and Blur Dip.
-        assert_eq!(top_cards(&draft, Shelf::Transitions, "dip").len(), 3);
-        // The pushes, and Elastic Push.
-        assert_eq!(top_cards(&draft, Shelf::Transitions, "push").len(), 5);
+        // Those named so come first, then those only also known as that:
+        // the dips and Blur Dip, the pushes and Elastic Push.
+        for (query, named) in [("dip", 3), ("push", 5)] {
+            let found = top_cards(&draft, Shelf::Transitions, query);
+            let has: Vec<bool> = found
+                .iter()
+                .map(|card| card.name.to_lowercase().contains(query))
+                .collect();
+            assert!(has[..named].iter().all(|has| *has), "{query}");
+            assert!(!has[named..].contains(&true), "{query}");
+        }
         let layers = top_cards(&draft, Shelf::Adjustments, "");
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].id, cutlass_editor::ADJUSTMENT_CARD);
@@ -15451,8 +15474,12 @@ mod tests {
         assert_eq!(filters.len(), cutlass_effects::looks().len());
         assert_eq!(filters[0].name, cutlass_effects::looks()[0].name);
         assert_eq!(filters[0].look, CardLook::Picture(None));
-        // Noir and Neo Noir.
-        assert_eq!(top_cards(&draft, Shelf::Filters, "noir").len(), 2);
+        // Noir itself, Neo Noir, then Low Key, which goes by film noir.
+        let noir: Vec<String> = top_cards(&draft, Shelf::Filters, "noir")
+            .into_iter()
+            .map(|card| card.name)
+            .collect();
+        assert_eq!(noir, ["Noir", "Neo Noir", "Low Key"]);
     }
 
     #[test]
@@ -24953,8 +24980,8 @@ mod tests {
         assert_eq!(listed(&harness, "Search fonts"), 1);
         assert_eq!(listed(&harness, "shaping"), 1);
         assert_eq!(listed(&harness, "han kana"), 1);
-        // Typing a part of a name, in any case, leaves the faces with it.
-        harness.get_by_label("Search fonts").type_text("HAP");
+        // Typing the start of a name, in any case, leaves the faces with it.
+        harness.get_by_label("Search fonts").type_text("SHAP");
         harness.run_steps(3);
         assert_eq!(listed(&harness, "shaping"), 1);
         assert_eq!(listed(&harness, "han kana"), 0);

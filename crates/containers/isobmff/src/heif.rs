@@ -2,6 +2,7 @@
 //! with the codec; this crate returns the grid payload and the coded tiles.
 
 use cutlass_container::DisplayQuarter;
+use std::collections::BTreeMap;
 
 use crate::index::Sample;
 use crate::legacy::{Error, MediaKind, Stream, StreamParams, Timescale, VideoParams};
@@ -24,6 +25,10 @@ struct Item<'a> {
     width: u32,
     height: u32,
 }
+
+/// Where each item is in the list. The first item with an id is the one its
+/// location and properties belong to.
+type ById = BTreeMap<u32, usize>;
 
 pub fn parse_meta(
     payload: &[u8],
@@ -55,11 +60,15 @@ pub fn parse_meta(
             _ => {}
         }
     }
+    let mut by_id = BTreeMap::new();
+    for (index, item) in items.iter().enumerate() {
+        by_id.entry(item.id).or_insert(index);
+    }
     if let Some(payload) = iloc {
-        apply_iloc(&mut items, payload)?;
+        apply_iloc(&mut items, &by_id, payload)?;
     }
     if let Some(payload) = iprp {
-        parse_iprp(payload, &mut items, budget, depth)?;
+        parse_iprp(payload, &mut items, &by_id, budget, depth)?;
     }
     if items.is_empty() {
         return Ok(Vec::new());
@@ -255,7 +264,7 @@ fn parse_infe<'a>(payload: &[u8]) -> Result<Option<Item<'a>>, Error> {
     }))
 }
 
-fn apply_iloc(items: &mut [Item<'_>], payload: &[u8]) -> Result<(), Error> {
+fn apply_iloc(items: &mut [Item<'_>], by_id: &ById, payload: &[u8]) -> Result<(), Error> {
     let mut reader = Reader::new(payload, 0);
     let version = reader.u8()?;
     reader.skip(3)?;
@@ -294,7 +303,7 @@ fn apply_iloc(items: &mut [Item<'_>], payload: &[u8]) -> Result<(), Error> {
             let row = usize::from(index_size) + usize::from(offset_size) + usize::from(length_size);
             reader.skip(usize::from(rest) * row)?;
         }
-        if let Some(item) = items.iter_mut().find(|item| item.id == id) {
+        if let Some(item) = by_id.get(&id).and_then(|index| items.get_mut(*index)) {
             item.method = method;
             item.base = base;
             item.extent_count = extent_count;
@@ -307,6 +316,7 @@ fn apply_iloc(items: &mut [Item<'_>], payload: &[u8]) -> Result<(), Error> {
 fn parse_iprp<'a>(
     payload: &'a [u8],
     items: &mut [Item<'a>],
+    by_id: &ById,
     budget: &mut u32,
     depth: u32,
 ) -> Result<(), Error> {
@@ -321,7 +331,7 @@ fn parse_iprp<'a>(
         }
     }
     if !ipma.is_empty() {
-        apply_ipma(ipma, &properties, items)?;
+        apply_ipma(ipma, &properties, items, by_id)?;
     }
     Ok(())
 }
@@ -330,6 +340,7 @@ fn apply_ipma<'a>(
     payload: &[u8],
     properties: &[Atom<'a>],
     items: &mut [Item<'a>],
+    by_id: &ById,
 ) -> Result<(), Error> {
     let mut reader = Reader::new(payload, 0);
     let version = reader.u8()?;
@@ -367,7 +378,7 @@ fn apply_ipma<'a>(
                 height = u32::from_be_bytes([body[8], body[9], body[10], body[11]]);
             }
         }
-        if let Some(item) = items.iter_mut().find(|item| item.id == id) {
+        if let Some(item) = by_id.get(&id).and_then(|index| items.get_mut(*index)) {
             item.extradata = extradata;
             item.width = width;
             item.height = height;

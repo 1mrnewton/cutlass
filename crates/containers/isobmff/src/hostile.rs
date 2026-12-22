@@ -363,3 +363,15 @@ fn kinds_of_item_do_not_multiply_a_configuration() {
         }
     ));
 }
+
+#[test]
+fn item_rows_find_their_item_without_a_scan() {
+    // 100,000 items, and as many rows in each list that name none of them:
+    // twenty billion comparisons by scan.
+    let absent = 200_001..=300_000;
+    let rows: Vec<_> = absent.clone().map(|id| (id, 0, Vec::new())).collect();
+    let file = heif(1..=100_000, &[iloc(0, &rows), iprp(absent, b"x")]);
+    let started = std::time::Instant::now();
+    assert_eq!(refused(&file), Error::Missing { what: "moov" });
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}

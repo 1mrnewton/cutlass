@@ -834,10 +834,19 @@ impl Player for Headless {
 
 /// Run every job the project is waiting on to its end, as the window would
 /// over its frames: a clip with Remove BG is cut only once its matte is
-/// made, so a frame or a file drawn before would show it uncut.
+/// made, so a frame or a file drawn before would show it uncut. A job that
+/// lands may leave another clip's to start, so this ends only when a look
+/// for one starts none.
 fn settle(shell: &mut Shell) {
-    while shell.poll_job() {
-        std::thread::sleep(Duration::from_millis(10));
+    loop {
+        let mut ran = false;
+        while shell.poll_job() {
+            ran = true;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !ran {
+            return;
+        }
     }
 }
 

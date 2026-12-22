@@ -12,8 +12,12 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_effects::{Brush, Matting, MattingMode, Pick, PickClick, Stroke, segment_matting};
-use cutlass_eval::{MatteAsk, made_matte, matte_ask, matte_ask_with, subject_ask, subject_matting};
-use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId};
+use cutlass_encode::EncodeFactory;
+use cutlass_eval::{
+    MatteAsk, MissingMatte, made_matte, matte_ask, matte_ask_with, missing_mattes, subject_ask,
+    subject_matting,
+};
+use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId, TimeRange};
 use cutlass_session::Request;
 
 pub(super) use cutlass_picks::pick::{merge_pick, unit_of_clip};
@@ -476,44 +480,93 @@ impl Shell {
     }
 
     /// The first clip's matte the project lacks whose model is here, and
-    /// whether it is only for a body effect's subject.
+    /// whether it is only for a body effect's subject. Clips inside
+    /// compound clips count, all the way down.
     fn missing_matte(&self, root: &Path) -> Option<(MatteAsk, bool)> {
-        let draft = self.draft()?;
-        draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .filter_map(|segment| {
-                // Remove BG's matte, else the subject a body effect reads.
-                let own = segment_matting(draft, segment);
-                let matting = own.clone().or_else(|| subject_matting(draft, segment))?;
-                let here = match matting.mode {
-                    MattingMode::Auto => auto_model_here(),
-                    MattingMode::Custom => follow_model_here(),
-                };
-                if !here {
-                    return None;
+        missing_mattes(self.draft()?, root, None)
+            .into_iter()
+            .find(|missing| self.why_not_made(missing).is_none())
+            .map(|missing| (missing.ask, missing.body))
+    }
+
+    /// Why no job can make `missing`, `None` when one can. A subject found
+    /// as each frame is drawn needs none.
+    fn why_not_made(&self, missing: &MissingMatte) -> Option<NotMade> {
+        let here = match missing.ask.matting.mode {
+            MattingMode::Auto => auto_model_here(),
+            MattingMode::Custom => follow_model_here(),
+        };
+        if missing.body && super::subject::live() {
+            Some(NotMade::Live)
+        } else if !here {
+            Some(NotMade::NoModel)
+        } else if self.matte_failed.contains(&failure_key(&missing.ask)) {
+            Some(NotMade::Failed)
+        } else {
+            None
+        }
+    }
+
+    /// The mattes a picture of `draft` in `ranges` is drawn with that the
+    /// project lacks: those a job can make, and the clips it is drawn
+    /// uncut with because none can.
+    pub(super) fn mattes_wanted(
+        &self,
+        draft: &cutlass_model::Draft,
+        ranges: &[&TimeRange],
+    ) -> (Vec<MissingMatte>, Uncut) {
+        let (mut wanted, mut uncut) = (Vec::new(), Uncut::default());
+        let Some(root) = self.path.as_deref() else {
+            return (wanted, uncut);
+        };
+        for range in ranges {
+            for missing in missing_mattes(draft, root, Some(range)) {
+                match self.why_not_made(&missing) {
+                    None if !wanted.contains(&missing) => wanted.push(missing),
+                    None | Some(NotMade::Live) => {}
+                    Some(NotMade::NoModel) => {
+                        uncut.add(&missing, "the Remove BG model is not on this machine");
+                    }
+                    Some(NotMade::Failed) => uncut.add(&missing, "its matte could not be made"),
                 }
-                if own.is_some() {
-                    matte_ask(draft, Some(root), &segment.id)
-                        .ok()
-                        .map(|ask| (ask, false))
-                } else if super::subject::live() {
-                    // Found as each frame is drawn.
-                    None
-                } else {
-                    subject_ask(draft, Some(root), &segment.id)
-                        .ok()
-                        .map(|ask| (ask, true))
-                }
-            })
-            .find(|(ask, _)| {
-                made_matte(root, ask).is_none() && !self.matte_failed.contains(&failure_key(ask))
-            })
+            }
+        }
+        (wanted, uncut)
+    }
+
+    /// What makes a matte from a job's own thread.
+    pub(super) fn matte_maker(&self, root: PathBuf) -> MatteMaker {
+        MatteMaker {
+            readers: self.readers.clone(),
+            encoders: self.encoders.clone(),
+            root,
+        }
+    }
+
+    /// The mattes an export of `ranges` of `draft` makes before it draws.
+    pub(super) fn export_mattes(
+        &self,
+        draft: &cutlass_model::Draft,
+        ranges: &[&TimeRange],
+    ) -> ExportMattes {
+        let (wanted, uncut) = self.mattes_wanted(draft, ranges);
+        ExportMattes {
+            maker: self.path.clone().map(|root| self.matte_maker(root)),
+            wanted,
+            uncut,
+            made: false,
+            failed: Vec::new(),
+        }
+    }
+
+    /// Remember that the matte `ask` names could not be made, so it is not
+    /// tried again.
+    pub(super) fn hold_matte(&mut self, ask: &MatteAsk) {
+        self.matte_failed.insert(failure_key(ask));
     }
 
     /// Make `ask`'s matte on a job, which redraws the preview when it
-    /// lands. The GPU is used when this build has one; the CPU is slower.
+    /// lands.
     /// A `body` matte is only the person a body effect lights, and its job
     /// says so.
     fn start_matte(&mut self, root: PathBuf, ask: MatteAsk, body: bool) -> Result<(), ShellError> {
@@ -530,47 +583,9 @@ impl Shell {
                 "the {MATTE_JOB} model is not on this machine"
             )));
         }
-        let readers = self.readers.clone();
-        let encoders = self.encoders.clone();
-        let tried = failure_key(&ask);
+        let maker = self.matte_maker(root);
         self.start_job(label, move |progress| {
-            progress.stage("Loading the model");
-            let compute = crate::gpu_trust::compute();
-            let mut tell = |done: f32| {
-                progress.fraction(done);
-                !progress.cancelled()
-            };
-            let (auto_dir, follow_dir) = if custom {
-                (PathBuf::new(), dir)
-            } else {
-                (dir, PathBuf::new())
-            };
-            // A clip of only people is cut by the person finder body
-            // effects use, when it is here; every other by BiRefNet_lite.
-            let auto = cutlass_picks::jobs::AutoMatter::Routed {
-                people: super::subject::live_model_dir().unwrap_or_default(),
-                samples: cutlass_vision::ROUTE_SAMPLES,
-            };
-            let made = cutlass_picks::jobs::make_matte(
-                &auto_dir,
-                &auto,
-                &follow_dir,
-                cutlass_picks::jobs::FollowAt::TRAINED,
-                compute,
-                &readers,
-                &encoders,
-                &ask,
-                &root,
-                &mut || {
-                    progress.stage(if custom {
-                        "Following the subject"
-                    } else {
-                        "Finding the subject"
-                    });
-                },
-                &mut tell,
-            )
-            .map(|_| ());
+            let made = maker.make(&ask, progress);
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
                     shell.redraw_preview();
@@ -579,7 +594,7 @@ impl Shell {
                 Err(None) => Ok(()),
                 Err(Some(reason)) => {
                     cutlass_logger::error!("{label}: {reason}");
-                    shell.matte_failed.insert(tried);
+                    shell.hold_matte(&ask);
                     Err(ShellError::Unavailable(if body {
                         format!("the person could not be found: {reason}")
                     } else {
@@ -930,6 +945,174 @@ impl Shell {
         self.add_pick(painting.segment_id, pick, Vec::new())?;
         self.painting = None;
         Ok(())
+    }
+}
+
+/// Why no job is started for a matte the project lacks.
+enum NotMade {
+    /// Its clip's people are found as each frame is drawn.
+    Live,
+    NoModel,
+    /// A job tried and could not.
+    Failed,
+}
+
+/// Makes mattes on a job's thread: the Remove BG job's, or an export's
+/// that found one missing.
+pub(super) struct MatteMaker {
+    readers: cutlass_eval::ReaderFactory,
+    encoders: EncodeFactory,
+    root: PathBuf,
+}
+
+impl MatteMaker {
+    /// Make `ask`'s matte into the project, telling `progress` how it goes.
+    /// The GPU is used when this build has one; the CPU is slower.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be made, or `None` when the job was stopped.
+    pub(super) fn make(
+        &self,
+        ask: &MatteAsk,
+        progress: &crate::jobs::Progress,
+    ) -> Result<(), Option<String>> {
+        progress.stage("Loading the model");
+        let compute = crate::gpu_trust::compute();
+        let custom = ask.matting.mode == MattingMode::Custom;
+        let (auto_dir, follow_dir) = if custom {
+            (PathBuf::new(), model_dir(FOLLOW_FOLDER, FOLLOW_WEIGHTS))
+        } else {
+            (model_dir(AUTO_FOLDER, AUTO_WEIGHTS), PathBuf::new())
+        };
+        // A clip of only people is cut by the person finder body effects
+        // use, when it is here; every other by BiRefNet_lite.
+        let auto = cutlass_picks::jobs::AutoMatter::Routed {
+            people: super::subject::live_model_dir().unwrap_or_default(),
+            samples: cutlass_vision::ROUTE_SAMPLES,
+        };
+        cutlass_picks::jobs::make_matte(
+            &auto_dir,
+            &auto,
+            &follow_dir,
+            cutlass_picks::jobs::FollowAt::TRAINED,
+            compute,
+            &self.readers,
+            &self.encoders,
+            ask,
+            &self.root,
+            &mut || {
+                progress.stage(if custom {
+                    "Following the subject"
+                } else {
+                    "Finding the subject"
+                });
+            },
+            &mut |done| {
+                progress.fraction(done);
+                !progress.cancelled()
+            },
+        )
+        .map(|_| ())
+    }
+}
+
+/// The mattes an export lacks: made on its job before it draws, so no clip
+/// with Remove BG goes out whole unsaid.
+pub(super) struct ExportMattes {
+    maker: Option<MatteMaker>,
+    wanted: Vec<MissingMatte>,
+    uncut: Uncut,
+    made: bool,
+    failed: Vec<MatteAsk>,
+}
+
+impl ExportMattes {
+    /// Make each one. One that cannot be made is named by [`Self::land`]
+    /// and the export goes on; a stop ends the export.
+    pub(super) fn make(
+        mut self,
+        progress: &crate::jobs::Progress,
+    ) -> (Self, Result<(), cutlass_export::ExportError>) {
+        for missing in std::mem::take(&mut self.wanted) {
+            let Some(maker) = &self.maker else { break };
+            match maker.make(&missing.ask, progress) {
+                Ok(()) => self.made = true,
+                Err(None) => return (self, Err(cutlass_export::ExportError::Cancelled)),
+                Err(Some(reason)) => {
+                    cutlass_logger::error!("export: {MATTE_JOB}: {reason}");
+                    self.uncut.add(&missing, &reason);
+                    self.failed.push(missing.ask);
+                }
+            }
+        }
+        (self, Ok(()))
+    }
+
+    /// Keep what the export found: the mattes that failed are not tried
+    /// again, and the preview draws with those made. The clips it shows
+    /// uncut.
+    pub(super) fn land(self, shell: &mut Shell) -> Uncut {
+        for ask in &self.failed {
+            shell.hold_matte(ask);
+        }
+        if self.made {
+            shell.redraw_preview();
+        }
+        self.uncut
+    }
+}
+
+/// The clips a picture was drawn with their background still in, and those
+/// whose body effect found no one, for want of a matte.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Uncut {
+    /// Clips with Remove BG drawn whole.
+    pub clips: Vec<SegmentId>,
+    /// Clips whose person a body effect could not find.
+    pub people: Vec<SegmentId>,
+    /// Why the first of them has no matte.
+    pub reason: String,
+}
+
+impl Uncut {
+    /// Name `missing`'s clip, drawn without its matte because of `reason`.
+    pub(super) fn add(&mut self, missing: &MissingMatte, reason: &str) {
+        if self.is_empty() {
+            reason.clone_into(&mut self.reason);
+        }
+        let clips = if missing.body {
+            &mut self.people
+        } else {
+            &mut self.clips
+        };
+        if !clips.contains(&missing.segment_id) {
+            clips.push(missing.segment_id.clone());
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.clips.is_empty() && self.people.is_empty()
+    }
+}
+
+impl std::fmt::Display for Uncut {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut parts = Vec::new();
+        if !self.clips.is_empty() {
+            parts.push(format!(
+                "the background is still in {}",
+                super::offscreen::named(&self.clips)
+            ));
+        }
+        if !self.people.is_empty() {
+            parts.push(format!(
+                "a body effect found no one in {}",
+                super::offscreen::named(&self.people)
+            ));
+        }
+        write!(formatter, "{} ({})", parts.join(" and "), self.reason)
     }
 }
 

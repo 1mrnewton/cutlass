@@ -65,6 +65,7 @@ mod listen;
 mod masks;
 mod offscreen;
 
+pub use matting::Uncut;
 #[cfg(test)]
 pub(crate) use offscreen::tests::{
     absent, movie_middle_and_corner, still_middle_and_corner, vignette_draft,
@@ -1132,6 +1133,8 @@ pub struct Shell {
     offscreen: offscreen::Offscreen,
     /// The effect clips the last finished export left out of its picture.
     export_left_out: Option<LeftOut>,
+    /// The clips the last finished export shows uncut.
+    export_uncut: Uncut,
     /// The canvas shows a clip's earlier picture while the asked one decodes.
     preview_stale: bool,
     /// The revision of the open draft the picture on the canvas was drawn
@@ -1278,6 +1281,7 @@ impl Shell {
             gpu: None,
             offscreen: offscreen::Offscreen::Off,
             export_left_out: None,
+            export_uncut: Uncut::default(),
             preview_stale: false,
             shown_revision: std::cell::Cell::new(None),
             scrubbing: false,
@@ -8957,6 +8961,7 @@ impl Shell {
     pub fn export(&mut self, request: ExportRequest) -> Result<(), ShellError> {
         cutlass_logger::info!("export asked: {request:?}");
         self.export_left_out = None;
+        self.export_uncut = Uncut::default();
         self.open_offscreen();
         if request.codec == CodecId::Png {
             return self.export_png(request);
@@ -9046,6 +9051,14 @@ impl Shell {
         let mut mux = cutlass_still::StillMux::new();
         let mut device = SoftwareDevice::new();
         let left_out = self.left_out(draft, &[&export_request.range]);
+        // Written at once, so it cannot wait for a matte as a movie does.
+        let (waiting, uncut) = self.mattes_wanted(draft, &[&export_request.range]);
+        if let Some(matte) = waiting.first() {
+            return Err(ShellError::Unavailable(format!(
+                "the background of {} is still being removed; export the frame again once it is",
+                matte.segment_id
+            )));
+        }
         cutlass_export::export(
             cutlass_export::ExportRun {
                 draft,
@@ -9071,6 +9084,7 @@ impl Shell {
         };
         write_replaced(&request.path, bytes)?;
         self.export_left_out = left_out;
+        self.export_uncut = uncut;
         Ok(())
     }
 
@@ -9281,6 +9295,7 @@ impl Shell {
             })
             .collect();
         let left_out = self.left_out(&plan.draft, &pictures);
+        let mattes = self.export_mattes(&plan.draft, &pictures);
         let first = plan.paths().into_iter().next().unwrap_or_default();
         let name = first
             .file_name()
@@ -9295,8 +9310,14 @@ impl Shell {
             cutlass_gif::register_encoders(&mut gifs);
             cutlass_webp::register_encoders(&mut gifs);
             let steps = plan.outputs.len().max(1);
-            let mut written = Ok(());
-            for (step, output) in plan.outputs.iter().enumerate() {
+            // A clip with Remove BG is cut only once its matte is made.
+            let (mattes, mut written) = mattes.make(progress);
+            let outputs = if written.is_ok() {
+                plan.outputs.as_slice()
+            } else {
+                &[]
+            };
+            for (step, output) in outputs.iter().enumerate() {
                 let path = output.path();
                 let file = path
                     .file_name()
@@ -9381,14 +9402,16 @@ impl Shell {
             }
             Box::new(move |shell: &mut Shell| {
                 let written = written.map_err(export_failure);
+                let uncut = mattes.land(shell);
                 // An export the assistant asked for is answered from what
                 // became of this job, not from whatever the window shows
                 // when the assistant next asks.
-                shell.agent_export_landed(&first, written.as_ref(), left_out.as_ref());
+                shell.agent_export_landed(&first, written.as_ref(), left_out.as_ref(), &uncut);
                 written?;
-                shell.set_notice(format!("Exported {name}"));
+                shell.set_notice(done_notice(&format!("Exported {name}"), &uncut));
                 shell.exported = Some(first);
                 shell.export_left_out = left_out;
+                shell.export_uncut = uncut;
                 Ok(())
             })
         })
@@ -9561,32 +9584,40 @@ impl Shell {
         let encoders = self.encoders.clone();
         let fonts = Arc::clone(&self.face);
         self.export_left_out = None;
+        self.export_uncut = Uncut::default();
         self.open_offscreen();
         let gpu = self.export_gpu();
-        let left_out = self.left_out(&draft, &[&TimeRange::new(time.0, 1)]);
+        let at = TimeRange::new(time.0, 1);
+        let left_out = self.left_out(&draft, &[&at]);
+        let mattes = self.export_mattes(&draft, &[&at]);
         let destination = path.to_path_buf();
         self.exported = None;
         self.start_job("Still", move |progress| {
+            let (mattes, ready) = mattes.make(progress);
             progress.stage(&format!("Writing {name}"));
             let renderer = gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
-            let written = cutlass_export::write_still(
-                &cutlass_export::MovieSources {
-                    draft: &draft,
-                    root: root.as_deref(),
-                    readers: &readers,
-                    fonts: &*fonts,
-                    renderer: renderer.as_ref(),
-                    encoders: &encoders,
-                },
-                time,
-                format,
-                &destination,
-            );
+            let written = ready.and_then(|()| {
+                cutlass_export::write_still(
+                    &cutlass_export::MovieSources {
+                        draft: &draft,
+                        root: root.as_deref(),
+                        readers: &readers,
+                        fonts: &*fonts,
+                        renderer: renderer.as_ref(),
+                        encoders: &encoders,
+                    },
+                    time,
+                    format,
+                    &destination,
+                )
+            });
             Box::new(move |shell: &mut Shell| {
+                let uncut = mattes.land(shell);
                 written.map_err(export_failure)?;
-                shell.set_notice(format!("Saved {name}"));
+                shell.set_notice(done_notice(&format!("Saved {name}"), &uncut));
                 shell.exported = Some(destination);
                 shell.export_left_out = left_out;
+                shell.export_uncut = uncut;
                 Ok(())
             })
         })
@@ -10126,6 +10157,15 @@ fn playhead_frame(rate: FrameRate, playhead: Micros) -> Result<TimeRange, ShellE
         .filter(|span| *span > 0)
         .ok_or_else(|| ShellError::Unavailable("the playhead is not a frame".to_owned()))?;
     Ok(TimeRange::new(start.0, duration))
+}
+
+/// `done`, and what the file shows uncut when it does.
+fn done_notice(done: &str, uncut: &Uncut) -> String {
+    if uncut.is_empty() {
+        done.to_owned()
+    } else {
+        format!("{done}, but {uncut}")
+    }
 }
 
 fn export_failure(error: cutlass_export::ExportError) -> ShellError {

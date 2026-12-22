@@ -361,6 +361,7 @@ impl Shell {
         path: &std::path::Path,
         written: Result<&(), &super::ShellError>,
         left_out: Option<&crate::shell::LeftOut>,
+        uncut: &super::Uncut,
     ) {
         let Some(export) = self.agent_export.as_mut() else {
             return;
@@ -369,7 +370,7 @@ impl Shell {
             return;
         }
         export.done = Some(match written {
-            Ok(()) => Ok(super::offscreen::wrote(&export.path, left_out)),
+            Ok(()) => Ok(super::offscreen::wrote(&export.path, left_out, uncut)),
             Err(error) => Err(error.to_string()),
         });
     }
@@ -456,8 +457,9 @@ impl Shell {
         let time = time_us.map_or(self.playhead, Micros);
         self.open_offscreen();
         let draft = self.session_draft()?;
-        let missing = self
-            .left_out(draft, &[&TimeRange::new(time.0, 1)])
+        let at = TimeRange::new(time.0, 1);
+        let mut missing = self
+            .left_out(draft, &[&at])
             .map(|left_out| {
                 format!(
                     "{left_out}. Effects are drawn on a GPU, and none could be opened on this \
@@ -465,6 +467,21 @@ impl Shell {
                 )
             })
             .unwrap_or_default();
+        // A clip still waiting for its matte is drawn whole: say so, or its
+        // background looks meant.
+        let (waiting, mut uncut) = self.mattes_wanted(draft, &[&at]);
+        for matte in &waiting {
+            uncut.add(
+                matte,
+                "its matte is still being made; look again in a while",
+            );
+        }
+        if !uncut.is_empty() {
+            if !missing.is_empty() {
+                missing.push(' ');
+            }
+            missing.push_str(&format!("In it {uncut}."));
+        }
         let (width, height, bytes) = cutlass_export::look_picture(
             &cutlass_export::MovieSources {
                 draft,

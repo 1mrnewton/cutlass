@@ -15469,8 +15469,12 @@ mod tests {
         assert_eq!(filters.len(), cutlass_effects::looks().len());
         assert_eq!(filters[0].name, cutlass_effects::looks()[0].name);
         assert_eq!(filters[0].look, CardLook::Picture(None));
-        // Noir and Neo Noir.
-        assert_eq!(top_cards(&draft, Shelf::Filters, "noir").len(), 2);
+        // Noir itself, Neo Noir, then Low Key, which goes by film noir.
+        let noir: Vec<String> = top_cards(&draft, Shelf::Filters, "noir")
+            .into_iter()
+            .map(|card| card.name)
+            .collect();
+        assert_eq!(noir, ["Noir", "Neo Noir", "Low Key"]);
     }
 
     #[test]

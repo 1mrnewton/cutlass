@@ -66,6 +66,9 @@ pub const MAX_RANDOM_ACCESS_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 /// returned.
 pub const MAX_HELD_PACKETS: usize = 4096;
 
+/// Bytes those packets may hold together. The oldest are dropped past it.
+pub const MAX_HELD_BYTES: usize = 32 * 1024 * 1024;
+
 /// Bytes the PES buffers and pending access units of all tracks may hold
 /// together. One access unit is still capped by `Limits::max_packet_bytes`.
 pub const MAX_BUFFERED_BYTES: usize = 96 * 1024 * 1024;

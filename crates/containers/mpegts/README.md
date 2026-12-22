@@ -54,7 +54,7 @@ Codecs, by PMT `stream_type`:
 3. frames that one access unit and, if it is a keyframe, walks the stream's later PES packets up to the target, reading each header and at most 64 KiB of payload, enough to classify its first picture. A keyframe the muxer left unmarked moves the landing to it: an MP4 sync-sample table can list fewer keyframes than the bitstream holds (2 of the 40 local movies do), and a remux marks only the listed ones. The preroll is the PES packets from the landing whose PTS is before the target;
 4. otherwise (an audio stream, no mark, or the marked unit is not a keyframe: the indicator is only a hint) frames forward from the bisection's position, starting further back while no keyframe comes before the target, doubling from 1 MiB at most 24 times, and lands on the last keyframe not past the target. Audio takes this path because FFmpeg packs several frames in one PES packet, so a marked PES start can sit up to a PES packet before the frame that holds the target.
 
-Reading resumes at the transport packet that started the landing's PES packet. Packets of other streams framed before the landing are held (at most 4096) and returned right after it. A failed seek leaves the read position where it was. `last_seek()` reports the bytes, probes, runs, units and headers the last seek cost. A forward input cannot seek.
+Reading resumes at the transport packet that started the landing's PES packet. Packets of other streams framed before the landing are held (at most 4096, of at most 32 MiB together) and returned right after it. A failed seek leaves the read position where it was. `last_seek()` reports the bytes, probes, runs, units and headers the last seek cost. A forward input cannot seek.
 
 ## Limits
 
@@ -71,7 +71,7 @@ Every buffer is bounded. The `Limits` given to `open_limited` and in `MuxOptions
 | `MAX_SEEK_PROBES`, `MAX_PROBE_WINDOW_BYTES` | 64, 4 MiB | the bisection |
 | `MAX_RANDOM_ACCESS_SCAN_BYTES` | 64 MiB | the header-only scan back for a marked keyframe |
 | `MAX_SEEK_WIDENINGS` | 24 | the fallback's doubling steps |
-| `MAX_HELD_PACKETS` | 4096 | other streams' packets held after a seek |
+| `MAX_HELD_PACKETS`, `MAX_HELD_BYTES` | 4096, 32 MiB | other streams' packets held after a seek |
 | `MAX_BUFFERED_BYTES` | 96 MiB | PES buffers and pending units of all tracks together; past it the largest is dropped and `shed()` counts it |
 | `MAX_PARAMS_BYTES`, `MAX_PARAMS_PES` | 1 MiB, 64 | what open keeps to learn a stream's parameters |
 

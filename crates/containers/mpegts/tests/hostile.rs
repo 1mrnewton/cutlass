@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use cutlass_container::{Demux, OpenError, SeekTo};
-use cutlass_mpegts::TsDemux;
 use cutlass_mpegts::crc::crc32;
+use cutlass_mpegts::{MAX_HELD_BYTES, TsDemux};
 
 const FIXTURE: &[u8] = include_bytes!("fixtures/h264_aac.ts");
 
@@ -223,4 +223,40 @@ fn a_seek_reads_the_start_of_each_picture_once() {
     let cost = demux.last_seek();
     assert!(cost.head_bytes > 500_000, "{cost:?}");
     assert!(cost.head_bytes <= length, "{cost:?}");
+}
+
+#[test]
+fn packets_held_after_a_seek_are_bounded_by_their_bytes() {
+    let (mut sought, mut other) = (Writer::new(0x100), Writer::new(0x101));
+    let mut bytes = tables(&[0x100, 0x101]);
+    for index in 0..20 {
+        sought.pes(90_000 + index * 3600, &idr(100), true);
+    }
+    bytes.append(&mut sought.out);
+    // Two thirds more than may be held, before the landing's end is seen.
+    let picture = idr(1 << 20);
+    let pictures = 5 * (MAX_HELD_BYTES >> 20) as u64 / 3;
+    for index in 0..pictures {
+        other.pes(90_000 + index * 3600, &picture, true);
+        bytes.append(&mut other.out);
+    }
+    sought.pes(90_000 + 20 * 3600, &idr(100), true);
+    bytes.append(&mut sought.out);
+    let mut demux = open(bytes);
+    let landing = demux.seek(SeekTo {
+        track: 0x100,
+        time: 90_000 + 19 * 3600,
+        end: Some(i64::MAX),
+    });
+    assert!(landing.is_ok(), "{landing:?}");
+    let first = demux.read_packet().expect("read").expect("landing");
+    assert_eq!(first.stream(), 0x100);
+    assert!(demux.held_dropped() > 0);
+    let mut held = 0;
+    while let Some(packet) = demux.read_packet().expect("read") {
+        held += packet.bytes().len();
+    }
+    // What was held, and at most one picture framed after the landing.
+    assert!(held <= MAX_HELD_BYTES + (2 << 20), "{held} bytes");
+    assert!(held >= MAX_HELD_BYTES / 2, "{held} bytes");
 }

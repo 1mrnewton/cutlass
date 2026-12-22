@@ -58,9 +58,9 @@ use cutlass_container::{
 
 use crate::es::{HeadScan, Unit, unknown};
 use crate::limits::{
-    MAX_BUFFERED_BYTES, MAX_HELD_PACKETS, MAX_OPEN_SCAN_BYTES, MAX_PROBE_WINDOW_BYTES,
-    MAX_RANDOM_ACCESS_SCAN_BYTES, MAX_SEEK_PROBES, MAX_SEEK_RESYNC_BYTES, MAX_SEEK_WIDENINGS,
-    MAX_TAIL_SCAN_BYTES,
+    MAX_BUFFERED_BYTES, MAX_HELD_BYTES, MAX_HELD_PACKETS, MAX_OPEN_SCAN_BYTES,
+    MAX_PROBE_WINDOW_BYTES, MAX_RANDOM_ACCESS_SCAN_BYTES, MAX_SEEK_PROBES, MAX_SEEK_RESYNC_BYTES,
+    MAX_SEEK_WIDENINGS, MAX_TAIL_SCAN_BYTES,
 };
 use crate::packet::{self, PAT_PID, PacketSize};
 use crate::pes::pes_times;
@@ -220,6 +220,8 @@ pub struct TsDemux<R> {
     streams: Vec<Stream>,
     ready: VecDeque<(usize, Unit)>,
     held: VecDeque<(usize, Unit)>,
+    /// Bytes of the units in `held`.
+    held_bytes: usize,
     skip: Option<Skip>,
     start: i64,
     end: Option<i64>,
@@ -371,6 +373,7 @@ impl<R: Read + Seek> TsDemux<R> {
             streams,
             ready: VecDeque::new(),
             held: VecDeque::new(),
+            held_bytes: 0,
             skip: None,
             start,
             end,
@@ -869,6 +872,7 @@ impl<R: Read + Seek> TsDemux<R> {
             .set(Some(landing.dts.unwrap_or(landing.pts)));
         self.ready.clear();
         self.held.clear();
+        self.held_bytes = 0;
         self.finished = false;
         self.skip = Some(Skip {
             track,
@@ -980,6 +984,7 @@ impl<R: Read> TsDemux<R> {
         self.pipeline.reset();
         self.ready.clear();
         self.held.clear();
+        self.held_bytes = 0;
         self.skip = None;
         self.finished = true;
     }
@@ -989,6 +994,7 @@ impl<R: Read> TsDemux<R> {
             if self.skip.is_none()
                 && let Some(held) = self.held.pop_front()
             {
+                self.held_bytes = self.held_bytes.saturating_sub(held.1.bytes.len());
                 return Ok(Some(held));
             }
             if let Some((index, unit)) = self.ready.pop_front() {
@@ -996,11 +1002,18 @@ impl<R: Read> TsDemux<R> {
                     return Ok(Some((index, unit)));
                 };
                 if index != skip.track {
-                    if self.held.len() >= MAX_HELD_PACKETS {
-                        self.held.pop_front();
+                    self.held_bytes = self.held_bytes.saturating_add(unit.bytes.len());
+                    self.held.push_back((index, unit));
+                    // The one just added stays: a packet has its own cap.
+                    while self.held.len() > MAX_HELD_PACKETS
+                        || (self.held_bytes > MAX_HELD_BYTES && self.held.len() > 1)
+                    {
+                        let Some((_, oldest)) = self.held.pop_front() else {
+                            break;
+                        };
+                        self.held_bytes = self.held_bytes.saturating_sub(oldest.bytes.len());
                         self.held_dropped += 1;
                     }
-                    self.held.push_back((index, unit));
                     continue;
                 }
                 let landed =

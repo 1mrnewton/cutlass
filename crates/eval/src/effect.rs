@@ -15,6 +15,7 @@
 //! this pass.
 
 use cutlass_compositor::{ComposeError, Device, Extent, Frame, submit};
+use cutlass_effects::clip_aspect;
 use cutlass_effects::recipe as find_recipe;
 use cutlass_effects::{
     ADJUSTMENT, Block, Colour, EffectSource, PackageKind, PackageStore, Step, animation_package_id,
@@ -25,10 +26,10 @@ use cutlass_model::{
 };
 use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample, rgba_len};
 
-use crate::EvalError;
 use crate::canvas::project_canvas;
 use crate::gpu::{GpuLayer, GpuSource, SelectionCut};
 use crate::media::{clip_frame, selection_frame};
+use crate::{EdgeField, EvalError};
 
 /// Where a layer keyed `(layer, track_index, segment_index)` is drawn, its
 /// layer from [`cutlass_model::PaintLayers`]: the order
@@ -44,9 +45,22 @@ pub(crate) struct StackLayer<'a> {
     source: &'a dyn PictureSource,
     /// How the clip's depth runs across the canvas as drawn, when known.
     depth: Option<[f64; 3]>,
-    /// In a transition: each side was cut by its own masks before the
-    /// mix, so the clip's masks are not run over the mix again.
-    mixed: bool,
+    /// What each side of a transition had before the two were mixed.
+    done: Done,
+    /// The clip's round corners and border as drawn, when it has some.
+    edge: Option<EdgeField>,
+}
+
+/// How much of a clip's own work its picture already has. In a transition
+/// each side is cut by its own masks before the mix, so the clip's masks
+/// are not run over the mix again; and when a side has round corners or a
+/// border, each side has its colour work and selection by then too, as
+/// they run under the border.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Done {
+    Nothing,
+    Masks,
+    All,
 }
 
 impl<'a> StackLayer<'a> {
@@ -62,7 +76,8 @@ impl<'a> StackLayer<'a> {
             segment_index,
             source,
             depth: None,
-            mixed: false,
+            done: Done::Nothing,
+            edge: None,
         }
     }
 
@@ -71,9 +86,14 @@ impl<'a> StackLayer<'a> {
         Self { depth, ..self }
     }
 
-    /// A clip in a transition, whose two sides carry their own masks.
-    pub(crate) fn mixed(self, mixed: bool) -> Self {
-        Self { mixed, ..self }
+    /// With what its picture already has of the clip's own work.
+    pub(crate) fn done(self, done: Done) -> Self {
+        Self { done, ..self }
+    }
+
+    /// With the clip's round corners and border.
+    pub(crate) fn with_edge(self, edge: Option<EdgeField>) -> Self {
+        Self { edge, ..self }
     }
 }
 
@@ -130,10 +150,12 @@ pub(crate) fn present<D: Device>(
             !matches!(
                 clip_filter(draft, layer.track_index, layer.segment_index),
                 ClipFilter::None
-            ) || clip_adjust(draft, layer.track_index, layer.segment_index, time).is_some()
-                || (!layer.mixed
+            ) || (layer.done != Done::All
+                && (clip_adjust(draft, layer.track_index, layer.segment_index, time).is_some()
+                    || layer.edge.is_some()
+                    || clip_has_selection(draft, layer.track_index, layer.segment_index)))
+                || (layer.done == Done::Nothing
                     && !clip_masks(draft, layer.track_index, layer.segment_index).is_empty())
-                || clip_has_selection(draft, layer.track_index, layer.segment_index)
         });
     let canvas = project_canvas(
         draft.canvas_config.background.as_deref(),
@@ -330,18 +352,14 @@ fn push_visual<'a, D: Device>(
 }
 
 /// Whether `layer` lands as it is sampled: no colour work, mask,
-/// selection or defocus of its own.
+/// selection, edge or defocus of its own left to do.
 fn plain<D: Device>(pass: &Pass<'_, D>, layer: &StackLayer<'_>, segment: &Segment) -> bool {
-    clip_adjust(
-        pass.draft,
-        layer.track_index,
-        layer.segment_index,
-        pass.time,
-    )
-    .is_none()
-        && (layer.mixed
-            || clip_masks(pass.draft, layer.track_index, layer.segment_index).is_empty())
-        && !cutlass_effects::segment_has_selection(pass.draft, segment)
+    let (track, place) = (layer.track_index, layer.segment_index);
+    (layer.done == Done::All
+        || (clip_adjust(pass.draft, track, place, pass.time).is_none()
+            && layer.edge.is_none()
+            && !cutlass_effects::segment_has_selection(pass.draft, segment)))
+        && (layer.done != Done::Nothing || clip_masks(pass.draft, track, place).is_empty())
         && pass
             .defocus
             .and_then(|defocus| defocus.field(pass.draft, segment, pass.time, layer.depth))
@@ -356,22 +374,7 @@ fn worked<D: Device>(pass: &Pass<'_, D>, layer: &StackLayer<'_>, unary: bool) ->
     let segment = segment(draft, layer.track_index, layer.segment_index)?;
     let time = pass.time;
     let input = sample_cpu(layer.source, time)?;
-    let input = match clip_adjust(draft, layer.track_index, layer.segment_index, time) {
-        Some(adjust) => adjusted_in(&adjust, input, time, draft, segment),
-        None => input,
-    };
-    let input =
-        if layer.mixed || clip_masks(draft, layer.track_index, layer.segment_index).is_empty() {
-            input
-        } else {
-            let drawn = drawn_masks(draft, segment, cutlass_effects::MASK, time);
-            masked(&drawn, draft, segment, input, time)
-        };
-    // Decoded once for this frame, not once per sample.
-    let input = match cutlass_effects::segment_selection(draft, segment) {
-        Some(selection) => selected(&selection, draft, segment, input, time),
-        None => input,
-    };
+    let input = own_worked(draft, segment, input, time, layer.done, layer.edge.as_ref());
     let input = if unary {
         apply_unary(pass.store, draft, segment, input, pass.extent, time)
     } else {
@@ -607,17 +610,21 @@ pub(crate) fn clip_package(
 /// A drawn clip's own colour work, mask and selection at `time` as GPU
 /// layers over that clip alone, in the order the CPU runs them: the colour
 /// kept to its colour mask, then the mask, then the selection. A cut whose
-/// clip has no frame on the canvas is left out, as the CPU leaves it. A
-/// clip in a transition (`mixed`) has no mask pass: each side was cut by
-/// its own masks before the mix.
+/// clip has no frame on the canvas is left out, as the CPU leaves it. With
+/// an `edge`, that comes after the selection and before the mask. What is
+/// already `done`, for a clip in a transition, is left out.
 pub(crate) fn clip_passes(
     draft: &Draft,
     time: Micros,
     extent: Extent,
     track_index: usize,
     segment_index: usize,
-    mixed: bool,
+    done: Done,
+    edge: Option<EdgeField>,
 ) -> Vec<GpuLayer> {
+    if done == Done::All {
+        return Vec::new();
+    }
     let Some(segment) = segment(draft, track_index, segment_index) else {
         return Vec::new();
     };
@@ -633,11 +640,16 @@ pub(crate) fn clip_passes(
             height,
         ));
     }
+    let edge = edge.map(|edge| GpuLayer::cut(GpuSource::Edge(edge), width, height));
     if clip_frame(draft, segment, time, (width, height)).is_none() {
+        passes.extend(edge);
         return passes;
     }
-    if !mixed {
-        passes.extend(own_mask_pass(draft, segment, time, extent));
+    let mut mask = (done == Done::Nothing)
+        .then(|| own_mask_pass(draft, segment, time, extent))
+        .flatten();
+    if edge.is_none() {
+        passes.extend(mask.take());
     }
     // A selection is measured on the media's whole frame, which a fill or
     // a crop shows only part of.
@@ -659,6 +671,8 @@ pub(crate) fn clip_passes(
             height,
         ));
     }
+    passes.extend(edge);
+    passes.extend(mask);
     passes
 }
 
@@ -679,7 +693,11 @@ pub(crate) fn own_mask_pass(
     #[allow(clippy::cast_possible_truncation)]
     let frame = frame.0.map(|value| value as f32);
     Some(GpuLayer::cut(
-        GpuSource::Cut(cutlass_effects::CanvasMasks { masks, frame }),
+        GpuSource::Cut(cutlass_effects::CanvasMasks {
+            masks,
+            frame,
+            aspect: clip_aspect(draft, segment, time),
+        }),
         extent.width,
         extent.height,
     ))
@@ -891,6 +909,8 @@ fn frost_mask(
     let mut mask = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Pen);
     mask.width = 1.0;
     mask.height = 1.0;
+    // It fills the shape's own box, so there is nothing to keep true.
+    mask.true_shape = false;
     // Drawn about as large as the shape itself, not as the canvas.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let drawn = |side: f64| side.abs().ceil().clamp(1.0, f64::from(u16::MAX)) as u32;
@@ -898,6 +918,7 @@ fn frost_mask(
         &cutlass_effects::MaskArt::Pen { points },
         &mask,
         (drawn(width), drawn(height)),
+        1.0,
     )?;
     let frame = clip_frame(draft, segment, time, (extent.width, extent.height))?;
     #[allow(clippy::cast_possible_truncation)]
@@ -908,6 +929,7 @@ fn frost_mask(
             art: Some(art),
         }],
         frame,
+        aspect: 1.0,
     })
 }
 
@@ -1263,7 +1285,11 @@ fn effect_mask(
     let frame = clip_frame(draft, segment, time, (extent.width, extent.height))?;
     #[allow(clippy::cast_possible_truncation)]
     let frame = frame.0.map(|value| value as f32);
-    Some(cutlass_effects::CanvasMasks { masks, frame })
+    Some(cutlass_effects::CanvasMasks {
+        masks,
+        frame,
+        aspect: clip_aspect(draft, segment, time),
+    })
 }
 
 /// `segment`'s masks of `kind` as their keys move them at `time`, each
@@ -1278,13 +1304,14 @@ pub(crate) fn drawn_masks(
         u32::try_from(draft.canvas_config.width).unwrap_or(1),
         u32::try_from(draft.canvas_config.height).unwrap_or(1),
     );
+    let aspect = clip_aspect(draft, segment, time);
     cutlass_effects::listed_masks(draft, segment, kind)
         .iter()
         .map(|listed| {
             let mask = listed.at(segment, &draft.keyframe_graph_list, time);
             let art = listed
                 .art_at(segment, &draft.keyframe_graph_list, time)
-                .and_then(|art| crate::mask_art::art_picture(&art, &mask, canvas));
+                .and_then(|art| crate::mask_art::art_picture(&art, &mask, canvas, aspect));
             cutlass_effects::DrawnMask { mask, art }
         })
         .collect()
@@ -1479,6 +1506,44 @@ fn selected(
     CpuBytes::new(width, height, rgba).unwrap_or(input)
 }
 
+/// `input`, a canvas-sized picture of `segment` at `time`, with what is
+/// not `done` of its own work: its colour work, its masks and its
+/// selection. With an `edge`, that comes after the colour work and the
+/// selection, so a grade or a cut-out leaves the border whole, and before
+/// the masks, which cut the finished card.
+pub(crate) fn own_worked(
+    draft: &Draft,
+    segment: &Segment,
+    input: CpuBytes,
+    time: Micros,
+    done: Done,
+    edge: Option<&EdgeField>,
+) -> CpuBytes {
+    if done == Done::All {
+        return input;
+    }
+    let colour = cutlass_effects::segment_colour_at(draft, segment, time);
+    let input = if colour.is_identity() {
+        input
+    } else {
+        adjusted_in(&colour, input, time, draft, segment)
+    };
+    // Decoded once for this frame, not once per sample.
+    let selection = cutlass_effects::segment_selection(draft, segment);
+    let selected = |input| match &selection {
+        Some(selection) => selected(selection, draft, segment, input, time),
+        None => input,
+    };
+    let masked = |input| match done {
+        Done::Nothing => own_masked(draft, segment, input, time),
+        Done::Masks | Done::All => input,
+    };
+    match edge {
+        Some(edge) => masked(edge.apply(selected(input))),
+        None => selected(masked(input)),
+    }
+}
+
 /// `input`, a canvas-sized picture of `segment` at `time`, cut by the
 /// clip's own masks then, as it is drawn: one side of a transition, cut
 /// before the two are mixed.
@@ -1509,8 +1574,9 @@ fn masked(
         return input;
     };
     let mut rgba = input.rgba().to_vec();
+    let aspect = clip_aspect(draft, segment, time);
     #[allow(clippy::cast_possible_truncation)]
-    cutlass_effects::apply_drawn(masks, &mut rgba, width, |x, y| {
+    cutlass_effects::apply_drawn(masks, aspect, &mut rgba, width, |x, y| {
         let (u, v) = frame.apply(f64::from(x), f64::from(y))?;
         Some((u as f32, v as f32))
     });
@@ -1535,8 +1601,9 @@ fn adjusted_in(
     let before = input.rgba().to_vec();
     let after = adjusted(colour, input, time);
     let mut rgba = after.rgba().to_vec();
+    let aspect = clip_aspect(draft, segment, time);
     #[allow(clippy::cast_possible_truncation)]
-    cutlass_effects::limit_drawn(&masks, &before, &mut rgba, width, |x, y| {
+    cutlass_effects::limit_drawn(&masks, aspect, &before, &mut rgba, width, |x, y| {
         let (u, v) = frame.apply(f64::from(x), f64::from(y))?;
         Some((u as f32, v as f32))
     });

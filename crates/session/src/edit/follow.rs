@@ -8,7 +8,7 @@
 //! `video_tracking` record that each follower lists. A clip's mask can
 //! follow instead, from the path in that clip's own frame.
 
-use cutlass_effects::{COLOR_MASK, MASK, Mask, MaskShape};
+use cutlass_effects::{COLOR_MASK, MASK, Mask, MaskShape, clip_aspect};
 use cutlass_model::{
     Draft, FollowWith, MASK_KEYS, MaterialId, MaterialRef, Micros, POSE_KEYS, RawMaterial, Segment,
     SegmentId, TrackPath, TrackType, VIDEO_TRACKING, clip_at, mask_key, put_key,
@@ -191,7 +191,8 @@ fn list_record(segment: &mut Segment, trackings: &[RawMaterial], tracking_id: &M
 }
 
 /// The target's box in one frame of a clip's own frame: its middle, its
-/// turn in degrees (unwrapped), and half its width and height.
+/// turn in degrees (unwrapped), and half its width and height, all in the
+/// units the mask that follows it is turned in.
 #[derive(Clone, Copy, Debug)]
 struct BoxPose {
     middle: (f64, f64),
@@ -199,11 +200,14 @@ struct BoxPose {
     half: (f64, f64),
 }
 
-fn box_poses(path: &TrackPath) -> Option<Vec<BoxPose>> {
+/// The box in each frame of `path`, its clip half `across` wide and `up`
+/// tall ([`Mask::halves`]), so a box turned on a clip that is not square
+/// keeps its size and its turn is the one seen.
+fn box_poses(path: &TrackPath, (across, up): (f64, f64)) -> Option<Vec<BoxPose>> {
     let mut poses: Vec<BoxPose> = Vec::with_capacity(path.samples.len());
     let length = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
     for sample in &path.samples {
-        let c = sample.corners;
+        let c = sample.corners.map(|(x, y)| (x * across, y * up));
         let middle = (
             c.iter().map(|p| p.0).sum::<f64>() / 4.0,
             c.iter().map(|p| p.1).sum::<f64>() / 4.0,
@@ -240,8 +244,6 @@ fn follow_mask(
 ) -> Result<MaterialId, EditError> {
     let (id, clip_path) = (&tracked.segment_id, &tracked.path);
     let kind = if tracked.color { COLOR_MASK } else { MASK };
-    let poses = box_poses(clip_path).ok_or(EditError::Track)?;
-    let at = poses[nearest(clip_path, anchor)];
     let (t, s) = locate(draft, id)?;
     let segment = &draft.tracks[t].segments[s];
     let (start, end) = (segment.target.start, segment.target.end());
@@ -263,17 +265,24 @@ fn follow_mask(
         None if records.is_empty() && tracked.index == 0 => None,
         None => return Err(EditError::MaskList),
     };
+    let shape = existing
+        .as_ref()
+        .map_or_else(|| Mask::new(MaskShape::Rectangle), |(_, mask)| *mask);
+    let (across, up) = shape.halves(clip_aspect(draft, segment, Micros(anchor_time)));
+    let (across, up) = (f64::from(across), f64::from(up));
+    let poses = box_poses(clip_path, (across, up)).ok_or(EditError::Track)?;
+    let at = poses[nearest(clip_path, anchor)];
     #[allow(clippy::cast_possible_truncation)]
     let (record, base) = match existing {
         Some(found) => found,
         None => {
             let base = Mask {
-                x: at.middle.0 as f32,
-                y: at.middle.1 as f32,
-                width: at.half.0 as f32,
-                height: at.half.1 as f32,
+                x: (at.middle.0 / across) as f32,
+                y: (at.middle.1 / up) as f32,
+                width: (at.half.0 / across) as f32,
+                height: (at.half.1 / up) as f32,
                 rotation: at.turn as f32,
-                ..Mask::new(MaskShape::Rectangle)
+                ..shape
             };
             mask_list::add_mask(draft, id, mask_id, &base, None, tracked.color)?;
             (mask_id.clone(), base)
@@ -283,8 +292,8 @@ fn follow_mask(
     // The mask's middle in the box's own turned, unit frame at the anchor.
     let (sin0, cos0) = at.turn.to_radians().sin_cos();
     let (dx, dy) = (
-        f64::from(base.x) - at.middle.0,
-        f64::from(base.y) - at.middle.1,
+        f64::from(base.x) * across - at.middle.0,
+        f64::from(base.y) * up - at.middle.1,
     );
     let local = (
         (cos0 * dx + sin0 * dy) / at.half.0,
@@ -301,8 +310,8 @@ fn follow_mask(
         rows.push((
             sample.time.0 - start.0,
             [
-                pose.middle.0 + cos * u - sin * v,
-                pose.middle.1 + sin * u + cos * v,
+                (pose.middle.0 + cos * u - sin * v) / across,
+                (pose.middle.1 + sin * u + cos * v) / up,
                 f64::from(base.width) * pose.half.0 / at.half.0,
                 f64::from(base.height) * pose.half.1 / at.half.1,
                 f64::from(base.rotation) + pose.turn - at.turn,

@@ -83,6 +83,9 @@ impl PhoneMask {
             feather: self.feather as f32,
             round: self.round as f32,
             invert: self.invert,
+            // A new mask's; one already on a clip keeps its own, whatever
+            // an edit says.
+            true_shape: true,
         })
     }
 }
@@ -161,7 +164,11 @@ fn frame_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<ClipFrame>
     let (width, height) = cutlass_editor::canvas_size(draft);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let canvas = (width.max(1.0) as u32, height.max(1.0) as u32);
-    cutlass_eval::clip_frame(draft, segment, time, canvas).map(ClipFrame)
+    let map = cutlass_eval::clip_frame(draft, segment, time, canvas)?;
+    Some(ClipFrame(
+        map,
+        cutlass_effects::clip_aspect(draft, segment, time),
+    ))
 }
 
 fn reach(draft: &Draft) -> f64 {

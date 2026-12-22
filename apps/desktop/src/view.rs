@@ -24,6 +24,7 @@ mod audio;
 mod backgrounds;
 mod camera;
 mod clean_voice;
+mod clip_edge;
 mod clip_sound;
 mod cover;
 mod follow;
@@ -19906,6 +19907,28 @@ mod tests {
         let state = &harness.state().1.scene_map;
         assert!(!state.shut);
         assert_eq!(state.view, cutlass_editor::MapView::Top);
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_picture_clip_has_corners_and_a_border_in_its_inspector() {
+        use egui_kittest::kittest::Queryable as _;
+        let (temp, mut shell, _, _) = stage_window("card-edge");
+        shell.select(Some(SegmentId::new("over")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1000.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, ViewState::new()),
+            );
+        harness.run_steps(3);
+        assert!(harness.query_all_by_label("Corners").count() > 0);
+        assert!(harness.query_all_by_label("Border").count() > 0);
+        assert!(harness.state().0.card_edge().is_some());
+        harness.state_mut().0.select(None);
+        harness.run_steps(3);
+        assert_eq!(harness.query_all_by_label("Corners").count(), 0);
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }

@@ -701,7 +701,6 @@ pub(super) fn mask_layer(
         view.mask_drag = None;
         return;
     };
-    let clip = cutlass_editor::ClipFrame(clip);
     let area = placed.intersect(frame);
     let painter = ui.painter().with_clip_rect(frame.intersect(ui.clip_rect()));
     let to_canvas = |pos: Pos2| super::canvas_pixel(placed, size, pos);

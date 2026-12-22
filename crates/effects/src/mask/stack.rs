@@ -87,29 +87,28 @@ impl DrawnMask {
         Self { mask, art: None }
     }
 
-    /// How much it keeps at clip point `(u, v)`, invert taken in.
+    /// How much it keeps at clip point `(u, v)` of a clip of `aspect`,
+    /// invert taken in.
     #[must_use]
-    pub fn coverage(&self, u: f32, v: f32) -> f32 {
+    pub fn coverage(&self, u: f32, v: f32, aspect: f32) -> f32 {
         let Some(art) = &self.art else {
             return if self.mask.shape.is_drawn() {
                 if self.mask.invert { 1.0 } else { 0.0 }
             } else {
-                self.mask.coverage(u, v)
+                self.mask.coverage(u, v, aspect)
             };
         };
         let m = &self.mask;
-        let (sin, cos) = m.rotation.to_radians().sin_cos();
-        let (du, dv) = (u - m.x, v - m.y);
-        let (a, b) = (cos * du + sin * dv, -sin * du + cos * dv);
-        let keep = art.coverage(a / m.width.max(1e-4), b / m.height.max(1e-4));
+        let ([a, b], [half_w, half_h]) = m.own_point(u, v, aspect);
+        let keep = art.coverage(a / half_w, b / half_h);
         if m.invert { 1.0 - keep } else { keep }
     }
 }
 
-/// How much `masks` keep at clip point `(u, v)`, joined in order by their
-/// modes; everything when there are none.
+/// How much `masks` keep at clip point `(u, v)` of a clip of `aspect`,
+/// joined in order by their modes; everything when there are none.
 #[must_use]
-pub fn drawn_coverage(masks: &[DrawnMask], u: f32, v: f32) -> f32 {
+pub fn drawn_coverage(masks: &[DrawnMask], u: f32, v: f32, aspect: f32) -> f32 {
     let Some(first) = masks.first() else {
         return 1.0;
     };
@@ -118,7 +117,7 @@ pub fn drawn_coverage(masks: &[DrawnMask], u: f32, v: f32) -> f32 {
         .fold(first.mask.mode.start(), |kept, mask| {
             mask.mask
                 .mode
-                .combine(kept, mask.coverage(u, v).clamp(0.0, 1.0))
+                .combine(kept, mask.coverage(u, v, aspect).clamp(0.0, 1.0))
         })
         .clamp(0.0, 1.0)
 }
@@ -129,6 +128,8 @@ pub fn drawn_coverage(masks: &[DrawnMask], u: f32, v: f32) -> f32 {
 pub struct CanvasMasks {
     pub masks: Vec<DrawnMask>,
     pub frame: MaskFrame,
+    /// The clip's own shape, width over height.
+    pub aspect: f32,
 }
 
 impl From<CanvasMask> for CanvasMasks {
@@ -136,6 +137,7 @@ impl From<CanvasMask> for CanvasMasks {
         Self {
             masks: vec![DrawnMask::shape(one.mask)],
             frame: one.frame,
+            aspect: one.aspect,
         }
     }
 }
@@ -145,11 +147,12 @@ impl CanvasMasks {
     #[must_use]
     pub fn coverage_at(&self, x: f32, y: f32) -> f32 {
         if self.masks.is_empty() {
-            return drawn_coverage(&self.masks, 0.0, 0.0);
+            return drawn_coverage(&self.masks, 0.0, 0.0, self.aspect);
         }
         // Behind the camera the layer is not drawn, and its masks keep
         // nothing.
-        frame_point(self.frame, x, y).map_or(0.0, |(u, v)| drawn_coverage(&self.masks, u, v))
+        frame_point(self.frame, x, y)
+            .map_or(0.0, |(u, v)| drawn_coverage(&self.masks, u, v, self.aspect))
     }
 
     /// The masks on `frame` scaled for a canvas `sx` and `sy` times the
@@ -159,6 +162,7 @@ impl CanvasMasks {
         Self {
             masks: self.masks.clone(),
             frame: scaled_frame(self.frame, sx, sy),
+            aspect: self.aspect,
         }
     }
 
@@ -208,6 +212,7 @@ impl CanvasMasks {
             let one = CanvasMask {
                 mask: drawn.mask,
                 frame: self.frame,
+                aspect: self.aspect,
             };
             let packed = one.uniform();
             values[at..at + 16].copy_from_slice(&packed[..16]);
@@ -277,10 +282,10 @@ mod tests {
             art: Some(left_half()),
         };
         // The box is half the clip: its left half is u -0.5 to 0.
-        assert!(drawn.coverage(-0.4, 0.0) > 0.99);
-        assert!(drawn.coverage(0.4, 0.0) < 0.01);
+        assert!(drawn.coverage(-0.4, 0.0, 1.0) > 0.99);
+        assert!(drawn.coverage(0.4, 0.0, 1.0) < 0.01);
         // Off the box, nothing; inverted, everything.
-        assert_eq!(drawn.coverage(-0.9, 0.0), 0.0);
+        assert_eq!(drawn.coverage(-0.9, 0.0, 1.0), 0.0);
         let inverted = DrawnMask {
             mask: Mask {
                 invert: true,
@@ -288,7 +293,7 @@ mod tests {
             },
             ..drawn.clone()
         };
-        assert_eq!(inverted.coverage(-0.9, 0.0), 1.0);
+        assert_eq!(inverted.coverage(-0.9, 0.0, 1.0), 1.0);
         // Turned a half turn the picture's left is on the right.
         let turned = DrawnMask {
             mask: Mask {
@@ -297,7 +302,7 @@ mod tests {
             },
             ..drawn.clone()
         };
-        assert!(turned.coverage(0.4, 0.0) > 0.99);
+        assert!(turned.coverage(0.4, 0.0, 1.0) > 0.99);
         // A picture reaching twice past its box shows it at half size.
         let reaching = DrawnMask {
             art: Some(ArtPicture {
@@ -306,10 +311,10 @@ mod tests {
             }),
             ..drawn.clone()
         };
-        assert!(reaching.coverage(-0.9, 0.0) > 0.99);
+        assert!(reaching.coverage(-0.9, 0.0, 1.0) > 0.99);
         // A drawn mask with no picture keeps nothing.
         let empty = DrawnMask::shape(Mask::new(MaskShape::Brush));
-        assert_eq!(empty.coverage(0.0, 0.0), 0.0);
+        assert_eq!(empty.coverage(0.0, 0.0, 1.0), 0.0);
         // Odd bytes keep nothing either.
         let odd = ArtPicture {
             alpha: Arc::from([255_u8; 3].as_slice()),
@@ -336,10 +341,10 @@ mod tests {
             ..Mask::new(MaskShape::Circle)
         });
         let masks = [pen, circle];
-        assert!(drawn_coverage(&masks, -0.9, 0.0) > 0.99);
-        assert!(drawn_coverage(&masks, -0.5, 0.0) < 0.01);
-        assert!(drawn_coverage(&masks, 0.5, 0.0) < 0.01);
-        assert_eq!(drawn_coverage(&[], 0.5, 0.0), 1.0);
+        assert!(drawn_coverage(&masks, -0.9, 0.0, 1.0) > 0.99);
+        assert!(drawn_coverage(&masks, -0.5, 0.0, 1.0) < 0.01);
+        assert!(drawn_coverage(&masks, 0.5, 0.0, 1.0) < 0.01);
+        assert_eq!(drawn_coverage(&[], 0.5, 0.0, 1.0), 1.0);
     }
 
     #[test]
@@ -367,6 +372,7 @@ mod tests {
                 DrawnMask::shape(Mask::new(MaskShape::Brush)),
             ],
             frame: super::super::flat_frame([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+            aspect: 1.0,
         };
         let (width, height, bytes) = masks.atlas();
         assert_eq!((width, height), (4, 5));
@@ -389,6 +395,7 @@ mod tests {
         let one = CanvasMasks::from(CanvasMask {
             mask: Mask::new(MaskShape::Circle),
             frame: super::super::flat_frame([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+            aspect: 1.0,
         });
         assert_eq!(one.atlas(), (1, 1, vec![0]));
         assert_eq!(&one.uniform()[..2], &[1.0, 0.0]);
@@ -396,6 +403,7 @@ mod tests {
         let many = CanvasMasks {
             masks: vec![DrawnMask::shape(Mask::new(MaskShape::Circle)); MAX_STACK + 3],
             frame: one.frame,
+            aspect: 1.0,
         };
         assert_eq!(many.uniform()[0], 8.0);
     }

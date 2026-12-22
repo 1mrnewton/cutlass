@@ -31,8 +31,8 @@ use crate::frame::{EvalError, Fonts, Snapshot, compose, compose_layers};
 use crate::gpu::{FrameLayers, GpuBackdrop, GpuLayer, GpuSource};
 use crate::media::solid::Placing;
 use crate::media::{
-    OpenClips, PictureTransform, apply_crop, backdrop_for, gpu_cover, gpu_crop, place_with,
-    posed_transform,
+    CardPlace, OpenClips, PictureTransform, apply_crop, backdrop_for, gpu_cover, gpu_crop,
+    place_with, posed_transform,
 };
 
 /// Compound drafts above this many ancestors are not drawn.
@@ -83,11 +83,20 @@ impl PictureSource for NestedPicture {
 impl NestedPicture {
     /// See [`crate::media::depth_row`]: the child frame as cropped.
     pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        let card = self.card()?;
+        crate::media::depth_row(card.transform, card.picture, (self.canvas_w, self.canvas_h))
+    }
+
+    /// Where the compound is drawn, and the size of its child frame there.
+    pub(crate) fn card(&self) -> Option<CardPlace> {
         let picture = match &self.child {
             Child::Cpu(bytes) => (bytes.width(), bytes.height()),
             Child::Gpu(layers, crop) => gpu_crop(*crop, 1.0, (layers.width, layers.height))?.1,
         };
-        crate::media::depth_row(self.transform, picture, (self.canvas_w, self.canvas_h))
+        Some(CardPlace {
+            transform: self.transform,
+            picture,
+        })
     }
 
     /// The compound as GPU layers: a color or image backdrop, if any, then
@@ -229,6 +238,34 @@ pub(crate) fn side_at<D: Device>(
     }
     let picture = picture_at(draft, segment, time, pass)?;
     Ok(picture.map(|picture| vec![GpuLayer::canvas(picture)]))
+}
+
+/// Where [`side_at`] puts the compound `segment` at `time`: its card, from
+/// its child's canvas and its crop. `None` for a frameless one, which has
+/// none.
+pub(crate) fn card_at(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    canvas: (u32, u32),
+) -> Option<CardPlace> {
+    let Some(MaterialRef::Draft(material)) = draft.materials.get(segment.material_id.as_str())
+    else {
+        return None;
+    };
+    if segment.frameless {
+        return None;
+    }
+    let child = &material.draft.as_deref()?.canvas_config;
+    let size = (
+        u32::try_from(child.width).ok()?,
+        u32::try_from(child.height).ok()?,
+    );
+    let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
+    Some(CardPlace {
+        transform: posed_transform(draft, time, &clip, &uniform, canvas.0, canvas.1)?,
+        picture: gpu_crop(material.crop, 1.0, size)?.1,
+    })
 }
 
 fn place_child<D: Device>(

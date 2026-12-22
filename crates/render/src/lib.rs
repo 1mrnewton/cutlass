@@ -27,6 +27,7 @@ mod colour;
 mod cross;
 mod cut;
 mod drawn;
+mod edge;
 mod effect;
 mod frame;
 mod glass;
@@ -125,6 +126,7 @@ pub struct Renderer {
     effects: on_use::OnUse<effect::Effects>,
     colours: on_use::OnUse<colour::Colours>,
     cuts: on_use::OnUse<cut::Cuts>,
+    edges: on_use::OnUse<edge::Edges>,
     relights: on_use::OnUse<relight::Relights>,
     retouches: on_use::OnUse<retouch::Retouches>,
     packages: on_use::OnUse<package::Packages>,
@@ -196,6 +198,12 @@ impl Renderer {
                 cut::Cuts::new(&device, std::sync::Arc::clone(&pool))
             })
         };
+        let edges = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::guarded("edges", move || {
+                edge::Edges::new(&device, std::sync::Arc::clone(&pool))
+            })
+        };
         let relights = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
             on_use::OnUse::guarded("relights", move || {
@@ -262,6 +270,7 @@ impl Renderer {
             effects,
             colours,
             cuts,
+            edges,
             relights,
             retouches,
             packages,
@@ -291,6 +300,7 @@ impl Renderer {
         let _ = self.mix.ready();
         let _ = self.cross.ready();
         let _ = self.cuts.ready();
+        let _ = self.edges.ready();
         let _ = self.keep.ready();
         let _ = self.glass.ready();
         let _ = self.blurs.ready();
@@ -312,6 +322,7 @@ impl Renderer {
             (self.effects.name(), self.effects.took()),
             (self.colours.name(), self.colours.took()),
             (self.cuts.name(), self.cuts.took()),
+            (self.edges.name(), self.edges.took()),
             (self.relights.name(), self.relights.took()),
             (self.retouches.name(), self.retouches.took()),
             (self.packages.name(), self.packages.took()),
@@ -774,6 +785,23 @@ impl Renderer {
                         device,
                         queue,
                         &canvas_picture(kept, size),
+                        Placement::canvas(size.0, size.1),
+                    ));
+                }
+                Layer::Edge(field) => {
+                    let Some(edges) = self.edges.ready() else {
+                        continue;
+                    };
+                    let first = blur::scratch(&self.pool, device, size);
+                    Self::paint(&self.layers, encoder, &first, &bound);
+                    let card = blur::scratch(&self.pool, device, size);
+                    edges.draw(device, queue, encoder, &first, &card, &field.scaled(scale));
+                    bound.clear();
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &canvas_picture(card, size),
                         Placement::canvas(size.0, size.1),
                     ));
                 }
@@ -1266,6 +1294,7 @@ fn scaled_mask(
     cutlass_effects::CanvasMasks {
         frame: scaled_frame(masks.frame, scale),
         masks: masks.masks.clone(),
+        aspect: masks.aspect,
     }
 }
 

@@ -115,7 +115,9 @@ pub fn glass_field(shape: &MaterialShape) -> Option<GlassField> {
     let mut mask = Mask::new(MaskShape::Pen);
     mask.width = 1.0;
     mask.height = 1.0;
-    let art = crate::mask_art::art_picture(&MaskArt::Pen { points }, &mask, (columns, rows))?;
+    // It fills the shape's own box, so there is nothing to keep true.
+    mask.true_shape = false;
+    let art = crate::mask_art::art_picture(&MaskArt::Pen { points }, &mask, (columns, rows), 1.0)?;
     #[allow(clippy::cast_possible_truncation)]
     let field = field_of(
         &art.alpha,

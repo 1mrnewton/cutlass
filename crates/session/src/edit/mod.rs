@@ -243,6 +243,10 @@ pub enum EditError {
     /// The clip is a sound, an effect or a filter, which has no picture to
     /// move.
     MoveBlurTarget,
+    /// A clip's edge was given nothing to change, or a part past its range.
+    ClipEdge,
+    /// The clip has no picture box of its own to round or border.
+    ClipEdgeTarget,
     /// The key's `offset` is outside clip `segment`, whose keys run from 0
     /// to its `length`, both ends included.
     KeyTime {
@@ -624,6 +628,12 @@ impl std::fmt::Display for EditError {
             Self::MoveBlurTarget => {
                 "a sound, effect or filter clip has no picture to blur along its movement"
             }
+            Self::ClipEdge => {
+                "give corners 0 to 8192 or border_width 0 to 256 in canvas pixels, or border_color as #rrggbb"
+            }
+            Self::ClipEdgeTarget => {
+                "corners and a border go on a video, photo or compound clip that is not frameless; a shape has its own, and a title or sticker has no box"
+            }
             Self::KeyTime {
                 segment,
                 offset,
@@ -994,6 +1004,18 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             opacity,
         } => placement::set_opacity(draft, segment_id, *opacity),
+        Request::SetClipEdge {
+            segment_id,
+            corners,
+            border_width,
+            border_color,
+        } => placement::set_clip_edge(
+            draft,
+            segment_id,
+            *corners,
+            *border_width,
+            border_color.as_deref(),
+        ),
         Request::SetMoveBlur { segment_id, frames } => {
             placement::set_move_blur(draft, segment_id, *frames)
         }

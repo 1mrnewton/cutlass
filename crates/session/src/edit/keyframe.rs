@@ -422,6 +422,9 @@ fn key_range(property: &str) -> &'static str {
     if let Some(key) = cutlass_model::ShapeStyleKey::of(property) {
         return key.range();
     }
+    if let Some(key) = cutlass_model::ClipEdgeKey::of(property) {
+        return key.range();
+    }
     if OPACITY_KEYS.contains(&property)
         || property == cutlass_model::CAMERA_BLUR_KEY
         || cutlass_model::is_unit_colour_key(property)
@@ -525,6 +528,9 @@ fn in_range(property: &str, value: f64) -> bool {
         return key.takes(value);
     }
     if let Some(key) = cutlass_model::ShapeStyleKey::of(property) {
+        return key.takes(value);
+    }
+    if let Some(key) = cutlass_model::ClipEdgeKey::of(property) {
         return key.takes(value);
     }
     true

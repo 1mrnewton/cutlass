@@ -208,6 +208,14 @@ pub struct Segment {
         skip_serializing_if = "Option::is_none"
     )]
     pub matte: Option<Matte>,
+    /// The clip's round corners and border, a picture clip's only. `None`
+    /// has neither. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_edge",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edge: Option<crate::ClipEdge>,
     /// A compound clip drawn as a group: its clips straight onto the
     /// canvas below through its pose, not on its own canvas first, so
     /// nothing is cut at that canvas's edge and, in 3D, its clips keep
@@ -330,6 +338,7 @@ impl Segment {
             segment_color_tag: String::new(),
             blend_off: false,
             move_blur: 0.0,
+            edge: None,
             template_mark: None,
             matte: None,
             frameless: false,

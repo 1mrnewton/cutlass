@@ -417,13 +417,13 @@ fn evaluated_still(path: &Path) -> Result<(), String> {
     let draft = movie_draft(path, width, height, true)?;
     same_picture(&render(&readers, &draft, Micros(0))?, &expected)?;
 
-    // Twice the picture and two rows taller: the fit doubles the picture and
-    // leaves one clear row above and below.
+    // Twice the picture and a little taller: the fit doubles the picture and
+    // leaves [`BAR`] clear rows above and below.
     let mut wide = movie_draft(path, width, height, false)?;
     let canvas_w = width.checked_mul(2).ok_or("canvas width")?;
     let canvas_h = height
         .checked_mul(2)
-        .and_then(|rows| rows.checked_add(2))
+        .and_then(|rows| rows.checked_add(2 * BAR))
         .ok_or("canvas height")?;
     wide.canvas_config.width = i32::try_from(canvas_w).map_err(|_| "canvas width")?;
     wide.canvas_config.height = i32::try_from(canvas_h).map_err(|_| "canvas height")?;
@@ -533,13 +533,13 @@ fn evaluated_frame(path: &Path) -> Result<(), String> {
     let draft = movie_draft(path, width, height, true)?;
     same_picture(&render(&readers, &draft, Micros(0))?, &expected)?;
 
-    // Twice the picture and two rows taller: the fit doubles the picture and
-    // leaves one clear row above and below.
+    // Twice the picture and a little taller: the fit doubles the picture and
+    // leaves [`BAR`] clear rows above and below.
     let mut wide = movie_draft(path, width, height, false)?;
     let canvas_w = width.checked_mul(2).ok_or("canvas width")?;
     let canvas_h = height
         .checked_mul(2)
-        .and_then(|rows| rows.checked_add(2))
+        .and_then(|rows| rows.checked_add(2 * BAR))
         .ok_or("canvas height")?;
     wide.canvas_config.width = i32::try_from(canvas_w).map_err(|_| "canvas width")?;
     wide.canvas_config.height = i32::try_from(canvas_h).map_err(|_| "canvas height")?;
@@ -626,8 +626,12 @@ fn render(readers: &ReaderFactory, draft: &Draft, time: Micros) -> Result<Vec<u8
     Ok(picture.rgba)
 }
 
-/// `canvas` holds `picture` scaled up twice, centered between one clear row
-/// at the top and one at the bottom. A picture drawn that much larger is
+/// Clear rows above and below a doubled picture: more than the pixel or two
+/// by which a picture that all but fills the canvas is stretched to fill it.
+const BAR: u32 = 8;
+
+/// `canvas` holds `picture` scaled up twice, centered between [`BAR`] clear
+/// rows at the top and as many at the bottom. A picture drawn that much larger is
 /// read through a cubic B-spline: each output pixel center sits a quarter
 /// pixel from a source center, and weighs the four source pixels around it,
 /// the edge pixel repeated.
@@ -640,16 +644,16 @@ fn doubled(
     pic_h: u32,
 ) -> Result<(), String> {
     let (canvas_w, canvas_h) = (canvas_w as usize, canvas_h as usize);
-    let (pic_w, pic_h) = (pic_w as usize, pic_h as usize);
-    if canvas_w != pic_w * 2 || canvas_h != pic_h * 2 + 2 {
+    let (pic_w, pic_h, bar) = (pic_w as usize, pic_h as usize, BAR as usize);
+    if canvas_w != pic_w * 2 || canvas_h != pic_h * 2 + 2 * bar {
         return Err(format!("canvas {canvas_w}x{canvas_h} for {pic_w}x{pic_h}"));
     }
     if canvas.len() != canvas_w * canvas_h * 4 || picture.len() != pic_w * pic_h * 4 {
         return Err(format!("canvas is {} bytes", canvas.len()));
     }
     let stride = canvas_w * 4;
-    let last = (canvas_h - 1) * stride;
-    if canvas[..stride]
+    let last = (canvas_h - bar) * stride;
+    if canvas[..bar * stride]
         .iter()
         .chain(&canvas[last..])
         .any(|byte| *byte != 0)
@@ -685,7 +689,7 @@ fn doubled(
                     }
                 }
                 let expected = sum.round();
-                let got = f64::from(canvas[(y + 1) * stride + x * 4 + channel]);
+                let got = f64::from(canvas[(y + bar) * stride + x * 4 + channel]);
                 if (got - expected).abs() > 1.0 {
                     return Err(format!(
                         "doubled pixel {x},{y} channel {channel}: {got} vs {expected}"
@@ -774,6 +778,7 @@ fn decodes_on_gpu(frame: &cutlass_eval::FrameLayers) -> bool {
         | cutlass_eval::GpuSource::Glass { .. }
         | cutlass_eval::GpuSource::Colour { .. }
         | cutlass_eval::GpuSource::Cut(_)
+        | cutlass_eval::GpuSource::Edge(_)
         | cutlass_eval::GpuSource::Defocus(_)
         | cutlass_eval::GpuSource::MoveBlur(_)
         | cutlass_eval::GpuSource::Select(_)
@@ -804,6 +809,7 @@ fn decodes_in_place(frame: &cutlass_eval::FrameLayers) -> bool {
         | cutlass_eval::GpuSource::Glass { .. }
         | cutlass_eval::GpuSource::Colour { .. }
         | cutlass_eval::GpuSource::Cut(_)
+        | cutlass_eval::GpuSource::Edge(_)
         | cutlass_eval::GpuSource::Defocus(_)
         | cutlass_eval::GpuSource::MoveBlur(_)
         | cutlass_eval::GpuSource::Select(_)

@@ -56,6 +56,7 @@ mod shape_shelf;
 mod skin_edit;
 mod slip_drag;
 mod snap;
+mod snap_table;
 mod speed_graph;
 mod stable_level;
 mod stage;
@@ -192,6 +193,7 @@ pub use skin_edit::{
 };
 pub use slip_drag::{SlipWindow, slip_window};
 pub use snap::{SnapKind, SnapTarget, Snapping, snap, snap_span, transition_middle};
+pub use snap_table::SnapTable;
 pub use speed_graph::{
     EVEN_CURVE, FASTEST_CURVE_SPEED, MOST_CURVE_POINTS, SLOWEST_CURVE_SPEED, add_curve_point,
     curve_height, curve_line, curve_point_near, curve_speed_of_height, drag_curve_point,

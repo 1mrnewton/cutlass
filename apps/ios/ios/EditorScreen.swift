@@ -70,14 +70,17 @@ struct EditorScreen: View {
     @State private var bringing: [PickedMedia]
     /// The tool tapped on the Tools tab, waiting for its clip or its words.
     @State private var starting: QuickTool?
+    /// Clips picked for the template's places, waiting for the project to open.
+    @State private var places: [PlacePick]
 
     init(
         project: ProjectSummary, bringing: [PickedMedia] = [], tool: QuickTool? = nil,
-        home: @escaping () -> Void
+        places: [PlacePick] = [], home: @escaping () -> Void
     ) {
         name = project.name
         _starting = State(initialValue: tool)
         _bringing = State(initialValue: bringing)
+        _places = State(initialValue: places)
         self.home = home
         _model = State(initialValue: EditorModel(project: project.path))
     }
@@ -89,6 +92,14 @@ struct EditorScreen: View {
                 if starting?.kind == .textToSpeech {
                     model.say("Type the words to say, then tap the check")
                     panel = .text(nil)
+                }
+                if !places.isEmpty {
+                    let picks = places
+                    places = []
+                    model.fillTemplate(picks) { clip in
+                        model.selectedClip = clip
+                        panel = .template
+                    }
                 }
                 guard !bringing.isEmpty else { return }
                 let items = bringing

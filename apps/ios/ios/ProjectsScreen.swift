@@ -21,6 +21,8 @@ struct AppScreen: View {
         let project: ProjectSummary
         var bringing: [PickedMedia] = []
         var tool: QuickTool?
+        /// Clips picked for the places of the template it was made from.
+        var places: [PlacePick] = []
         var id: String { project.path }
     }
 
@@ -33,11 +35,16 @@ struct AppScreen: View {
     var body: some View {
         HomeScreen(picks: picks, closed: closed) { project, items, tool in
             open = Opened(project: project, bringing: items, tool: tool)
+        } openTemplate: { project, places in
+            open = Opened(project: project, places: places)
         }
         // Read once more after the editor is gone: letting go of the
         // project can still write to it.
         .fullScreenCover(item: $open, onDismiss: { closed += 1 }) { opened in
-            EditorScreen(project: opened.project, bringing: opened.bringing, tool: opened.tool) {
+            EditorScreen(
+                project: opened.project, bringing: opened.bringing, tool: opened.tool,
+                places: opened.places
+            ) {
                 closed += 1
                 open = nil
             }

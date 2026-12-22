@@ -1,17 +1,28 @@
+import PhotosUI
 import SwiftUI
 
-/// The Templates tab: the templates saved on this phone. A tap starts a new
-/// project from one. With none yet, the page says how one is made.
+/// The Templates tab: the templates saved on this phone. A tap picks clips
+/// for all its places; the project is made once they are picked. With none yet, the page says how one is made.
 struct TemplatesScreen: View {
     /// Changes when an editor closes over this page.
     let closed: Int
-    let onOpen: (ProjectSummary) -> Void
+    /// Open the project made from a template and put the picks in it.
+    let onOpen: (ProjectSummary, [PlacePick]) -> Void
     /// Go to the projects, where a template is made from.
     let toProjects: () -> Void
     @State private var templates = listTemplates(root: Places.root)
     @State private var failure: String?
     /// The template waiting for its delete to be confirmed.
     @State private var deleting: TemplateSummary?
+    /// The template clips are being picked for, over this page.
+    @State private var picking: TemplatePlaces?
+    /// The same with the system's picker, when the library is closed to
+    /// Cutlass.
+    @State private var systemPlaces: TemplatePlaces?
+    @State private var systemPicking = false
+    @State private var systemPicked: [PhotosPickerItem] = []
+    /// What to do once the library has gone.
+    @State private var afterPicking: (() -> Void)?
 
     private let columns = [GridItem(.adaptive(minimum: 160), spacing: 12)]
 
@@ -25,14 +36,14 @@ struct TemplatesScreen: View {
                 }
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(templates, id: \.path) { template in
-                        Button { use(template) } label: { TemplateCard(template: template) }
+                        Button { pick(for: template) } label: { TemplateCard(template: template) }
                             .buttonStyle(.plain)
                             .contextMenu {
                                 Button(role: .destructive) { deleting = template } label: {
                                     Label("Delete", image: HugeIcon.asset("delete"))
                                 }
                             }
-                            .accessibilityHint("Starts a new project from this template")
+                            .accessibilityHint("Picks clips for this template")
                     }
                 }
             }
@@ -45,6 +56,36 @@ struct TemplatesScreen: View {
         .modifier(FixedTitle(name: "Templates"))
         .onAppear(perform: reload)
         .onChange(of: closed) { reload() }
+        .fullScreenCover(item: $picking, onDismiss: {
+            afterPicking?()
+            afterPicking = nil
+        }) { places in
+            MediaBrowser(
+                kinds: places.kinds, places: places,
+                add: { _ in
+                    afterPicking = { use(places) }
+                    picking = nil
+                },
+                close: { picking = nil },
+                useSystemPicker: {
+                    afterPicking = { pickWithSystem(places) }
+                    picking = nil
+                })
+        }
+        .photosPicker(
+            isPresented: $systemPicking, selection: $systemPicked,
+            maxSelectionCount: systemPlaces?.places.count, selectionBehavior: .ordered,
+            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+        .onChange(of: systemPicked) { _, items in
+            guard !items.isEmpty, let places = systemPlaces else { return }
+            systemPicked = []
+            systemPlaces = nil
+            for (index, item) in items.enumerated() {
+                let media = PickedMedia.system(item)
+                _ = places.tap(media, id: item.itemIdentifier ?? "\(index)", video: media.isVideo)
+            }
+            use(places)
+        }
         .confirmationDialog(
             "Delete \(deleting?.name ?? "")?",
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
@@ -77,12 +118,29 @@ struct TemplatesScreen: View {
 
     private func reload() { templates = listTemplates(root: Places.root) }
 
-    /// Start a new project from the template and open it.
-    private func use(_ template: TemplateSummary) {
+    /// Pick clips for the template's places.
+    private func pick(for template: TemplateSummary) {
         change {
-            let path = try useTemplate(root: Places.root, template: template.path)
+            let places = try TemplatePlaces(template)
+            if MediaLibrary.currentAccess() == .none {
+                pickWithSystem(places)
+            } else {
+                picking = places
+            }
+        }
+    }
+
+    private func pickWithSystem(_ places: TemplatePlaces) {
+        systemPlaces = places
+        systemPicking = true
+    }
+
+    /// Start a new project from the template and open it with the picks.
+    private func use(_ places: TemplatePlaces) {
+        change {
+            let path = try useTemplate(root: Places.root, template: places.template.path)
             if let made = listProjects(root: Places.root).first(where: { $0.path == path }) {
-                onOpen(made)
+                onOpen(made, places.picked)
             }
         }
     }

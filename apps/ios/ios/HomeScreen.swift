@@ -51,6 +51,8 @@ struct HomeScreen: View {
     /// Open a project, bringing the picked items onto its main row, with a
     /// tool from the Tools tab ready when one was tapped.
     let open: (ProjectSummary, [PickedMedia], QuickTool?) -> Void
+    /// Open a project made from a template, putting the picks in its places.
+    let openTemplate: (ProjectSummary, [PlacePick]) -> Void
 
     @State private var projects: [ProjectSummary] = []
     @State private var failure: String?
@@ -103,7 +105,7 @@ struct HomeScreen: View {
                 .tag(HomeTab.home)
                 NavigationStack {
                     TemplatesScreen(
-                        closed: closed, onOpen: { open($0, [], nil) }, toProjects: { tab = .projects })
+                        closed: closed, onOpen: openTemplate, toProjects: { tab = .projects })
                 }
                 .tint(nil as Color?)
                 .tabItem { TabMark(name: "Templates", icon: "templates") }

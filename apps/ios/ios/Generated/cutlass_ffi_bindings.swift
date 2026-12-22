@@ -2565,6 +2565,13 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func templateView(clipId: String) throws  -> TemplateView?
     
     /**
+     * Put each file in its place of the template clip, and in no other,
+     * as one undo step. A file that cannot be read or does not fit leaves
+     * its place with the sample; the reasons are returned.
+     */
+    func fillTemplatePlaces(clipId: String, files: [PlaceFile]) throws  -> [String]
+    
+    /**
      * Take saved look `index` off the shelf.
      */
     func forgetLook(index: UInt32) throws 
@@ -6371,6 +6378,22 @@ nonisolated open func templateView(clipId: String)throws  -> TemplateView?  {
 }
     
     /**
+     * Put each file in its place of the template clip, and in no other,
+     * as one undo step. A file that cannot be read or does not fit leaves
+     * its place with the sample; the reasons are returned.
+     */
+nonisolated open func fillTemplatePlaces(clipId: String, files: [PlaceFile])throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_fill_template_places(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterSequenceTypePlaceFile.lower(files),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Take saved look `index` off the shelf.
      */
 nonisolated open func forgetLook(index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -7500,6 +7523,291 @@ nonisolated public func FfiConverterTypeSpeechProgress_lift(_ handle: UInt64) th
 #endif
 nonisolated public func FfiConverterTypeSpeechProgress_lower(_ value: SpeechProgress) -> UInt64 {
     return FfiConverterTypeSpeechProgress.lower(value)
+}
+
+
+
+
+
+
+/**
+ * A template's places with the picks made so far.
+ */
+nonisolated public protocol TemplatePickProtocol: AnyObject, Sendable {
+    
+    /**
+     * Put the next tap in place `at`, filled or not.
+     */
+    func choose(at: UInt32) 
+    
+    /**
+     * In how many places the item `id` is.
+     */
+    func count(id: String)  -> UInt32
+    
+    /**
+     * The place the next tap fills, from 0; nil once all are filled.
+     */
+    func current()  -> UInt32?
+    
+    /**
+     * The places, in fill order.
+     */
+    func places()  -> [PickPlace]
+    
+    /**
+     * Give the places linked to the last one filled its item too.
+     */
+    func replaceLinked() 
+    
+    /**
+     * Empty place `at` and choose it.
+     */
+    func takeOut(at: UInt32) 
+    
+    /**
+     * Whether the chosen place takes a photo, or a video of this length.
+     */
+    func takes(video: Bool, lengthUs: Int64?)  -> Bool
+    
+    /**
+     * Put the item `id` in the chosen place and the empty places linked
+     * to it. `length_us` is a video's length, nil when it is not known.
+     */
+    func tap(id: String, video: Bool, lengthUs: Int64?)  -> PlaceTap
+    
+    /**
+     * Take back the last fill of linked places.
+     */
+    func undo() 
+    
+}
+/**
+ * A template's places with the picks made so far.
+ */
+nonisolated open class TemplatePick: TemplatePickProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_cutlass_ffi_bindings_fn_clone_templatepick(self.handle, $0) }
+    }
+    /**
+     * Nothing picked yet for template `template` in the Cutlass folder at
+     * `root`.
+     */
+public convenience init(root: String, template: String)throws  {
+    let handle =
+        try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_constructor_templatepick_new(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(template),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_cutlass_ffi_bindings_fn_free_templatepick(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Put the next tap in place `at`, filled or not.
+     */
+nonisolated open func choose(at: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_choose(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(at),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * In how many places the item `id` is.
+     */
+nonisolated open func count(id: String) -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_count(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The place the next tap fills, from 0; nil once all are filled.
+     */
+nonisolated open func current() -> UInt32?  {
+    return try!  FfiConverterOptionUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_current(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The places, in fill order.
+     */
+nonisolated open func places() -> [PickPlace]  {
+    return try!  FfiConverterSequenceTypePickPlace.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_places(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Give the places linked to the last one filled its item too.
+     */
+nonisolated open func replaceLinked()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_replace_linked(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Empty place `at` and choose it.
+     */
+nonisolated open func takeOut(at: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_take_out(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(at),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Whether the chosen place takes a photo, or a video of this length.
+     */
+nonisolated open func takes(video: Bool, lengthUs: Int64?) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_takes(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(video),
+        FfiConverterOptionInt64.lower(lengthUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Put the item `id` in the chosen place and the empty places linked
+     * to it. `length_us` is a video's length, nil when it is not known.
+     */
+nonisolated open func tap(id: String, video: Bool, lengthUs: Int64?) -> PlaceTap  {
+    return try!  FfiConverterTypePlaceTap_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_tap(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterBool.lower(video),
+        FfiConverterOptionInt64.lower(lengthUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take back the last fill of linked places.
+     */
+nonisolated open func undo()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_undo(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeTemplatePick: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TemplatePick
+
+    public static func lift(_ handle: UInt64) throws -> TemplatePick {
+        return TemplatePick(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TemplatePick) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TemplatePick {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TemplatePick, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTemplatePick_lift(_ handle: UInt64) throws -> TemplatePick {
+    return try FfiConverterTypeTemplatePick.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTemplatePick_lower(_ value: TemplatePick) -> UInt64 {
+    return FfiConverterTypeTemplatePick.lower(value)
 }
 
 
@@ -12140,6 +12448,89 @@ nonisolated public func FfiConverterTypeOwnStickerChoice_lower(_ value: OwnStick
 
 
 /**
+ * One place of a template while it is being picked for.
+ */
+nonisolated public struct PickPlace: Equatable, Hashable {
+    public var takes: SlotKind
+    /**
+     * The seconds it needs, as its tile says them, such as `3.9s`.
+     */
+    public var length: String
+    /**
+     * Linked places share a number, from 0; nil for a place alone.
+     */
+    public var link: UInt32?
+    /**
+     * The item in it.
+     */
+    public var item: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(takes: SlotKind, 
+        /**
+         * The seconds it needs, as its tile says them, such as `3.9s`.
+         */length: String, 
+        /**
+         * Linked places share a number, from 0; nil for a place alone.
+         */link: UInt32?, 
+        /**
+         * The item in it.
+         */item: String?) {
+        self.takes = takes
+        self.length = length
+        self.link = link
+        self.item = item
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension PickPlace: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickPlace: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickPlace {
+        return
+            try PickPlace(
+                takes: FfiConverterTypeSlotKind.read(from: &buf), 
+                length: FfiConverterString.read(from: &buf), 
+                link: FfiConverterOptionUInt32.read(from: &buf), 
+                item: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PickPlace, into buf: inout [UInt8]) {
+        FfiConverterTypeSlotKind.write(value.takes, into: &buf)
+        FfiConverterString.write(value.length, into: &buf)
+        FfiConverterOptionUInt32.write(value.link, into: &buf)
+        FfiConverterOptionString.write(value.item, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickPlace_lift(_ buf: RustBuffer) throws -> PickPlace {
+    return try FfiConverterTypePickPlace.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickPlace_lower(_ value: PickPlace) -> RustBuffer {
+    return FfiConverterTypePickPlace.lower(value)
+}
+
+
+/**
  * One pick as a panel lists it.
  */
 nonisolated public struct PickRowInfo: Equatable, Hashable {
@@ -12357,6 +12748,69 @@ nonisolated public func FfiConverterTypePickTap_lift(_ buf: RustBuffer) throws -
 #endif
 nonisolated public func FfiConverterTypePickTap_lower(_ value: PickTap) -> RustBuffer {
     return FfiConverterTypePickTap.lower(value)
+}
+
+
+/**
+ * The file picked for one place.
+ */
+nonisolated public struct PlaceFile: Equatable, Hashable {
+    /**
+     * The place's number, from 0, in the order `places` gives them.
+     */
+    public var place: UInt32
+    public var path: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The place's number, from 0, in the order `places` gives them.
+         */place: UInt32, path: String) {
+        self.place = place
+        self.path = path
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension PlaceFile: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePlaceFile: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlaceFile {
+        return
+            try PlaceFile(
+                place: FfiConverterUInt32.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PlaceFile, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.place, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePlaceFile_lift(_ buf: RustBuffer) throws -> PlaceFile {
+    return try FfiConverterTypePlaceFile.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePlaceFile_lower(_ value: PlaceFile) -> RustBuffer {
+    return FfiConverterTypePlaceFile.lower(value)
 }
 
 
@@ -17294,6 +17748,108 @@ nonisolated public func FfiConverterTypePlaceChange_lower(_ value: PlaceChange) 
 
 
 /**
+ * What tapping an item did.
+ */
+
+nonisolated public enum PlaceTap: Equatable, Hashable {
+    
+    /**
+     * It went in this many places: more than one when they are linked.
+     */
+    case filled(places: UInt32
+    )
+    /**
+     * It went in one place, and places linked to it hold something else:
+     * ask, then `replaceLinked` gives them this item too.
+     */
+    case askLinked
+    /**
+     * Every place is filled and none is chosen, so nothing changed.
+     */
+    case full
+    /**
+     * It does not fit the place, and why.
+     */
+    case refused(reason: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension PlaceTap: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePlaceTap: FfiConverterRustBuffer {
+    typealias SwiftType = PlaceTap
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlaceTap {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .filled(places: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 2: return .askLinked
+        
+        case 3: return .full
+        
+        case 4: return .refused(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PlaceTap, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .filled(places):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt32.write(places, into: &buf)
+            
+        
+        case .askLinked:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .full:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .refused(reason):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePlaceTap_lift(_ buf: RustBuffer) throws -> PlaceTap {
+    return try FfiConverterTypePlaceTap.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePlaceTap_lower(_ value: PlaceTap) -> RustBuffer {
+    return FfiConverterTypePlaceTap.lower(value)
+}
+
+
+
+/**
  * Which cover the project has.
  */
 
@@ -20935,6 +21491,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeOwnStickerChoice: FfiConv
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypePickPlace: FfiConverterRustBuffer {
+    typealias SwiftType = [PickPlace]
+
+    public static func write(_ value: [PickPlace], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickPlace.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickPlace] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickPlace]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickPlace.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypePickRowInfo: FfiConverterRustBuffer {
     typealias SwiftType = [PickRowInfo]
 
@@ -21002,6 +21583,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypePickTap: FfiConverterRust
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePickTap.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypePlaceFile: FfiConverterRustBuffer {
+    typealias SwiftType = [PlaceFile]
+
+    public static func write(_ value: [PlaceFile], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePlaceFile.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PlaceFile] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PlaceFile]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePlaceFile.read(from: &buf))
         }
         return seq
     }
@@ -24214,6 +24820,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_template_view() != 28307) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_fill_template_places() != 45697) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_forget_look() != 52871) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24292,6 +24901,33 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() != 50612) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_choose() != 45017) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_count() != 14378) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_current() != 16642) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_places() != 56637) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_replace_linked() != 17751) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_take_out() != 40589) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_takes() != 57065) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_tap() != 53426) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_undo() != 40806) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_voiceprogress_stage() != 46596) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24305,6 +24941,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_constructor_librarypick_new() != 59632) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_constructor_templatepick_new() != 44247) {
         return InitializationResult.apiChecksumMismatch
     }
 

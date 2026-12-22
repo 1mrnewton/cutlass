@@ -1234,6 +1234,22 @@ fn iloc_extents_that_cost_no_bytes_are_refused() {
         heif_error(&file),
         "heif declares 131070, past the limit of 65536"
     );
+
+    // The same with an `iloc` for each: every box is read, so 60,000 of them
+    // (1.3 MB) held an open for half a minute.
+    let mut place = vec![0, 0];
+    place.extend(1_u16.to_be_bytes());
+    place.extend([0, 1, 0, 0, 0xFF, 0xFF]);
+    let mut file = ftyp(b"heic", &[]);
+    file.extend(full_box(
+        b"meta",
+        0,
+        &full_box(b"iloc", 0, &place).repeat(2),
+    ));
+    assert_eq!(
+        heif_error(&file),
+        "heif declares 131070, past the limit of 65536"
+    );
 }
 
 /// The `iref` that makes item 1 a grid of `tiles`.

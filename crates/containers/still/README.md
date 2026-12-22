@@ -80,7 +80,7 @@ Not measured. A still file is one packet, or one packet per picture for a GIF or
 | File, and so one packet (`MAX_FILE_BYTES`) | 128 MiB |
 | Frames in a GIF or animated WebP (`MAX_FRAMES`) | 4096 |
 | WebP chunk nesting (`MAX_CHUNK_DEPTH`) | 2 |
-| Extents over all of a HEIC's items, and over all its tiles | 65 536 |
+| Extents over all of a HEIC's `iloc` boxes, and over all its tiles | 65 536 |
 | One HEIC item's extents together | the file or `idat` they are in |
 | All of a HEIC's tiles together | 128 MiB |
 | Crops, turns and flips of one HEIC | 8 |

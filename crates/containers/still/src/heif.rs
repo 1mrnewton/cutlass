@@ -568,6 +568,7 @@ fn read_image(file: &[u8]) -> Result<HeifImage, Fail> {
 fn read_meta(file: &[u8], meta_box: Atom) -> Result<Meta, Fail> {
     let mut meta = Meta::default();
     let mut linked = 0_usize;
+    let mut extents = 0_usize;
     for atom in full_children(file, meta_box)? {
         let payload = atom.payload(file)?;
         match &atom.kind {
@@ -577,7 +578,7 @@ fn read_meta(file: &[u8], meta_box: Atom) -> Result<Meta, Fail> {
                 meta.primary = Some(fields.id(version > 0)?);
             }
             b"iinf" => meta.types = read_iinf(file, atom)?,
-            b"iloc" => meta.locations = read_iloc(payload)?,
+            b"iloc" => meta.locations = read_iloc(payload, &mut extents)?,
             b"iref" => meta.derived = read_iref(file, atom)?,
             b"idat" => meta.idat = Some((atom.start, atom.end)),
             b"iprp" => {
@@ -627,7 +628,9 @@ fn read_iinf(file: &[u8], atom: Atom) -> Result<Vec<(u32, [u8; 4])>, Fail> {
     Ok(types)
 }
 
-fn read_iloc(payload: &[u8]) -> Result<Vec<Location>, Fail> {
+/// The items of an `iloc`. `total` counts the extents of every `iloc` in the
+/// file, as each box is read however many there are.
+fn read_iloc(payload: &[u8], total: &mut usize) -> Result<Vec<Location>, Fail> {
     let mut fields = Fields::new(payload);
     let (version, _) = fields.version()?;
     if version > 2 {
@@ -644,7 +647,6 @@ fn read_iloc(payload: &[u8]) -> Result<Vec<Location>, Fail> {
         return Err(hostile(as_u64(count), as_u64(MAX_ENTRIES)));
     }
     let mut locations = Vec::with_capacity(count);
-    let mut total = 0_usize;
     for _ in 0..count {
         let id = fields.id(version == 2)?;
         let method = if version == 0 {
@@ -655,9 +657,9 @@ fn read_iloc(payload: &[u8]) -> Result<Vec<Location>, Fail> {
         let _reference = fields.u16()?;
         let base = fields.number(base_size)?;
         let extents = usize::from(fields.u16()?);
-        total += extents;
-        if total > MAX_ENTRIES {
-            return Err(hostile(as_u64(total), as_u64(MAX_ENTRIES)));
+        *total += extents;
+        if *total > MAX_ENTRIES {
+            return Err(hostile(as_u64(*total), as_u64(MAX_ENTRIES)));
         }
         let mut ranges = Vec::with_capacity(extents);
         for _ in 0..extents {

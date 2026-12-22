@@ -47,6 +47,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "voice.poll",
     "beats.mark",
     "audio.normalize",
+    "cuts.find",
     "track.start",
     "track.poll",
     "select.object",
@@ -275,6 +276,16 @@ pub struct Selected {
     pub taps: Vec<((f64, f64), bool)>,
 }
 
+/// Where the shots of a clip change, from the host's scene detector.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cuts {
+    /// Every cut in the part of the file the clip plays, in the file's own
+    /// time: the start of a new shot's first frame.
+    pub source: Vec<i64>,
+    /// The timeline times the clip can be split at for them.
+    pub timeline: Vec<i64>,
+}
+
 /// How a selection's edge is drawn and whether it follows its object.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SelectEdge {
@@ -321,17 +332,17 @@ pub trait Tracking {
         let _ = ask;
         Err("this host has no selection model".to_owned())
     }
-}
-
-/// Searches bundled effect and animation ids.
-pub trait Catalog {
-    /// Returns ids that match `query`.
-    fn search(&mut self, query: &str) -> Result<Vec<String>, String>;
-}
-
-/// Makes a package available. The registry does not download it.
-pub trait Packages {
-    /// Asks the host to make `package_id` available.
+    /// The cuts inside the video clip `clip`. It splits nothing;
+    /// `cuts.find` does when asked to. A host that cannot wait for a file
+    /// to be read keeps this answer.
+    fn cuts(&mut self, clip: &SegmentId) -> Result<Cuts, String> {
+        let _ = clip;
+        Err(
+            "this Cutlass cannot look for cuts here; in the window, right-click the video clip \
+             and choose Split scenes"
+                .to_owned(),
+        )
+    }
     /// Where a crop of `clip` that fills the canvas of `draft` should have
     /// its middle to keep the clip's faces in view, as fractions of the
     /// picture from its top left; `None` when it shows no face. A few
@@ -345,6 +356,17 @@ pub trait Packages {
         let _ = (draft, clip, until);
         Err("faces cannot be looked for here".to_owned())
     }
+}
+
+/// Searches bundled effect and animation ids.
+pub trait Catalog {
+    /// Returns ids that match `query`.
+    fn search(&mut self, query: &str) -> Result<Vec<String>, String>;
+}
+
+/// Makes a package available. The registry does not download it.
+pub trait Packages {
+    /// Asks the host to make `package_id` available.
     fn ensure(&mut self, package_id: &str) -> Result<(), String>;
 }
 
@@ -473,6 +495,13 @@ pub enum Invocation {
     VoicePoll {
         /// The id returned by start.
         job_id: String,
+    },
+    /// Find the cuts inside a video clip.
+    CutsFind {
+        /// The video clip whose cuts are found.
+        segment_id: SegmentId,
+        /// Split the clip at them too.
+        split: bool,
     },
     /// Find an audio clip's beats and mark them.
     BeatsMark {
@@ -876,6 +905,7 @@ where
                 Err(error) => Err(ToolError::Host(error)),
             },
             Invocation::BeatsMark { segment_id } => self.mark_beats(&segment_id),
+            Invocation::CutsFind { segment_id, split } => self.find_cuts(&segment_id, split),
             Invocation::AudioNormalize {
                 segment_ids,
                 target,
@@ -1023,6 +1053,7 @@ where
             "beats.mark" => text_arg(arguments, "beats.mark").map(|id| Invocation::BeatsMark {
                 segment_id: SegmentId::new(id),
             }),
+            "cuts.find" => parse_cuts(arguments),
             "audio.normalize" => parse_normalize(arguments),
             "track.start" => parse_track(arguments),
             "select.object" => parse_select(arguments),
@@ -1047,37 +1078,6 @@ where
         }
     }
 
-    /// Find the beats of the audio clip `segment_id` through the host and
-    /// mark the ones not marked yet, as one undo step. The answer gives
-    /// the revision after and every beat the clip now has where it sits
-    /// on the timeline, so cuts can be put on them.
-    fn mark_beats(&mut self, segment_id: &SegmentId) -> Result<String, ToolError> {
-        let draft = self.draft.session().draft();
-        let Some(kind) = draft.tracks.iter().find_map(|track| {
-            track
-                .segments
-                .iter()
-                .any(|segment| &segment.id == segment_id)
-                .then_some(&track.kind)
-        }) else {
-            return Err(ToolError::BadArguments(format!(
-                "beats.mark: no clip has the id {segment_id}"
-            )));
-        };
-        if !track_holds_beats(kind) {
-            return Err(ToolError::BadArguments(format!(
-                "beats.mark: {segment_id} is not on an audio lane; a beat belongs on audio"
-            )));
-        }
-        let revision = self.draft.session().revision();
-        let found = self.speech.beats(segment_id).map_err(ToolError::Host)?;
-        let draft = self.draft.session().draft();
-        let Some(segment) = draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .find(|segment| &segment.id == segment_id)
-        else {
     /// Name the point each fill that asks for faces is about, and say what
     /// it was. A combo that is only tried, or that would be refused, is
     /// left as it is.
@@ -1126,6 +1126,117 @@ where
         format!(" focus={}", said.join("; "))
     }
 
+    /// Find where the shots of the video clip `segment_id` change, and
+    /// split it there as one undo step when `split`.
+    fn find_cuts(&mut self, segment_id: &SegmentId, split: bool) -> Result<String, ToolError> {
+        let draft = self.draft.session().draft();
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == segment_id)
+            .ok_or_else(|| {
+                ToolError::BadArguments(format!("cuts.find: no clip has the id {segment_id}"))
+            })?;
+        if !matches!(
+            draft.materials.get(segment.material_id.as_str()),
+            Some(cutlass_model::MaterialRef::Video(_))
+        ) {
+            return Err(ToolError::BadArguments(format!(
+                "cuts.find: {segment_id} is not a video clip"
+            )));
+        }
+        let mut revision = self.draft.session().revision();
+        let cuts = self.tracking.cuts(segment_id).map_err(ToolError::Host)?;
+        let joined = |times: &[i64]| {
+            let times: Vec<String> = times.iter().map(ToString::to_string).collect();
+            times.join(",")
+        };
+        let mut pieces = Vec::new();
+        if split && !cuts.timeline.is_empty() {
+            let draft = self.draft.session().draft();
+            let taken = |id: &str| {
+                draft
+                    .tracks
+                    .iter()
+                    .flat_map(|track| &track.segments)
+                    .any(|segment| segment.id.as_str() == id)
+            };
+            pieces = (1_u32..)
+                .map(|n| format!("{segment_id}-shot-{n}"))
+                .filter(|id| !taken(id))
+                .take(cuts.timeline.len())
+                .collect();
+            // The last first, so the clip keeps its id and what is left to
+            // cut.
+            let requests = cuts
+                .timeline
+                .iter()
+                .zip(&pieces)
+                .rev()
+                .map(|(at, piece)| Request::Split {
+                    segment_id: segment_id.clone(),
+                    at: Micros(*at),
+                    right_id: SegmentId::new(piece),
+                })
+                .collect();
+            revision = self
+                .draft
+                .apply(ApplyInput {
+                    request_id: None,
+                    expected_revision: revision,
+                    requests,
+                    mode: ApplyMode::Commit,
+                })
+                .map_err(ToolError::Draft)?
+                .revision;
+        }
+        let mut said = format!(
+            "revision={revision} found={} cuts_us={} source_us={}",
+            cuts.source.len(),
+            joined(&cuts.timeline),
+            joined(&cuts.source)
+        );
+        if split {
+            said.push_str(&format!(" clips={segment_id}"));
+            for piece in &pieces {
+                said.push_str(&format!(",{piece}"));
+            }
+        }
+        Ok(said)
+    }
+
+    /// Find the beats of the audio clip `segment_id` through the host and
+    /// mark the ones not marked yet, as one undo step. The answer gives
+    /// the revision after and every beat the clip now has where it sits
+    /// on the timeline, so cuts can be put on them.
+    fn mark_beats(&mut self, segment_id: &SegmentId) -> Result<String, ToolError> {
+        let draft = self.draft.session().draft();
+        let Some(kind) = draft.tracks.iter().find_map(|track| {
+            track
+                .segments
+                .iter()
+                .any(|segment| &segment.id == segment_id)
+                .then_some(&track.kind)
+        }) else {
+            return Err(ToolError::BadArguments(format!(
+                "beats.mark: no clip has the id {segment_id}"
+            )));
+        };
+        if !track_holds_beats(kind) {
+            return Err(ToolError::BadArguments(format!(
+                "beats.mark: {segment_id} is not on an audio lane; a beat belongs on audio"
+            )));
+        }
+        let revision = self.draft.session().revision();
+        let found = self.speech.beats(segment_id).map_err(ToolError::Host)?;
+        let draft = self.draft.session().draft();
+        let Some(segment) = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == segment_id)
+        else {
             return Err(ToolError::Host(format!(
                 "{segment_id} went while its beats were found"
             )));
@@ -1557,6 +1668,16 @@ fn description(name: &str) -> &'static str {
              marked, and beats_us=: every beat the clip has, as timeline times in \
              microseconds, to put cuts and effects on. The clip plays at one speed and lasts \
              from a few seconds to a few minutes."
+        }
+        "cuts.find" => {
+            "Find where the shots change inside a video clip, \"<clip id> [split]\": for footage \
+             that is already edited, so a clip made from it does not run over into the next \
+             shot. Every frame of the part the clip plays is read, so a long clip takes a while. \
+             It answers the revision after, found=, cuts_us=, the timeline times to split at, \
+             each the first frame of a new shot, and source_us=, the same in the file's own \
+             time. A fast pan, a flash that comes back to its shot, a fade and a dissolve are no \
+             cuts. With split it also splits the clip at every one, as one undo step, and clips= \
+             names the pieces in order; without it nothing changes."
         }
         "audio.normalize" => {
             "Bring clips to one loudness, as Normalize loudness in the Audio panel does: \
@@ -2098,6 +2219,22 @@ fn timeline_end(draft: &Draft) -> i64 {
 /// or two of rounding.
 const IMPORT_SLACK_US: i64 = 100_000;
 
+/// How long one `draft.apply` may look for faces.
+const FACES_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn asks_for_faces(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::SetFit {
+            fit: cutlass_session::CanvasFit::Fill,
+            focus: Some(cutlass_session::FitFocus::Found(
+                cutlass_session::FocusOn::Faces
+            )),
+            ..
+        }
+    )
+}
+
 /// Refuse an import whose file the host cannot read, or that says a movie
 /// or a sound is longer than its file, before the combo runs: the session
 /// stores what it is given, and a clip of media that is not there fails
@@ -2219,22 +2356,6 @@ fn full_path(path: &str, what: &str) -> Result<(), ToolError> {
              /Users/me/Movies/clip.mp4"
         )))
     }
-/// How long one `draft.apply` may look for faces.
-const FACES_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
-
-fn asks_for_faces(request: &Request) -> bool {
-    matches!(
-        request,
-        Request::SetFit {
-            fit: cutlass_session::CanvasFit::Fill,
-            focus: Some(cutlass_session::FitFocus::Found(
-                cutlass_session::FocusOn::Faces
-            )),
-            ..
-        }
-    )
-}
-
 }
 
 fn host_unit(result: Result<(), String>) -> Result<String, ToolError> {
@@ -2762,6 +2883,22 @@ fn parse_select(arguments: &str) -> Result<Invocation, ToolError> {
             follow: select.follow,
         },
     })
+}
+
+fn parse_cuts(arguments: &str) -> Result<Invocation, ToolError> {
+    let text = text_arg(arguments, "cuts.find")?;
+    let mut words = text.split_whitespace();
+    let segment_id = SegmentId::new(words.next().unwrap_or_default());
+    let split = match (words.next(), words.next()) {
+        (None, _) => false,
+        (Some("split"), None) => true,
+        _ => {
+            return Err(ToolError::BadArguments(
+                "cuts.find takes \"<clip id> [split]\"".to_owned(),
+            ));
+        }
+    };
+    Ok(Invocation::CutsFind { segment_id, split })
 }
 
 fn parse_track(arguments: &str) -> Result<Invocation, ToolError> {
@@ -3474,6 +3611,25 @@ mod tests {
             Some(path.clone())
         }
 
+        fn cuts(&mut self, _clip: &SegmentId) -> Result<super::Cuts, String> {
+            let cuts = vec![500_000, 1_200_000];
+            Ok(super::Cuts {
+                source: cuts.clone(),
+                timeline: cuts,
+            })
+        }
+
+        /// Clip `v` shows a face a quarter in, seen on a tall canvas.
+        fn faces(
+            &mut self,
+            draft: &Draft,
+            clip: &SegmentId,
+            _until: std::time::Instant,
+        ) -> Result<Option<(f64, f64)>, String> {
+            assert_eq!(draft.canvas_config.height, 1920);
+            Ok((clip.as_str() == "v").then_some((0.25, 0.5)))
+        }
+
         /// The left half of a 2 by 1 frame, whatever is asked.
         /// It is of a clip cropped to the file's left half.
         fn select(&mut self, ask: &SelectAsk) -> Result<super::Selected, String> {
@@ -3574,6 +3730,7 @@ mod tests {
                 "voice.poll",
                 "beats.mark",
                 "audio.normalize",
+                "cuts.find",
                 "track.start",
                 "track.poll",
                 "select.object",
@@ -3586,7 +3743,7 @@ mod tests {
                 "mcp.call",
             ]
         );
-        assert_eq!(TOOL_NAMES.len(), 28);
+        assert_eq!(TOOL_NAMES.len(), 29);
     }
 
     #[test]
@@ -3611,17 +3768,6 @@ mod tests {
             ".png",
             "player.seek",
         ] {
-        /// Clip `v` shows a face a quarter in, seen on a tall canvas.
-        fn faces(
-            &mut self,
-            draft: &Draft,
-            clip: &SegmentId,
-            _until: std::time::Instant,
-        ) -> Result<Option<(f64, f64)>, String> {
-            assert_eq!(draft.canvas_config.height, 1920);
-            Ok((clip.as_str() == "v").then_some((0.25, 0.5)))
-        }
-
             assert!(about.contains(words), "{words} missing from: {about}");
         }
         assert!(super::description("player.seek").contains(".png"));
@@ -5845,6 +5991,97 @@ mod tests {
     }
 
     #[test]
+    fn cuts_find_names_the_cuts_and_splits_there_only_when_asked() {
+        let temp = Temp::new();
+        let mut registry = open_draft(&temp, Gate::refuse(), tracked_draft());
+        let mut run = |arguments: &str| {
+            registry.run_tool(&ToolCall {
+                id: "c".to_owned(),
+                name: "cuts.find".to_owned(),
+                arguments: arguments.to_owned(),
+            })
+        };
+        let found = "found=2 cuts_us=500000,1200000 source_us=500000,1200000";
+        assert_eq!(run("v").content, format!("revision=0 {found}"));
+        assert_eq!(
+            run("v split").content,
+            format!("revision=1 {found} clips=v,v-shot-1,v-shot-2")
+        );
+        for refused in ["", "v now", "v split now", "ghost", "s"] {
+            assert!(run(refused).is_error, "{refused}");
+        }
+        let spans: Vec<(&str, i64, i64)> = registry.draft.session().draft().tracks[0]
+            .segments
+            .iter()
+            .map(|clip| {
+                (
+                    clip.id.as_str(),
+                    clip.target.start.0,
+                    clip.target.duration.0,
+                )
+            })
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                ("v", 0, 500_000),
+                ("v-shot-1", 500_000, 700_000),
+                ("v-shot-2", 1_200_000, 800_000)
+            ]
+        );
+        registry
+            .invoke(Invocation::DraftUndo { expected: 1 })
+            .unwrap();
+        assert_eq!(registry.draft.session().draft().tracks[0].segments.len(), 1);
+    }
+
+    #[test]
+    fn a_fill_that_asks_for_faces_is_about_where_the_host_finds_them() {
+        let temp = Temp::new();
+        let mut registry = open_draft(&temp, Gate::refuse(), tracked_draft());
+        let mut run = |revision: u64, before: &str, clip: &str| {
+            registry.run_tool(&ToolCall {
+                id: "f".to_owned(),
+                name: "draft.apply".to_owned(),
+                arguments: format!(
+                    r#"{{"expected_revision":{revision},"requests":[{before}
+                        {{"op":"set_fit","segment_id":"{clip}","fit":"fill","focus":"faces"}}]}}"#
+                ),
+            })
+        };
+        // The double's face is at a quarter in, on the canvas a request
+        // before this one made tall; the clip that request made has none.
+        let tall = r#"{"op":"set_canvas_size","width":1080,"height":1920,"ratio":"9:16"},"#;
+        let done = run(0, tall, "v");
+        assert_eq!(
+            done.content,
+            "revision=1 committed=true focus=v:0.250,0.500"
+        );
+        let split = r#"{"op":"split","segment_id":"v","at":1000000,"right_id":"w"},"#;
+        let none = run(1, split, "w");
+        assert_eq!(
+            none.content,
+            "revision=2 committed=true focus=w:middle (no face found)"
+        );
+        assert!(run(2, "", "ghost").is_error);
+        let draft = registry.draft.session().draft();
+        let left = |id: &str| {
+            let clip = draft.tracks[0]
+                .segments
+                .iter()
+                .find(|clip| clip.id.as_str() == id)
+                .unwrap();
+            let Some(cutlass_model::MaterialRef::Video(video)) =
+                draft.materials.get(clip.material_id.as_str())
+            else {
+                panic!("no video");
+            };
+            (video.crop.upper_left_x + video.crop.upper_right_x) / 2.0
+        };
+        assert!((left("v") - 0.25).abs() < 1e-9 && (left("w") - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
     fn track_start_reads_a_box_in_canvas_units() {
         let temp = Temp::new();
         let registry = open(&temp, Gate::refuse());
@@ -5990,52 +6227,6 @@ mod tests {
             .invoke(
                 registry
                     .parse(
-    #[test]
-    fn a_fill_that_asks_for_faces_is_about_where_the_host_finds_them() {
-        let temp = Temp::new();
-        let mut registry = open_draft(&temp, Gate::refuse(), tracked_draft());
-        let mut run = |revision: u64, before: &str, clip: &str| {
-            registry.run_tool(&ToolCall {
-                id: "f".to_owned(),
-                name: "draft.apply".to_owned(),
-                arguments: format!(
-                    r#"{{"expected_revision":{revision},"requests":[{before}
-                        {{"op":"set_fit","segment_id":"{clip}","fit":"fill","focus":"faces"}}]}}"#
-                ),
-            })
-        };
-        // The double's face is at a quarter in, on the canvas a request
-        // before this one made tall; the clip that request made has none.
-        let tall = r#"{"op":"set_canvas_size","width":1080,"height":1920,"ratio":"9:16"},"#;
-        let done = run(0, tall, "v");
-        assert_eq!(
-            done.content,
-            "revision=1 committed=true focus=v:0.250,0.500"
-        );
-        let split = r#"{"op":"split","segment_id":"v","at":1000000,"right_id":"w"},"#;
-        let none = run(1, split, "w");
-        assert_eq!(
-            none.content,
-            "revision=2 committed=true focus=w:middle (no face found)"
-        );
-        assert!(run(2, "", "ghost").is_error);
-        let draft = registry.draft.session().draft();
-        let left = |id: &str| {
-            let clip = draft.tracks[0]
-                .segments
-                .iter()
-                .find(|clip| clip.id.as_str() == id)
-                .unwrap();
-            let Some(cutlass_model::MaterialRef::Video(video)) =
-                draft.materials.get(clip.material_id.as_str())
-            else {
-                panic!("no video");
-            };
-            (video.crop.upper_left_x + video.crop.upper_right_x) / 2.0
-        };
-        assert!((left("v") - 0.25).abs() < 1e-9 && (left("w") - 0.5).abs() < 1e-9);
-    }
-
                         "track.start",
                         r#"{"target":"v","at_us":0,"box":[-0.5,0.1,-0.3,-0.1],"followers":["s"]}"#,
                     )

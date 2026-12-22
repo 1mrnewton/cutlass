@@ -520,6 +520,7 @@ pub(crate) fn input_hint(tool: &str) -> &'static str {
         "voice.start" => "[voice=<id>] [speed=<0.5 to 2>] <text>",
         "voice.poll" => "The job id voice_start returned.",
         "beats.mark" => "The audio clip's id.",
+        "cuts.find" => "<clip id> [split]",
         "audio.normalize" => "<clip id> [<clip id> ...] [lufs=<target>]",
         "track.poll" => "The job id track_start returned.",
         "catalog.search" => "Words to search for.",

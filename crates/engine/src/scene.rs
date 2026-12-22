@@ -1,15 +1,22 @@
-//! Where a picture changes enough to be another scene.
+//! Where a picture changes to another shot.
 //!
-//! The score is the mean absolute difference of a small luma grid, and the
-//! change in that difference, on a 0–100 scale. A cut is a score of at least
-//! [`SCENE_SCORE`]. The file is read forward from the start of the range,
-//! sought from sample to sample when they are far apart. Samples are at
-//! least a fifth of a second apart, and there are at most [`MAX_LOOKS`] of
-//! them. A still, or a clip with no change at that step, returns no cuts.
+//! Every frame of the range is read once, forward, and kept only as a small
+//! luma grid, so a file of any length takes the memory of one picture and
+//! a cut is found to the frame. A frame's score is the mean absolute
+//! difference of its grid from the frame before, on a 0–100 scale.
+//!
+//! A cut is a single jump: its score is at least [`SCENE_SCORE`] and stands
+//! [`STANDS_OUT`] times over the frames around it. A fast pan, a shake or a
+//! strobe changes frame after frame, so none of its frames stands out. A
+//! flash jumps and comes back: when the picture from before the jump is
+//! seen again within [`FLASH`], there was no cut. A dissolve or a fade has
+//! no jump and is not a cut.
+//!
 //! The luma grid reads the first plane of any planar picture: Y, or G for
 //! GBR, at 8, 10 or 12 bits.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::path::Path;
 
 use cutlass_codec::access::PixelFormat;
@@ -21,14 +28,28 @@ use crate::reader::{DecodedFrame, ReaderFactory};
 /// Cells in the luma grid. The edge is 32.
 pub const SCENE_CELLS: usize = 32 * 32;
 
-/// A score at or above this, on a 0–100 scale, is a scene change.
-pub const SCENE_SCORE: f64 = 10.0;
+/// The least score, on a 0–100 scale, of the first frame of a new shot.
+pub const SCENE_SCORE: f64 = 7.0;
 
-/// Samples one file may decode while looking for cuts.
-const MAX_LOOKS: usize = 240;
+/// How many times over its neighbours a cut's score stands.
+const STANDS_OUT: f64 = 2.5;
 
-/// Closest spacing of those samples, in microseconds.
-const MIN_GAP: i64 = 200_000;
+/// Frames on each side a score is held against.
+const AROUND: usize = 5;
+
+/// How soon, in microseconds, a flash is over and its shot back.
+const FLASH: i64 = 300_000;
+
+/// How near the picture is to the one before a flash once it is over, as a
+/// share of the flash's own score.
+const CAME_BACK: f64 = 0.4;
+
+/// The most frames held while a flash may still come back, however many a
+/// second the file has.
+const MOST_HELD: usize = 96;
+
+/// The most samples a grid cell reads along each side.
+const CELL_SAMPLES: u32 = 16;
 
 const EDGE: u32 = 32;
 
@@ -39,89 +60,169 @@ pub enum SceneError {
     Missing,
     /// The file has no picture this scan can read.
     NoPicture,
-    /// A sample could not be decoded.
+    /// The first picture could not be decoded.
     Decode,
+    /// The caller asked for the scan to end.
+    Stopped,
 }
 
-/// Source times inside `range` where the picture changes.
+/// Source times inside `range` where another shot starts: the start of its
+/// first frame. The start of `range` is not a cut, and an empty list is one
+/// shot.
 ///
-/// The time is the first sampled frame of the new scene. The start of
-/// `range` is not a cut. An empty list is a picture that did not change.
+/// `going` hears how much of the range is read, 0 to 1, at every frame, and
+/// ends the scan with [`SceneError::Stopped`] by answering `false`.
 pub fn scene_cuts(
     factory: &ReaderFactory,
     path: &Path,
     range: &TimeRange,
+    going: &mut dyn FnMut(f64) -> bool,
 ) -> Result<Vec<Micros>, SceneError> {
     if range.duration.0 <= 0 || range.start.0 < 0 {
         return Err(SceneError::Decode);
     }
     let mut media = factory.open(path).map_err(scene_error)?;
-    let frames = media
-        .pictures_across(range, sample_gap(range), MAX_LOOKS)
+    let mut finder = CutFinder::default();
+    let (mut saw_frame, mut stopped, mut read) = (false, false, false);
+    media
+        .each_picture(range, &mut |held| {
+            saw_frame = true;
+            #[allow(clippy::cast_precision_loss)]
+            let done = held.start.0.saturating_sub(range.start.0) as f64 / range.duration.0 as f64;
+            if !going(done.clamp(0.0, 1.0)) {
+                stopped = true;
+                return false;
+            }
+            if let Some(grid) = luma_grid(&held.frame) {
+                read = true;
+                finder.push(held.start.0, grid);
+            }
+            true
+        })
         .map_err(scene_error)?;
-    let mut grids = Vec::with_capacity(frames.len());
-    let mut scored = Vec::with_capacity(frames.len());
-    let saw_frame = !frames.is_empty();
-    for held in frames {
-        let Some(grid) = luma_grid(&held.frame) else {
-            continue;
-        };
-        if scored.last().copied() == Some(held.start.0) {
-            continue;
-        }
-        scored.push(held.start.0);
-        grids.push(grid);
+    if stopped {
+        return Err(SceneError::Stopped);
     }
-    if grids.is_empty() {
+    if !read {
         return Err(if saw_frame {
             SceneError::Decode
         } else {
             SceneError::NoPicture
         });
     }
-    Ok(cut_times(&scored, &grids).into_iter().map(Micros).collect())
+    Ok(finder.finish().into_iter().map(Micros).collect())
 }
 
-/// Times in `times` whose grid differs from the previous one by a scene cut.
-///
-/// `times` and `grids` are paired in order. A short list stops the pair.
-/// The first grid is the reference and is not a cut.
-///
-/// The score is the change, the lesser of the frame difference and how far
-/// it moved from the last one, so steady motion is not a cut at every
-/// sample. Right after a cut that would hide a second cut one sample on,
-/// whose difference matches the first: so there a difference of twice
-/// [`SCENE_SCORE`] is a cut on its own. A fast pan stays well under that.
+/// Times in `times` whose grid starts another shot. `times` and `grids` are
+/// paired in order, one of each a frame; a short list ends the pair.
 #[must_use]
 pub fn cut_times(times: &[i64], grids: &[[u8; SCENE_CELLS]]) -> Vec<i64> {
-    let mut cuts = Vec::new();
-    let mut previous_mafd = 0.0;
-    let mut previous: Option<&[u8; SCENE_CELLS]> = None;
-    let mut after_cut = false;
+    let mut finder = CutFinder::default();
     for (time, grid) in times.iter().zip(grids) {
-        let Some(before) = previous else {
-            previous = Some(grid);
-            continue;
-        };
-        let sad = sad(before, grid);
-        let count = SCENE_CELLS as f64;
-        let mafd = sad as f64 * 100.0 / count / 256.0;
-        let difference = (mafd - previous_mafd).abs();
-        let score = mafd.min(difference).clamp(0.0, 100.0);
-        previous_mafd = mafd;
-        let cut = score >= SCENE_SCORE || (after_cut && mafd >= 2.0 * SCENE_SCORE);
-        if cut {
-            cuts.push(*time);
-        }
-        after_cut = cut;
-        previous = Some(grid);
+        finder.push(*time, *grid);
     }
-    cuts
+    finder.finish()
 }
 
-fn sample_gap(range: &TimeRange) -> i64 {
-    let spread = range.duration.0 / i64::try_from(MAX_LOOKS).unwrap_or(i64::MAX);
-    spread.max(MIN_GAP)
+/// One frame as the finder holds it.
+struct Look {
+    time: i64,
+    grid: [u8; SCENE_CELLS],
+    /// Its difference from the frame before.
+    score: f64,
+}
+
+/// Finds cuts in frames given one at a time, holding only the few that a
+/// verdict needs.
+#[derive(Default)]
+struct CutFinder {
+    held: VecDeque<Look>,
+    /// The first held frame with no verdict yet.
+    next: usize,
+    /// A flash lasts to here, and no frame up to it is a cut.
+    flash_to: Option<i64>,
+    cuts: Vec<i64>,
+}
+
+impl CutFinder {
+    fn push(&mut self, time: i64, grid: [u8; SCENE_CELLS]) {
+        let score = self
+            .held
+            .back()
+            .map_or(0.0, |before| difference(&before.grid, &grid));
+        self.held.push_back(Look { time, grid, score });
+        while self.held.get(self.next).is_some_and(|look| {
+            (self.held.len() > self.next + AROUND && time.saturating_sub(look.time) >= FLASH)
+                || self.held.len() >= MOST_HELD
+        }) {
+            self.judge();
+        }
+    }
+
+    fn finish(mut self) -> Vec<i64> {
+        while self.next < self.held.len() {
+            self.judge();
+        }
+        self.cuts
+    }
+
+    /// Decide the next frame, then let go of what no later one needs.
+    fn judge(&mut self) {
+        let at = self.next;
+        self.next += 1;
+        if let Some(time) = self.cut_at(at) {
+            self.cuts.push(time);
+        }
+        while self.next > AROUND + 1 {
+            self.held.pop_front();
+            self.next -= 1;
+        }
+    }
+
+    fn cut_at(&mut self, at: usize) -> Option<i64> {
+        let look = self.held.get(at)?;
+        let before = self.held.get(at.checked_sub(1)?)?;
+        if look.score < SCENE_SCORE || self.flash_to.is_some_and(|end| look.time <= end) {
+            return None;
+        }
+        let ahead = self.held.range(at + 1..);
+        // The first frame held has no score of its own, so it says nothing.
+        let around = second_most(self.held.range(at.saturating_sub(AROUND)..at))
+            .max(second_most(ahead.clone().take(AROUND)));
+        if look.score < STANDS_OUT * around {
+            return None;
+        }
+        let back = ahead
+            .take_while(|later| later.time <= look.time.saturating_add(FLASH))
+            .find(|later| difference(&before.grid, &later.grid) <= CAME_BACK * look.score);
+        if let Some(back) = back {
+            self.flash_to = Some(back.time);
+            return None;
+        }
+        Some(look.time)
+    }
+}
+
+/// The second highest score of `looks`: one more jump close by, another cut
+/// or a flash, does not hide a cut, while movement in frame after frame
+/// does.
+fn second_most<'a>(looks: impl Iterator<Item = &'a Look>) -> f64 {
+    let (mut most, mut second) = (0.0_f64, 0.0_f64);
+    for look in looks {
+        if look.score > most {
+            second = most;
+            most = look.score;
+        } else {
+            second = second.max(look.score);
+        }
+    }
+    second
+}
+
+/// The mean absolute difference of two grids, 0 to 100.
+#[allow(clippy::cast_precision_loss)]
+fn difference(before: &[u8; SCENE_CELLS], after: &[u8; SCENE_CELLS]) -> f64 {
+    sad(before, after) as f64 * 100.0 / SCENE_CELLS as f64 / 256.0
 }
 
 fn scene_error(error: EngineError) -> SceneError {
@@ -245,9 +346,11 @@ fn downsample(plane: &[u8], width: u32, height: u32) -> Option<[u8; SCENE_CELLS]
             let y1 = ((gy + 1) * height / EDGE).max(y0 + 1).min(height);
             let mut sum = 0_u64;
             let mut count = 0_u64;
-            for y in y0..y1 {
+            // A few samples of a large cell say its mean as well as all do.
+            let every = |span: u32| span.div_ceil(CELL_SAMPLES).max(1) as usize;
+            for y in (y0..y1).step_by(every(y1 - y0)) {
                 let row = usize::try_from(y).ok()?.checked_mul(stride)?;
-                for x in x0..x1 {
+                for x in (x0..x1).step_by(every(x1 - x0)) {
                     let index = row.checked_add(usize::try_from(x).ok()?)?;
                     sum += u64::from(*plane.get(index)?);
                     count += 1;
@@ -278,25 +381,99 @@ mod tests {
         [value; SCENE_CELLS]
     }
 
-    #[test]
-    fn a_hard_change_is_a_cut_and_a_steady_picture_is_not() {
-        let steady = [fill(0), fill(0), fill(1), fill(2)];
-        assert!(cut_times(&[0, 10, 20, 30], &steady).is_empty());
+    /// Frame times at 30 a second.
+    fn times(count: usize) -> Vec<i64> {
+        (0..count).map(|n| n as i64 * 1_000_000 / 30).collect()
+    }
 
-        let cut = [fill(0), fill(0), fill(255)];
-        assert_eq!(cut_times(&[0, 200_000, 400_000], &cut), vec![400_000]);
+    /// A textured picture, another for every `shot`, moved `by` cells.
+    fn picture(shot: usize, by: usize) -> [u8; SCENE_CELLS] {
+        std::array::from_fn(|cell| {
+            let (x, y) = (cell % 32 + by, cell / 32);
+            let patch = (x / 4 * 7 + y / 4 * 13 + shot * 31) * (shot * 2 + 3);
+            u8::try_from(patch * 37 % 200).unwrap() + 20
+        })
+    }
+
+    fn cuts(grids: &[[u8; SCENE_CELLS]]) -> Vec<usize> {
+        let times = times(grids.len());
+        cut_times(&times, grids)
+            .into_iter()
+            .map(|cut| times.iter().position(|time| *time == cut).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn each_shot_starts_on_its_own_first_frame_and_a_steady_one_has_no_cut() {
+        let shots = |lengths: &[usize]| -> Vec<_> {
+            lengths
+                .iter()
+                .enumerate()
+                .flat_map(|(shot, length)| vec![picture(shot, 0); *length])
+                .collect()
+        };
+        assert!(cuts(&shots(&[60])).is_empty());
+        assert_eq!(cuts(&shots(&[17, 40, 23])), vec![17, 57]);
+        // A shot of three frames has both its ends found, and a new shot's
+        // only frame at the end of the range is one.
+        assert_eq!(cuts(&shots(&[20, 3, 20, 1])), vec![20, 23, 43]);
         assert!(cut_times(&[0], &[fill(255)]).is_empty());
     }
 
     #[test]
-    fn a_cut_one_sample_after_a_cut_is_found_and_a_pan_is_cut_once() {
-        // A one-sample shot between two others: both of its edges are cuts.
-        let flash = [fill(0), fill(0), fill(255), fill(0), fill(0)];
-        assert_eq!(cut_times(&[0, 1, 2, 3, 4], &flash), vec![2, 3]);
-        // A steady fast pan: luma moves 38 levels a sample, which is a
-        // change at its start and then not.
-        let pan = [fill(0), fill(0), fill(38), fill(76), fill(114)];
-        assert_eq!(cut_times(&[0, 1, 2, 3, 4], &pan), vec![2]);
+    fn a_fast_pan_is_no_cut_and_a_cut_into_one_is() {
+        // Still, then a whip pan of a cell a frame, then still.
+        let mut pan: Vec<_> = vec![picture(1, 0); 20];
+        pan.extend((1..40).map(|by| picture(1, by)));
+        pan.extend(vec![picture(1, 39); 20]);
+        assert!(cuts(&pan).is_empty(), "{:?}", cuts(&pan));
+        // The same with every picture shown twice, as 30 in a 60 file.
+        let twice: Vec<_> = pan.iter().flat_map(|grid| [*grid, *grid]).collect();
+        assert!(cuts(&twice).is_empty(), "{:?}", cuts(&twice));
+        // A slow pan does not hide a cut to another shot.
+        let slow = |shot: usize, from: u8| -> Vec<_> {
+            (0..20_u8)
+                .map(|n| picture(shot, 0).map(|cell| cell / 2 + from + n))
+                .collect()
+        };
+        let cut = [slow(1, 0), slow(2, 60)].concat();
+        assert_eq!(cuts(&cut), vec![20]);
+    }
+
+    #[test]
+    fn a_flash_that_comes_back_is_no_cut_and_one_into_a_new_shot_is_one() {
+        for length in [1, 2, 5] {
+            let mut flash = vec![picture(1, 0); 20];
+            flash.extend(vec![fill(250); length]);
+            flash.extend(vec![picture(1, 0); 20]);
+            assert!(cuts(&flash).is_empty(), "{length}: {:?}", cuts(&flash));
+        }
+        // One that fades back to its shot.
+        let mut faded = vec![picture(1, 0); 20];
+        faded.extend((0..=6_u16).map(|n| {
+            picture(1, 0)
+                .map(|cell| u8::try_from((250 * (6 - n) + u16::from(cell) * n) / 6).unwrap())
+        }));
+        faded.extend(vec![picture(1, 0); 20]);
+        assert!(cuts(&faded).is_empty(), "{:?}", cuts(&faded));
+        // Another shot shown for longer than a flash is a shot.
+        let mut away = vec![picture(1, 0); 20];
+        away.extend(vec![picture(2, 0); 15]);
+        away.extend(vec![picture(1, 0); 20]);
+        assert_eq!(cuts(&away), vec![20, 35]);
+    }
+
+    #[test]
+    fn a_long_file_is_not_held() {
+        let mut finder = CutFinder::default();
+        for n in 0..5_000_i64 {
+            finder.push(n * 4_000, picture(usize::try_from(n / 900).unwrap(), 0));
+            assert!(finder.held.len() <= MOST_HELD + AROUND + 1);
+        }
+        assert_eq!(
+            finder.finish(),
+            [900, 1_800, 2_700, 3_600, 4_500].map(|n| n * 4_000)
+        );
     }
 
     #[test]
@@ -348,6 +525,7 @@ mod tests {
             &ReaderFactory::new(),
             Path::new("no-such-picture"),
             &TimeRange::new(0, 1_000_000),
+            &mut |_| true,
         )
         .expect_err("missing");
         assert_eq!(error, SceneError::Missing);
@@ -355,6 +533,7 @@ mod tests {
             &ReaderFactory::new(),
             Path::new("no-such-picture"),
             &TimeRange::new(0, 0),
+            &mut |_| true,
         )
         .expect_err("range");
         assert_eq!(error, SceneError::Decode);

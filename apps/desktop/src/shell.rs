@@ -6984,40 +6984,17 @@ impl Shell {
     /// finishes, unless the clip changed meanwhile.
     pub fn split_scenes(&mut self) -> Result<(), ShellError> {
         let segment_id = self.scene_segment()?;
-        let (path, range) = {
-            let draft = self.session_draft()?;
-            let (segment, _) = locate(draft, &segment_id).ok_or_else(|| {
-                ShellError::Unavailable("the clip is not on the timeline".to_owned())
-            })?;
-            let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
-            else {
-                return Err(ShellError::Unavailable(
-                    "a scene split belongs on video".to_owned(),
-                ));
-            };
-            if video.freeze.is_some() {
-                return Err(ShellError::Unavailable(
-                    "a held frame has one scene".to_owned(),
-                ));
-            }
-            if video.path.is_empty() {
-                return Err(ShellError::Unavailable(
-                    "the clip has no picture".to_owned(),
-                ));
-            }
-            let range = segment
-                .source_range
-                .clone()
-                .filter(|range| range.duration.0 > 0 && range.start.0 >= 0)
-                .unwrap_or_else(|| TimeRange::new(0, segment.target.duration.0));
-            (video.path.clone(), range)
-        };
-        let file = self.opened_media(&path)?;
+        let (file, range) = self.scene_source(&segment_id)?;
         self.refuse_busy()?;
         let readers = self.readers.clone();
         self.start_job("Split scenes", move |progress| {
             progress.stage("Looking for cuts");
-            let cuts = scene_cuts(&readers, &file, &range).map_err(scene_message);
+            let cuts = scene_cuts(&readers, &file, &range, &mut |done| {
+                #[allow(clippy::cast_possible_truncation)]
+                progress.fraction(done as f32);
+                !progress.cancelled()
+            })
+            .map_err(scene_message);
             Box::new(move |shell: &mut Shell| {
                 let cuts = cuts?;
                 // The cuts are in the file's time; the clip must still show
@@ -7039,6 +7016,56 @@ impl Shell {
                 };
                 shell.split_at_times(&segment_id, &times)
             })
+        })
+    }
+
+    /// The file of the video clip `segment_id` and the part of it the clip
+    /// plays, to look for cuts in.
+    fn scene_source(&self, segment_id: &SegmentId) -> Result<(PathBuf, TimeRange), ShellError> {
+        let draft = self.session_draft()?;
+        let (segment, _) = locate(draft, segment_id)
+            .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
+        let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
+        else {
+            return Err(ShellError::Unavailable(
+                "a scene split belongs on video".to_owned(),
+            ));
+        };
+        if video.freeze.is_some() {
+            return Err(ShellError::Unavailable(
+                "a held frame has one scene".to_owned(),
+            ));
+        }
+        if video.path.is_empty() {
+            return Err(ShellError::Unavailable(
+                "the clip has no picture".to_owned(),
+            ));
+        }
+        let range = segment
+            .source_range
+            .clone()
+            .filter(|range| range.duration.0 > 0 && range.start.0 >= 0)
+            .unwrap_or_else(|| TimeRange::new(0, segment.target.duration.0));
+        Ok((self.opened_media(&video.path)?, range))
+    }
+
+    /// The cuts inside the video clip `segment_id`, found on this thread as
+    /// Split scenes finds them, and nothing split: `cuts.find` splits
+    /// through its own draft. Every frame is read, so only a host with no
+    /// screen calls it.
+    pub fn find_clip_cuts(
+        &self,
+        segment_id: &SegmentId,
+    ) -> Result<cutlass_agent::Cuts, ShellError> {
+        let (file, range) = self.scene_source(segment_id)?;
+        let source =
+            scene_cuts(&self.readers, &file, &range, &mut |_| true).map_err(scene_message)?;
+        let draft = self.session_draft()?;
+        let timeline = cutlass_eval::scene_split_times(draft, segment_id, &range, &source);
+        let plain = |times: Vec<Micros>| times.into_iter().map(|time| time.0).collect();
+        Ok(cutlass_agent::Cuts {
+            source: plain(source),
+            timeline: plain(timeline),
         })
     }
 
@@ -10350,6 +10377,7 @@ fn scene_message(error: SceneError) -> ShellError {
     let message = match error {
         SceneError::Missing | SceneError::NoPicture => "the clip has no picture",
         SceneError::Decode => "the clip's picture could not be read",
+        SceneError::Stopped => "the search was cancelled",
     };
     ShellError::Unavailable(message.to_owned())
 }

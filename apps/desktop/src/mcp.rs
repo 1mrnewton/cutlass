@@ -933,6 +933,14 @@ impl Tracking for Headless {
         crate::shell::clip_path(draft, clip, path)
     }
 
+    /// Reads the clip through before it answers, as a track runs.
+    fn cuts(&mut self, clip: &cutlass_model::SegmentId) -> Result<cutlass_agent::Cuts, String> {
+        self.0
+            .borrow()
+            .find_clip_cuts(clip)
+            .map_err(|error| error.to_string())
+    }
+
     /// Looks at a few frames with the face model, when it is here.
     fn faces(
         &mut self,

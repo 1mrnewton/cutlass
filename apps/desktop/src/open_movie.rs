@@ -32,8 +32,13 @@ fn a_real_movie_can_be_scanned_for_scene_changes() {
         return;
     }
     let readers = crate::readers::installed_readers();
-    let cuts = cutlass_eval::scene_cuts(&readers, &movies[0], &TimeRange::new(0, 2_000_000))
-        .unwrap_or_else(|error| panic!("{error:?}"));
+    let cuts = cutlass_eval::scene_cuts(
+        &readers,
+        &movies[0],
+        &TimeRange::new(0, 2_000_000),
+        &mut |_| true,
+    )
+    .unwrap_or_else(|error| panic!("{error:?}"));
     for cut in cuts {
         assert!(cut.0 > 0 && cut.0 < 2_000_000);
     }

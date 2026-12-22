@@ -78,6 +78,7 @@ cutlass-png = { path = "../../crates/codecs/png", version = "0.9.1" }
 cutlass-webp = { path = "../../crates/codecs/webp", version = "0.9.1" }
 cutlass-gif = { path = "../../crates/codecs/gif", version = "0.9.1" }
 cutlass-fonts = { path = "../../crates/fonts", version = "0.9.1" }
+cutlass-backgrounds = { path = "../../crates/backgrounds", version = "0.9.1" }
 cutlass-stickers = { path = "../../crates/stickers", version = "0.9.1" }
 cutlass-text = { path = "../../crates/text", version = "0.9.1" }
 cutlass-update = { path = "../../crates/update", version = "0.9.1" }

@@ -567,6 +567,7 @@ dependencies = [
  "cutlass-audio",
  "cutlass-av1",
  "cutlass-avi",
+ "cutlass-backgrounds",
  "cutlass-caf",
  "cutlass-captions",
  "cutlass-codec",

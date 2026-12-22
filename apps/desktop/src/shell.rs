@@ -6170,17 +6170,14 @@ impl Shell {
         self.apply(Request::SetCrop { segment_id, crop })
     }
 
-    /// Store the color around the fitted picture. An empty string uses the
-    /// project color. One undo restores the previous color. The crop stays.
+    /// Store the color around the fitted picture, in place of a drawn
+    /// background. An empty string uses the project color. One undo restores
+    /// what was there. The crop stays.
     pub fn set_letterbox(&mut self, color: &str) -> Result<(), ShellError> {
         let segment_id = self.letterbox_segment()?;
         self.refuse_locked(&segment_id)?;
         let canvas_id = MaterialId::new(self.fresh("canvas"));
-        let mut requests = vec![Request::SetLetterbox {
-            segment_id,
-            color: color.to_owned(),
-            canvas_id,
-        }];
+        let mut requests = letterbox_requests(self.session_draft()?, segment_id, color, canvas_id);
         // A keyed color plays its keys, so a new one keys it here.
         if !color.is_empty()
             && let Some(key) = self.key_setting_here(
@@ -6193,9 +6190,36 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// The drawn background behind the selected clip, if it has one.
+    #[must_use]
+    pub fn letterbox_pattern(&self) -> Option<&cutlass_model::CanvasPattern> {
+        letterbox_pattern(self.draft()?, self.selected_segment()?)
+    }
+
+    /// Put the bundled background `name` behind the selected clip. One undo
+    /// restores what was there.
+    pub fn set_letterbox_design(&mut self, name: &str) -> Result<(), ShellError> {
+        let segment_id = self.letterbox_segment()?;
+        self.refuse_locked(&segment_id)?;
+        let Some(preset) = cutlass_backgrounds::presets()
+            .iter()
+            .find(|preset| preset.name == name)
+        else {
+            return Err(ShellError::Unavailable(format!(
+                "there is no background named {name}"
+            )));
+        };
+        let canvas_id = MaterialId::new(self.fresh("canvas"));
+        self.apply(Request::SetLetterboxPattern {
+            segment_id,
+            pattern: Some(preset.pattern.clone()),
+            canvas_id,
+        })
+    }
+
     /// Give every movie or compound clip on the selected clip's row the
-    /// selected clip's canvas colour, as one undo step. Clips on a locked
-    /// row stay as they are.
+    /// selected clip's canvas colour or drawn background, as one undo step.
+    /// Clips on a locked row stay as they are.
     pub fn apply_letterbox_to_all(&mut self) -> Result<(), ShellError> {
         let from = self.letterbox_segment()?;
         let draft = self.session_draft()?;
@@ -6203,6 +6227,7 @@ impl Shell {
             .inspection()
             .map(|inspection| inspection.letterbox)
             .unwrap_or_default();
+        let pattern = self.letterbox_pattern().cloned();
         let targets: Vec<SegmentId> = row_of(draft, &from)
             .filter(|track| !bit(track.attribute, TrackAttribute::LOCK))
             .into_iter()
@@ -6215,18 +6240,28 @@ impl Shell {
             })
             .map(|segment| segment.id.clone())
             .collect();
-        let mut requests = Vec::with_capacity(targets.len());
+        let count = targets.len();
+        let mut requests = Vec::with_capacity(count);
         for segment_id in targets {
             let canvas_id = MaterialId::new(self.fresh("canvas"));
-            requests.push(Request::SetLetterbox {
-                segment_id,
-                color: color.clone(),
-                canvas_id,
-            });
+            if pattern.is_some() {
+                requests.push(Request::SetLetterboxPattern {
+                    segment_id,
+                    pattern: pattern.clone(),
+                    canvas_id,
+                });
+            } else {
+                let draft = self.session_draft()?;
+                requests.extend(letterbox_requests(draft, segment_id, &color, canvas_id));
+            }
         }
-        let count = requests.len();
         self.apply_requests(&requests)?;
-        self.set_notice(clips_took(count, "the canvas colour"));
+        let what = if pattern.is_some() {
+            "the background"
+        } else {
+            "the canvas colour"
+        };
+        self.set_notice(clips_took(count, what));
         Ok(())
     }
 
@@ -10539,6 +10574,48 @@ fn letterbox_color(draft: &Draft, segment: &Segment) -> String {
             _ => None,
         })
         .unwrap_or_default()
+}
+
+fn letterbox_pattern<'a>(
+    draft: &'a Draft,
+    segment: &Segment,
+) -> Option<&'a cutlass_model::CanvasPattern> {
+    segment
+        .extra_material_refs
+        .iter()
+        .find_map(|id| match draft.materials.get(id.as_str()) {
+            Some(MaterialRef::Canvas(canvas)) => Some(canvas),
+            _ => None,
+        })
+        .filter(|canvas| canvas.kind == "canvas_pattern")?
+        .pattern
+        .as_ref()
+}
+
+/// The requests that color the bars around a clip. A drawn background would
+/// cover the color, so it comes off first.
+fn letterbox_requests(
+    draft: &Draft,
+    segment_id: SegmentId,
+    color: &str,
+    canvas_id: MaterialId,
+) -> Vec<Request> {
+    let drawn = placed(draft, &segment_id)
+        .is_some_and(|(segment, _)| letterbox_pattern(draft, segment).is_some());
+    let mut requests = Vec::with_capacity(2);
+    if drawn {
+        requests.push(Request::SetLetterboxPattern {
+            segment_id: segment_id.clone(),
+            pattern: None,
+            canvas_id: canvas_id.clone(),
+        });
+    }
+    requests.push(Request::SetLetterbox {
+        segment_id,
+        color: color.to_owned(),
+        canvas_id,
+    });
+    requests
 }
 
 fn fade_durations(draft: &Draft, segment: &Segment) -> (i64, i64) {
@@ -19828,6 +19905,51 @@ mod tests {
         }
         desktop.undo().unwrap();
         assert_eq!(desktop.inspection().unwrap().letterbox, "");
+    }
+
+    #[test]
+    fn a_drawn_background_goes_behind_a_clip_and_a_colour_takes_its_place() {
+        let (mut desktop, _temp) = three_stills();
+        let name = |desktop: &Shell| {
+            desktop
+                .letterbox_pattern()
+                .map(|pattern| pattern.name.clone())
+        };
+        let design = &cutlass_backgrounds::presets()[0].name;
+        assert!(desktop.set_letterbox_design("No such design").is_err());
+        assert_eq!(name(&desktop), None);
+
+        // A colour, then a design over it, then a colour again.
+        desktop.set_letterbox("#FF0000").unwrap();
+        desktop.set_letterbox_design(design).unwrap();
+        assert_eq!(name(&desktop).as_ref(), Some(design));
+        desktop.set_letterbox("#00FF00").unwrap();
+        assert_eq!(name(&desktop), None);
+        assert_eq!(desktop.inspection().unwrap().letterbox, "#00FF00");
+        desktop.undo().unwrap();
+        assert_eq!(name(&desktop).as_ref(), Some(design), "one undo step");
+
+        // The row takes the design, and a colour then replaces it there.
+        desktop.apply_letterbox_to_all().unwrap();
+        for id in ["b", "c"] {
+            desktop.select(Some(SegmentId::new(id)));
+            assert_eq!(name(&desktop).as_ref(), Some(design), "{id}");
+        }
+        desktop.set_letterbox("#0000FF").unwrap();
+        desktop.apply_letterbox_to_all().unwrap();
+        for id in ["a", "b"] {
+            desktop.select(Some(SegmentId::new(id)));
+            assert_eq!(name(&desktop), None, "{id}");
+            assert_eq!(desktop.inspection().unwrap().letterbox, "#0000FF", "{id}");
+        }
+
+        // Clearing takes a design off, and a locked row refuses one.
+        desktop.set_letterbox_design(design).unwrap();
+        desktop.set_letterbox("").unwrap();
+        assert_eq!(name(&desktop), None);
+        assert_eq!(desktop.inspection().unwrap().letterbox, "");
+        desktop.select(Some(SegmentId::new("l")));
+        assert!(desktop.set_letterbox_design(design).is_err());
     }
 
     #[test]

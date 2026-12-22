@@ -21,6 +21,7 @@ use crate::widgets;
 mod ai_remove;
 mod assistant;
 mod audio;
+mod backgrounds;
 mod camera;
 mod clean_voice;
 mod clip_sound;
@@ -23317,6 +23318,103 @@ mod tests {
         );
         // The settings are left as they were.
         assert_eq!(harness.state().0.speech_choice(), (&PARAKEET, None));
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// The Canvas section's Designs side: a tile puts its background behind
+    /// the clip, another section shows other tiles, and None takes it off.
+    #[test]
+    fn a_design_tile_goes_behind_the_clip() {
+        use cutlass_model::{MaterialVideo, Segment, TimeRange};
+        use egui_kittest::kittest::Queryable;
+
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-canvas-designs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 1080;
+        draft.canvas_config.height = 1920;
+        let mut photo = MaterialVideo::new("photo");
+        photo.kind = "photo".into();
+        photo.path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/engine/fixtures/pattern.png")
+            .display()
+            .to_string();
+        photo.duration = Micros(1_000_000);
+        draft.materials.videos.push(photo);
+        let mut clip = Segment::new("clip", "photo", TimeRange::new(0, 1_000_000));
+        clip.source_range = Some(TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(clip);
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        shell.select(Some(SegmentId::new("clip")));
+        // With `CUTLASS_RENDER_DIR` set the window is painted by the real
+        // renderer and kept there to look at.
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let builder = egui_kittest::Harness::builder().with_size(Vec2::new(1280.0, 800.0));
+        let builder = if keep.is_some() {
+            builder.with_pixels_per_point(2.0).wgpu()
+        } else {
+            builder
+        };
+        let mut harness = builder.build_ui_state(
+            |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+            (shell, {
+                // The empty media shelf's line has a glyph the test fonts lack.
+                let mut view = ViewState::new();
+                view.library_shelf = Shelf::Filters;
+                view.inspector.focus(inspector::Focus {
+                    tab: 0,
+                    page: 0,
+                    section: Some("canvas"),
+                });
+                view
+            }),
+        );
+        let shot = |harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str| {
+            if let Some(dir) = &keep {
+                std::fs::create_dir_all(dir).unwrap();
+                window_image(harness).save(dir.join(name)).unwrap();
+            }
+        };
+        let worn = |harness: &egui_kittest::Harness<'_, (Shell, ViewState)>| {
+            harness
+                .state()
+                .0
+                .letterbox_pattern()
+                .map(|pattern| pattern.name.clone())
+        };
+        harness.run_steps(3);
+        // The section sits under the fold of a small window.
+        harness.get_by_label("Designs").scroll_to_me();
+        harness.run_steps(8);
+        shot(&mut harness, "canvas-color.png");
+        harness.get_by_label("Designs").click();
+        harness.run_steps(3);
+        let first = &cutlass_backgrounds::presets()[0].name;
+        harness.get_by_label(first).scroll_to_me();
+        harness.run_steps(8);
+        harness.get_by_label(first).click();
+        harness.run_steps(3);
+        assert_eq!(worn(&harness).as_ref(), Some(first));
+        shot(&mut harness, "canvas-gradient.png");
+        harness.get_by_label("Patterns").click();
+        harness.run_steps(3);
+        assert!(harness.query_by_label(first).is_none());
+        let pattern = cutlass_backgrounds::presets()
+            .iter()
+            .find(|preset| preset.group == "Patterns")
+            .unwrap();
+        harness.get_by_label(&pattern.name).click();
+        harness.run_steps(3);
+        assert_eq!(worn(&harness).as_ref(), Some(&pattern.name));
+        shot(&mut harness, "canvas-pattern.png");
+        harness.get_by_label("None").click();
+        harness.run_steps(3);
+        assert_eq!(worn(&harness), None);
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }

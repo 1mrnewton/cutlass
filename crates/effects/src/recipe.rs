@@ -30,7 +30,8 @@ use serde::{Deserialize, Serialize};
 /// version 5 the noise blocks ([`Block::Fractal`] and those that read a
 /// map), version 6 the blocks that lay copies ([`Block::Pattern`] and
 /// [`Block::Emitter`]) and colour controls, version 7 switches, controls
-/// that play a recipe backwards, and colours that set separate channels.
+/// that play a recipe backwards, colours that set separate channels, and
+/// the blocks from [`Block::SpectralZoom`] on.
 pub const RECIPE_VERSION: u32 = 7;
 /// The first version whose keys may name an [`Ease`].
 pub const EASE_VERSION: u32 = 2;
@@ -47,6 +48,9 @@ pub const COPIES_VERSION: u32 = 6;
 /// backwards, whose colour controls may set `red`, `green` and `blue`
 /// apart, and that has the parameters [`param_since`] names.
 pub const SWITCH_VERSION: u32 = 7;
+/// The first version whose passes may run the blocks from
+/// [`Block::SpectralZoom`] on.
+pub const LOOKS_VERSION: u32 = 7;
 /// The most names one list of passes may save pictures under.
 pub const MAX_SAVED: usize = 3;
 /// The picture as it entered the effect, which a blend may always read.
@@ -274,6 +278,28 @@ pub enum Block {
     /// by gravity and slowed by the air, changing size and colour as it
     /// ages. The same seed and time always draw the same particles.
     Emitter,
+    /// A zoom blur whose light spreads into rainbow bands along the way,
+    /// the bright parts reaching furthest.
+    SpectralZoom,
+    /// Pale or blurred panes that flick on over the picture, each with a
+    /// thin shadow right and below that stays a while after it.
+    LightPanels,
+    /// Strips of the picture that blur and brighten one after another as
+    /// `progress` goes 0 to 1.
+    StripFocus,
+    /// An old screen switched off as `progress` goes 0 to 1: jumping scan
+    /// lines, the picture bending and going dark, and a ring of light that
+    /// closes to nothing.
+    ScanOut,
+    /// The picture switched on cell by cell, in black and white at first,
+    /// then all in colour. What is not on yet is clear.
+    Quarters,
+    /// A tear: the picture smears sideways, turns white, then breaks into
+    /// black and white streaks as `progress` goes 0 to 1.
+    StreakTear,
+    /// The end of a film roll washing over the picture as `progress` goes
+    /// 0 to 1: uneven upright bands of red, orange, yellow and white.
+    FilmEnd,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -1145,9 +1171,91 @@ const SUBJECT_ECHO: &[Param] = &[
     param("blue2", 0.75, 0.0, 1.0),
 ];
 
+/// `amount` is how far toward the point (`x`, `y`, from the middle, in
+/// frames) light spreads, `rainbow` how far it parts into colours, and
+/// `highlights` how much more a bright part counts than a dark one.
+const SPECTRAL_ZOOM: &[Param] = &[
+    param("amount", 0.0, 0.0, 0.8),
+    param("rainbow", 1.0, 0.0, 1.0),
+    param("highlights", 4.0, 0.0, 12.0),
+    param("x", 0.0, -0.5, 0.5),
+    param("y", 0.0, -0.5, 0.5),
+];
+/// `count` panes at most show at once, `size` times their usual size.
+/// `edge` is how far a pane's shadow falls and `blur` how soft the picture
+/// in a blurred pane is, both in shorter sides.
+const LIGHT_PANELS: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("count", 3.0, 0.0, 6.0),
+    param("size", 1.0, 0.3, 2.0),
+    param("bright", 1.0, 0.0, 2.0),
+    param("edge", 0.012, 0.0, 0.05),
+    param("blur", 0.04, 0.0, 0.2),
+];
+/// `count` strips across `angle` (0 runs left to right, -90 down), each
+/// blurred by up to `blur` of the shorter side and `bright` times brighter
+/// again, with a dark `line` at its end.
+const STRIP_FOCUS: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("count", 5.0, 1.0, 24.0),
+    param("blur", 0.05, 0.0, 0.2),
+    param("bright", 0.8, 0.0, 3.0),
+    param("angle", -90.0, -180.0, 180.0),
+    param("line", 0.8, 0.0, 1.0),
+];
+/// `bend` is how far the picture bulges as it goes, `line` how thick the
+/// scan lines are and `ring` how wide the ring opens, in shorter sides.
+/// `black` 1 leaves black behind it, 0 leaves it clear. `colour` is the
+/// light's, `0xRRGGBB` as a whole number.
+const SCAN_OUT: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("bend", 1.0, 0.0, 2.0),
+    param("line", 1.0, 0.0, 3.0),
+    param("ring", 0.6, 0.0, 1.5),
+    param("black", 0.0, 0.0, 1.0),
+    param("colour", 16_381_938.0, 0.0, PACKED_WHITE),
+];
+/// Whole cells across and down. `order` 0 goes clockwise from the top
+/// right, 1 row by row, 2 column by column and 3 at random by `seed`.
+/// `grey` is how grey the picture is until every cell is on.
+const QUARTERS: &[Param] = &[
+    param("progress", 1.0, 0.0, 1.0),
+    param("columns", 2.0, 1.0, 6.0),
+    param("rows", 2.0, 1.0, 6.0),
+    param("order", 0.0, 0.0, 3.0),
+    param("grey", 1.0, 0.0, 1.0),
+    param("seed", 1.0, 0.0, 1000.0),
+];
+/// `length` is how far the smear and the streaks run, `density` how much
+/// of the tear is black, and `column` how dark its one tall column is.
+const STREAK_TEAR: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("progress", 0.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("length", 1.0, 0.2, 3.0),
+    param("density", 1.0, 0.0, 2.0),
+    param("column", 1.0, 0.0, 1.0),
+];
+/// `bands` 2 makes the bands half as wide. `warmth` 0 is white light, 1
+/// film's red and orange, 2 deep red. `dark` dims the picture under the
+/// light and the frame's sides.
+const FILM_END: &[Param] = &[
+    param("amount", 0.0, 0.0, 2.0),
+    param("progress", 0.0, 0.0, 1.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("bands", 1.0, 0.25, 4.0),
+    param("warmth", 1.0, 0.0, 2.0),
+    param("dark", 1.0, 0.0, 1.0),
+];
+
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 70] = [
+    pub const ALL: [Self; 77] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1218,6 +1326,13 @@ impl Block {
         Self::Offset,
         Self::Pattern,
         Self::Emitter,
+        Self::SpectralZoom,
+        Self::LightPanels,
+        Self::StripFocus,
+        Self::ScanOut,
+        Self::Quarters,
+        Self::StreakTear,
+        Self::FilmEnd,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1294,6 +1409,13 @@ impl Block {
             Self::Offset => OFFSET,
             Self::Pattern => PATTERN,
             Self::Emitter => EMITTER,
+            Self::SpectralZoom => SPECTRAL_ZOOM,
+            Self::LightPanels => LIGHT_PANELS,
+            Self::StripFocus => STRIP_FOCUS,
+            Self::ScanOut => SCAN_OUT,
+            Self::Quarters => QUARTERS,
+            Self::StreakTear => STREAK_TEAR,
+            Self::FilmEnd => FILM_END,
         }
     }
 
@@ -1328,6 +1450,13 @@ impl Block {
                 NOISE_VERSION
             }
             Self::Pattern | Self::Emitter => COPIES_VERSION,
+            Self::SpectralZoom
+            | Self::LightPanels
+            | Self::StripFocus
+            | Self::ScanOut
+            | Self::Quarters
+            | Self::StreakTear
+            | Self::FilmEnd => LOOKS_VERSION,
             _ => 1,
         }
     }
@@ -1406,6 +1535,13 @@ impl Block {
             Self::Offset => 67,
             Self::Pattern => 68,
             Self::Emitter => 69,
+            Self::SpectralZoom => 70,
+            Self::LightPanels => 71,
+            Self::StripFocus => 72,
+            Self::ScanOut => 73,
+            Self::Quarters => 74,
+            Self::StreakTear => 75,
+            Self::FilmEnd => 76,
         }
     }
 }
@@ -2747,7 +2883,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 280] = [
+const BUNDLED_FILES: [&str; 287] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2810,6 +2946,7 @@ const BUNDLED_FILES: [&str; 280] = [
     include_str!("../recipes/clock-wipe.json"),
     include_str!("../recipes/diamond.json"),
     include_str!("../recipes/checkerboard.json"),
+    include_str!("../recipes/quarters.json"),
     include_str!("../recipes/dissolve.json"),
     include_str!("../recipes/wipe-down.json"),
     include_str!("../recipes/wipe-left.json"),
@@ -2830,6 +2967,8 @@ const BUNDLED_FILES: [&str; 280] = [
     include_str!("../recipes/tilt-shift.json"),
     include_str!("../recipes/lens-blur.json"),
     include_str!("../recipes/spin-blur.json"),
+    include_str!("../recipes/spectral-zoom.json"),
+    include_str!("../recipes/strip-focus.json"),
     include_str!("../recipes/blur-out.json"),
     include_str!("../recipes/focus-pulse.json"),
     include_str!("../recipes/dream-zoom.json"),
@@ -2873,6 +3012,7 @@ const BUNDLED_FILES: [&str; 280] = [
     include_str!("../recipes/comic.json"),
     include_str!("../recipes/sketch.json"),
     include_str!("../recipes/tv-off.json"),
+    include_str!("../recipes/scan-out.json"),
     include_str!("../recipes/tv-on.json"),
     include_str!("../recipes/thermal.json"),
     include_str!("../recipes/night-vision.json"),
@@ -2958,6 +3098,8 @@ const BUNDLED_FILES: [&str; 280] = [
     include_str!("../recipes/watercolor.json"),
     include_str!("../recipes/film-leak.json"),
     include_str!("../recipes/leak-wash.json"),
+    include_str!("../recipes/film-end.json"),
+    include_str!("../recipes/light-panels.json"),
     include_str!("../recipes/burn-through.json"),
     include_str!("../recipes/bokeh-lights.json"),
     include_str!("../recipes/color-bokeh.json"),
@@ -2986,6 +3128,7 @@ const BUNDLED_FILES: [&str; 280] = [
     include_str!("../recipes/worn-print.json"),
     include_str!("../recipes/tape-tracking.json"),
     include_str!("../recipes/band-tear.json"),
+    include_str!("../recipes/streak-tear.json"),
     include_str!("../recipes/paper-print.json"),
     include_str!("../recipes/old-paper.json"),
     include_str!("../recipes/crumpled-paper.json"),
@@ -3053,9 +3196,9 @@ pub fn bundled_recipe(effect_id: &str) -> Option<&'static Recipe> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BUNDLED_FILES, Block, COPIES_VERSION, EFFECT_CATEGORIES, MAX_PASSES, MAX_RECIPE_BYTES,
-        MAX_VALUES, PACKED_WHITE, RECIPE_VERSION, Recipe, RecipeError, bundled, bundled_recipe,
-        unit_hash,
+        BUNDLED_FILES, Block, COPIES_VERSION, EFFECT_CATEGORIES, LOOKS_VERSION, MAX_PASSES,
+        MAX_RECIPE_BYTES, MAX_VALUES, PACKED_WHITE, RECIPE_VERSION, Recipe, RecipeError, bundled,
+        bundled_recipe, unit_hash,
     };
     use cutlass_model::Micros;
 
@@ -3622,6 +3765,26 @@ mod tests {
         .unwrap();
         assert!(plain.controls[0].keyable());
         assert_eq!(plain.least_version(), COPIES_VERSION);
+    }
+
+    #[test]
+    fn the_blocks_from_spectral_zoom_on_need_version_seven() {
+        for block in Block::ALL {
+            let code = block.code();
+            if code < Block::SpectralZoom.code() {
+                assert!(block.since() < LOOKS_VERSION, "{block:?}");
+                continue;
+            }
+            assert_eq!(block.since(), LOOKS_VERSION, "{block:?}");
+            let name = serde_json::to_string(&block).unwrap();
+            let recipe = |version: u32| {
+                read(&format!(
+                    r#"{{"version":{version},"id":"a","name":"A","passes":[{{"block":{name}}}]}}"#
+                ))
+            };
+            assert!(matches!(recipe(6), Err(RecipeError::Shape(_))), "{name}");
+            assert!(recipe(7).is_ok(), "{name}");
+        }
     }
 
     #[test]

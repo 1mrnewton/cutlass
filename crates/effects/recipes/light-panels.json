@@ -1,0 +1,19 @@
+{
+  "version": 7,
+  "id": "light-panels",
+  "name": "Light Panels",
+  "category": "Light",
+  "preview": "park",
+  "poster": 0.2,
+  "controls": [
+    {"id": "speed_time", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
+    {"id": "count", "name": "Count", "default": 3, "min": 1, "max": 6, "set": [[0, "count"]]},
+    {"id": "size", "name": "Size", "default": 1, "min": 0.3, "max": 2, "unit": "times", "set": [[0, "size"]]},
+    {"id": "brightness", "name": "Brightness", "default": 1, "min": 0, "max": 2, "unit": "percent", "set": [[0, "bright"]]},
+    {"id": "edge", "name": "Edge", "default": 0.012, "min": 0, "max": 0.05, "set": [[0, "edge"]]},
+    {"id": "seed", "name": "Seed", "default": 1, "min": 0, "max": 1000, "set": [[0, "seed"]]}
+  ],
+  "passes": [
+    {"block": "light_panels", "params": {"amount": 1, "time": {"clock": {"rate": 1}}, "count": 3}}
+  ]
+}

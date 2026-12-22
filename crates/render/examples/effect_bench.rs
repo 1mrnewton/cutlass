@@ -76,6 +76,21 @@ const CASES: &[(&str, &str, Controls)] = &[
     ("burning-edge", "burning-edge", &[]),
     ("tunnel", "tunnel", &[]),
     ("ink-reveal", "ink-reveal", &[]),
+    // Ones that play once: slowed so the moment drawn is their dearest.
+    ("zoom-blur", "zoom-blur", &[]),
+    ("spectral-zoom", "spectral-zoom", &[("speed_time", 0.25)]),
+    ("strip-focus", "strip-focus", &[("speed_time", 0.37)]),
+    ("light-panels", "light-panels", &[]),
+    ("light-panels x6", "light-panels", &[("count", 6.0)]),
+    ("streak-tear", "streak-tear", &[("speed_time", 0.25)]),
+    ("scan-out", "scan-out", &[("speed_time", 0.42)]),
+    ("film-end", "film-end", &[("speed_time", 0.3)]),
+    ("quarters", "quarters", &[("speed_time", 0.25)]),
+    (
+        "quarters 6x6",
+        "quarters",
+        &[("speed_time", 0.25), ("columns", 6.0), ("rows", 6.0)],
+    ),
 ];
 
 fn main() -> Result<(), Failure> {

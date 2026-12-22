@@ -71,6 +71,13 @@ fn kernel(uv: vec2<f32>) -> vec4<f32> {
         case 67u: { return offset(uv); }
         case 68u: { return pattern(uv); }
         case 69u: { return emitter(uv); }
+        case 70u: { return spectral_zoom(uv); }
+        case 71u: { return light_panels(uv); }
+        case 72u: { return strip_focus(uv); }
+        case 73u: { return scan_out(uv); }
+        case 74u: { return quarters(uv); }
+        case 75u: { return streak_tear(uv); }
+        case 76u: { return film_end(uv); }
         case 100u: { return gauss(uv); }
         case 101u: { return halve(uv); }
         case 102u: { return smooth_up(uv); }

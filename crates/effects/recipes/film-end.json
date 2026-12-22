@@ -1,0 +1,19 @@
+{
+  "version": 7,
+  "id": "film-end",
+  "name": "Film End",
+  "category": "Light",
+  "preview": "lake",
+  "poster": 0.27,
+  "controls": [
+    {"id": "speed_time", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
+    {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[0, "amount"]]},
+    {"id": "bands", "name": "Bands", "default": 1, "min": 0.25, "max": 4, "unit": "times", "set": [[0, "bands"]]},
+    {"id": "warmth", "name": "Warmth", "default": 1, "min": 0, "max": 2, "unit": "percent", "set": [[0, "warmth"]]},
+    {"id": "dark", "name": "Dark film", "default": 1, "min": 0, "max": 1, "unit": "percent", "set": [[0, "dark"]]},
+    {"id": "seed", "name": "Seed", "default": 1, "min": 0, "max": 1000, "set": [[0, "seed"]]}
+  ],
+  "passes": [
+    {"block": "film_end", "params": {"amount": 1, "progress": {"keys": [[0, 0], [0.9, 1], [1.8, 1]], "repeat": 1.8}}}
+  ]
+}

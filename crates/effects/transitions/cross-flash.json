@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "cross-flash",
+  "name": "Cross Flash",
+  "category": "Light",
+  "duration": 0.3,
+  "cross": {"kind": 24, "count": 3, "soft": 0.5, "red": 0.965, "green": 0.933, "blue": 0.847}
+}

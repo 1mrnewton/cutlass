@@ -31,6 +31,7 @@ mod matte;
 mod meta;
 mod paint;
 mod relationship;
+mod search;
 mod segment;
 mod serde_util;
 mod shape_keys;
@@ -110,6 +111,7 @@ pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, m
 pub use meta::MetaType;
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
+pub use search::{Rank, Search, Words};
 pub use segment::{
     APPLY_ONE_CLIP, EffectTarget, HdrSettings, MAX_MOVE_BLUR, ResponsiveLayout, Segment,
 };

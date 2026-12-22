@@ -34,6 +34,7 @@ cutlass-vision = { path = "../../crates/vision", version = "0.9.1" }
 cutlass-picks = { path = "../../crates/picks", version = "0.9.1" }
 cutlass-ai = { path = "../../crates/ai", version = "0.9.1" }
 cutlass-font = { path = "../../crates/font", version = "0.9.1" }
+cutlass-i18n = { path = "../../crates/i18n", version = "0.9.1" }
 cutlass-icons = { path = "../../crates/icons", version = "0.9.1" }
 cutlass-agent = { path = "../../crates/agent", version = "0.9.1", features = ["script"] }
 cutlass-settings = { path = "../../crates/settings", version = "0.9.1" }

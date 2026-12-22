@@ -10,6 +10,11 @@ name: check
 # `rust` check; the desktop, Android and bench jobs wait for the pull
 # request into main. A push to development saves the lint and test caches
 # its pull requests then restore.
+#
+# A pull request that changes only text nothing builds from (the pages at
+# the root, docs/, the issue forms) skips all of it: `changes` decides, and
+# `rust` still reports. Pushes never skip, since a newer push can cancel the
+# run that held the code.
 on:
   push:
     branches: [main, development]
@@ -34,6 +39,8 @@ env:
 
 jobs:
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -124,6 +131,8 @@ jobs:
     # Builds every test once into a nextest archive that the four test
     # shards below run, so the workspace compiles once instead of four
     # times.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -189,7 +198,8 @@ jobs:
     # a shared runner's speed varies, so a miss here is a signal to look,
     # not a merge gate. The numbers are in the job summary and artifact.
     # Full runs only.
-    if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -220,13 +230,19 @@ jobs:
 
   rust:
     # The check main's branch protection requires: it passes when lint, the
-    # test build and every test shard pass.
+    # test build and every test shard pass, or when `changes` found only
+    # text. If `changes` itself fails, so does this.
     if: always()
-    needs: [lint, test-build, test]
+    needs: [changes, lint, test-build, test]
     runs-on: ubuntu-latest
     steps:
       - name: Lint and test passed
         run: |
+          test "${{ needs.changes.result }}" = success
+          if [ "${{ needs.changes.outputs.code }}" = false ]; then
+            echo 'Only text changed, so lint and tests were skipped.'
+            exit 0
+          fi
           test "${{ needs.lint.result }}" = success
           test "${{ needs.test-build.result }}" = success
           test "${{ needs.test.result }}" = success
@@ -236,7 +252,8 @@ jobs:
     # and the platform crate build and test on macOS and Windows, then the
     # built binary makes a project and edits it through `cutlass mcp`.
     # Full runs only.
-    if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main') }}
     strategy:
       fail-fast: false
       matrix:
@@ -305,7 +322,8 @@ jobs:
     # device tests then run on an API 35 x86_64 emulator, which needs KVM,
     # and the export service's again on API 34, below the change it makes.
     # Full runs only.
-    if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main') }}
     runs-on: ubuntu-latest
     env:
       NDK_VERSION: 30.0.16248370
@@ -381,7 +399,15 @@ jobs:
           working-directory: apps/android
           script: ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.scytheralpha.cutlass_android.ExportServiceTest
 
-  packaging-changes:
+  changes:
+    # What a pull request changes decides what runs: `code` is false when it
+    # touches only text nothing builds from, and `packaging` is true when
+    # the release packages need building.
+    #
+    # Not every .md is such text: the assistant's skills are compiled into
+    # the app. So `code` goes by a list of places, and anything not on it
+    # counts as code.
+    #
     # Release packaging is the slowest part of a run: each package is a PGO
     # build, three builds in one, and the macOS one alone takes about 27
     # minutes against 20 for the next job. It runs on main, by hand, and on
@@ -393,15 +419,34 @@ jobs:
     # published packages.
     runs-on: ubuntu-latest
     outputs:
-      run: ${{ steps.decide.outputs.run }}
+      code: ${{ steps.code.outputs.code }}
+      packaging: ${{ steps.packaging.outputs.run }}
     steps:
       # A pull request checks out its merge into the base; with its first
       # parent, the base, the diff is what the pull request changes.
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
-      - id: decide
+      - id: code
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo code=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          text='^([^/]+\.md$|docs/|\.github/ISSUE_TEMPLATE/|\.github/pull_request_template\.md$)'
+          # Without --no-renames a source file moved into docs/ would show
+          # only its new name.
+          changed=$(git diff --no-renames --name-only HEAD^1 HEAD)
+          if [ -n "$changed" ] && ! grep -qvE "$text" <<< "$changed"; then
+            echo code=false >> "$GITHUB_OUTPUT"
+            { echo '### Only text changed, so lint, tests and builds are skipped'; echo '```'; echo "$changed"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo code=true >> "$GITHUB_OUTPUT"
+          fi
+      - id: packaging
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
@@ -433,9 +478,9 @@ jobs:
     # The Linux release build as an AppImage, on the oldest supported
     # Ubuntu so its glibc runs on newer systems. The built AppImage runs the
     # same smoke test as the plain binary, then is kept as an artifact.
-    # It runs when packaging-changes says so.
-    needs: packaging-changes
-    if: needs.packaging-changes.outputs.run == 'true'
+    # It runs when `changes` says so.
+    needs: changes
+    if: needs.changes.outputs.packaging == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -470,12 +515,12 @@ jobs:
     # The macOS release build as Cutlass.app and a DMG, signed ad hoc until a
     # Developer ID is set up (CODESIGN_IDENTITY and NOTARY_PROFILE). The
     # binary inside the bundle runs the same smoke test, and the DMG is kept
-    # as an artifact. It runs when packaging-changes says so. Like the macOS
+    # as an artifact. It runs when `changes` says so. Like the macOS
     # desktop job, it runs on the self-hosted runner labelled cutlass-mac
     # when SELF_HOSTED_MACOS is 'true', and never for a pull request from a
     # fork.
-    needs: packaging-changes
-    if: needs.packaging-changes.outputs.run == 'true'
+    needs: changes
+    if: needs.changes.outputs.packaging == 'true'
     timeout-minutes: 90
     runs-on: >-
       ${{ vars.SELF_HOSTED_MACOS == 'true'
@@ -524,14 +569,14 @@ jobs:
     # a code signing certificate is set up (SIGNTOOL_CERT). The installer is
     # run silently, the installed binary runs the smoke test, and the
     # uninstaller removes it and its registry keys; the installer is kept.
-    # It runs when packaging-changes says so. Like the Windows desktop job,
+    # It runs when `changes` says so. Like the Windows desktop job,
     # it runs on the self-hosted runner labelled cutlass-windows when
     # SELF_HOSTED_WINDOWS is 'true', and never for a pull request from a fork.
     # That machine needs NSIS installed beforehand and PowerShell 7 (pwsh).
     # A build takes about 25 minutes; one that hangs is stopped at 90
     # instead of holding the runner for GitHub's six hours.
-    needs: packaging-changes
-    if: needs.packaging-changes.outputs.run == 'true'
+    needs: changes
+    if: needs.changes.outputs.packaging == 'true'
     timeout-minutes: 90
     runs-on: >-
       ${{ vars.SELF_HOSTED_WINDOWS == 'true'

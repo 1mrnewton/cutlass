@@ -76,6 +76,11 @@ const CASES: &[(&str, &str, Controls)] = &[
     ("burning-edge", "burning-edge", &[]),
     ("tunnel", "tunnel", &[]),
     ("ink-reveal", "ink-reveal", &[]),
+    // Looks that read a noise map drawn once, or a few taps a pixel.
+    ("echo-frames", "echo-frames", &[]),
+    ("slant-split", "slant-split", &[]),
+    ("filament-dissolve", "filament-dissolve", &[]),
+    ("film-gate", "film-gate", &[]),
 ];
 
 fn main() -> Result<(), Failure> {

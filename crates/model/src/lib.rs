@@ -17,6 +17,7 @@ mod camera;
 mod camera_preset;
 mod clean_voice;
 mod clip;
+mod clip_edge;
 mod clip_sound;
 mod compound_file;
 mod draft;
@@ -55,6 +56,10 @@ pub use camera_preset::{
 };
 pub use clean_voice::CleanVoice;
 pub use clip::{Clip, Flip, Point, Space, UniformScale};
+pub use clip_edge::{
+    CLIP_EDGE_KEYS, ClipEdge, ClipEdgeKey, ClipEdgeLook, MAX_CLIP_BORDER, MAX_CLIP_CORNERS,
+    clip_edge_at, edge_color,
+};
 pub use clip_sound::{FillChannel, Normalize, VoiceChange};
 pub use compound_file::{compounds_from_file, compounds_to_file};
 pub use draft::{COVER_FILE, CanvasConfig, Cover, Draft, DraftConfig, Mastering, THUMBNAIL_FILE};

@@ -246,7 +246,10 @@ mod tests {
                 ],
             )
             .unwrap_err();
-        assert!(matches!(error, FfiError::Edit(EditError::MissingTrack { .. })));
+        assert!(matches!(
+            error,
+            FfiError::Edit(EditError::MissingTrack { .. })
+        ));
         assert!(error.to_string().contains("track"));
         assert_eq!(commands.draft(), &before);
         assert_eq!(commands.revision(), 0);

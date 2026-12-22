@@ -31,6 +31,7 @@ mod mask_art;
 mod matte;
 mod media;
 mod nest;
+mod nested;
 mod reframe;
 mod relight;
 mod removal;
@@ -46,7 +47,9 @@ mod track;
 mod transition;
 
 pub use audio::{AudioError, MixWindow, audio_slice};
-pub use clean_voice::{VOICE_MODEL, VoiceAsk, VoiceAskError, VoiceClean, isolate_ask, voice_ask};
+pub use clean_voice::{
+    VOICE_MODEL, VoiceAsk, VoiceAskError, VoiceClean, isolate_ask, missing_voices, voice_ask,
+};
 pub use cutlass_compositor::{Device, Frame};
 pub use cutlass_engine::{
     ClipPcm, ClockKind, MixResult, ReaderFactory, SceneError, scene_cuts, timeline_for_source,
@@ -58,7 +61,7 @@ pub use effect::{body_bound, effect_stack, recipe_effect_clips};
 pub use enhance::{
     Blend, CopyLevels, DEFLICKER_MODEL, DENOISE_MODEL, ENHANCE_MODEL, EnhanceAsk, EnhanceError,
     EnhanceFrames, INTERPOLATE_MODEL, MOTION_BLUR_MODEL, clip_copy_ask, copy_ask, enhance_ask,
-    enhanced_copy,
+    enhanced_copy, missing_copies,
 };
 pub use frame::{
     EvalError, Fonts, NoFonts, Snapshot, frame, frame_in, layers_in, wait_export_frame,
@@ -80,9 +83,12 @@ pub use matte::{
     subject_matting,
 };
 pub use media::OpenClips;
+pub use nested::{Missing, NestedClip, nested_clips};
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
-pub use relight::{RELIGHT_MODEL, RelightAsk, relight_ask};
-pub use removal::{REMOVE_METHOD, REMOVE_STILL_METHOD, RemoveAsk, removal_ask, removal_ask_with};
+pub use relight::{RELIGHT_MODEL, RelightAsk, missing_depths, relight_ask};
+pub use removal::{
+    REMOVE_METHOD, REMOVE_STILL_METHOD, RemoveAsk, missing_removed, removal_ask, removal_ask_with,
+};
 pub use retouch::{
     FACES_LONG, FACES_MODEL, FACES_RATE, FACES_RATE_LONG, FACES_RATES, FacesAsk, FacesFound,
     faces_ask, faces_found, faces_rate, kept_faces, missing_faces, wants_faces,

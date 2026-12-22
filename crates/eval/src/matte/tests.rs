@@ -11,6 +11,7 @@ use cutlass_still::{StillDemux, StillProbe, still_limits};
 use cutlass_store::matte_file;
 
 use super::*;
+use crate::nested::grouped;
 use crate::{OpenClips, Snapshot, frame_in};
 
 struct Temp(PathBuf);
@@ -761,22 +762,6 @@ fn a_person_finder_matte_cuts_ahead_of_an_old_portrait_one() {
         ..ask
     };
     assert!(made_matte(&temp.0, &custom).is_none());
-}
-
-/// `inner` as the only clip, from 2 s to 3 s, of a draft named `id`.
-fn grouped(inner: Draft, id: &str) -> Draft {
-    let mut outer = Draft::empty(id);
-    outer.fps = inner.fps;
-    outer.canvas_config = inner.canvas_config.clone();
-    let mut group = Segment::new("group", "inside", TimeRange::new(2_000_000, 1_000_000));
-    group.source_range = Some(TimeRange::new(2_000_000, 1_000_000));
-    outer.tracks[0].segments.push(group);
-    outer.materials.drafts.push(cutlass_model::MaterialDraft {
-        id: "inside".into(),
-        draft: Some(Box::new(inner)),
-        ..cutlass_model::MaterialDraft::default()
-    });
-    outer
 }
 
 #[test]

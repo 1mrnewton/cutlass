@@ -12,6 +12,7 @@ use cutlass_still::{StillDemux, StillProbe, still_limits};
 use cutlass_store::save_faces;
 
 use super::*;
+use crate::nested::grouped;
 use crate::{OpenClips, Snapshot, frame_in};
 
 struct Temp(PathBuf);
@@ -401,7 +402,7 @@ fn faces_kept_at_the_other_rate_are_read_at_the_same_place_in_the_file() {
     let (rate, _) = kept_faces(&temp.0, &ask).unwrap();
     assert_eq!(rate, FACES_RATE_LONG);
     assert_eq!(faces_found(&temp.0, &ask), FacesFound::Faces);
-    assert_eq!(missing_faces(&draft, &temp.0, &|_| false), None);
+    assert!(missing_faces(&draft, &temp.0, None).is_empty());
     let segment = draft.tracks[0].segments[0].clone();
     let at = |time: i64| {
         let mut clips = OpenClips::new();
@@ -431,15 +432,12 @@ fn faces_kept_at_the_other_rate_are_read_at_the_same_place_in_the_file() {
 fn a_search_that_found_no_face_is_told_from_one_not_made() {
     let (temp, draft) = project(0.5);
     let ask = faces_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
-    // A retouched clip with no search is the next one to run, unless it
-    // failed before.
-    assert_eq!(
-        missing_faces(&draft, &temp.0, &|_| false),
-        Some(ask.clone())
-    );
-    assert_eq!(missing_faces(&draft, &temp.0, &|skip| skip == &ask), None);
+    // A retouched clip with no search is the next one to run.
+    let missing = missing_faces(&draft, &temp.0, None);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].ask, ask);
     let (_, plain) = project(0.0);
-    assert_eq!(missing_faces(&plain, &temp.0, &|_| false), None);
+    assert!(missing_faces(&plain, &temp.0, None).is_empty());
     let none = ClipFaces {
         width: SIDE,
         height: SIDE,
@@ -447,8 +445,26 @@ fn a_search_that_found_no_face_is_told_from_one_not_made() {
     };
     save_faces(&temp.0, &ask.key(), &none).unwrap();
     assert_eq!(faces_found(&temp.0, &ask), FacesFound::NoFace);
-    assert_eq!(missing_faces(&draft, &temp.0, &|_| false), None);
+    assert!(missing_faces(&draft, &temp.0, None).is_empty());
     // A face in part of the file is a face.
     keep_faces(&temp, &draft);
     assert_eq!(faces_found(&temp.0, &ask), FacesFound::Faces);
+}
+
+#[test]
+fn faces_missing_inside_groups_are_found_and_once_kept_touch_up_the_clip_there() {
+    let (temp, inner) = project(1.0);
+    let root = temp.0.as_path();
+    let ask = faces_ask(&inner, Some(root), &"v".into()).unwrap();
+    let draft = grouped(grouped(inner.clone(), "one"), "two");
+    let missing = missing_faces(&draft, root, None);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(
+        (missing[0].segment_id.as_str(), &missing[0].ask),
+        ("v", &ask)
+    );
+    let own = draw(&draft, root, 2_500_000);
+    keep_faces(&temp, &inner);
+    assert!(missing_faces(&draft, root, None).is_empty());
+    assert_ne!(draw(&draft, root, 2_500_000), own);
 }

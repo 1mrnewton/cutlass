@@ -17,6 +17,7 @@ use cutlass_picture::CpuBytes;
 use cutlass_store::{RelightKey, find_relight};
 
 use crate::enhance::{EnhanceAsk, EnhanceError, clip_stretch};
+use crate::nested::{Missing, drawn_clips, missing};
 
 /// The model depth videos are made with, read at its short side. A depth
 /// video made by another is not used.
@@ -74,6 +75,35 @@ pub fn relight_ask(
         source,
         range,
         rate,
+    })
+}
+
+/// The depth the relit clips of `draft` and of its compound clips are lit
+/// from that the project at `root` lacks. With `range` only those a frame
+/// there shows, lit by something. A clip whose file cannot be read is
+/// passed over.
+#[must_use]
+pub fn missing_depths(
+    draft: &Draft,
+    root: &Path,
+    range: Option<&TimeRange>,
+) -> Vec<Missing<RelightAsk>> {
+    missing(drawn_clips(draft, range), |draft, segment| {
+        let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
+        else {
+            return None;
+        };
+        let relight = video.relight()?;
+        // A picture is lit the same without the depth of a light that is
+        // turned all the way down or that this build does not know.
+        let shows = lighting(&relight, 0.0)
+            .is_some_and(|lit| lit.strength > 0.0 || !segment.common_keyframes.is_empty());
+        if range.is_some() && !shows {
+            return None;
+        }
+        let ask = relight_ask(draft, Some(root), &segment.id).ok()?;
+        (ask.source.is_file() && find_relight(root, &ask.key(), &ask.range).is_none())
+            .then_some(ask)
     })
 }
 

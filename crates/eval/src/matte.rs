@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_effects::{Matting, MattingMode, segment_matting, stretch_axis};
-use cutlass_model::{Draft, DraftId, MaterialRef, Micros, SegmentId, TimeRange, TrackAttribute};
+use cutlass_model::{Draft, MaterialRef, Micros, SegmentId, TimeRange};
 use cutlass_picture::CpuBytes;
 use cutlass_store::{MatteKey, find_matte};
 
@@ -200,64 +200,27 @@ pub struct MissingMatte {
 /// passed over, as no matte can be made of it.
 #[must_use]
 pub fn missing_mattes(draft: &Draft, root: &Path, range: Option<&TimeRange>) -> Vec<MissingMatte> {
-    let mut missing = Vec::new();
-    missing_mattes_in(draft, root, range, range.is_some(), &[], &mut missing);
-    missing
-}
-
-fn missing_mattes_in(
-    draft: &Draft,
-    root: &Path,
-    range: Option<&TimeRange>,
-    shown: bool,
-    ancestors: &[DraftId],
-    missing: &mut Vec<MissingMatte>,
-) {
-    let sources = cutlass_model::matte_sources(draft);
-    for track in &draft.tracks {
-        let hidden = track.attribute.contains(TrackAttribute::HIDE);
-        for segment in &track.segments {
-            let drawn = (segment.visible && !hidden) || sources.contains(&segment.id);
-            if (shown && !drawn)
-                || range.is_some_and(|range| !segment.target.overlaps(range).unwrap_or(false))
-            {
-                continue;
-            }
-            if let Some(MaterialRef::Draft(material)) =
-                draft.materials.get(segment.material_id.as_str())
-            {
-                if let Some(child) = material.draft.as_deref()
-                    && !crate::nest::skips_child(draft, child, ancestors)
-                {
-                    let chain = crate::nest::descend(ancestors, &draft.id);
-                    missing_mattes_in(child, root, None, shown, &chain, missing);
-                }
-                continue;
-            }
+    crate::nested::missing(
+        crate::nested::drawn_clips(draft, range),
+        |draft, segment| {
             // Remove BG's matte, else the subject a body effect reads.
             let body = segment_matting(draft, segment).is_none();
             let ask = if body {
-                subject_matting(draft, segment).and_then(|matting| {
-                    matte_ask_with(draft, Some(root), &segment.id, matting).ok()
-                })
+                let matting = subject_matting(draft, segment)?;
+                matte_ask_with(draft, Some(root), &segment.id, matting).ok()?
             } else {
-                matte_ask(draft, Some(root), &segment.id).ok()
+                matte_ask(draft, Some(root), &segment.id).ok()?
             };
-            let Some(ask) = ask else { continue };
-            let found = MissingMatte {
-                segment_id: segment.id.clone(),
-                ask,
-                body,
-            };
-            // A compound played twice holds the same clips.
-            if found.ask.source.is_file()
-                && made_matte(root, &found.ask).is_none()
-                && !missing.contains(&found)
-            {
-                missing.push(found);
-            }
-        }
-    }
+            (ask.source.is_file() && made_matte(root, &ask).is_none()).then_some((ask, body))
+        },
+    )
+    .into_iter()
+    .map(|found| MissingMatte {
+        segment_id: found.segment_id,
+        ask: found.ask.0,
+        body: found.ask.1,
+    })
+    .collect()
 }
 
 /// The matte video made for `ask` in the project at `root`, and its

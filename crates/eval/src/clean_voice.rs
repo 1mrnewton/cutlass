@@ -15,6 +15,8 @@ use cutlass_engine::media_path;
 use cutlass_model::{CleanVoice, Draft, MaterialRef, Segment, SegmentId, TimeRange};
 use cutlass_store::{SoundKey, SoundKind, find_sound};
 
+use crate::nested::{Missing, heard_clips, missing};
+
 /// The model and method cleaned sounds are made with: DeepFilterNet3 at
 /// its v0.5.6 release on Cutlass's own engine, then for Enhance voice
 /// Cutlass's own filters and compressor. A sound made by another is not
@@ -192,6 +194,25 @@ pub(crate) fn sound_ask(
     })
 }
 
+/// The cleaned sounds the clips of `draft` and of its compound clips play
+/// that the project at `root` lacks. With `range` only those heard there.
+/// A clip whose sound cannot be asked for is left out and logged; one whose
+/// file cannot be read is passed over.
+#[must_use]
+pub fn missing_voices(
+    draft: &Draft,
+    root: &Path,
+    range: Option<&TimeRange>,
+) -> Vec<Missing<VoiceAsk>> {
+    missing(heard_clips(draft, range), |draft, segment| {
+        segment.clean_voice.as_ref().filter(|voice| voice.any())?;
+        let ask = voice_ask(draft, Some(root), &segment.id)
+            .inspect_err(|error| cutlass_logger::warn!("{}: {error}", segment.id))
+            .ok()?;
+        (ask.source.is_file() && !ask.made(root)).then_some(ask)
+    })
+}
+
 /// The cleaned sound `segment` plays in place of its file `source`, and
 /// the stretch of the file it covers, when the clip asks for one and it
 /// is in the project at `root`.
@@ -220,10 +241,11 @@ mod tests {
 
     use cutlass_container::{Demux, OpenError};
     use cutlass_engine::{ClipPcm, ClockKind, ReaderFactory};
-    use cutlass_model::{MaterialAudio, MaterialId, Micros, Track, TrackType};
+    use cutlass_model::{MaterialAudio, MaterialId, Micros, Track, TrackAttribute, TrackType};
     use cutlass_store::sound_file;
 
     use super::*;
+    use crate::nested::grouped;
     use crate::{ClipAsk, Heard, MixWindow, Snapshot, audio_slice};
 
     fn open_wav(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
@@ -453,5 +475,28 @@ mod tests {
         assert_eq!(name(&voice(false, Some(f64::NAN))), None);
         assert_eq!(VoiceClean::Voice.kind(), SoundKind::Separated);
         assert_eq!(VoiceClean::Rest.name(), "rest");
+    }
+
+    #[test]
+    fn a_sound_missing_inside_groups_is_found_and_once_made_plays_there() {
+        let (root, inner) = project("grouped", noise());
+        let ask = voice_ask(&inner, Some(&root.0), &SegmentId::new("clip")).unwrap();
+        let draft = grouped(grouped(inner.clone(), "one"), "two");
+        let missing = missing_voices(&draft, &root.0, None);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(
+            (missing[0].segment_id.as_str(), &missing[0].ask),
+            ("clip", &ask)
+        );
+        // On a muted row nothing hears it.
+        let whole = TimeRange::new(0, 5_000_000);
+        assert_eq!(missing_voices(&draft, &root.0, Some(&whole)).len(), 1);
+        let mut muted = draft.clone();
+        muted.tracks[0].attribute = TrackAttribute(TrackAttribute::MUTE);
+        assert!(missing_voices(&muted, &root.0, Some(&whole)).is_empty());
+        assert_eq!(heard(&draft, &root.0, 0, 2), vec![48.0, 49.0]);
+        make_cleaned(&root.0, &inner);
+        assert!(missing_voices(&draft, &root.0, None).is_empty());
+        assert_eq!(heard(&draft, &root.0, 0, 2), vec![-48.0, -49.0]);
     }
 }

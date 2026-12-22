@@ -8,7 +8,7 @@ Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 - **Edit something real and tell us where it breaks.** A [bug report](https://github.com/1mrnewton/cutlass/issues/new/choose) with the file that caused it is the most useful thing you can send. Issues are public, so only attach a file you are happy to share.
 - **Suggest something.** Use the Idea form and say what you were trying to make. You do not need to know how the code works.
-- **Ask a question** on [Discord](https://discord.gg/yn4Zm8e9Gg) or in [Discussions](https://github.com/1mrnewton/cutlass/discussions).
+- **Ask a question** on [Discord](https://cutlass.sh/discord) or in [Discussions](https://github.com/1mrnewton/cutlass/discussions).
 - **Fix a translation.** The README is in 13 other languages, in [`docs/readme`](docs/readme).
 
 Found a security problem? Do not open an issue. Follow the [security policy](SECURITY.md).

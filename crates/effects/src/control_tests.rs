@@ -256,34 +256,55 @@ fn a_control_added_later_leaves_an_old_material_as_it_was() {
     }
 }
 
-/// A control added to an effect that had shipped plays, for a project from
-/// before it, the passes as the recipe writes them.
+/// A control added to an effect that had shipped changes nothing in a
+/// project from before it: its value there plays as if it were not there.
 #[test]
 fn an_added_control_changes_nothing_an_old_project_shows() {
-    const ADDED: [&str; 7] = [
-        "neon-outline",
-        "electric-edge",
-        "blue-flame",
-        "body-fire",
-        "scratched-film",
-        "motion-blur",
-        "film-burn",
+    const ADDED: [(&str, &[&str]); 7] = [
+        ("neon-outline", &["colour"]),
+        ("electric-edge", &["colour"]),
+        ("blue-flame", &["colour"]),
+        ("body-fire", &["colour"]),
+        (
+            "scratched-film",
+            &[
+                "count",
+                "hold",
+                "specks",
+                "hairs",
+                "scratches",
+                "lines",
+                "clumps",
+                "size",
+            ],
+        ),
+        ("motion-blur", &["angle"]),
+        ("film-burn", &["size", "flash"]),
     ];
     let reveals = bundled()
         .iter()
-        .filter(|recipe| recipe.category == "Reveal");
-    for recipe in ADDED.iter().map(|id| get(id)).chain(reveals) {
-        let mut bare = recipe.clone();
-        bare.controls.clear();
-        let unset: BTreeMap<String, f32> = recipe
+        .filter(|recipe| recipe.category == "Reveal")
+        .map(|recipe| (recipe, &["reverse"][..]));
+    let added = ADDED.iter().map(|(id, added)| (get(id), *added));
+    for (recipe, added) in added.chain(reveals) {
+        let mut before = recipe.clone();
+        before
             .controls
-            .iter()
-            .filter_map(|control| Some((control.id.clone(), control.unset?)))
-            .collect();
+            .retain(|control| !added.contains(&control.id.as_str()));
+        assert_eq!(
+            before.controls.len() + added.len(),
+            recipe.controls.len(),
+            "{}",
+            recipe.id
+        );
+        let old = stored_controls(&MaterialVideoEffect {
+            effect_id: recipe.effect_id(),
+            ..MaterialVideoEffect::default()
+        });
         for tenth in 0..15 {
             let at = Micros(tenth * 130_000);
             let what = format!("{} at {at:?}", recipe.id);
-            same(&recipe.steps_with(at, &unset), &bare.steps_at(at), &what);
+            assert_eq!(recipe.steps_with(at, &old), before.steps_at(at), "{what}");
         }
     }
 }

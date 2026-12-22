@@ -904,6 +904,39 @@ mod tests {
     }
 
     #[test]
+    fn a_keyed_shape_colour_draws_as_keyed_at_each_frame() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        draft
+            .materials
+            .shapes
+            .push(cutlass_model::MaterialShape::preset(
+                "sq".into(),
+                cutlass_model::ShapeKind::Rectangle,
+                40.0,
+                40.0,
+            ));
+        let mut row = Track::main("stickers");
+        row.kind = TrackType::Sticker;
+        let mut segment = Segment::new("shape", "sq", TimeRange::new(0, 1_000_000));
+        for (at, rgb) in [(0, [1.0, 0.0, 0.0]), (500_000, [0.0, 0.0, 1.0])] {
+            for (name, value) in cutlass_model::SHAPE_FILL_COLOR_KEYS.iter().zip(rgb) {
+                cutlass_model::put_key(&mut segment, name, Micros(at), value);
+            }
+        }
+        row.segments.push(segment);
+        draft.tracks.push(row);
+        let mut clips = OpenClips::new();
+        let middle = |picture: &[u8]| {
+            let at = (50 * 100 + 50) * 4;
+            [picture[at], picture[at + 1], picture[at + 2]]
+        };
+        assert_eq!(middle(&cpu(&draft, 0, &mut clips, 0)), [255, 0, 0]);
+        assert_eq!(middle(&cpu(&draft, 500_000, &mut clips, 0)), [0, 0, 255]);
+    }
+
+    #[test]
     fn a_keyed_shape_setting_draws_as_keyed_at_each_frame() {
         let mut draft = Draft::empty("draft");
         draft.canvas_config.width = 100;

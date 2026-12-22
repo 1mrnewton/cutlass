@@ -114,6 +114,7 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Rain
         | Block::Sparks
         | Block::Emitter
+        | Block::SlantSplit
         | Block::Fog
         | Block::Smoke
         | Block::FilmGrain
@@ -264,6 +265,8 @@ const SHADER: &str = concat!(
     include_str!("../shaders/effects/distort/offset.wgsl"),
     "\n",
     include_str!("../shaders/effects/shape/echo_frames.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/slant_split.wgsl"),
     "\n",
     include_str!("../shaders/effects/base/entry.wgsl"),
     "\n",

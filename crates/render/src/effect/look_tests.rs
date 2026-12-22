@@ -73,11 +73,46 @@ fn a_look_at_no_amount_leaves_the_picture() {
     let Some(renderer) = renderer() else { return };
     let size = (48, 32);
     let scene = ramp(size);
-    for block in [Block::EchoFrames] {
+    for block in [Block::EchoFrames, Block::SlantSplit] {
         let got = draw(&renderer, &scene, size, &[step(block, &[])]);
         assert!(worst(&got, &scene) <= 1, "{block:?}");
     }
+}
+
+#[test]
+fn a_slant_split_keeps_its_band_and_dots_the_rest() {
+    let Some(renderer) = renderer() else { return };
+    let size = (160, 90);
     let flat = grey(size);
-    let got = draw(&renderer, &flat, size, &[step(Block::EchoFrames, &[])]);
-    assert!(worst(&got, &flat) <= 1);
+    let split = |set: &[(usize, f32)]| {
+        let mut values = vec![(0, 1.0), (3, 0.4), (4, 0.08), (5, 0.04), (8, 16_711_680.0)];
+        values.extend_from_slice(set);
+        draw(&renderer, &flat, size, &[step(Block::SlantSplit, &values)])
+    };
+    // Upright: the band is 36 pixels wide in the middle, between two red
+    // lines, and grey outside it is lit dots on black.
+    let got = split(&[]);
+    assert!(pixel(&got, 160, 80, 45)[0].abs_diff(128) <= 1);
+    for x in [62, 97] {
+        let line = pixel(&got, 160, x, 45);
+        assert!(line[0] > 240 && line[1] < 10, "{x}: {line:?}");
+    }
+    let outside: Vec<u8> = (0..50 * 90)
+        .map(|index| pixel(&got, 160, index % 50, index / 50)[1])
+        .collect();
+    assert!(outside.iter().any(|level| *level < 10), "no black");
+    assert!(outside.iter().any(|level| *level > 240), "no dots");
+    // The turn adds to the angle: the two make a quarter, a level band.
+    let level = split(&[(1, 60.0), (2, 30.0)]);
+    assert!(pixel(&level, 160, 8, 45)[0].abs_diff(128) <= 1);
+    assert_ne!(pixel(&level, 160, 80, 4)[1], 128);
+    // Nothing is drawn where the picture is clear.
+    let clear = vec![0_u8; 160 * 90 * 4];
+    let got = draw(
+        &renderer,
+        &clear,
+        size,
+        &[step(Block::SlantSplit, &[(0, 1.0)])],
+    );
+    assert!(got.iter().all(|byte| *byte == 0));
 }

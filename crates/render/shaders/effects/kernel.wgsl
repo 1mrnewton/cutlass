@@ -72,6 +72,7 @@ fn kernel(uv: vec2<f32>) -> vec4<f32> {
         case 68u: { return pattern(uv); }
         case 69u: { return emitter(uv); }
         case 70u: { return echo_frames(uv); }
+        case 71u: { return slant_split(uv); }
         case 100u: { return gauss(uv); }
         case 101u: { return halve(uv); }
         case 102u: { return smooth_up(uv); }

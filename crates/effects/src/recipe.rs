@@ -277,6 +277,10 @@ pub enum Block {
     /// and all of them growing, until the first has become the whole
     /// frame and it starts over without a seam.
     EchoFrames,
+    /// A clear band of the picture between two slanting lines; outside it
+    /// the picture is coloured dots of light on black, its colours pulled
+    /// a little apart.
+    SlantSplit,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -1148,9 +1152,26 @@ const ECHO_FRAMES: &[Param] = &[
     param("y", 0.5, 0.0, 1.0),
 ];
 
+/// `angle` is the band's slant in degrees, 0 upright, and `turn` is added
+/// to it, so a wave can swing the band about the angle set. `width` is the
+/// band's, `dots` the size of a dot's cell and `line` the lines', all in
+/// shorter sides. `split` pulls the outside's colours apart, and `dark`
+/// 1 leaves only its brightest parts. `colour` is the lines', `0xRRGGBB`.
+const SLANT_SPLIT: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("turn", 0.0, -180.0, 180.0),
+    param("width", 0.48, 0.0, 2.0),
+    param("dots", 0.0105, 0.003, 0.1),
+    param("line", 0.013, 0.0, 0.1),
+    param("dark", 0.3, 0.0, 1.0),
+    param("split", 0.012, 0.0, 0.1),
+    param("colour", 16_446_950.0, 0.0, PACKED_WHITE),
+];
+
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 71] = [
+    pub const ALL: [Self; 72] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1222,6 +1243,7 @@ impl Block {
         Self::Pattern,
         Self::Emitter,
         Self::EchoFrames,
+        Self::SlantSplit,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1299,6 +1321,7 @@ impl Block {
             Self::Pattern => PATTERN,
             Self::Emitter => EMITTER,
             Self::EchoFrames => ECHO_FRAMES,
+            Self::SlantSplit => SLANT_SPLIT,
         }
     }
 
@@ -1333,7 +1356,7 @@ impl Block {
                 NOISE_VERSION
             }
             Self::Pattern | Self::Emitter => COPIES_VERSION,
-            Self::EchoFrames => LOOKS_VERSION,
+            Self::EchoFrames | Self::SlantSplit => LOOKS_VERSION,
             _ => 1,
         }
     }
@@ -1413,6 +1436,7 @@ impl Block {
             Self::Pattern => 68,
             Self::Emitter => 69,
             Self::EchoFrames => 70,
+            Self::SlantSplit => 71,
         }
     }
 }
@@ -2583,7 +2607,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 277] = [
+const BUNDLED_FILES: [&str; 278] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2778,6 +2802,7 @@ const BUNDLED_FILES: [&str; 277] = [
     include_str!("../recipes/nine-grid.json"),
     include_str!("../recipes/pattern.json"),
     include_str!("../recipes/echo-frames.json"),
+    include_str!("../recipes/slant-split.json"),
     include_str!("../recipes/prism.json"),
     include_str!("../recipes/mandala.json"),
     include_str!("../recipes/lens-fringe.json"),

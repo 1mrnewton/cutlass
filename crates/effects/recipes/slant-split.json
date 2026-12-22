@@ -1,0 +1,27 @@
+{
+  "version": 7,
+  "id": "slant-split",
+  "name": "Slant Split",
+  "category": "Distort",
+  "preview": "street",
+  "poster": 0.3,
+  "controls": [
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
+    {"id": "angle", "name": "Angle", "default": 0, "min": -90, "max": 90, "unit": "degrees", "set": [[0, "angle"]]},
+    {"id": "swing", "name": "Swing", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[0, "turn"]]},
+    {"id": "width", "name": "Width", "default": 0.48, "min": 0.05, "max": 1.5, "unit": "percent", "set": [[0, "width"]]},
+    {"id": "dots", "name": "Dot size", "default": 0.0105, "min": 0.004, "max": 0.05, "unit": "percent", "set": [[0, "dots"]]},
+    {"id": "line", "name": "Line width", "default": 0.013, "min": 0, "max": 0.05, "unit": "percent", "set": [[0, "line"]]},
+    {"id": "colour", "name": "Line colour", "default": 16446950, "min": 0, "max": 16777215, "unit": "colour", "set": [[0, "colour"]]},
+    {"id": "dark", "name": "Outside darkness", "default": 0.3, "min": 0, "max": 1, "unit": "percent", "set": [[0, "dark"]]}
+  ],
+  "passes": [
+    {
+      "block": "slant_split",
+      "params": {
+        "amount": 1,
+        "turn": {"keys": [[0, -42], [2, 42], [4, -42]], "repeat": 4, "ease": ["in_out"]}
+      }
+    }
+  ]
+}

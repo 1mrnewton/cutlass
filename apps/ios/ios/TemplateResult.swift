@@ -146,10 +146,6 @@ struct TemplateResultScreen: View {
                 .padding(.vertical, -8)
             Text(clock(timeUs: model.durationUs))
                 .font(.caption.monospacedDigit())
-            Button { model.undo() } label: { HugeIcon("undo") }
-                .accessibilityLabel("Undo")
-            Button { model.redo() } label: { HugeIcon("redo") }
-                .accessibilityLabel("Redo")
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)

@@ -477,10 +477,13 @@ fn parse_elst(payload: &[u8], draft: &mut Draft) -> Result<(), Error> {
     let version = reader.u8()?;
     reader.skip(3)?;
     let count = reader.u32()?;
-    if u64::from(count) > u64::try_from(MAX_EDITS).unwrap_or(0) {
+    // A track may split its list over several boxes. The limit is for them all.
+    let held = u64::try_from(draft.edits.len()).unwrap_or(u64::MAX);
+    let total = held.saturating_add(u64::from(count));
+    if total > u64::try_from(MAX_EDITS).unwrap_or(0) {
         return Err(Error::Limit {
             what: "edits",
-            value: u64::from(count),
+            value: total,
         });
     }
     for _ in 0..count {

@@ -397,3 +397,29 @@ fn index_rows_of_every_sidx_share_one_limit() {
         "{error:?}"
     );
 }
+
+#[test]
+fn the_edit_limit_holds_for_a_list_in_several_boxes() {
+    let stated = Stated { size: 0, count: 0 };
+    let elst = |count: u32| {
+        let mut rows = vec![count];
+        rows.extend([1, 0, 0x0001_0000].repeat(usize::try_from(count).unwrap()));
+        full(b"elst", &rows)
+    };
+    let movie = |edts: &[Vec<u8>]| {
+        let mut file = ftyp();
+        file.extend(moov(&[trak(1, 0, stated, &edts.concat())]));
+        file
+    };
+    let limit = Error::Limit {
+        what: "edits",
+        value: 4_097,
+    };
+    let in_one = [elst(4_000), elst(97)].concat();
+    assert_eq!(refused(&movie(&[boxed(b"edts", &in_one)])), limit);
+    let apart = [boxed(b"edts", &elst(4_000)), boxed(b"edts", &elst(97))];
+    assert_eq!(refused(&movie(&apart)), limit);
+    let full_list = [elst(4_000), elst(96)].concat();
+    let opened = open(&movie(&[boxed(b"edts", &full_list)])).unwrap();
+    assert_eq!(opened.streams()[0].edits.len(), 4_096);
+}

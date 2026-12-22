@@ -197,11 +197,17 @@ impl SelectModel {
 /// `alpha` (0 or 255 a pixel) moved onto the object's own edge. SAM
 /// draws its mask at 256 by 256 and stretches it, so the edge wanders off
 /// the object by about a cell and takes a rim of the background along, or
-/// leaves a bit of the object out. In a band that wide on each side of the
-/// drawn edge, each pixel goes to the object or the background by which
-/// it is nearer in colour: the object's colour near it, read from well
-/// inside the mask, or the background's, read from well outside. Where
-/// either is missing nearby the pixel stays as drawn.
+/// leaves a bit of the object out.
+///
+/// The edge moves in from the background or out from the object, a pixel
+/// at a time and a cell at most, over pixels that are nearer in colour to
+/// the side it takes them to: the object's colour near it, read from well
+/// inside the mask, or the background's, read from well outside. So it
+/// never opens a hole inside the mask. It stays where the model drew it
+/// where the two sides are too alike to tell apart, for how much each
+/// varies on its own (a white dress before a pale lake), over a pixel
+/// like neither of them (the lace on that dress), and where either side
+/// is missing nearby.
 #[must_use]
 pub fn snap_to_edges(alpha: &[u8], rgb: &[u8], width: u32, height: u32) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
@@ -209,66 +215,192 @@ pub fn snap_to_edges(alpha: &[u8], rgb: &[u8], width: u32, height: u32) -> Vec<u
     if alpha.len() != n || rgb.len() != n * 3 || n == 0 {
         return alpha.to_vec();
     }
-    // A cell and a half of SAM's mask stretched to the frame.
+    let drawn: Vec<bool> = alpha.iter().map(|a| *a > 127).collect();
+    // A cell of SAM's mask stretched to the frame, and one and a half.
+    let cell = w.max(h).div_ceil(256).clamp(3, 43);
     let band = (w.max(h) * 3 / 512).clamp(3, 64);
     let reach = band * 3;
     let mut scratch = Vec::new();
     // Inside: no unselected pixel within the band; outside: no selected one.
     let near = |selected: bool, scratch: &mut Vec<f32>| -> Vec<bool> {
-        let mut other: Vec<f32> = alpha
+        let mut other: Vec<f32> = drawn
             .iter()
-            .map(|a| if (*a > 127) == selected { 0.0 } else { 1.0 })
+            .map(|on| if *on == selected { 0.0 } else { 1.0 })
             .collect();
         box_mean(&mut other, w, h, band, scratch);
         other.iter().map(|share| *share < 1e-6).collect()
     };
     let inside = near(true, &mut scratch);
     let outside = near(false, &mut scratch);
-    let side_mean = |sure: &[bool], scratch: &mut Vec<f32>| -> [Vec<f32>; 4] {
-        let mut weight: Vec<f32> = sure.iter().map(|s| f32::from(u8::from(*s))).collect();
-        let mut channels: [Vec<f32>; 3] = std::array::from_fn(|c| {
-            (0..n)
-                .map(|k| {
-                    if sure[k] {
-                        f32::from(rgb[k * 3 + c])
-                    } else {
-                        0.0
-                    }
-                })
-                .collect()
-        });
-        box_mean(&mut weight, w, h, reach, scratch);
-        for channel in &mut channels {
-            box_mean(channel, w, h, reach, scratch);
-        }
-        let [r, g, b] = channels;
-        [weight, r, g, b]
+    // Each side's share of the pixels around, its mean colour there, and
+    // the mean of its squared length, which gives how much it varies.
+    let side_mean = |sure: &[bool], scratch: &mut Vec<f32>| -> [Vec<f32>; 5] {
+        let plane = |value: &dyn Fn(usize) -> f32, scratch: &mut Vec<f32>| -> Vec<f32> {
+            let mut values: Vec<f32> = (0..n)
+                .map(|k| if sure[k] { value(k) } else { 0.0 })
+                .collect();
+            box_mean(&mut values, w, h, reach, scratch);
+            values
+        };
+        let channel = |k: usize, c: usize| f32::from(rgb[k * 3 + c]);
+        [
+            plane(&|_| 1.0, scratch),
+            plane(&|k| channel(k, 0), scratch),
+            plane(&|k| channel(k, 1), scratch),
+            plane(&|k| channel(k, 2), scratch),
+            plane(
+                &|k| (0..3).map(|c| channel(k, c).powi(2)).sum::<f32>(),
+                scratch,
+            ),
+        ]
     };
     let object = side_mean(&inside, &mut scratch);
     let ground = side_mean(&outside, &mut scratch);
-    (0..n)
+    // The side each pixel by the edge belongs to by its colour; the drawn
+    // one where colour cannot tell.
+    let voted: Vec<bool> = (0..n)
         .map(|k| {
-            let drawn = alpha[k];
             if inside[k] || outside[k] || object[0][k] < 1e-3 || ground[0][k] < 1e-3 {
-                return if drawn > 127 { 255 } else { 0 };
+                return drawn[k];
             }
-            let distance = |side: &[Vec<f32>; 4]| -> f32 {
-                (0..3)
-                    .map(|c| {
-                        let mean = side[c + 1][k] / side[0][k];
-                        let d = f32::from(rgb[k * 3 + c]) - mean;
-                        d * d
-                    })
-                    .sum()
+            let mean = |side: &[Vec<f32>; 5]| -> [f32; 3] {
+                std::array::from_fn(|c| side[c + 1][k] / side[0][k])
             };
-            let (to_object, to_ground) = (distance(&object), distance(&ground));
-            if (to_object - to_ground).abs() < 1.0 {
-                // No colour tells them apart here: keep what was drawn.
-                return if drawn > 127 { 255 } else { 0 };
+            let (on, off) = (mean(&object), mean(&ground));
+            let varies = |side: &[Vec<f32>; 5], mean: &[f32; 3]| {
+                (side[4][k] / side[0][k] - squared(mean, &[0.0; 3])).max(0.0)
+            };
+            let apart = squared(&on, &off);
+            let spread = varies(&object, &on) + varies(&ground, &off);
+            if apart < SNAP_CONTRAST * SNAP_CONTRAST || apart < spread * SNAP_SPREAD {
+                return drawn[k];
             }
-            if to_object < to_ground { 255 } else { 0 }
+            let pixel = std::array::from_fn(|c| f32::from(rgb[k * 3 + c]));
+            let (to_object, to_ground) = (squared(&pixel, &on), squared(&pixel, &off));
+            if to_object.min(to_ground) > apart {
+                return drawn[k];
+            }
+            to_object < to_ground
         })
+        .collect();
+    let mut moved = drawn.clone();
+    for selected in [true, false] {
+        spread_edge(&mut moved, &drawn, &voted, selected, (w, h), cell);
+    }
+    // A pixel moved alone, against most of those around it, goes back.
+    let mut share: Vec<f32> = moved.iter().map(|on| f32::from(u8::from(*on))).collect();
+    box_mean(&mut share, w, h, (cell / 4).max(1), &mut scratch);
+    for k in 0..n {
+        if moved[k] != drawn[k] && (share[k] > 0.5) != moved[k] {
+            moved[k] = drawn[k];
+        }
+    }
+    fill_new_holes(&mut moved, &drawn, &outside, (w, h));
+    moved
+        .into_iter()
+        .map(|on| if on { 255 } else { 0 })
         .collect()
+}
+
+/// The least distance in colour, in levels, between the object and its
+/// background for an edge to be found between them.
+const SNAP_CONTRAST: f32 = 28.0;
+
+/// How many times the two sides' own variances the squared distance
+/// between them must be.
+const SNAP_SPREAD: f32 = 2.0;
+
+/// The squared distance between two colours.
+fn squared(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum()
+}
+
+/// The pixels left, right, above and below `k`.
+fn beside(k: usize, (w, h): (usize, usize)) -> impl Iterator<Item = usize> {
+    let (x, y) = (k % w, k / w);
+    [
+        (x > 0).then(|| k - 1),
+        (x + 1 < w).then(|| k + 1),
+        (y > 0).then(|| k - w),
+        (y + 1 < h).then(|| k + w),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+/// Grow what `drawn` has as `selected` over the pixels beside it `voted`
+/// the same, `steps` pixels at most, in `mask`.
+fn spread_edge(
+    mask: &mut [bool],
+    drawn: &[bool],
+    voted: &[bool],
+    selected: bool,
+    size: (usize, usize),
+    steps: usize,
+) {
+    let free = |mask: &[bool], k: usize| {
+        mask[k] != selected && drawn[k] != selected && voted[k] == selected
+    };
+    let mut edge: Vec<usize> = (0..mask.len())
+        .filter(|&k| free(mask, k) && beside(k, size).any(|by| drawn[by] == selected))
+        .collect();
+    for _ in 0..steps {
+        if edge.is_empty() {
+            return;
+        }
+        for &k in &edge {
+            mask[k] = selected;
+        }
+        let mut next: Vec<usize> = edge
+            .iter()
+            .flat_map(|&k| beside(k, size))
+            .filter(|&k| free(mask, k))
+            .collect();
+        next.sort_unstable();
+        next.dedup();
+        edge = next;
+    }
+}
+
+/// Fill the holes in `mask` that `drawn` has none of: unselected pixels
+/// closed in by selected ones, unless some were a hole as drawn or lie
+/// well outside the object, where the background really shows.
+fn fill_new_holes(mask: &mut [bool], drawn: &[bool], outside: &[bool], size: (usize, usize)) {
+    let holes = |mask: &[bool]| -> Vec<bool> {
+        let (w, h) = size;
+        let mut hole: Vec<bool> = mask.iter().map(|on| !on).collect();
+        let mut open: Vec<usize> = (0..w)
+            .flat_map(|x| [x, (h - 1) * w + x])
+            .chain((0..h).flat_map(|y| [y * w, y * w + w - 1]))
+            .collect();
+        while let Some(k) = open.pop() {
+            if std::mem::replace(&mut hole[k], false) {
+                open.extend(beside(k, size).filter(|&by| hole[by]));
+            }
+        }
+        hole
+    };
+    let was = holes(drawn);
+    let mut left = holes(mask);
+    let (mut hole, mut open) = (Vec::new(), Vec::new());
+    for start in 0..mask.len() {
+        if !left[start] {
+            continue;
+        }
+        hole.clear();
+        open.push(start);
+        while let Some(k) = open.pop() {
+            if std::mem::replace(&mut left[k], false) {
+                hole.push(k);
+                open.extend(beside(k, size).filter(|&by| left[by]));
+            }
+        }
+        if !hole.iter().any(|&k| was[k] || outside[k]) {
+            for &k in &hole {
+                mask[k] = true;
+            }
+        }
+    }
 }
 
 /// Each value the mean of the `2 * radius + 1` square around it, the
@@ -569,6 +701,82 @@ mod tests {
         // A frame of one colour has no edge to snap to: the mask stays.
         let flat = vec![90_u8; (w * h * 3) as usize];
         assert!(wrong(&snap_to_edges(&loose, &flat, w, h)) > 400);
+    }
+
+    /// The unselected pixels of `mask` that the frame's border does not
+    /// reach.
+    fn holes(mask: &[u8], w: usize, h: usize) -> usize {
+        let mut free: Vec<bool> = mask.iter().map(|a| *a == 0).collect();
+        let mut open: Vec<usize> = (0..w * h)
+            .filter(|k| k % w == 0 || k % w == w - 1 || k / w == 0 || k / w == h - 1)
+            .collect();
+        while let Some(k) = open.pop() {
+            if std::mem::replace(&mut free[k], false) {
+                open.extend(beside(k, (w, h)));
+            }
+        }
+        free.iter().filter(|free| **free).count()
+    }
+
+    #[test]
+    fn a_pale_object_on_a_pale_ground_is_not_bitten() {
+        // A white dress with darker lace all over it, before a pale lake
+        // that is nearer the lace than the white is.
+        let (w, h) = (300_usize, 300_usize);
+        let dress = |x: usize, y: usize| (80..220).contains(&x) && (60..260).contains(&y);
+        let noise = |x: usize, y: usize| ((x * 7919 + y * 104_729) % 13) as u8;
+        let mut rgb = vec![0; w * h * 3];
+        let mut loose = vec![0; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let level = if !dress(x, y) {
+                    206 + noise(x, y)
+                } else if (x / 4 + y / 3) % 3 == 0 {
+                    188 + noise(x, y)
+                } else {
+                    240 + noise(x, y)
+                };
+                let k = y * w + x;
+                rgb[k * 3..k * 3 + 3].copy_from_slice(&[level, level, level]);
+                loose[k] = if dress(x, y) { 255 } else { 0 };
+            }
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let snapped = snap_to_edges(&loose, &rgb, w as u32, h as u32);
+        assert_eq!(holes(&snapped, w, h), 0);
+        let moved = snapped.iter().zip(&loose).filter(|(a, b)| a != b).count();
+        assert!(moved < 70, "{moved} pixels moved along an edge of 680");
+    }
+
+    #[test]
+    fn detail_by_a_clear_edge_opens_no_hole_and_the_edge_moves_a_little_only() {
+        // A bright square with spots of the ground's own colour just inside
+        // its edge, and a mask that leaves a wide strip of ground on.
+        let (w, h) = (200_usize, 200_usize);
+        let square = |x: usize, y: usize| (50..150).contains(&x) && (50..150).contains(&y);
+        let mut rgb = vec![40; w * h * 3];
+        let mut loose = vec![0; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let k = y * w + x;
+                let spot = (51..53).contains(&x) && y % 8 < 2;
+                if square(x, y) && !spot {
+                    rgb[k * 3..k * 3 + 3].copy_from_slice(&[230, 230, 230]);
+                }
+                if square(x, y) || ((150..170).contains(&x) && (50..150).contains(&y)) {
+                    loose[k] = 255;
+                }
+            }
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let snapped = snap_to_edges(&loose, &rgb, w as u32, h as u32);
+        assert_eq!(holes(&snapped, w, h), 0);
+        for y in 60..140 {
+            let row = &snapped[y * w..(y + 1) * w];
+            assert!(row[53..150].iter().all(|a| *a == 255), "row {y}");
+            // The strip gives way by a cell of the model's mask at most.
+            assert!(row[160] == 255, "row {y} moved over 10 pixels");
+        }
     }
 
     #[test]

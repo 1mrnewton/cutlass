@@ -197,7 +197,7 @@ impl Decoder {
             &mut frame,
             &mut work,
             &mut segments,
-        );
+        )?;
         if h.filter_level > 0 {
             let mut planes = Planes {
                 y: &mut frame.y,
@@ -344,6 +344,9 @@ fn read_segment(bits: &mut BoolDecoder<'_>, probs: &[u8; 3]) -> u8 {
     }
 }
 
+/// Decodes every macroblock into `frame`. A partition that ends before
+/// its macroblocks do is an error, found at the end of the row, so that a
+/// few bytes cannot ask for the work of a whole large picture.
 fn decode_frame(
     h: &FrameHeader,
     mut bits: BoolDecoder<'_>,
@@ -352,7 +355,7 @@ fn decode_frame(
     frame: &mut Frame,
     work: &mut Work,
     segments: &mut [u8],
-) {
+) -> Result<(), CodecError> {
     let mbw = frame.mbw;
     let mbh = frame.mbh;
     let dq = dequant_factors(h);
@@ -444,7 +447,20 @@ fn decode_frame(
             work.mbs[i] = mb;
             work.subs[i] = sub;
         }
+        if bits.overread() {
+            return Err(CodecError::Truncated {
+                at_bit: 0,
+                what: "vp8 macroblock modes",
+            });
+        }
+        if part.overread() {
+            return Err(CodecError::Truncated {
+                at_bit: 0,
+                what: "vp8 token partition",
+            });
+        }
     }
+    Ok(())
 }
 
 /// Adds one block's residual at `at` in a buffer.

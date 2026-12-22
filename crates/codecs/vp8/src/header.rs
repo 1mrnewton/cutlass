@@ -349,6 +349,11 @@ pub fn parse<'a>(data: &'a [u8], state: &Persist) -> Result<Parsed<'a>, CodecErr
         }
     }
 
+    // Before the caller makes a picture of the size the tag names.
+    if bits.overread() {
+        return Err(truncated(start + tag.first_size, "vp8 frame header"));
+    }
+
     next.probs = if refresh_entropy { probs.clone() } else { base };
 
     let header = FrameHeader {

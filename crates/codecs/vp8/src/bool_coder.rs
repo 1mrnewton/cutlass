@@ -3,8 +3,8 @@
 //! The decoder keeps up to 64 bits of the partition in a window, as the
 //! reference decoder's two-byte value does one byte at a time. Bytes past
 //! the end of a partition read as zero, the way every shipping decoder
-//! reads them. [`BoolDecoder::overread`] says how far past the end the
-//! coder went.
+//! reads them. [`BoolDecoder::overread`] says whether the coder went on
+//! past the end, which only a cut or broken partition makes it do.
 
 /// Reads bools from one partition.
 #[derive(Clone, Debug)]
@@ -16,6 +16,8 @@ pub struct BoolDecoder<'a> {
     /// Valid bits in `value` past the top 8. Below zero means a refill.
     count: i32,
     range: u32,
+    /// Zero bits [`Self::fill`] put in the window after the last byte.
+    padding: i32,
 }
 
 impl<'a> BoolDecoder<'a> {
@@ -27,6 +29,7 @@ impl<'a> BoolDecoder<'a> {
             value: 0,
             count: -8,
             range: 255,
+            padding: 0,
         };
         decoder.fill();
         decoder
@@ -41,12 +44,25 @@ impl<'a> BoolDecoder<'a> {
                 byte
             } else {
                 // Past the end, a partition reads as zeros.
+                self.padding = self.padding.saturating_add(8);
                 0
             };
             self.value |= u64::from(byte) << shift;
             self.count += 8;
             shift -= 8;
         }
+    }
+
+    /// Whether more than one byte past the end of the partition has been
+    /// used. The window is filled ahead of the reads, so this counts the
+    /// bits the reads used and not the bytes loaded. A read uses at most
+    /// 7 bits, so a coder that is not over the line started its last read
+    /// with the partition's own bits, or never read (an empty partition).
+    /// libvpx and libwebp call a frame corrupt from the first read that
+    /// starts without them.
+    #[must_use]
+    pub fn overread(&self) -> bool {
+        self.padding.saturating_sub(self.count) > 8
     }
 
     /// One bool whose probability of being zero is `prob / 256`.
@@ -412,8 +428,45 @@ mod tests {
     #[test]
     fn an_empty_partition_reads_zero_bits_without_panicking() {
         let mut decoder = BoolDecoder::new(&[]);
+        assert!(!decoder.overread(), "nothing read yet");
         for _ in 0..1000 {
             assert!(!decoder.read(128));
+        }
+        assert!(decoder.overread());
+    }
+
+    #[test]
+    fn only_bits_used_past_the_end_are_an_overread() {
+        // At probability 128 a zero bool takes one bit, after the first
+        // (which leaves the range at 128).
+        for len in [1usize, 2, 7, 8, 9, 40] {
+            let data = vec![0; len];
+            let mut decoder = BoolDecoder::new(&data);
+            for bit in 0..len * 8 {
+                assert!(!decoder.bit());
+                assert!(!decoder.overread(), "{len} bytes, bit {bit}");
+            }
+            for _ in 0..16 {
+                decoder.bit();
+            }
+            assert!(decoder.overread(), "{len} bytes");
+        }
+        // Everything a coder wrote reads back without one.
+        let mut rng = Lcg(3);
+        for symbols in 0..300 {
+            let mut encoder = BoolEncoder::new();
+            let coded: Vec<(u8, bool)> = (0..symbols)
+                .map(|_| ((rng.next() % 255 + 1) as u8, rng.next() & 1 == 0))
+                .collect();
+            for &(prob, bit) in &coded {
+                encoder.write(prob, bit);
+            }
+            let data = encoder.finish();
+            let mut decoder = BoolDecoder::new(&data);
+            for &(prob, bit) in &coded {
+                assert_eq!(decoder.read(prob), bit);
+            }
+            assert!(!decoder.overread(), "{symbols} symbols");
         }
     }
 

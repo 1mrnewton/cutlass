@@ -307,7 +307,8 @@ fn skip_scaling_list(bits: &mut Bits<'_>, size: u32) -> Option<()> {
     for _ in 0..size {
         if next != 0 {
             let delta = bits.se()?;
-            next = (last + delta).rem_euclid(256);
+            // A valid delta is a signed byte; a hostile one may be any `i32`.
+            next = last.wrapping_add(delta).rem_euclid(256);
         }
         if next != 0 {
             last = next;
@@ -534,6 +535,18 @@ fn inferred_reorder(profile: u32, constraints: u32, level: u32, frame_mbs: u32) 
 #[cfg(test)]
 mod tests {
     use super::{has_recovery_point, inferred_reorder, parse_sps, reorder_frames};
+
+    #[test]
+    fn a_scaling_list_delta_past_any_valid_one_does_not_overflow() {
+        // High profile, a scaling matrix, and a first delta of `i32::MAX`.
+        let sps = [
+            0x64, 0x00, 0x1E, 0xAD, 0x80, 0x00, 0x00, 0x03, 0x00, 0xFF, 0xFF, 0xFF, 0xFE, 0x80,
+            0x80,
+        ];
+        let mut rbsp = Vec::new();
+        super::unescape(&sps, 64, &mut rbsp);
+        assert_eq!(parse_sps(&rbsp), None);
+    }
 
     #[test]
     fn a_1080p_high_profile_sps_reads_its_cropped_size() {

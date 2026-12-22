@@ -103,24 +103,35 @@ impl LatmDemuxer {
         let mut bits = Bits::new(element);
         let same = bits.read(1)? == 1;
         if !same {
-            let asc = read_mux_config(&mut bits)?;
-            if self
-                .asc
-                .as_ref()
-                .is_some_and(|prev| prev.bytes != asc.bytes)
-            {
-                return Err(CodecError::Unsupported {
-                    what: "configuration change",
-                });
-            }
-            if self.asc.is_none() {
-                let mut params = CodecParams::audio(CodecId::Aac, asc.rate, asc.layout.clone());
-                params.extra = asc.bytes.clone();
-                self.streams.push(StreamInfo {
-                    index: 0,
-                    timescale: asc.rate,
-                    params,
-                });
+            let asc = match read_mux_config(&mut bits) {
+                Ok(asc) => asc,
+                Err(error) => {
+                    // A configuration this crate does not read is still the
+                    // one later frames reuse. A damaged one is not.
+                    if matches!(error, CodecError::Unsupported { .. }) {
+                        self.asc = None;
+                    }
+                    return Err(error);
+                }
+            };
+            match self.streams.first() {
+                Some(stream) if stream.params.extra != asc.bytes => {
+                    // Frames that reuse it are not in the stream's layout.
+                    self.asc = None;
+                    return Err(CodecError::Unsupported {
+                        what: "configuration change",
+                    });
+                }
+                Some(_) => {}
+                None => {
+                    let mut params = CodecParams::audio(CodecId::Aac, asc.rate, asc.layout.clone());
+                    params.extra.clone_from(&asc.bytes);
+                    self.streams.push(StreamInfo {
+                        index: 0,
+                        timescale: asc.rate,
+                        params,
+                    });
+                }
             }
             self.asc = Some(asc);
         } else if self.asc.is_none() {
@@ -591,6 +602,48 @@ mod tests {
         let mut params = CodecParams::audio(CodecId::Aac, 48_000, ChannelLayout::mono());
         params.extra = vec![0x11, 0x88];
         params
+    }
+
+    /// One LOAS frame holding `payload`, with its configuration or without.
+    fn loas(config: Option<&[u8]>, payload: &[u8]) -> Vec<u8> {
+        let mut body = super::BitOut::new();
+        body.write(u32::from(config.is_none()), 1);
+        if let Some(asc) = config {
+            super::write_mux_config(&mut body, asc, super::asc_bits(asc).unwrap());
+        }
+        super::write_length(&mut body, payload.len());
+        for byte in payload {
+            body.write(u32::from(*byte), 8);
+        }
+        let element = body.finish();
+        let mut frame = vec![0x56, 0xE0, u8::try_from(element.len()).unwrap()];
+        frame.extend(element);
+        frame
+    }
+
+    #[test]
+    fn frames_after_a_refused_configuration_wait_for_the_first_one_again() {
+        let stereo = [0x12, 0x10];
+        let surround = [0x11, 0xB0];
+        let mut demux = LatmDemuxer::new();
+        demux.push_bytes(&loas(Some(&stereo), b"AAAA")).unwrap();
+        demux.push_bytes(&loas(None, b"BBBB")).unwrap();
+        assert_eq!(
+            demux.push_bytes(&loas(Some(&surround), b"CCCC")),
+            Err(CodecError::Unsupported {
+                what: "configuration change"
+            })
+        );
+        assert!(demux.push_bytes(&loas(None, b"DDDD")).is_err());
+        demux.push_bytes(&loas(Some(&stereo), b"EEEE")).unwrap();
+        demux.push_bytes(&loas(None, b"FFFF")).unwrap();
+        let mut payloads = Vec::new();
+        while let Ok(Some(packet)) = demux.next_packet() {
+            assert_eq!(packet.timescale, 44_100);
+            payloads.push(packet.data);
+        }
+        assert_eq!(payloads, [b"AAAA", b"BBBB", b"EEEE", b"FFFF"]);
+        assert_eq!(demux.streams().len(), 1);
     }
 
     #[test]

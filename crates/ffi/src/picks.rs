@@ -18,7 +18,7 @@ use cutlass_effects::{
 };
 use cutlass_engine::ReaderFactory;
 use cutlass_eval::{MatteAsk, RemoveAsk};
-use cutlass_model::{MaterialId, MaterialRef, Micros};
+use cutlass_model::{MaterialId, MaterialRef, Micros, TimeRange};
 use cutlass_picks::PickModel;
 use cutlass_picks::jobs::FollowAt;
 use cutlass_picks::pick::{PickRow, clip_point_on, unit_of_clip};
@@ -39,6 +39,10 @@ fn refused(reason: impl Into<String>) -> FfiError {
 fn from_picks(refused: cutlass_picks::Refused) -> FfiError {
     FfiError::Refused { reason: refused.0 }
 }
+
+/// Said by an export while a clip's background is still to be removed.
+pub const UNCUT: &str = "a clip's background is still to be removed; finish it in the clip's \
+     Remove BG, or turn Remove BG off (a clip in a compound clip is opened there first)";
 
 /// Which tool picks go to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -614,6 +618,24 @@ impl PhoneHost {
     /// matting and removal pools included.
     fn fresh_material(&self, prefix: &str) -> MaterialId {
         media::fresh_material(self.draft(), prefix)
+    }
+
+    /// Refuse an export while a clip with Remove BG, inside a compound clip
+    /// or not, would go out with its background: its matte was stopped,
+    /// failed, or was left behind by a wider trim.
+    pub(crate) fn refuse_uncut(&self) -> Result<(), FfiError> {
+        let end = self.draft().duration.0.max(0);
+        let shown = TimeRange::new(0, end);
+        let uncut = cutlass_eval::missing_mattes(self.draft(), self.root(), Some(&shown))
+            .into_iter()
+            .find(|missing| !missing.body);
+        match uncut {
+            Some(missing) => {
+                cutlass_logger::warn!("export: {} has no matte", missing.segment_id);
+                Err(refused(UNCUT))
+            }
+            None => Ok(()),
+        }
     }
 
     /// The job making clip `segment_id`'s matte when the project lacks it

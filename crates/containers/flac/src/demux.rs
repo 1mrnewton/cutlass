@@ -66,7 +66,7 @@ pub struct FlacDemux<R: Read + Seek> {
     /// whose CRC-16 does not match, in the hope of an end that does. Frames
     /// read add to it. A damaged file never uses it up; one with every
     /// checksum wrong does, and its frames then end at the first header that
-    /// follows on.
+    /// follows on. False frames a seek tries use it up too.
     look: u64,
     /// Bytes looked at to find where frames end.
     looked: u64,
@@ -515,7 +515,24 @@ impl<R: Read + Seek> FlacDemux<R> {
         .map_err(|_| malformed("packet"))
     }
 
+    /// Bytes a candidate may take to prove it is a frame: the largest frame
+    /// STREAMINFO names, and never more than twice what the samples take
+    /// uncompressed, whatever STREAMINFO says.
+    fn largest_frame(&self) -> u64 {
+        let raw = u64::from(self.info.max_block)
+            * u64::from(self.info.channels)
+            * u64::from(self.info.bits)
+            / 8;
+        let bound = 2 * raw + CHUNK as u64;
+        match self.info.max_frame {
+            0 => bound,
+            named => bound.min(u64::from(named) + MAX_HEADER_LEN as u64),
+        }
+    }
+
     /// The first confirmed frame at or after `from` and before `before`.
+    /// Candidates that turn out false use up `look`; without any left there
+    /// is no answer, and the seek walks the frames instead.
     fn hunt(&mut self, from: u64, before: u64) -> Result<Option<(u64, Split)>, ReadError> {
         let mut at = from;
         while at < before.min(self.data_end) {
@@ -532,17 +549,18 @@ impl<R: Read + Seek> FlacDemux<R> {
             if candidate >= before {
                 return Ok(None);
             }
-            // A false sync is bounded by the largest frame STREAMINFO names.
-            let bound = if self.info.max_frame > 0 {
-                u64::from(self.info.max_frame) + MAX_HEADER_LEN as u64
-            } else {
-                self.max_packet
-            };
+            let bound = self.largest_frame().min(self.look);
+            if bound == 0 {
+                return Ok(None);
+            }
+            let before_it = self.looked;
             match self.split_within(candidate, bound) {
                 Ok(Some(split)) if split.verified => return Ok(Some((candidate, split))),
                 Ok(_) | Err(ReadError::HostileSize { .. }) => {}
                 Err(error) => return Err(error),
             }
+            let spent = self.looked.saturating_sub(before_it);
+            self.look = self.look.saturating_sub(spent);
             at = candidate + 1;
         }
         Ok(None)

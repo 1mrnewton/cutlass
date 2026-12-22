@@ -452,6 +452,52 @@ fn a_file_of_wrong_checksums_is_not_looked_through_once_for_each_frame() {
     assert!(demux.looked_at() < bound, "{}", demux.looked_at());
 }
 
+#[test]
+fn a_seek_through_false_frames_looks_at_a_bounded_number_of_bytes() {
+    // Every frame says it is the first, so none is followed by its next.
+    let mut bytes = wrong_checksums(60_000, |_| 0);
+    // A largest frame of 16 MiB does not let a candidate look further.
+    for largest in [[0; 3], [0xFF; 3]] {
+        bytes[15..18].copy_from_slice(&largest);
+        let mut demux = open(&bytes).expect("open");
+        for time in [1_000_000, 100_000_000, 200_000_000] {
+            let result = demux.seek(SeekTo {
+                track: 0,
+                time,
+                end: None,
+            });
+            assert!(result.is_err(), "{result:?}");
+        }
+        assert!(
+            demux.looked_at() < 24 * 1024 * 1024,
+            "{}",
+            demux.looked_at()
+        );
+    }
+}
+
+#[test]
+fn a_seek_past_wrong_checksums_walks_to_the_frame() {
+    let bytes = wrong_checksums(60_000, |index| index);
+    let mut demux = open(&bytes).expect("open");
+    let landing = demux
+        .seek(SeekTo {
+            track: 0,
+            time: 40_000 * 4096 + 7,
+            end: None,
+        })
+        .expect("seek");
+    assert!(matches!(
+        landing.landing,
+        Landing::Packet {
+            ordinal: 40_000,
+            ..
+        }
+    ));
+    let bound = 40 * 1024 * 1024 + 12 * bytes.len() as u64;
+    assert!(demux.looked_at() < bound, "{}", demux.looked_at());
+}
+
 /// A reader that fails once, at the `fail_at`th read.
 struct Flaky {
     inner: Cursor<Vec<u8>>,

@@ -109,3 +109,91 @@ fn a_constant_size_claims_no_more_samples_than_the_file_has_bytes() {
     }
     assert!(movie.read_packet(&mut source).unwrap().is_none());
 }
+
+/// A movie whose samples are all in fragments, with one `trex` for track 1.
+fn fragmented(trex: &[Vec<u8>]) -> Vec<u8> {
+    let mut file = ftyp();
+    file.extend(moov(&[
+        trak(1, 0, Stated { size: 0, count: 0 }, &[]),
+        boxed(b"mvex", &trex.concat()),
+    ]));
+    file
+}
+
+fn trex(id: u32, size: u32) -> Vec<u8> {
+    full(b"trex", &[id, 1, 1, size, 0])
+}
+
+/// A fragment of `count` samples of one byte, with no row for any of them.
+fn traf(id: u32, count: u32) -> Vec<u8> {
+    let mut body = boxed(b"tfhd", &words(&[0x18, id, 1, 1]));
+    body.extend(boxed(b"trun", &words(&[0, count])));
+    boxed(b"traf", &body)
+}
+
+/// Read to the end, and count the packets of a file that opens.
+fn packets(bytes: &[u8]) -> Result<usize, Error> {
+    let mut source = SliceSource::new(bytes);
+    let mut movie = IsoBmff::open(&mut source)?;
+    let mut count = 0;
+    while movie.read_packet(&mut source)?.is_some() {
+        count += 1;
+    }
+    Ok(count)
+}
+
+#[test]
+fn a_run_without_rows_claims_no_more_samples_than_the_file_has_bytes() {
+    let mut file = fragmented(&[trex(1, 1)]);
+    file.extend(boxed(b"moof", &traf(1, 4_000_000)));
+    assert!(matches!(
+        refused(&file),
+        Error::HostileSize {
+            claimed: 4_000_000,
+            ..
+        }
+    ));
+    // Many runs that each fit do not add up to more than a few passes.
+    let mut file = fragmented(&[trex(1, 1)]);
+    for _ in 0..40 {
+        file.extend(boxed(b"moof", &traf(1, 1_000)));
+    }
+    assert!(matches!(
+        refused(&file),
+        Error::HostileSize { claimed: 1_000, .. }
+    ));
+}
+
+#[test]
+fn a_fragment_of_an_unknown_track_costs_nothing_and_keeps_the_next_ones_place() {
+    // The run of track 9 holds the first two bytes, and track 1 follows it.
+    let mut file = fragmented(&[trex(1, 1)]);
+    let mut run = boxed(b"tfhd", &words(&[0x18, 9, 1, 1]));
+    let at = words(&[1, 2, 0]);
+    run.extend(boxed(b"trun", &at));
+    let known = traf(1, 3);
+    let moof_len = 8 + 8 + run.len() + known.len();
+    let offset = u32::try_from(moof_len + 8).unwrap().to_be_bytes();
+    let last = run.len() - 4;
+    run[last..].copy_from_slice(&offset);
+    let mut body = boxed(b"traf", &run);
+    body.extend(known);
+    let moof = boxed(b"moof", &body);
+    assert_eq!(moof.len(), moof_len);
+    file.extend(moof);
+    file.extend(boxed(b"mdat", b"xxabc"));
+    let mut source = SliceSource::new(&file);
+    let mut movie = IsoBmff::open(&mut source).unwrap();
+    for want in [b"a", b"b", b"c"] {
+        let packet = movie.read_packet(&mut source).unwrap().unwrap();
+        assert_eq!((packet.track_id, packet.payload.as_slice()), (1, &want[..]));
+    }
+    assert!(movie.read_packet(&mut source).unwrap().is_none());
+
+    // 400 fragments of four million samples each, 1.6 billion in all.
+    let mut file = fragmented(&[trex(1, 1)]);
+    for _ in 0..400 {
+        file.extend(boxed(b"moof", &traf(9, 4_000_000)));
+    }
+    assert_eq!(packets(&file), Ok(0));
+}

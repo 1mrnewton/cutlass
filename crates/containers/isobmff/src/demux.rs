@@ -2,11 +2,11 @@
 //! An edit list is exposed on the stream and is not applied to those timestamps.
 
 use crate::brand::{self, parse_ftyp};
-use crate::fragment::{self, SidxRef, Tfra};
+use crate::fragment::{self, RunAllowance, SidxRef, Tfra};
 use crate::heif;
 use crate::index::{Allowance, Grouped, Samples};
 use crate::legacy::{Demux, Error, Packet, SeekAt, Source, Stream, Timescale};
-use crate::limits::{MAX_ATOMS, MAX_METADATA_BYTES, MAX_SAMPLES};
+use crate::limits::{MAX_ATOMS, MAX_FILE_SAMPLES, MAX_METADATA_BYTES, MAX_SAMPLES};
 use crate::movie::{self, BuiltTrack, Trex};
 use crate::parse::{self, file_header};
 use std::io::{Read, Seek, SeekFrom};
@@ -789,6 +789,7 @@ impl IsoBmff {
             .collect();
         let mut rows = Vec::new();
         let mut seen = 0u32;
+        let mut allowance = RunAllowance::new(self.file_len);
         while at < self.file_len {
             seen = seen.saturating_add(1);
             if seen > MAX_ATOMS {
@@ -806,8 +807,14 @@ impl IsoBmff {
             if header.kind == *b"moof" {
                 let payload = parse::load_payload(source, &header, MAX_METADATA_BYTES)?;
                 let mut budget = 0u32;
-                let groups =
-                    fragment::parse_moof(&payload, header.start, &trex, &ends, &mut budget)?;
+                let groups = fragment::parse_moof(
+                    &payload,
+                    header.start,
+                    &trex,
+                    &ends,
+                    &mut allowance,
+                    &mut budget,
+                )?;
                 for group in groups {
                     if let Some(time) = group
                         .samples
@@ -879,7 +886,25 @@ impl IsoBmff {
             .map(|(stream, track)| (stream.params.track_id, track.next_dts))
             .collect();
         let mut budget = 0u32;
-        let groups = fragment::parse_moof(&payload, moof.start, &trex, &next_dts, &mut budget)?;
+        let groups = fragment::parse_moof(
+            &payload,
+            moof.start,
+            &trex,
+            &next_dts,
+            &mut RunAllowance::new(self.file_len),
+            &mut budget,
+        )?;
+        if append {
+            let held = self.tracks.iter().map(|track| track.samples.len());
+            let added = groups.iter().map(|group| group.samples.len());
+            let total = u64::try_from(held.chain(added).sum::<usize>()).unwrap_or(u64::MAX);
+            if total > MAX_FILE_SAMPLES {
+                return Err(Error::Limit {
+                    what: "samples",
+                    value: total,
+                });
+            }
+        }
         let mut scan = moof.end;
         for _ in 0..8 {
             let Some(header) = file_header(source, scan, self.file_len)? else {

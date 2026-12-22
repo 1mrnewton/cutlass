@@ -355,6 +355,19 @@ pub enum Request {
     /// smeared at each frame, 0 for none, up to 4. A clip that stands
     /// still stays sharp.
     SetMoveBlur { segment_id: SegmentId, frames: f64 },
+    /// Round a video, photo or compound clip's corners by `corners`, and
+    /// draw a border `border_width` wide in `border_color` (`#rrggbb`) just
+    /// inside its edge, both in canvas pixels at scale 1. A part left out
+    /// stays as it is; 0 takes it off.
+    SetClipEdge {
+        segment_id: SegmentId,
+        #[serde(default)]
+        corners: Option<f64>,
+        #[serde(default)]
+        border_width: Option<f64>,
+        #[serde(default)]
+        border_color: Option<String>,
+    },
     /// Show the clip only where another picture clip of the same timeline,
     /// `source_id`, is drawn: by its coverage or its brightness, inverted
     /// with `invert`. That clip is then not drawn on its own. `None` takes

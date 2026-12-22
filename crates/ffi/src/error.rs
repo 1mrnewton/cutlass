@@ -173,6 +173,12 @@ fn edit_cause(error: &EditError) -> String {
         }
         EditError::Opacity => "the opacity must be from zero to one".to_owned(),
         EditError::MoveBlur => "the move blur must be from zero to four frames".to_owned(),
+        EditError::ClipEdge => {
+            "corners go from 0 to 8192 and a border from 0 to 256 pixels".to_owned()
+        }
+        EditError::ClipEdgeTarget => {
+            "corners and a border belong on a video, photo or compound clip".to_owned()
+        }
         EditError::MoveBlurTarget => "a sound or an effect has no picture to blur".to_owned(),
         EditError::KeyTime { .. } => "a keyframe must be on its clip".to_owned(),
         EditError::KeysUnread => "a keyframe on this clip is not a number".to_owned(),

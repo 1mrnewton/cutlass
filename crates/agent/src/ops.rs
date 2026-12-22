@@ -480,6 +480,7 @@ mod tests {
             &model::GLOW_STRENGTH_KEYS,
             &model::GLOW_RANGE_KEYS,
             &model::SHAPE_STYLE_KEYS,
+            &model::CLIP_EDGE_KEYS,
             &model::FILTER_STRENGTH_KEYS,
             &model::LUT_STRENGTH_KEYS,
             &model::CHROMA_STRENGTH_KEYS,

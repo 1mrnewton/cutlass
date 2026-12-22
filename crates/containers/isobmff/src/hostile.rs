@@ -229,3 +229,16 @@ fn fragment_defaults_are_found_by_track_and_not_by_a_scan() {
         );
     }
 }
+
+#[test]
+fn a_file_of_empty_fragments_and_media_is_read_in_one_pass() {
+    // 200,000 pairs: twenty billion comparisons if each looks through the
+    // media found before it.
+    let mut file = fragmented(&[trex(1, 1)]);
+    let mut pair = boxed(b"moof", &[]);
+    pair.extend(boxed(b"mdat", b"x"));
+    file.extend(pair.repeat(200_000));
+    let started = std::time::Instant::now();
+    assert_eq!(packets(&file), Ok(0));
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}

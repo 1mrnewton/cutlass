@@ -8,7 +8,7 @@ use crate::index::{Allowance, Grouped, Samples};
 use crate::legacy::{Demux, Error, Packet, SeekAt, Source, Stream, Timescale};
 use crate::limits::{MAX_ATOMS, MAX_FILE_SAMPLES, MAX_METADATA_BYTES, MAX_SAMPLES};
 use crate::movie::{self, BuiltTrack, Trex};
-use crate::parse::{self, file_header};
+use crate::parse::{self, FileHeader, file_header};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 
@@ -31,13 +31,45 @@ struct Fragments {
     exhausted: bool,
 }
 
+/// Where the file keeps sample bytes: the payloads of `mdat` and `idat`, by
+/// their first byte. Top-level boxes do not overlap, so the last range that
+/// starts at or before an offset is the only one that can hold it.
+#[derive(Default)]
+struct Media {
+    ranges: BTreeMap<u64, u64>,
+}
+
+impl Media {
+    /// Keep the range of `header`'s payload. An empty one holds no sample.
+    fn add(&mut self, header: &FileHeader) {
+        if header.end > header.payload_start && !self.holds(header.payload_start, header.end) {
+            self.ranges.insert(header.payload_start, header.end);
+        }
+    }
+
+    fn holds(&self, start: u64, end: u64) -> bool {
+        self.ranges
+            .range(..=start)
+            .next_back()
+            .is_some_and(|(_, stop)| end <= *stop)
+    }
+
+    /// Whether a sample's bytes are media. A sample of no bytes reads none.
+    fn contains(&self, offset: u64, size: u32) -> bool {
+        size == 0
+            || offset
+                .checked_add(u64::from(size))
+                .is_some_and(|end| self.holds(offset, end))
+    }
+}
+
 /// A demuxer for MP4, QuickTime, M4A, M4V, 3GP, fragmented MP4, HEIC, and AVIF.
 pub struct IsoBmff {
     movie_timescale: Timescale,
     brands: Vec<[u8; 4]>,
     streams: Vec<Stream>,
     tracks: Vec<Runtime>,
-    media: Vec<(u64, u64)>,
+    media: Media,
     fragments: Option<Fragments>,
     file_len: u64,
     index_entries_visited: u32,
@@ -68,7 +100,7 @@ impl IsoBmff {
         let mut movie = None;
         let mut first_moof = None;
         let mut sidx = Vec::new();
-        let mut media = Vec::new();
+        let mut media = Media::default();
         let mut meta: Option<(u64, Vec<u8>)> = None;
         let mut headerless = false;
 
@@ -103,7 +135,7 @@ impl IsoBmff {
                     let payload = parse::load_payload(source, &header, MAX_METADATA_BYTES)?;
                     meta = Some((header.payload_start, payload));
                 }
-                b"mdat" | b"idat" => media.push((header.payload_start, header.end)),
+                b"mdat" | b"idat" => media.add(&header),
                 kind if brand::headerless_quicktime(kind) => headerless = true,
                 _ => {}
             }
@@ -187,7 +219,7 @@ fn from_tracks(
     brands: Vec<[u8; 4]>,
     built: Vec<BuiltTrack>,
     grouped: Vec<Option<Grouped>>,
-    media: Vec<(u64, u64)>,
+    media: Media,
     fragments: Option<Fragments>,
     file_len: u64,
 ) -> IsoBmff {
@@ -461,7 +493,7 @@ impl IsoBmff {
             };
             (sample, stream.params.track_id, stream.params.timescale)
         };
-        if !contains_media(&self.media, sample.offset, sample.size) {
+        if !self.media.contains(sample.offset, sample.size) {
             return Err(Error::SampleExtendsPastMedia {
                 offset: sample.offset,
                 size: sample.size,
@@ -905,10 +937,7 @@ impl IsoBmff {
                 break;
             };
             if header.kind == *b"mdat" || header.kind == *b"idat" {
-                let range = (header.payload_start, header.end);
-                if !self.media.contains(&range) {
-                    self.media.push(range);
-                }
+                self.media.add(&header);
                 scan = header.end;
                 break;
             }
@@ -1113,15 +1142,6 @@ fn locate_any(samples: &Samples, ticks: i64) -> usize {
     }
 }
 
-fn contains_media(ranges: &[(u64, u64)], offset: u64, size: u32) -> bool {
-    let Some(end) = offset.checked_add(u64::from(size)) else {
-        return false;
-    };
-    ranges
-        .iter()
-        .any(|(start, stop)| offset >= *start && end <= *stop)
-}
-
 fn scale_ticks(ticks: i64, from: u32, to: u32) -> i64 {
     if from == 0 || to == 0 {
         return 0;
@@ -1137,7 +1157,36 @@ mod grouped_audio;
 
 #[cfg(test)]
 mod tests {
-    use super::covering_offset;
+    use super::{Media, covering_offset};
+    use crate::parse::FileHeader;
+
+    #[test]
+    fn a_sample_is_media_only_inside_one_range_whatever_order_they_came_in() {
+        let mut media = Media::default();
+        for (payload_start, end) in [(500, 600), (100, 200), (300, 300), (100, 200), (120, 130)] {
+            media.add(&FileHeader {
+                kind: *b"mdat",
+                start: payload_start - 8,
+                end,
+                payload_start,
+            });
+        }
+        // The empty range and the one inside another are not kept.
+        assert_eq!(media.ranges.len(), 2);
+        for (offset, size) in [(100, 100), (150, 50), (500, 1), (599, 1), (0, 0)] {
+            assert!(media.contains(offset, size), "{offset} {size}");
+        }
+        for (offset, size) in [
+            (99, 1),
+            (150, 51),
+            (200, 1),
+            (300, 1),
+            (600, 1),
+            (u64::MAX, 1),
+        ] {
+            assert!(!media.contains(offset, size), "{offset} {size}");
+        }
+    }
 
     #[test]
     fn a_time_before_the_first_index_row_uses_that_row() {

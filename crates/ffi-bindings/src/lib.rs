@@ -41,6 +41,7 @@ mod speed;
 mod stable;
 mod sticker_sets;
 mod template;
+mod template_make;
 mod template_pick;
 mod template_result;
 mod text_catalog;

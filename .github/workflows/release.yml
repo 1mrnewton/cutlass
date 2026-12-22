@@ -85,6 +85,14 @@ jobs:
               exit 1
               ;;
           esac
+      # What each language still lacks, to read before the draft is
+      # published. The app shows those words in English, so nothing here
+      # stops a release.
+      - uses: dtolnay/rust-toolchain@stable
+        continue-on-error: true
+      - name: List the missing translations
+        continue-on-error: true
+        run: cargo run -q -p i18n -- status --release >> "$GITHUB_STEP_SUMMARY"
 
   macos:
     # One app per processor, each built with its own profiles, signed,

@@ -1,3 +1,5 @@
+// What is not revealed yet is clear, not black, so on a clip over another
+// clip the lower one shows there.
 fn reveal(uv: vec2<f32>) -> vec4<f32> {
     let c = fetch(uv);
     let progress = fx.a.x;
@@ -43,7 +45,7 @@ fn reveal(uv: vec2<f32>) -> vec4<f32> {
         } else {
             matte = tear_matte(p, shape, progress, fx.b.y, fx.b.z, along, one).x;
         }
-        return vec4<f32>(c.rgb * matte, c.a);
+        return c * matte;
     } else {
         let reach = (abs(along.x) + abs(along.y)) * 0.5;
         run = dot(uv - vec2<f32>(0.5), along) / reach * 0.5 + 0.5;
@@ -53,5 +55,5 @@ fn reveal(uv: vec2<f32>) -> vec4<f32> {
     }
     let soft = fx.a.w;
     let shown = 1.0 - smoothstep(progress * (1.0 + soft) - soft, progress * (1.0 + soft), run);
-    return vec4<f32>(c.rgb * shown, c.a);
+    return c * shown;
 }

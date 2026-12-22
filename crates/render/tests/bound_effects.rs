@@ -452,3 +452,92 @@ fn an_effect_on_the_main_video_leaves_what_is_over_the_main_row() {
         "over all, the badge is tinted: {badge:?}"
     );
 }
+
+/// A blue plate with a white one over it, both filling the canvas, and
+/// `effect` bound to the white one.
+fn white_over_blue(effect: &str) -> Draft {
+    let mut draft = Draft::empty("draft");
+    draft.canvas_config.width = WIDTH as i32;
+    draft.canvas_config.height = HEIGHT as i32;
+    let mut session = Session::open(draft);
+    let mut requests = Vec::new();
+    for (track, clip, color) in [("low", "blue", "#0000ff"), ("top", "white", "#ffffff")] {
+        requests.push(Request::AddShape {
+            track_id: track.into(),
+            segment_id: clip.into(),
+            material_id: format!("{clip}-m").into(),
+            start: Micros(0),
+            duration: Micros(4_000_000),
+            kind: ShapeKind::Rectangle,
+        });
+        requests.push(Request::SetShapeSize {
+            segment_id: clip.into(),
+            width: f64::from(WIDTH),
+            height: f64::from(HEIGHT),
+        });
+        requests.push(Request::SetShapeFill {
+            segment_id: clip.into(),
+            color: color.to_owned(),
+            opacity: 1.0,
+        });
+    }
+    requests.push(Request::AddEffect {
+        track_id: "fx".into(),
+        segment_id: "fx".into(),
+        material_id: "fx-m".into(),
+        start: Micros(0),
+        duration: Micros(4_000_000),
+        effect_id: effect.to_owned(),
+    });
+    requests.push(Request::BindEffect {
+        segment_id: "fx".into(),
+        clip: Some("white".into()),
+    });
+    session.apply(0, &requests).expect("two plates");
+    session.draft().clone()
+}
+
+/// Every effect built on the reveal block, half way over another clip,
+/// shows that clip where its own is still hidden, and never black. Playback
+/// and export draw this same frame.
+#[test]
+fn a_reveal_half_way_shows_the_clip_below_and_not_black() {
+    let Some(renderer) = renderer() else { return };
+    let reveals: Vec<_> = cutlass_effects::bundled()
+        .iter()
+        .filter(|recipe| {
+            recipe
+                .passes
+                .iter()
+                .any(|pass| pass.block == cutlass_effects::Block::Reveal)
+        })
+        .collect();
+    assert_eq!(reveals.len(), 21);
+    for recipe in reveals {
+        let run = recipe.run().expect("a reveal has a run");
+        #[allow(clippy::cast_possible_truncation)]
+        let half = (f64::from(run) * 500_000.0) as i64;
+        let draft = white_over_blue(&recipe.effect_id());
+        let frame = draw(&renderer, &draft, half);
+        let (mut white, mut blue) = (0, 0);
+        for pixel in frame.chunks(4) {
+            // White gives way to blue, and pulled apart into colours it is
+            // still bright in one of them: nothing is dark.
+            assert!(
+                pixel[..3].iter().any(|channel| *channel > 200) && pixel[3] == 255,
+                "{} is dark at half way: {pixel:?}",
+                recipe.id
+            );
+            white += u32::from(pixel[0] > 200);
+            blue += u32::from(pixel[0] < 50 && pixel[2] > 200);
+        }
+        assert!(white > 100 && blue > 100, "{}: {white} {blue}", recipe.id);
+        // Once it has run, the clip is whole.
+        let done = draw(&renderer, &draft, 3_900_000);
+        assert!(
+            done.chunks(4).all(|pixel| pixel[0] > 250),
+            "{} does not finish",
+            recipe.id
+        );
+    }
+}

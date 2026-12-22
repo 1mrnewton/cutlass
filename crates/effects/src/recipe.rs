@@ -124,7 +124,7 @@ pub enum Block {
     /// Darken all but a soft circle of light.
     Spotlight,
     /// Show the picture only on one side of a moving edge: a wipe, an iris
-    /// or blinds. The rest is black.
+    /// or blinds. The rest is clear.
     Reveal,
     /// Scale across and down apart, optionally black past the picture.
     Stretch,

@@ -329,13 +329,20 @@ mod tests {
         // A white disc on grey, and the same disc cut out.
         let cut = disc(12.0);
         let mut uncut = flat(255);
-        for (pixel, cover) in uncut.chunks_exact_mut(4).zip(cut.chunks_exact(4)) {
+        for (pixel, cover) in uncut
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(cut.as_chunks::<4>().0)
+        {
             if cover[3] > 128 {
                 pixel[..3].fill(255);
             }
         }
         let alone: Vec<u8> = cut
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|cover| [if cover[3] > 128 { 255 } else { 0 }; 4])
             .collect();
         let dust = |under: &[u8], progress: f32, set: &[(usize, f32)]| {
@@ -354,7 +361,7 @@ mod tests {
         assert!((40..400).contains(&whole), "{whole} still white");
         // Gone: the grey round it covers the hole of a clip that is not
         // cut out, and a cut out one is clear, not black.
-        for pixel in dust(&uncut, 1.0, &[]).chunks_exact(4) {
+        for pixel in dust(&uncut, 1.0, &[]).as_chunks::<4>().0 {
             assert!(pixel[1].abs_diff(GREY) <= 3 && pixel[3] == 255, "{pixel:?}");
         }
         assert!(dust(&alone, 1.0, &[]).iter().all(|byte| *byte <= 2));

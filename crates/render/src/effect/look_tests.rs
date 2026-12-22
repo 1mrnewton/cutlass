@@ -179,7 +179,12 @@ fn a_film_gate_frames_the_picture_in_black_film_and_opens() {
             draw(&renderer, &flat, size, &[step(Block::FilmGate, &values)])
         };
         let picture = |bytes: &[u8]| {
-            bytes.chunks_exact(4).filter(|pixel| pixel[1] > 60).count() as f64
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| pixel[1] > 60)
+                .count() as f64
                 / f64::from(size.0 * size.1)
         };
         let (shut, wide) = (gate(&[(0, 0.0)]), gate(&[]));

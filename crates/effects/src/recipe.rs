@@ -1464,9 +1464,13 @@ impl Block {
                 NOISE_VERSION
             }
             Self::Pattern | Self::Emitter => COPIES_VERSION,
-            Self::EchoFrames | Self::SlantSplit | Self::Filament | Self::SubjectWaves => {
-                LOOKS_VERSION
-            }
+            Self::EchoFrames
+            | Self::SlantSplit
+            | Self::Filament
+            | Self::SubjectWaves
+            | Self::SubjectTrace
+            | Self::SubjectDust
+            | Self::FilmGate => LOOKS_VERSION,
             _ => 1,
         }
     }

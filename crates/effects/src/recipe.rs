@@ -295,6 +295,10 @@ pub enum Block {
     /// The subject carried off as dust: a ragged front crosses it, and what
     /// it passes blows away in grains and fine threads until none is left.
     SubjectDust,
+    /// The picture in a rough black film gate that opens, a sprocket
+    /// hole's outline and light leaking in at its side, and burnt patches
+    /// that jump to a new place a dozen times a second.
+    FilmGate,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -1245,9 +1249,24 @@ const SUBJECT_DUST: &[Param] = &[
     param("colour", 12_573_142.0, 0.0, PACKED_WHITE),
 ];
 
+/// `open` 0 is the gate at its smallest and 1 as wide as it goes, a thin
+/// black edge left round the picture. `burns` is how much of the frame is
+/// burnt, `light` how strong the leak at the left is, `sprocket` how
+/// strong the hole's outline, and `colour` (`0xRRGGBB`) the colour of the
+/// leak and of a burn's rim; a red burn runs to yellow at its heart.
+const FILM_GATE: &[Param] = &[
+    param("open", 1.0, 0.0, 1.0),
+    param("burns", 0.36, 0.0, 1.0),
+    param("light", 1.0, 0.0, 2.0),
+    param("sprocket", 1.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("colour", 16_717_576.0, 0.0, PACKED_WHITE),
+];
+
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 76] = [
+    pub const ALL: [Self; 77] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1324,6 +1343,7 @@ impl Block {
         Self::SubjectWaves,
         Self::SubjectTrace,
         Self::SubjectDust,
+        Self::FilmGate,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1406,6 +1426,7 @@ impl Block {
             Self::SubjectWaves => SUBJECT_WAVES,
             Self::SubjectTrace => SUBJECT_TRACE,
             Self::SubjectDust => SUBJECT_DUST,
+            Self::FilmGate => FILM_GATE,
         }
     }
 
@@ -1530,6 +1551,7 @@ impl Block {
             Self::SubjectWaves => 73,
             Self::SubjectTrace => 74,
             Self::SubjectDust => 75,
+            Self::FilmGate => 76,
         }
     }
 }
@@ -2700,7 +2722,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 282] = [
+const BUNDLED_FILES: [&str; 283] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2835,6 +2857,7 @@ const BUNDLED_FILES: [&str; 282] = [
     include_str!("../recipes/film-scratches.json"),
     include_str!("../recipes/faded-film.json"),
     include_str!("../recipes/super-8.json"),
+    include_str!("../recipes/film-gate.json"),
     include_str!("../recipes/newsprint.json"),
     include_str!("../recipes/pocket-game.json"),
     include_str!("../recipes/vhs-rewind.json"),

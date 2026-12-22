@@ -114,6 +114,7 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Rain
         | Block::Sparks
         | Block::Emitter
+        | Block::FilmGate
         | Block::SubjectDust
         | Block::SubjectTrace
         | Block::SubjectWaves

@@ -77,6 +77,7 @@ fn kernel(uv: vec2<f32>) -> vec4<f32> {
         case 73u: { return subject_waves(uv); }
         case 74u: { return subject_trace(uv); }
         case 75u: { return subject_dust(uv); }
+        case 76u: { return film_gate(uv); }
         case 100u: { return gauss(uv); }
         case 101u: { return halve(uv); }
         case 102u: { return smooth_up(uv); }

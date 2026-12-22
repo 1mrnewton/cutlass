@@ -166,3 +166,42 @@ fn a_drift_map_is_no_bigger_on_a_bigger_picture() {
         assert_eq!(plan.draws.len(), 2);
     }
 }
+
+#[test]
+fn a_film_gate_frames_the_picture_in_black_film_and_opens() {
+    let Some(renderer) = renderer() else { return };
+    // Tall and wide frames have the same gate.
+    for size in [(160, 90), (90, 160)] {
+        let flat = grey(size);
+        let gate = |set: &[(usize, f32)]| {
+            let mut values = vec![(1, 0.0), (2, 0.0), (3, 0.0)];
+            values.extend_from_slice(set);
+            draw(&renderer, &flat, size, &[step(Block::FilmGate, &values)])
+        };
+        let picture = |bytes: &[u8]| {
+            bytes.chunks_exact(4).filter(|pixel| pixel[1] > 60).count() as f64
+                / f64::from(size.0 * size.1)
+        };
+        let (shut, wide) = (gate(&[(0, 0.0)]), gate(&[]));
+        assert!((0.28..0.40).contains(&picture(&shut)), "{}", picture(&shut));
+        assert!((0.80..0.93).contains(&picture(&wide)), "{}", picture(&wide));
+        // The film is black, not clear.
+        assert_eq!(pixel(&shut, size.0, 2, 2), [0, 0, 0, 255]);
+        // The leak is at the left, and burns hold a twelfth of a second.
+        let lit = gate(&[(0, 0.0), (2, 1.0)]);
+        assert!(pixel(&lit, size.0, 1, size.1 / 2)[0] > 60);
+        assert_eq!(pixel(&lit, size.0, size.0 - 2, size.1 / 2)[0], 0);
+        let burnt = |time: f32| gate(&[(1, 0.6), (4, time)]);
+        assert_ne!(burnt(1.0), wide);
+        assert_eq!(burnt(1.0), burnt(1.03));
+        assert_ne!(burnt(1.0), burnt(1.1));
+    }
+    // Nothing is drawn where there is no picture.
+    let clear = vec![0; 160 * 90 * 4];
+    let steps = [step(Block::FilmGate, &[(1, 1.0)])];
+    assert!(
+        draw(&renderer, &clear, (160, 90), &steps)
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+}

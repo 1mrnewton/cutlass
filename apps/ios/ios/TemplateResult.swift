@@ -268,8 +268,8 @@ struct TemplateResultScreen: View {
                     if current.volume != nil { action("Volume", "volume") { open(.volume) } }
                 }
                 .transition(.opacity)
-            } else {
-                Text(hint(result))
+            } else if let left = unfilled(result) {
+                Text(left)
                     .font(.footnote)
                     .foregroundStyle(Palette.muted)
                     .padding(.horizontal, 16)
@@ -279,9 +279,10 @@ struct TemplateResultScreen: View {
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
-    private func hint(_ result: TemplateResult) -> String {
+    /// How many clips still wait for the user's own; nil when none do.
+    private func unfilled(_ result: TemplateResult) -> String? {
         switch result.clips.count(where: { !$0.filled }) {
-        case 0: "Tap a clip to change it"
+        case 0: nil
         case 1: "1 clip still shows the template's own. Tap it to add yours."
         case let left: "\(left) clips still show the template's own. Tap one to add yours."
         }

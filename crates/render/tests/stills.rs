@@ -623,3 +623,33 @@ fn a_card_keeps_its_edge_through_a_transition_and_a_grade() {
     }
     let _ = std::fs::remove_dir_all(path.parent().expect("folder"));
 }
+
+/// Corners and a border that are only keyed are drawn as the keys have them
+/// at each time, with nothing stored on the clip.
+#[test]
+fn a_keyed_edge_grows_as_its_keys_say() {
+    let Some(renderer) = renderer() else { return };
+    let path = photo("keyed", 240, 150);
+    let mut draft = card(&path, 0.0, 0.0);
+    let clip = &mut draft.tracks[0].segments[0];
+    clip.edge = None;
+    for (name, end) in [("KFTypeClipCorners", 60.0), ("KFTypeClipBorderWidth", 40.0)] {
+        cutlass_model::put_key(clip, name, Micros(0), 0.0);
+        cutlass_model::put_key(clip, name, Micros(800_000), end);
+    }
+    // White, the colour a border has until one is set, from the left edge.
+    let wide = |time: i64| {
+        let (gpu, cpu, _) = both_at(&renderer, &draft, Micros(time));
+        for (index, (a, b)) in gpu.iter().zip(&cpu).enumerate() {
+            assert!(a.abs_diff(*b) <= 3, "{time}: byte {index}: {a} and {b}");
+        }
+        gpu[100 * 240 * 4..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take_while(|pixel| **pixel == [255; 4])
+            .count()
+    };
+    assert_eq!([wide(0), wide(400_000), wide(800_000)], [0, 20, 40]);
+    let _ = std::fs::remove_dir_all(path.parent().expect("folder"));
+}

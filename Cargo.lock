@@ -1582,6 +1582,7 @@ dependencies = [
  "cutlass-encode",
  "cutlass-gif",
  "cutlass-lottie",
+ "cutlass-model",
  "cutlass-png",
  "cutlass-still",
  "cutlass-webp",

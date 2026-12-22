@@ -5281,9 +5281,9 @@ mod tests {
     }
 
     mod kept {
+        use std::cell::Cell;
         use std::fs::File;
         use std::path::{Path, PathBuf};
-        use std::sync::atomic::{AtomicU32, Ordering};
 
         use cutlass_codec::CodecId;
         use cutlass_codec::access::CodecParams;
@@ -5296,14 +5296,18 @@ mod tests {
 
         use super::super::OpenClips;
 
-        static OPENS: AtomicU32 = AtomicU32::new(0);
+        thread_local! {
+            /// The files this test opened. Each test runs on a thread of
+            /// its own, so another opening a clip meanwhile is not counted.
+            static OPENS: Cell<u32> = const { Cell::new(0) };
+        }
 
         fn probe_still(header: &[u8]) -> ProbeResult {
             StillProbe.probe(header)
         }
 
         fn open_counted(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
-            OPENS.fetch_add(1, Ordering::SeqCst);
+            OPENS.set(OPENS.get() + 1);
             let file = File::open(path).map_err(|error| OpenError::Source {
                 message: error.to_string(),
             })?;
@@ -5325,7 +5329,7 @@ mod tests {
         }
 
         fn opens() -> u32 {
-            OPENS.swap(0, Ordering::SeqCst)
+            OPENS.replace(0)
         }
 
         #[test]

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 7,
   "id": "amber-leak",
   "name": "Amber Leak",
   "category": "Light",
@@ -7,7 +7,8 @@
   "poster": 1.5,
   "controls": [
     {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
-    {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[0, "amount"]]}
+    {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[0, "amount"]]},
+    {"id": "spare", "name": "Keep Brights", "default": 0, "min": 0, "max": 1, "unit": "percent", "set": [[0, "spare"]]}
   ],
   "passes": [
     {"block": "light_leak", "params": {"amount": {"wave": {"period": 3, "from": 0.55, "to": 0.95}}, "x": 0.45, "y": -0.35, "size": 1.3, "red": 1, "green": 0.55, "blue": 0.1}}

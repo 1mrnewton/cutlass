@@ -260,7 +260,7 @@ fn a_control_added_later_leaves_an_old_material_as_it_was() {
 /// project from before it: its value there plays as if it were not there.
 #[test]
 fn an_added_control_changes_nothing_an_old_project_shows() {
-    const ADDED: [(&str, &[&str]); 8] = [
+    const ADDED: [(&str, &[&str]); 15] = [
         ("neon-outline", &["colour"]),
         ("electric-edge", &["colour"]),
         ("blue-flame", &["colour"]),
@@ -280,7 +280,14 @@ fn an_added_control_changes_nothing_an_old_project_shows() {
         ),
         ("motion-blur", &["angle"]),
         ("zoom-blur", &["clear"]),
-        ("film-burn", &["size", "flash"]),
+        ("film-burn", &["size", "flash", "spare"]),
+        ("light-leak", &["spare"]),
+        ("rose-leak", &["spare"]),
+        ("amber-leak", &["spare"]),
+        ("blue-leak", &["spare"]),
+        ("dual-leak", &["spare"]),
+        ("film-leak", &["spare"]),
+        ("leak-wash", &["spare"]),
     ];
     let reveals = bundled()
         .iter()

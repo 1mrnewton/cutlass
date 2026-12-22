@@ -281,3 +281,45 @@ fn color_flash_tints_with_one_colour_at_a_time() {
         assert_eq!(draw(&renderer, &grey, "color-flash", time, &off), grey);
     }
 }
+
+/// Keep Brights takes the light off what is bright already and leaves what
+/// it does to the dark.
+#[test]
+fn a_leak_can_hold_back_where_the_picture_is_bright() {
+    let Some(renderer) = renderer() else { return };
+    // Near white over the top half, near black below.
+    let sky: Vec<u8> = (0..SIZE.0 * SIZE.1)
+        .flat_map(|i| {
+            let tone = if i / SIZE.0 < SIZE.1 / 2 { 210 } else { 20 };
+            [tone, tone, tone, 255]
+        })
+        .collect();
+    for id in [
+        "light-leak",
+        "rose-leak",
+        "amber-leak",
+        "blue-leak",
+        "dual-leak",
+        "film-leak",
+        "leak-wash",
+        "film-burn",
+    ] {
+        let added = |spare: f32| {
+            let lit = draw(&renderer, &sky, id, 400_000, &[("spare", spare)]);
+            let half = lit.len() / 2;
+            let sum = |range: std::ops::Range<usize>| -> u32 {
+                lit[range.clone()]
+                    .iter()
+                    .zip(&sky[range])
+                    .map(|(a, b)| u32::from(a.saturating_sub(*b)))
+                    .sum()
+            };
+            (sum(0..half), sum(half..lit.len()))
+        };
+        let (bright, dark) = added(0.0);
+        let (spared, still) = added(1.0);
+        assert!(bright > 0 && dark > 0, "{id} lights both halves");
+        assert!(spared * 2 < bright, "{id}: {spared} of {bright}");
+        assert!(still * 10 > dark * 8, "{id}: {still} of {dark}");
+    }
+}

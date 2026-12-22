@@ -1,4 +1,5 @@
-// amount, time, seed, side | second, red, green, blue | red2, green2, blue2
+// amount, time, seed, side | second, red, green, blue | red2, green2, blue2,
+// spare
 fn leak(uv: vec2<f32>) -> vec4<f32> {
     let c = fetch(uv);
     let amount = fx.a.x;
@@ -44,5 +45,8 @@ fn leak(uv: vec2<f32>) -> vec4<f32> {
     let a = vec3<f32>(1.0) - exp(-warm * k * 2.4 * tint);
     let b = vec3<f32>(1.0) - exp(-pink * k * 1.7 * fx.b.x * second_tint);
     let light = vec3<f32>(1.0) - (vec3<f32>(1.0) - a) * (vec3<f32>(1.0) - b);
+    if (fx.c.w > 0.0) {
+        return screened(c, light * spared(straight(c), fx.c.w));
+    }
     return screened(c, light + vec3<f32>(dither(uv, time)) * min(amount, 1.0));
 }

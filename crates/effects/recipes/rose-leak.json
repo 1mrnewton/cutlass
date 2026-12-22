@@ -1,12 +1,13 @@
 {
-  "version": 1,
+  "version": 7,
   "id": "rose-leak",
   "name": "Rose Leak",
   "category": "Light",
   "preview": "portrait",
   "controls": [
     {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
-    {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[0, "amount"]]}
+    {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[0, "amount"]]},
+    {"id": "spare", "name": "Keep Brights", "default": 0, "min": 0, "max": 1, "unit": "percent", "set": [[0, "spare"]]}
   ],
   "passes": [
     {

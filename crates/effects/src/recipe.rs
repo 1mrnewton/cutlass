@@ -396,7 +396,8 @@ const GLOW: &[Param] = &[
     param("blue", 1.0, 0.0, 1.0),
 ];
 /// `x` and `y` place the light from the middle, in frames; `size` is a
-/// fraction of the shorter side.
+/// fraction of the shorter side. `spare` holds the light back where the
+/// picture is bright already.
 const LIGHT_LEAK: &[Param] = &[
     param("amount", 0.0, 0.0, 1.0),
     param("x", 0.0, -1.5, 1.5),
@@ -405,6 +406,7 @@ const LIGHT_LEAK: &[Param] = &[
     param("red", 1.0, 0.0, 1.0),
     param("green", 0.5, 0.0, 1.0),
     param("blue", 0.2, 0.0, 1.0),
+    param("spare", 0.0, 0.0, 1.0),
 ];
 const HUE: &[Param] = &[param("degrees", 0.0, -180.0, 180.0)];
 /// Whole copies across and down.
@@ -594,7 +596,8 @@ pub const BLEND_PLAIN_MODES: f32 = 4.0;
 /// `time` moves the light; `side` is the edge it comes from, in turns (0
 /// right, 0.25 bottom, 0.5 left, 0.75 top), or under 0 to let the seed
 /// pick. `second` is how much of the second light shows, in its own
-/// colour (`red2`, `green2`, `blue2`).
+/// colour (`red2`, `green2`, `blue2`). `spare` holds the light back where
+/// the picture is bright already.
 const LEAK: &[Param] = &[
     param("amount", 0.0, 0.0, 2.0),
     param("time", 0.0, 0.0, 86_400.0),
@@ -607,6 +610,7 @@ const LEAK: &[Param] = &[
     param("red2", 1.0, 0.0, 1.0),
     param("green2", 0.16, 0.0, 1.0),
     param("blue2", 0.42, 0.0, 1.0),
+    param("spare", 0.0, 0.0, 1.0),
 ];
 
 /// `progress` 0 to 1 carries the light across: white at 0.5, gone at

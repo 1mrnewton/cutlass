@@ -19,7 +19,8 @@ use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use cutlass_codec::{CodecId as Id, ContainerId, Packet, StreamCodec, Timescale};
+use cutlass_codec::access::ColorRange;
+use cutlass_codec::{CodecId as Id, ContainerId, Packet, StreamCodec, StreamColor, Timescale};
 use cutlass_container::{
     FailedMux, FinishedMux, IndexPlace, Mux, MuxError, MuxMode, MuxStatus, NewStream,
     TrackDuration, TrackId, Trim,
@@ -41,6 +42,8 @@ struct Track {
     next: i64,
     /// A ProRes track whose `colr` box still waits for its first frame.
     color_from_frame: bool,
+    /// The color stated for the track when it was added.
+    color: Option<ColorTags>,
     /// The last gapless trim an AAC, AC-3 or E-AC-3 encoder handed over.
     trim: Option<Trim>,
 }
@@ -242,11 +245,32 @@ fn rejected(message: &str) -> MuxError {
     }
 }
 
+/// The `colr` box for the color `stated` for a picture track, a code it
+/// leaves out written as 2, "unspecified". `None` when it states nothing.
+fn stated_color(stated: &StreamColor) -> Option<ColorTags> {
+    let range = match stated.range {
+        ColorRange::Unspecified => None,
+        ColorRange::Limited | ColorRange::Studio => Some(false),
+        ColorRange::Full => Some(true),
+    };
+    let codes = [stated.primaries, stated.transfer, stated.matrix];
+    if range.is_none() && codes.iter().all(Option::is_none) {
+        return None;
+    }
+    let [primaries, transfer, matrix] = codes.map(|code| code.map_or(2, u16::from));
+    Some(ColorTags {
+        primaries,
+        transfer,
+        matrix,
+        full_range: range.unwrap_or(false),
+    })
+}
+
 /// The color code points a ProRes frame header carries (SMPTE RDD 36,
 /// bytes 14 to 16 of the header), for the track's `colr` box. A frame
-/// that names none of them gives `None`; 0, "unknown", becomes 2,
-/// "unspecified".
-fn prores_color(frame: &[u8]) -> Option<ColorTags> {
+/// that names none of them gives `None`. A code it leaves unknown, 0 or 2,
+/// is the one `stated` for the track, or 2, "unspecified".
+fn prores_color(frame: &[u8], stated: Option<ColorTags>) -> Option<ColorTags> {
     if frame.get(4..8) != Some(b"icpf".as_slice()) {
         return None;
     }
@@ -254,11 +278,14 @@ fn prores_color(frame: &[u8]) -> Option<ColorTags> {
     if codes.iter().all(|&code| code == 0 || code == 2) {
         return None;
     }
-    let code = |byte: u8| if byte == 0 { 2 } else { u16::from(byte) };
+    let code = |byte: u8, stated: Option<u16>| match byte {
+        0 | 2 => stated.unwrap_or(2),
+        named => u16::from(named),
+    };
     Some(ColorTags {
-        primaries: code(codes[0]),
-        transfer: code(codes[1]),
-        matrix: code(codes[2]),
+        primaries: code(codes[0], stated.map(|color| color.primaries)),
+        transfer: code(codes[1], stated.map(|color| color.transfer)),
+        matrix: code(codes[2], stated.map(|color| color.matrix)),
         full_range: false,
     })
 }
@@ -306,7 +333,9 @@ fn box_params(stream: &NewStream, brand: FileBrand) -> Result<StreamParams, MuxE
                 Id::Mpeg2 => CodecId::Mpeg2,
                 _ => CodecId::ProRes,
             };
-            StreamParams::video(codec, scale, size.width(), size.height())
+            let mut params = StreamParams::video(codec, scale, size.width(), size.height());
+            params.color = stated_color(&stream.params.color());
+            params
         }
         Id::Pcm => {
             let rate = stream
@@ -441,6 +470,7 @@ impl<W: Write + Seek> Mux for Mp4Mux<W> {
             codec,
             next: 0,
             color_from_frame: codec == CodecId::ProRes,
+            color: params.color,
             trim: None,
         });
         Ok(id)
@@ -469,7 +499,7 @@ impl<W: Write + Seek> Mux for Mp4Mux<W> {
         };
         if track.color_from_frame {
             self.tracks[index].color_from_frame = false;
-            if let Some(color) = prores_color(packet.bytes()) {
+            if let Some(color) = prores_color(packet.bytes(), track.color) {
                 self.inner
                     .set_color(track.boxed, color)
                     .map_err(|error| self.fail(boxed(error)))?;
@@ -590,8 +620,10 @@ impl<W: Write + Seek> Mux for Mp4Mux<W> {
 mod tests {
     use std::io::Cursor;
 
+    use cutlass_codec::access::ColorRange;
     use cutlass_codec::{
-        CodecId as Id, FrameSize, Packet, StreamCodec, StreamParams, Timescale, Timestamp,
+        CodecId as Id, FrameSize, Packet, StreamCodec, StreamColor, StreamParams, Timescale,
+        Timestamp,
     };
     use cutlass_container::{Mux, NewStream, TrackDuration, Trim};
 
@@ -1510,43 +1542,113 @@ mod tests {
         assert!(mux.add_stream(mjpeg_stream(&[])).is_ok());
     }
 
+    /// A finished one-picture file of `codec` whose track states `color`.
+    fn colored(
+        codec: Id,
+        brand: FileBrand,
+        extradata: &[u8],
+        color: StreamColor,
+        frame: Vec<u8>,
+    ) -> Vec<u8> {
+        let mut mux = Mp4Mux::with_brand(Cursor::new(Vec::new()), brand);
+        let picture = mux
+            .add_stream(NewStream {
+                params: StreamParams::video(
+                    StreamCodec::Known(codec),
+                    FrameSize::try_new(32, 16).unwrap(),
+                    extradata.to_vec(),
+                )
+                .with_color(color),
+                timescale: Timescale::new(25),
+                language: None,
+            })
+            .unwrap();
+        mux.write_packet(&packet(picture.get(), frame, 0, 1, 25))
+            .unwrap();
+        mux.finish(&[TrackDuration {
+            track: picture,
+            timescale: Timescale::new(25),
+            ticks: 1,
+        }])
+        .unwrap();
+        mux.into_writer().unwrap().into_inner()
+    }
+
+    /// The payload of the file's one `colr` box.
+    fn colr(file: &[u8]) -> Option<Vec<u8>> {
+        let mut found = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, name)| name == b"colr")
+            .map(|(at, _)| file[at + 4..at + 15].to_vec());
+        let first = found.next();
+        assert!(found.next().is_none(), "one colr box");
+        first
+    }
+
+    #[test]
+    fn a_stated_color_is_the_tracks_colr_box() {
+        let avcc = [1, 0x42, 0, 0x1E, 0xFF, 0xE0, 0];
+        let sdr = StreamColor {
+            primaries: Some(1),
+            transfer: Some(1),
+            matrix: Some(1),
+            range: ColorRange::Limited,
+            ..StreamColor::default()
+        };
+        for brand in [FileBrand::Mp4, FileBrand::Mov] {
+            let file = colored(Id::H264, brand, &avcc, sdr, vec![0; 8]);
+            assert_eq!(colr(&file).unwrap(), b"nclx\0\x01\0\x01\0\x01\0");
+        }
+        // BT.2020 PQ, full range, is written as it is stated.
+        let hdr = StreamColor {
+            primaries: Some(9),
+            transfer: Some(16),
+            matrix: Some(9),
+            range: ColorRange::Full,
+            ..StreamColor::default()
+        };
+        let file = colored(Id::Hevc, FileBrand::Mp4, &[1; 23], hdr, vec![0; 8]);
+        assert_eq!(colr(&file).unwrap(), b"nclx\0\x09\0\x10\0\x09\x80");
+        // A code that is not stated is unspecified, and nothing is no box.
+        let part = StreamColor {
+            matrix: Some(6),
+            ..StreamColor::default()
+        };
+        let file = colored(Id::H264, FileBrand::Mp4, &avcc, part, vec![0; 8]);
+        assert_eq!(colr(&file).unwrap(), b"nclx\0\x02\0\x02\0\x06\0");
+        let none = StreamColor::default();
+        let file = colored(Id::H264, FileBrand::Mp4, &avcc, none, vec![0; 8]);
+        assert_eq!(colr(&file), None);
+    }
+
     #[test]
     fn a_prores_frame_header_names_the_movie_color() {
-        let movie = |codes: [u8; 3]| {
+        let movie = |codes: [u8; 3], stated: StreamColor| {
             let mut frame = vec![0u8; 40];
             frame[4..8].copy_from_slice(b"icpf");
             frame[22..25].copy_from_slice(&codes);
-            let mut mux = Mp4Mux::with_brand(Cursor::new(Vec::new()), FileBrand::Mov);
-            let picture = mux
-                .add_stream(NewStream {
-                    params: StreamParams::video(
-                        StreamCodec::Known(Id::Prores),
-                        FrameSize::try_new(32, 16).unwrap(),
-                        b"apch".to_vec(),
-                    ),
-                    timescale: Timescale::new(25),
-                    language: None,
-                })
-                .unwrap();
-            mux.write_packet(&packet(picture.get(), frame, 0, 1, 25))
-                .unwrap();
-            mux.finish(&[TrackDuration {
-                track: picture,
-                timescale: Timescale::new(25),
-                ticks: 1,
-            }])
-            .unwrap();
-            mux.into_writer().unwrap().into_inner()
+            colr(&colored(Id::Prores, FileBrand::Mov, b"apch", stated, frame))
+        };
+        let none = StreamColor::default();
+        let sdr = StreamColor {
+            primaries: Some(1),
+            transfer: Some(1),
+            matrix: Some(1),
+            range: ColorRange::Limited,
+            ..none
         };
         // BT.2020 primaries, HLG, BT.2020 non-constant luminance.
-        let tagged = movie([9, 18, 9]);
-        let colr = [
-            b'c', b'o', b'l', b'r', b'n', b'c', b'l', b'x', 0, 9, 0, 18, 0, 9, 0,
-        ];
-        assert!(tagged.windows(colr.len()).any(|w| w == colr));
-        // Unknown and unspecified codes write no box.
-        let untagged = movie([0, 2, 0]);
-        assert!(!untagged.windows(4).any(|w| w == b"colr"));
+        let hlg = b"nclx\0\x09\0\x12\0\x09\0";
+        assert_eq!(movie([9, 18, 9], none).unwrap(), hlg);
+        // The frame's own codes win over the track's.
+        assert_eq!(movie([9, 18, 9], sdr).unwrap(), hlg);
+        // Unknown and unspecified codes write no box, or the track's.
+        assert_eq!(movie([0, 2, 0], none), None);
+        let bt709 = b"nclx\0\x01\0\x01\0\x01\0";
+        assert_eq!(movie([0, 2, 0], sdr).unwrap(), bt709);
+        assert_eq!(movie([2, 2, 1], sdr).unwrap(), bt709);
+        assert_eq!(movie([2, 2, 1], none).unwrap(), b"nclx\0\x02\0\x02\0\x01\0");
     }
 
     /// A VP8 track is a `vp08` sample entry whose `vpcC` box holds the

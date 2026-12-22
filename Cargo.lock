@@ -1393,6 +1393,7 @@ version = "0.9.1"
 dependencies = [
  "block2 0.6.2",
  "cutlass-audio-stream",
+ "cutlass-color",
  "cutlass-decode",
  "cutlass-encode",
  "cutlass-mpeg4",

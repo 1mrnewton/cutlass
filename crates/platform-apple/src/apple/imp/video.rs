@@ -20,6 +20,13 @@
 //! A session the system invalidates, as iOS does when the app leaves the
 //! foreground, is opened again on the same format by the next push or reset.
 //! VP8 has no framework format id.
+//!
+//! The H.264 and HEVC encoders are given video-range NV12 that
+//! `cutlass-color` made, not BGRA. VideoToolbox's own conversion drops the
+//! fraction of each sample instead of rounding it, so white came out as 234,
+//! and takes each chroma sample from one pixel of four. ProRes is given BGRA,
+//! which VideoToolbox converts at ten bits. A session names the color its
+//! parameters name, in the bitstream and the format description.
 
 use std::collections::{HashMap, VecDeque};
 use std::ptr;
@@ -27,8 +34,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cutlass_decode::{
-    CodecError, CodecId, CodecParams, ColorMatrix, ColorPrimaries, Decoder, Output, Packet,
-    PictureInfo, PictureOutput, PictureSamples, PixelFormat, Surface, Transfer,
+    CodecError, CodecId, CodecParams, ColorMatrix, ColorPrimaries, ColorRange, Decoder,
+    MatrixCoefficients, Output, Packet, PictureInfo, PictureOutput, PictureSamples, PixelFormat,
+    Surface, Transfer,
 };
 use cutlass_encode::{AudioInput, CpuFrame, Encoder, FrameInput, FrameTime, PictureInput};
 
@@ -129,11 +137,110 @@ pub struct VideoEncoder {
     constant: bool,
     /// The VideoToolbox codec type; for ProRes, the profile's.
     kind: u32,
+    tags: ColorTags,
     session: *mut std::ffi::c_void,
     /// The session's refcon. The session is released before this is.
     output: Arc<EncodeOutput>,
     drained: bool,
     cancel: Arc<AtomicBool>,
+}
+
+/// CoreVideo's names for the color a session's pictures are in, each null
+/// when the parameters do not name it.
+#[derive(Clone, Copy)]
+struct ColorTags {
+    primaries: *const std::ffi::c_void,
+    transfer: *const std::ffi::c_void,
+    matrix: *const std::ffi::c_void,
+}
+
+impl ColorTags {
+    /// Pictures are converted to limited-range BT.709 Y′CbCr, so any other
+    /// matrix or range is [`CodecError::Unsupported`] and never a wrong tag.
+    /// So are primaries or a transfer CoreVideo has no name for here.
+    fn of(params: &CodecParams) -> Result<Self, CodecError> {
+        const UNNAMED: CodecError = CodecError::Unsupported { what: "color" };
+        if params.range == ColorRange::Full {
+            return Err(UNNAMED);
+        }
+        // SAFETY: CoreVideo constants, set at load and never written.
+        unsafe {
+            Ok(Self {
+                primaries: match params.primaries {
+                    ColorPrimaries::Unspecified => ptr::null(),
+                    ColorPrimaries::Bt709 => sys::kCVImageBufferColorPrimaries_ITU_R_709_2,
+                    ColorPrimaries::Bt601 => sys::kCVImageBufferColorPrimaries_SMPTE_C,
+                    ColorPrimaries::Bt2020 => sys::kCVImageBufferColorPrimaries_ITU_R_2020,
+                    _ => return Err(UNNAMED),
+                },
+                transfer: match params.transfer {
+                    Transfer::Unspecified => ptr::null(),
+                    Transfer::Bt709 => sys::kCVImageBufferTransferFunction_ITU_R_709_2,
+                    Transfer::Bt2020 => sys::kCVImageBufferTransferFunction_ITU_R_2020,
+                    Transfer::Hlg => sys::kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+                    Transfer::Pq => sys::kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+                    _ => return Err(UNNAMED),
+                },
+                matrix: match params.matrix {
+                    MatrixCoefficients::Unspecified => ptr::null(),
+                    MatrixCoefficients::Bt709 => sys::kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+                    _ => return Err(UNNAMED),
+                },
+            })
+        }
+    }
+
+    /// Each session property with its value, leaving out what is not named.
+    fn properties(
+        self,
+    ) -> impl Iterator<Item = (*const std::ffi::c_void, *const std::ffi::c_void)> {
+        // SAFETY: VideoToolbox constants, set at load and never written.
+        let keys = unsafe {
+            [
+                sys::kVTCompressionPropertyKey_ColorPrimaries,
+                sys::kVTCompressionPropertyKey_TransferFunction,
+                sys::kVTCompressionPropertyKey_YCbCrMatrix,
+            ]
+        };
+        Self::named(keys, self)
+    }
+
+    /// Each pixel buffer attachment with its value. The samples are always
+    /// BT.709 Y′CbCr, so the matrix is attached even when it is not named:
+    /// VideoToolbox would otherwise guess it and might convert them again.
+    fn attachments(
+        self,
+    ) -> impl Iterator<Item = (*const std::ffi::c_void, *const std::ffi::c_void)> {
+        // SAFETY: CoreVideo constants, set at load and never written.
+        let (keys, matrix) = unsafe {
+            (
+                [
+                    sys::kCVImageBufferColorPrimariesKey,
+                    sys::kCVImageBufferTransferFunctionKey,
+                    sys::kCVImageBufferYCbCrMatrixKey,
+                ],
+                sys::kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+            )
+        };
+        Self::named(keys, Self { matrix, ..self })
+    }
+
+    fn named(
+        keys: [*const std::ffi::c_void; 3],
+        tags: Self,
+    ) -> impl Iterator<Item = (*const std::ffi::c_void, *const std::ffi::c_void)> {
+        keys.into_iter()
+            .zip([tags.primaries, tags.transfer, tags.matrix])
+            .filter(|(_, value)| !value.is_null())
+    }
+}
+
+/// The pixel format an encoder for `codec` is given.
+fn source_pixel(codec: CodecId) -> u32 {
+    match codec {
+        CodecId::H264 | CodecId::Hevc => sys::NV12,
+        _ => sys::BGRA,
+    }
 }
 
 /// What the compression callback reads and writes. The session's refcon
@@ -146,7 +253,7 @@ struct EncodeOutput {
 }
 
 // SAFETY: `session` is a compression session, which is not tied to the thread
-// that made it, and the encoder owns it. `VideoEncoder` is not `Sync`, so one
+// that made it, and the encoder owns it. `tags` points at constant strings. `VideoEncoder` is not `Sync`, so one
 // thread calls it at a time. The output callback runs on VideoToolbox's
 // thread but only touches the `Sync` `EncodeOutput`.
 unsafe impl Send for VideoEncoder {}
@@ -194,6 +301,7 @@ pub fn open_encoder(params: &CodecParams) -> Result<Box<dyn Encoder>, CodecError
         });
     }
     let bitrate = target_bitrate(params);
+    let tags = ColorTags::of(params)?;
     let mut encoder = Box::new(VideoEncoder {
         codec: params.codec,
         width,
@@ -201,6 +309,7 @@ pub fn open_encoder(params: &CodecParams) -> Result<Box<dyn Encoder>, CodecError
         bitrate,
         constant: params.constant_rate,
         kind,
+        tags,
         session: ptr::null_mut(),
         output: Arc::new(EncodeOutput {
             codec: params.codec,
@@ -215,10 +324,10 @@ pub fn open_encoder(params: &CodecParams) -> Result<Box<dyn Encoder>, CodecError
     encoder.session = create_compress(
         params.codec,
         kind,
-        width,
-        height,
+        (width, height),
         bitrate,
         params.constant_rate,
+        tags,
         encoder.refcon(),
     )?;
     Ok(encoder)
@@ -466,7 +575,11 @@ impl Encoder for VideoEncoder {
         match input {
             FrameInput::Cpu(frame) => {
                 let (width, height, bytes, time) = cpu_rgba(frame, self.width, self.height)?;
-                let buffer = bgra_buffer(width, height, bytes)?;
+                let buffer = if source_pixel(self.codec) == sys::NV12 {
+                    nv12_buffer(width, height, bytes, self.tags)?
+                } else {
+                    source_buffer(sys::BGRA, width, height, |buffer| write_bgra(buffer, bytes))?
+                };
                 self.encode_image(buffer.as_mut(), time)
             }
             FrameInput::Platform(frame) => {
@@ -504,10 +617,10 @@ impl Encoder for VideoEncoder {
         if let Ok(session) = create_compress(
             self.codec,
             self.kind,
-            self.width,
-            self.height,
+            (self.width, self.height),
             self.bitrate,
             self.constant,
+            self.tags,
             self.refcon(),
         ) {
             self.session = session;
@@ -1548,13 +1661,13 @@ fn same(tag: &Cf, name: *const std::ffi::c_void) -> bool {
 fn create_compress(
     codec: CodecId,
     kind: u32,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     bitrate: i32,
     constant: bool,
+    tags: ColorTags,
     refcon: *mut std::ffi::c_void,
 ) -> Result<*mut std::ffi::c_void, CodecError> {
-    let attributes = bgra_attributes()?;
+    let attributes = pixel_attributes(source_pixel(codec))?;
     let mut raw = ptr::null_mut();
     // SAFETY: `attributes` is a live dictionary the session copies; the null
     // encoder spec and allocators are allowed. `encode_output` matches the
@@ -1586,6 +1699,12 @@ fn create_compress(
         });
     }
     apply_properties(raw, codec, bitrate, constant);
+    for (key, value) in tags.properties() {
+        // SAFETY: `raw` is the live session just made, and `key` and `value`
+        // are constant strings, the types these properties take. An encoder
+        // that fixes its own color refuses, and keeps it.
+        let _ = unsafe { sys::VTSessionSetProperty(raw, key, value) };
+    }
     Ok(raw)
 }
 
@@ -1668,10 +1787,6 @@ fn force_keyframe() -> Result<Cf, CodecError> {
     cf::dictionary(&[key], &[value])
 }
 
-fn bgra_attributes() -> Result<Cf, CodecError> {
-    pixel_attributes(sys::BGRA)
-}
-
 /// IOSurface-backed buffers in `pixel`.
 fn pixel_attributes(pixel: u32) -> Result<Cf, CodecError> {
     let format = cf::number_i32(i32::try_from(pixel).unwrap_or(0))?;
@@ -1688,8 +1803,14 @@ fn pixel_attributes(pixel: u32) -> Result<Cf, CodecError> {
     cf::dictionary(&keys, &[format.as_ptr(), surface.as_ptr(), metal])
 }
 
-fn bgra_buffer(width: u32, height: u32, rgba: &[u8]) -> Result<Cf, CodecError> {
-    let attributes = bgra_attributes()?;
+/// A new pixel buffer in `pixel`, filled by `write` while it is locked.
+fn source_buffer(
+    pixel: u32,
+    width: u32,
+    height: u32,
+    write: impl FnOnce(*mut std::ffi::c_void) -> Result<(), CodecError>,
+) -> Result<Cf, CodecError> {
+    let attributes = pixel_attributes(pixel)?;
     let mut raw = ptr::null_mut();
     // SAFETY: plain sizes and format, a live attributes dictionary that is
     // copied, and a live out pointer. The buffer is owned (Create rule).
@@ -1702,7 +1823,7 @@ fn bgra_buffer(width: u32, height: u32, rgba: &[u8]) -> Result<Cf, CodecError> {
             usize::try_from(height).map_err(|_| CodecError::Limit {
                 what: "picture edge",
             })?,
-            sys::BGRA,
+            pixel,
             attributes.as_ptr(),
             &mut raw,
         )
@@ -1720,9 +1841,9 @@ fn bgra_buffer(width: u32, height: u32, rgba: &[u8]) -> Result<Cf, CodecError> {
             what: "pixel buffer",
         });
     }
-    let copied = write_bgra(buffer.as_mut(), rgba);
-    // SAFETY: undoes the write lock above, after `write_bgra` has dropped its
-    // slice.
+    let copied = write(buffer.as_mut());
+    // SAFETY: undoes the write lock above, after `write` has dropped its
+    // slices.
     unsafe {
         let _ = sys::CVPixelBufferUnlockBaseAddress(buffer.as_mut(), 0);
     }
@@ -1730,8 +1851,69 @@ fn bgra_buffer(width: u32, height: u32, rgba: &[u8]) -> Result<Cf, CodecError> {
     Ok(buffer)
 }
 
+/// `rgba` as a video-range NV12 buffer that names its color.
+fn nv12_buffer(width: u32, height: u32, rgba: &[u8], tags: ColorTags) -> Result<Cf, CodecError> {
+    let buffer = source_buffer(sys::NV12, width, height, |buffer| {
+        write_nv12(buffer, width, height, rgba)
+    })?;
+    for (key, value) in tags.attachments() {
+        // SAFETY: `buffer` is live and not yet shared, `key` and `value` are
+        // CoreVideo's constant strings, and mode 1 is
+        // `kCVAttachmentMode_ShouldPropagate`.
+        unsafe { sys::CVBufferSetAttachment(buffer.as_mut(), key, value, 1) };
+    }
+    Ok(buffer)
+}
+
+fn write_nv12(
+    buffer: *mut std::ffi::c_void,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), CodecError> {
+    let bad = CodecError::Malformed {
+        at_bit: 0,
+        what: "pixel plane",
+    };
+    // SAFETY: `source_buffer` passes its live, write-locked NV12 buffer.
+    if unsafe { sys::CVPixelBufferGetPlaneCount(buffer) } != 2 {
+        return Err(bad);
+    }
+    let plane = |index: usize| {
+        // SAFETY: as above, and `index` is 0 or 1. The base address is valid
+        // while the lock is held.
+        unsafe {
+            (
+                sys::CVPixelBufferGetBaseAddressOfPlane(buffer, index).cast::<u8>(),
+                sys::CVPixelBufferGetBytesPerRowOfPlane(buffer, index),
+                sys::CVPixelBufferGetHeightOfPlane(buffer, index),
+            )
+        }
+    };
+    let ((y, y_stride, y_rows), (uv, uv_stride, uv_rows)) = (plane(0), plane(1));
+    let (Some(y_len), Some(uv_len)) =
+        (y_stride.checked_mul(y_rows), uv_stride.checked_mul(uv_rows))
+    else {
+        return Err(bad);
+    };
+    if y.is_null() || uv.is_null() {
+        return Err(bad);
+    }
+    // SAFETY: each plane of a locked buffer holds its rows of its stride from
+    // its base, and the two planes do not overlap. Nothing else can see the
+    // buffer yet, so these are the only references, and they are dropped
+    // before `source_buffer` unlocks.
+    let (y, uv) = unsafe {
+        (
+            std::slice::from_raw_parts_mut(y, y_len),
+            std::slice::from_raw_parts_mut(uv, uv_len),
+        )
+    };
+    cutlass_color::nv12::write_rgba(width, height, rgba, (y, y_stride), (uv, uv_stride))
+}
+
 fn write_bgra(buffer: *mut std::ffi::c_void, rgba: &[u8]) -> Result<(), CodecError> {
-    // SAFETY: `bgra_buffer` passes its live, write-locked BGRA buffer.
+    // SAFETY: `source_buffer` passes its live, write-locked BGRA buffer.
     let stride = unsafe { sys::CVPixelBufferGetBytesPerRow(buffer) };
     // SAFETY: as above.
     let height = unsafe { sys::CVPixelBufferGetHeight(buffer) };
@@ -1754,7 +1936,7 @@ fn write_bgra(buffer: *mut std::ffi::c_void, rgba: &[u8]) -> Result<(), CodecErr
     }
     // SAFETY: a locked non-planar buffer holds `height` rows of `stride`
     // bytes from `base`. Nothing else can see the buffer yet, so this is the
-    // only reference, and it is dropped before `bgra_buffer` unlocks.
+    // only reference, and it is dropped before `source_buffer` unlocks.
     let dest =
         unsafe { std::slice::from_raw_parts_mut(base.cast::<u8>(), stride.saturating_mul(height)) };
     for y in 0..height {
@@ -2139,6 +2321,100 @@ mod tests {
                 Output::Audio(_) => None,
             })
             .collect()
+    }
+
+    /// The first decoded picture of a flat 64×48 clip `codec` encodes in
+    /// `rgb`: its description, and a Y, Cb and Cr from the middle.
+    fn flat(params: &CodecParams, [r, g, b]: [u8; 3]) -> Option<(PictureInfo, [u8; 3])> {
+        let mut encoder = open_encoder(params).ok()?;
+        let mut packets = Vec::new();
+        for pts in 0..2 {
+            packets.extend(
+                encoder
+                    .push_frame(&solid(64, 48, [r, g, b, 255], pts))
+                    .ok()?,
+            );
+        }
+        packets.extend(encoder.drain().ok()?);
+        let mut read = CodecParams::with_format(params.codec, 64, 48, PixelFormat::Yuv420p);
+        read.extra = config_of(&packets[0])?.to_vec();
+        let mut decoder = open_decoder(&read).expect("open");
+        let outputs = decode_all(decoder.as_mut(), &packets).expect("decode");
+        let Some(Output::Picture(picture)) = outputs.into_iter().next() else {
+            panic!("no picture");
+        };
+        let info = picture.info();
+        let PictureSamples::Cpu(bytes) = picture.samples() else {
+            panic!("a CPU picture");
+        };
+        let (luma, chroma) = (64 * 48, 32 * 24);
+        let middle = 12 * 32 + 16;
+        Some((
+            info,
+            [
+                bytes[24 * 64 + 32],
+                bytes[luma + middle],
+                bytes[luma + chroma + middle],
+            ],
+        ))
+    }
+
+    fn sdr_params(codec: CodecId) -> CodecParams {
+        let mut params = video_params(codec, 64, 48);
+        params.bitrate = 4_000_000;
+        params.transfer = Transfer::Bt709;
+        params.matrix = MatrixCoefficients::Bt709;
+        params.range = ColorRange::Limited;
+        params
+    }
+
+    #[test]
+    fn a_flat_colour_is_coded_as_its_nearest_bt709_values() {
+        for codec in [CodecId::H264, CodecId::Hevc] {
+            for (rgb, want) in [
+                ([255, 255, 255], [235, 128, 128]),
+                ([0, 0, 0], [16, 128, 128]),
+                ([128, 128, 128], [126, 128, 128]),
+                ([200, 200, 200], [188, 128, 128]),
+                ([255, 0, 0], [63, 102, 240]),
+                ([0, 255, 0], [173, 42, 26]),
+                ([0, 0, 255], [32, 240, 118]),
+            ] {
+                let Some((_, got)) = flat(&sdr_params(codec), rgb) else {
+                    return;
+                };
+                assert_eq!(got, want, "{codec:?} {rgb:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_stream_names_the_colour_the_parameters_name() {
+        for codec in [CodecId::H264, CodecId::Hevc] {
+            let Some((info, _)) = flat(&sdr_params(codec), [40, 90, 200]) else {
+                return;
+            };
+            assert_eq!(info.primaries, ColorPrimaries::Bt709, "{codec:?}");
+            assert_eq!(info.transfer, Transfer::Bt709, "{codec:?}");
+            assert_eq!(info.matrix, ColorMatrix::Bt709, "{codec:?}");
+        }
+    }
+
+    #[test]
+    fn a_colour_the_pictures_are_not_converted_to_is_refused() {
+        let refused = |change: fn(&mut CodecParams)| {
+            let mut params = sdr_params(CodecId::H264);
+            change(&mut params);
+            matches!(
+                open_encoder(&params),
+                Err(CodecError::Unsupported { what: "color" })
+            )
+        };
+        assert!(refused(|params| params.matrix = MatrixCoefficients::Bt601));
+        assert!(refused(|params| params.matrix = MatrixCoefficients::Bt2020));
+        assert!(refused(|params| params.range = ColorRange::Full));
+        assert!(refused(|params| params.primaries = ColorPrimaries::Film));
+        assert!(refused(|params| params.transfer = Transfer::Linear));
     }
 
     #[test]

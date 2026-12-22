@@ -239,6 +239,12 @@ unsafe extern "C" {
 
     pub static kVTCompressionPropertyKey_ProfileLevel: *const c_void;
 
+    pub static kVTCompressionPropertyKey_ColorPrimaries: *const c_void;
+
+    pub static kVTCompressionPropertyKey_TransferFunction: *const c_void;
+
+    pub static kVTCompressionPropertyKey_YCbCrMatrix: *const c_void;
+
     pub static kVTEncodeFrameOptionKey_ForceKeyFrame: *const c_void;
 
     pub static kVTProfileLevel_H264_Baseline_AutoLevel: *const c_void;

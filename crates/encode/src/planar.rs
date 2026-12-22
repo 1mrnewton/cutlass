@@ -134,8 +134,7 @@ fn yuv420(frame: &CpuFrame) -> Result<Yuv420p, CodecError> {
                     *total += value;
                 }
             }
-            let mean = sum.map(|total| (total + 2) / 4);
-            let (cb, cr) = chroma(mean);
+            let (cb, cr) = chroma(sum);
             let at = (row / 2) * (w / 2) + col / 2;
             u[at] = cb;
             v[at] = cr;
@@ -144,15 +143,18 @@ fn yuv420(frame: &CpuFrame) -> Result<Yuv420p, CodecError> {
     Yuv420p::try_new(width, height, y, u, v).map_err(frame_error)
 }
 
-/// BT.709 luma in 16..=235, in 8.8 fixed point.
+/// BT.709 luma in 16..=235. The weights are 0.2126, 0.7152 and 0.0722 of
+/// 219/255, in 16.16 fixed point; they sum to the white step exactly.
+/// `cutlass-color` converts for the platform encoders with the same ones.
 fn luma([r, g, b]: [i32; 3]) -> u8 {
-    clamp(16 + ((47 * r + 157 * g + 16 * b + 128) >> 8))
+    clamp(16 + ((11_966 * r + 40_254 * g + 4_064 * b + (1 << 15)) >> 16))
 }
 
-/// BT.709 Cb and Cr in 16..=240, in 8.8 fixed point.
+/// BT.709 Cb and Cr in 16..=240, from the sums of four pixels, in 16.16
+/// fixed point. Each row of weights sums to zero, so a grey is 128.
 fn chroma([r, g, b]: [i32; 3]) -> (u8, u8) {
-    let cb = 128 + ((-26 * r - 87 * g + 113 * b + 128) >> 8);
-    let cr = 128 + ((112 * r - 102 * g - 10 * b + 128) >> 8);
+    let cb = 128 + ((-6_596 * r - 22_188 * g + 28_784 * b + (1 << 17)) >> 18);
+    let cr = 128 + ((28_784 * r - 26_145 * g - 2_639 * b + (1 << 17)) >> 18);
     (clamp(cb), clamp(cr))
 }
 
@@ -173,7 +175,7 @@ fn frame_error(error: FrameError) -> CodecError {
 
 #[cfg(test)]
 mod tests {
-    use super::{chroma, luma, yuv420};
+    use super::yuv420;
     use crate::{CpuFrame, FrameTime, PixelFormat};
 
     fn frame(width: u32, height: u32, rgba: [u8; 4]) -> CpuFrame {
@@ -182,26 +184,25 @@ mod tests {
         CpuFrame::new(width, height, PixelFormat::Rgba8, bytes, time).unwrap()
     }
 
-    #[test]
-    fn black_white_and_grey_have_no_colour() {
-        assert_eq!(luma([0, 0, 0]), 16);
-        assert_eq!(luma([255, 255, 255]), 235);
-        assert_eq!(chroma([0, 0, 0]), (128, 128));
-        assert_eq!(chroma([255, 255, 255]), (128, 128));
-        assert_eq!(chroma([128, 128, 128]), (128, 128));
+    /// The Y, Cb and Cr of a flat picture.
+    fn codes([r, g, b]: [u8; 3]) -> [u8; 3] {
+        let planes = yuv420(&frame(2, 2, [r, g, b, 255])).unwrap();
+        [planes.y()[0], planes.u()[0], planes.v()[0]]
     }
 
     #[test]
-    fn primaries_land_on_the_bt709_values() {
-        // Reference limited-range BT.709: red 63/102/240, green 173/42/26,
-        // blue 32/240/118. Fixed point is within one step.
-        let near = |got: u8, want: u8| got.abs_diff(want) <= 1;
-        let red = (luma([255, 0, 0]), chroma([255, 0, 0]));
-        assert!(near(red.0, 63) && near(red.1.0, 102) && near(red.1.1, 240));
-        let green = (luma([0, 255, 0]), chroma([0, 255, 0]));
-        assert!(near(green.0, 173) && near(green.1.0, 42) && near(green.1.1, 26));
-        let blue = (luma([0, 0, 255]), chroma([0, 0, 255]));
-        assert!(near(blue.0, 32) && near(blue.1.0, 240) && near(blue.1.1, 118));
+    fn black_white_and_grey_have_no_colour() {
+        assert_eq!(codes([0, 0, 0]), [16, 128, 128]);
+        assert_eq!(codes([255, 255, 255]), [235, 128, 128]);
+        assert_eq!(codes([128, 128, 128]), [126, 128, 128]);
+    }
+
+    #[test]
+    fn primaries_are_the_bt709_values() {
+        assert_eq!(codes([255, 0, 0]), [63, 102, 240]);
+        assert_eq!(codes([0, 255, 0]), [173, 42, 26]);
+        assert_eq!(codes([0, 0, 255]), [32, 240, 118]);
+        assert_eq!(codes([255, 255, 0]), [219, 16, 138]);
     }
 
     #[test]

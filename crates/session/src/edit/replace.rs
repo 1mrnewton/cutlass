@@ -6,8 +6,9 @@ use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId, TimeRange
 use super::locate;
 use super::{EditError, ensure_unlocked};
 
-/// What a material plays, and for how long; `None` for a still.
-fn medium(draft: &Draft, material_id: &MaterialId) -> Option<(bool, Option<Micros>)> {
+/// Whether a material is a picture, and how long it plays; no length for a
+/// still. `None` for a material that plays no file.
+pub(super) fn medium(draft: &Draft, material_id: &MaterialId) -> Option<(bool, Option<Micros>)> {
     match draft.materials.get(material_id.as_str())? {
         MaterialRef::Video(video) if video.is_still() => Some((true, None)),
         MaterialRef::Video(video) => Some((true, Some(video.duration))),

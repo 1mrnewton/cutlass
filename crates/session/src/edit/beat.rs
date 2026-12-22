@@ -443,12 +443,15 @@ mod tests {
 
     #[test]
     fn a_split_gives_each_piece_the_beats_on_its_side() {
-        let mut session = open();
-        session.apply(2, &[beat(200_000, "beats")]).unwrap();
-        session.apply(3, &[beat(700_000, "unused")]).unwrap();
+        // A place fills the range in; a clip saved without one has none.
+        let mut draft = open().draft().clone();
+        draft.tracks[1].segments[0].source_range = None;
+        let mut session = Session::open(draft);
+        session.apply(0, &[beat(200_000, "beats")]).unwrap();
+        session.apply(1, &[beat(700_000, "unused")]).unwrap();
         session
             .apply(
-                4,
+                2,
                 &[Request::Split {
                     segment_id: SegmentId::new("clip"),
                     at: Micros(500_000),

@@ -1541,7 +1541,8 @@ mod tests {
         let mut lines = clip.lines();
         assert_eq!(
             lines.next().unwrap(),
-            "revision=1 segment=a track=main kind=video material=media start=0 duration=1000000"
+            "revision=1 segment=a track=main kind=video material=media start=0 duration=1000000 \
+             source_start=0 source_duration=1000000"
         );
         // Only what differs from a plain clip is listed.
         let set: Value =
@@ -1922,8 +1923,8 @@ mod tests {
         assert_eq!(segment.material_id, MaterialId::new("media"));
         assert_eq!(segment.start, Micros(0));
         assert_eq!(segment.duration, Micros(1_000_000));
-        assert_eq!(segment.source_start, None);
-        assert_eq!(segment.source_duration, None);
+        assert_eq!(segment.source_start, Some(Micros(0)));
+        assert_eq!(segment.source_duration, Some(Micros(1_000_000)));
         assert!(view.to_string().contains("revision=1"));
         assert!(view.to_string().contains("kind=video"));
     }
@@ -1970,8 +1971,8 @@ mod tests {
         assert_eq!(segment.material_id, MaterialId::new("media"));
         assert_eq!(segment.start, Micros(250_000));
         assert_eq!(segment.duration, Micros(750_000));
-        assert_eq!(segment.source_start, None);
-        assert_eq!(segment.source_duration, None);
+        assert_eq!(segment.source_start, Some(Micros(0)));
+        assert_eq!(segment.source_duration, Some(Micros(750_000)));
         let text = view.to_string();
         assert!(text.contains("revision=1"));
         assert!(text.contains("segment=a"));

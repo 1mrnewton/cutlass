@@ -749,6 +749,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
                 return Err(EditError::MissingMaterial);
             }
             let segment = extract::sound_alone(draft, track_id, (**segment).clone())?;
+            let segment = place::with_source(draft, segment)?;
             place(draft, track_id, segment)
         }
         Request::Move {

@@ -58,6 +58,8 @@ mod trim;
 mod volume;
 mod words;
 
+use std::collections::BTreeSet;
+
 use cutlass_model::{
     Draft, LinkageSettings, MaterialId, Micros, MotionBlur, RangeError, SegmentId, TimeRange,
     TrackAttribute,
@@ -1848,12 +1850,8 @@ pub fn apply_all(
     requests: &[Request],
     linkage: &LinkageSettings,
 ) -> Result<(), EditError> {
-    let held: Vec<cutlass_model::TrackId> = draft
-        .tracks
-        .iter()
-        .filter(|track| !track.segments.is_empty())
-        .map(|track| track.id.clone())
-        .collect();
+    let mut held = BTreeSet::new();
+    note_held_lanes(draft, &mut held);
     let blended = transition::on_cuts(draft);
     for request in requests {
         let before = linkage::segments_of(draft);
@@ -1861,6 +1859,7 @@ pub fn apply_all(
         apply_request(draft, named.as_ref().unwrap_or(request))?;
         linkage::after_request(draft, &before, linkage)?;
         magnet::pack(draft, linkage)?;
+        note_held_lanes(draft, &mut held);
     }
     // A blend whose two clips no longer meet goes with the edit that
     // parted them.
@@ -2002,10 +2001,21 @@ fn check_lengths(draft: &Draft) -> Result<(), EditError> {
     Ok(())
 }
 
-/// A lane other than main that held clips before the edit and holds none
-/// after it goes, in the same step. A lane that was already empty, such as
-/// one just added, stays.
-fn drop_emptied_lanes(draft: &mut Draft, held: &[cutlass_model::TrackId]) {
+/// Add every lane that holds a clip now to `held`.
+fn note_held_lanes(draft: &Draft, held: &mut BTreeSet<cutlass_model::TrackId>) {
+    for track in &draft.tracks {
+        if !track.segments.is_empty() && !held.contains(&track.id) {
+            held.insert(track.id.clone());
+        }
+    }
+}
+
+/// A lane other than main that held clips at any point of the edit, before
+/// it or between two of its requests, and holds none after it goes, in the
+/// same step. So shapes made and grouped in one edit leave the same lanes
+/// as made in one and grouped in the next. A lane that never held a clip,
+/// such as one just added, stays.
+fn drop_emptied_lanes(draft: &mut Draft, held: &BTreeSet<cutlass_model::TrackId>) {
     draft
         .tracks
         .retain(|track| track.is_main() || !track.segments.is_empty() || !held.contains(&track.id));

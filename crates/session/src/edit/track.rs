@@ -215,7 +215,7 @@ pub(crate) fn wrong_row(kind: &TrackType, wants: &TrackType) -> EditError {
 
 #[cfg(test)]
 mod tests {
-    use cutlass_model::{Micros, Segment, TimeRange, TrackId, TrackType};
+    use cutlass_model::{Micros, Segment, ShapeKind, TimeRange, TrackId, TrackType};
 
     use super::{EditError, insert_track, lane_fits};
     use crate::Session;
@@ -410,6 +410,44 @@ mod tests {
             )
             .unwrap();
         assert!(session.draft().tracks.iter().any(|track| track.id == main));
+    }
+
+    #[test]
+    fn lanes_made_and_emptied_in_one_edit_go_as_they_do_in_two() {
+        let make: Vec<Request> = ["a", "b", "c"]
+            .iter()
+            .map(|id| Request::AddShape {
+                track_id: TrackId::new(format!("row-{id}")),
+                segment_id: (*id).into(),
+                material_id: format!("{id}-shape").as_str().into(),
+                start: Micros(0),
+                duration: Micros(1_000_000),
+                kind: ShapeKind::Rectangle,
+            })
+            .chain([Request::InsertTrack {
+                track_id: TrackId::new("spare"),
+                kind: TrackType::Text,
+            }])
+            .collect();
+        let group = Request::CreateCompound {
+            segment_ids: ["a", "b", "c"].iter().map(|id| (*id).into()).collect(),
+            segment_id: "group".into(),
+            material_id: "group-draft".into(),
+        };
+        let (mut two, main) = open();
+        two.apply(0, &make).unwrap();
+        two.apply(1, std::slice::from_ref(&group)).unwrap();
+        let (mut one, _) = open();
+        one.apply(0, &[make, vec![group]].concat()).unwrap();
+
+        assert_eq!(one.draft().tracks, two.draft().tracks);
+        let ids: Vec<&str> = one
+            .draft()
+            .tracks
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect();
+        assert_eq!(ids, ["spare", "group-video", main.as_str()]);
     }
 
     #[test]

@@ -135,6 +135,81 @@ fn finish_ok(mux: &mut AiffMux<Cursor<Vec<u8>>>, rate: u32, ticks: i64) {
     .expect("finish");
 }
 
+/// Gives at most 100 bytes a read, and fails once at the `fail_at`th.
+struct Flaky {
+    inner: Cursor<Vec<u8>>,
+    reads: usize,
+    fail_at: usize,
+}
+
+impl std::io::Read for Flaky {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reads += 1;
+        if self.reads == self.fail_at {
+            return Err(std::io::Error::other("unplugged"));
+        }
+        let most = buf.len().min(100);
+        self.inner.read(&mut buf[..most])
+    }
+}
+
+impl std::io::Seek for Flaky {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+#[test]
+fn packets_after_a_failed_read_are_the_same_packets() {
+    let sound: Vec<u8> = (0..150_000u32).map(|n| (n * 7 % 251) as u8).collect();
+    let bytes = pcm_file(&sound);
+    let clean = read_packets(&mut open(&bytes));
+    assert!(clean.len() > 1);
+    let mut failed = 0;
+    for fail_at in 1..1_600 {
+        let flaky = Flaky {
+            inner: Cursor::new(bytes.clone()),
+            reads: 0,
+            fail_at,
+        };
+        let Ok(mut demux) = AiffDemux::open(flaky, bytes.len() as u64) else {
+            continue;
+        };
+        let mut read = Vec::new();
+        let mut errors = 0;
+        loop {
+            match demux.read_packet() {
+                Ok(Some(packet)) => read.push(packet),
+                Ok(None) => break,
+                Err(_) => errors += 1,
+            }
+            assert!(errors < 2);
+        }
+        failed += errors;
+        assert!(read == clean, "read {fail_at}");
+    }
+    assert!(failed > 500);
+    // A seek after the failure starts from the asked frame.
+    let mut demux = AiffDemux::open(
+        Flaky {
+            inner: Cursor::new(bytes.clone()),
+            reads: 0,
+            fail_at: 50,
+        },
+        bytes.len() as u64,
+    )
+    .expect("open");
+    assert!(demux.read_packet().is_err());
+    demux
+        .seek(SeekTo {
+            track: 0,
+            time: 0,
+            end: None,
+        })
+        .expect("seek");
+    assert!(demux.read_packet().expect("read").as_ref() == clean.first());
+}
+
 #[test]
 fn a_pcm_file_returns_whole_frames_in_sample_ticks() {
     let sound = [0x00, 0x01, 0xff, 0xfe];

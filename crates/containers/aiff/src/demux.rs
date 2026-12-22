@@ -31,6 +31,9 @@ pub struct AiffDemux<R> {
     /// Units in one packet. One, except for PCM.
     group: u64,
     next: u64,
+    /// The start of the next packet, when the read of it failed part way.
+    /// The input is past these bytes.
+    started: Vec<u8>,
     skipped: u32,
     aifc: bool,
     cut: bool,
@@ -89,6 +92,7 @@ impl<R: Read + Seek> AiffDemux<R> {
             units: scanned.units,
             group,
             next: 0,
+            started: Vec::new(),
             skipped: scanned.skipped,
             aifc: scanned.aifc,
             cut: scanned.cut,
@@ -168,7 +172,8 @@ impl<R: Read + Seek> AiffDemux<R> {
     }
 
     /// Up to `want` bytes from the read position: fewer when the input
-    /// ends first. The size is refused before it is allocated.
+    /// ends first. The size is refused before it is allocated. A failed read
+    /// keeps what arrived, and the next call goes on from there.
     fn take(&mut self, want: u64) -> Result<Vec<u8>, ReadError> {
         let limit = self.input.limits().max_packet_bytes;
         if want > limit {
@@ -178,17 +183,21 @@ impl<R: Read + Seek> AiffDemux<R> {
             });
         }
         let len = usize::try_from(want).map_err(|_| source("packet size does not fit"))?;
-        let mut bytes = Vec::new();
+        let mut filled = self.started.len().min(len);
+        let mut bytes = std::mem::take(&mut self.started);
         bytes
-            .try_reserve_exact(len)
+            .try_reserve_exact(len.saturating_sub(bytes.len()))
             .map_err(|_| source("out of memory"))?;
         bytes.resize(len, 0);
-        let mut filled = 0;
         while filled < len {
-            let got = self
-                .input
-                .read(&mut bytes[filled..])
-                .map_err(ReadError::from_packet)?;
+            let got = match self.input.read(&mut bytes[filled..]) {
+                Ok(got) => got,
+                Err(error) => {
+                    bytes.truncate(filled);
+                    self.started = bytes;
+                    return Err(ReadError::from_packet(error));
+                }
+            };
             if got == 0 {
                 break;
             }
@@ -229,6 +238,7 @@ impl<R: Read + Seek> AiffDemux<R> {
             .checked_add(bytes)
             .ok_or_else(|| source("seek offset overflowed"))?;
         self.input.seek(at).map_err(ReadError::from_packet)?;
+        self.started.clear();
         self.next = index;
         self.ended = false;
         if end {

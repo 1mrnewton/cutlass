@@ -15,7 +15,12 @@
 
 /// The subject's binding and the body blocks, after the effect module's
 /// own WGSL and the drawn blocks' helpers it uses.
-pub(crate) const BODY: &str = include_str!("../shaders/effects/body.wgsl");
+pub(crate) const BODY: &str = concat!(
+    include_str!("../shaders/effects/body.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/body/waves.wgsl"),
+    "\n",
+);
 
 #[cfg(test)]
 mod tests {
@@ -127,6 +132,7 @@ mod tests {
             step(Block::SubjectFlames, &[]),
             step(Block::SubjectSparks, &[(3, 2.0)]),
             step(Block::SubjectEcho, &[]),
+            step(Block::SubjectWaves, &[(3, 1.0)]),
         ]
     }
 
@@ -218,6 +224,38 @@ mod tests {
             below <= u32::from(GREY) * 6 + 6,
             "nothing burns under it: {below}"
         );
+    }
+
+    #[test]
+    fn waves_curl_off_the_edge_in_their_colour_and_climb() {
+        let Some(renderer) = renderer() else { return };
+        let grey = flat(255);
+        // Pure green strands.
+        let waves = |time: f32, height: f32| {
+            let set = [(1, height), (3, time), (5, 65_280.0)];
+            let steps = [step(Block::SubjectWaves, &set)];
+            draw(&renderer, &grey, Some(&disc(12.0)), &steps)
+        };
+        let got = waves(1.0, 0.1);
+        let middle = SIDE / 2;
+        assert!(at(&got, middle, middle)[1].abs_diff(GREY) <= 1);
+        assert!(at(&got, 2, 2)[1].abs_diff(GREY) <= 1);
+        let mut lit = 0;
+        let mut above = 0;
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let pixel = at(&got, x, y);
+                if pixel[1] > GREY + 60 {
+                    lit += 1;
+                    above += u32::from(y < middle);
+                    assert!(pixel[1] > pixel[0] + 40, "green: {pixel:?}");
+                }
+            }
+        }
+        assert!(lit > 60, "{lit} lit");
+        assert!(above * 2 > lit, "{above} of {lit} above the middle");
+        assert_eq!(got, waves(1.0, 0.1));
+        assert_ne!(got, waves(1.2, 0.1));
     }
 
     #[test]

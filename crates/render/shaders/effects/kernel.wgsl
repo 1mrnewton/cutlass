@@ -74,6 +74,7 @@ fn kernel(uv: vec2<f32>) -> vec4<f32> {
         case 70u: { return echo_frames(uv); }
         case 71u: { return slant_split(uv); }
         case 72u: { return filament(uv); }
+        case 73u: { return subject_waves(uv); }
         case 100u: { return gauss(uv); }
         case 101u: { return halve(uv); }
         case 102u: { return smooth_up(uv); }
@@ -81,6 +82,7 @@ fn kernel(uv: vec2<f32>) -> vec4<f32> {
         case 104u: { return glow_up(uv); }
         case 105u: { return glow_add(uv); }
         case 110u: { return drift_map(uv); }
+        case 111u: { return subject_soft(uv); }
         default: { return fetch(uv); }
     }
 }

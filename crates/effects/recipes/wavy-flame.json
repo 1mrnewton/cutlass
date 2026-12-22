@@ -1,0 +1,23 @@
+{
+  "version": 7,
+  "id": "wavy-flame",
+  "name": "Wavy Flame",
+  "category": "Body",
+  "preview": "portrait",
+  "poster": 1,
+  "controls": [
+    {"id": "colour", "name": "Colour", "default": 5909759, "min": 0, "max": 16777215, "unit": "colour", "set": [[0, "colour"]]},
+    {"id": "height", "name": "Height", "default": 0.1, "min": 0.02, "max": 0.3, "unit": "percent", "set": [[0, "height"]]},
+    {"id": "strands", "name": "Strands", "default": 3, "min": 1, "max": 5, "set": [[0, "strands"]]},
+    {"id": "glow", "name": "Glow", "default": 1, "min": 0, "max": 2, "unit": "percent", "set": [[0, "amount"]]},
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+  ],
+  "passes": [
+    {
+      "block": "subject_waves",
+      "params": {
+        "time": {"clock": {"rate": 1}}
+      }
+    }
+  ]
+}

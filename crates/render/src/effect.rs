@@ -114,6 +114,7 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Rain
         | Block::Sparks
         | Block::Emitter
+        | Block::SubjectWaves
         | Block::Filament
         | Block::SlantSplit
         | Block::Fog
@@ -344,6 +345,7 @@ const GLOW_BRIGHT: u32 = 103;
 const GLOW_UP: u32 = 104;
 const GLOW_ADD: u32 = 105;
 const DRIFT_MAP: u32 = 110;
+const SUBJECT_SOFT: u32 = 111;
 
 /// The short side, in pixels, at which a glow's finest level is the
 /// picture's own pixels. Its levels are set by this share of the short
@@ -375,6 +377,7 @@ pub(crate) fn plan(step: &Step, size: (u32, u32)) -> Plan {
         }
         Block::Glow => glow_plan(&step.values, size),
         Block::Focus => focus_plan(step, size),
+        Block::SubjectWaves => soft_subject_plan(step, size),
         Block::Filament => {
             let [progress, reverse, _, thread, _, _, seed, ..] = step.values;
             let gone = if reverse < 0.5 {
@@ -564,6 +567,39 @@ fn blur_plan(reach: f32) -> Plan {
     draws.push(kernel(GAUSS, 1, across, read, &[at_level]));
     draws.push(kernel(SMOOTH_UP, 0, read, Picture::Current, &[]));
     Plan { work, draws }
+}
+
+/// How wide the blur of a subject's edge is, as a share of the short side.
+const SOFT_EDGE: f32 = 0.015;
+
+/// A block that reads the subject with a soft edge: the subject drawn as
+/// small as the blur can still be held on, blurred, then the block, which
+/// reads it once wherever it would have looked round a pixel in rings.
+fn soft_subject_plan(step: &Step, size: (u32, u32)) -> Plan {
+    let sigma = SOFT_EDGE * size.0.min(size.1) as f32;
+    let mut shrink = 1;
+    while shrink < MAX_SHRINK && sigma / (shrink * 2) as f32 >= MIN_SIGMA_TEXELS {
+        shrink *= 2;
+    }
+    let sigma = sigma / shrink as f32;
+    let (soft, across) = (Picture::Work(0), Picture::Work(1));
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(soft);
+    Plan {
+        work: vec![shrink, shrink],
+        draws: vec![
+            kernel(SUBJECT_SOFT, 0, Picture::Current, soft, &[]),
+            kernel(GAUSS, 0, soft, across, &[sigma]),
+            kernel(GAUSS, 1, across, soft, &[sigma]),
+            last,
+        ],
+    }
 }
 
 /// The short side, in pixels, a drift map is drawn at or just over: its

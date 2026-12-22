@@ -24,6 +24,61 @@ pub struct SnapTarget {
     pub kind: SnapKind,
 }
 
+/// Where a drag looks for what it lines up with.
+///
+/// A drag that asks once searches the draft. One that asks on every finger
+/// move searches a [`SnapTable`](crate::SnapTable) made when it began. Both
+/// give the same answers.
+pub trait Snapping {
+    /// The nearest snap time within `threshold` microseconds, inclusive. A
+    /// negative threshold snaps to nothing.
+    fn nearest(&self, time: Micros, playhead: Micros, threshold: Micros) -> Option<SnapTarget>;
+
+    /// Snap a moving clip by whichever edge lands nearer a target, as
+    /// [`snap_span`] does.
+    fn span(
+        &self,
+        start: Micros,
+        duration: Micros,
+        playhead: Micros,
+        threshold: Micros,
+    ) -> Option<(Micros, Micros)> {
+        let head = self
+            .nearest(start, playhead, threshold)
+            .map(|target| (target.time.0.abs_diff(start.0), target.time, target.time));
+        let end = Micros(start.0.saturating_add(duration.0));
+        let tail = self.nearest(end, playhead, threshold).and_then(|target| {
+            let moved = target.time.0.saturating_sub(duration.0);
+            (moved >= 0).then_some((target.time.0.abs_diff(end.0), Micros(moved), target.time))
+        });
+        match (head, tail) {
+            (Some(head), Some(tail)) if tail.0 < head.0 => Some((tail.1, tail.2)),
+            (Some(head), _) => Some((head.1, head.2)),
+            (None, Some(tail)) => Some((tail.1, tail.2)),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Snapping that reads the draft again for every question.
+pub(crate) struct DraftSnap<'a> {
+    pub(crate) draft: &'a Draft,
+    /// The clip being dragged, which is no target of its own.
+    pub(crate) ignore: Option<&'a SegmentId>,
+}
+
+impl Snapping for DraftSnap<'_> {
+    fn nearest(&self, time: Micros, playhead: Micros, threshold: Micros) -> Option<SnapTarget> {
+        let limit = u64::try_from(threshold.0).ok()?;
+        let mut best = None;
+        consider(&mut best, playhead, SnapKind::Playhead, time.0, limit);
+        each_target(self.draft, self.ignore, &mut |target, kind| {
+            consider(&mut best, target, kind, time.0, limit);
+        });
+        best.map(Best::target)
+    }
+}
+
 /// The nearest snap time within `threshold` microseconds, inclusive.
 ///
 /// `ignore` is the segment being dragged. Its edges, keyframes, beats, and
@@ -37,30 +92,7 @@ pub fn snap(
     threshold: Micros,
     ignore: Option<&SegmentId>,
 ) -> Option<SnapTarget> {
-    let limit = u64::try_from(threshold.0).ok()?;
-    let mut best: Option<Best> = None;
-    consider(&mut best, playhead, SnapKind::Playhead, time.0, limit);
-    for track in &draft.tracks {
-        for segment in &track.segments {
-            if ignore.is_some_and(|id| id == &segment.id) {
-                continue;
-            }
-            collect_segment(draft, segment, &mut best, time.0, limit);
-        }
-    }
-    collect_markers(draft, &mut best, time.0, limit);
-    consider(&mut best, Micros(0), SnapKind::TimelineEnd, time.0, limit);
-    consider(
-        &mut best,
-        draft.duration,
-        SnapKind::TimelineEnd,
-        time.0,
-        limit,
-    );
-    best.map(|found| SnapTarget {
-        time: found.time,
-        kind: found.kind,
-    })
+    DraftSnap { draft, ignore }.nearest(time, playhead, threshold)
 }
 
 /// Snap a moving clip by whichever edge lands nearer a target.
@@ -77,19 +109,28 @@ pub fn snap_span(
     threshold: Micros,
     ignore: Option<&SegmentId>,
 ) -> Option<(Micros, Micros)> {
-    let head = snap(draft, start, playhead, threshold, ignore)
-        .map(|target| (target.time.0.abs_diff(start.0), target.time, target.time));
-    let end = Micros(start.0.saturating_add(duration.0));
-    let tail = snap(draft, end, playhead, threshold, ignore).and_then(|target| {
-        let moved = target.time.0.saturating_sub(duration.0);
-        (moved >= 0).then_some((target.time.0.abs_diff(end.0), Micros(moved), target.time))
-    });
-    match (head, tail) {
-        (Some(head), Some(tail)) if tail.0 < head.0 => Some((tail.1, tail.2)),
-        (Some(head), _) => Some((head.1, head.2)),
-        (None, Some(tail)) => Some((tail.1, tail.2)),
-        (None, None) => None,
+    DraftSnap { draft, ignore }.span(start, duration, playhead, threshold)
+}
+
+/// Every time a drag can line up with, apart from the playhead, in no order.
+///
+/// These are the snap rules, for a search of the draft and for a table alike.
+pub(crate) fn each_target(
+    draft: &Draft,
+    ignore: Option<&SegmentId>,
+    note: &mut impl FnMut(Micros, SnapKind),
+) {
+    for track in &draft.tracks {
+        for segment in &track.segments {
+            if ignore.is_some_and(|id| id == &segment.id) {
+                continue;
+            }
+            collect_segment(draft, segment, note);
+        }
     }
+    collect_markers(draft, note);
+    note(Micros(0), SnapKind::TimelineEnd);
+    note(draft.duration, SnapKind::TimelineEnd);
 }
 
 /// The middle of a transition window: `window.start + duration / 2`.
@@ -103,13 +144,30 @@ pub fn transition_middle(cut: Micros, transition: &MaterialTransition) -> Option
     start.0.checked_add(transition.duration.0 / 2).map(Micros)
 }
 
-struct Best {
+pub(crate) struct Best {
     time: Micros,
     kind: SnapKind,
     distance: u64,
 }
 
-fn consider(best: &mut Option<Best>, time: Micros, kind: SnapKind, query: i64, limit: u64) {
+impl Best {
+    pub(crate) fn target(self) -> SnapTarget {
+        SnapTarget {
+            time: self.time,
+            kind: self.kind,
+        }
+    }
+}
+
+/// Keep `time` when it is within `limit` of `query` and beats `best`: nearer,
+/// then the kind that ranks first, then earlier.
+pub(crate) fn consider(
+    best: &mut Option<Best>,
+    time: Micros,
+    kind: SnapKind,
+    query: i64,
+    limit: u64,
+) {
     let distance = time.0.abs_diff(query);
     if distance > limit {
         return;
@@ -134,7 +192,7 @@ fn consider(best: &mut Option<Best>, time: Micros, kind: SnapKind, query: i64, l
 }
 
 impl SnapKind {
-    fn rank(self) -> u8 {
+    pub(crate) fn rank(self) -> u8 {
         match self {
             Self::Playhead => 0,
             Self::SegmentEdge => 1,
@@ -147,21 +205,14 @@ impl SnapKind {
     }
 }
 
-fn collect_segment(
-    draft: &Draft,
-    segment: &Segment,
-    best: &mut Option<Best>,
-    query: i64,
-    limit: u64,
-) {
-    let mut note = |time: Micros, kind: SnapKind| consider(best, time, kind, query, limit);
+fn collect_segment(draft: &Draft, segment: &Segment, note: &mut impl FnMut(Micros, SnapKind)) {
     if let Some(end) = positive_end(&segment.target) {
         note(segment.target.start, SnapKind::SegmentEdge);
         note(Micros(end), SnapKind::SegmentEdge);
-        collect_keyframes(segment, &mut note);
-        collect_beats(draft, segment, &mut note);
-        collect_clip_marks(draft, segment, &mut note);
-        collect_transition(draft, segment, Micros(end), &mut note);
+        collect_keyframes(segment, note);
+        collect_beats(draft, segment, note);
+        collect_clip_marks(draft, segment, note);
+        collect_transition(draft, segment, Micros(end), note);
     }
 }
 
@@ -217,8 +268,8 @@ fn collect_clip_marks(draft: &Draft, segment: &Segment, note: &mut impl FnMut(Mi
     }
 }
 
-fn collect_markers(draft: &Draft, best: &mut Option<Best>, query: i64, limit: u64) {
-    let mut note = |time: Micros| consider(best, time, SnapKind::Marker, query, limit);
+fn collect_markers(draft: &Draft, note: &mut impl FnMut(Micros, SnapKind)) {
+    let mut note = |time: Micros| note(time, SnapKind::Marker);
     let owned = referenced_time_marks(&draft.materials, &draft.tracks);
     for material in &draft.materials.time_marks {
         if owned.iter().any(|id| id == &material.id) {

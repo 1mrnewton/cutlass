@@ -191,7 +191,7 @@ pub use skin_edit::{
     SkinRefusal, SkinSlider, skin_key_toggle, skin_request, skin_reset, skin_sliders,
 };
 pub use slip_drag::{SlipWindow, slip_window};
-pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};
+pub use snap::{SnapKind, SnapTarget, Snapping, snap, snap_span, transition_middle};
 pub use speed_graph::{
     EVEN_CURVE, FASTEST_CURVE_SPEED, MOST_CURVE_POINTS, SLOWEST_CURVE_SPEED, add_curve_point,
     curve_height, curve_line, curve_point_near, curve_speed_of_height, drag_curve_point,

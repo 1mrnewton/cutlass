@@ -281,8 +281,10 @@ impl<R: Read + Seek> FlacDemux<R> {
             let want = usize::try_from(left).map_or(want, |left| want.min(left));
             let start = self.buf.len();
             self.buf.resize(start + want, 0);
-            let got = self.input.read(&mut self.buf[start..]).map_err(source)?;
-            self.buf.truncate(start + got);
+            let read = self.input.read(&mut self.buf[start..]);
+            // Bytes that did not arrive are not kept as zeros.
+            self.buf.truncate(start + *read.as_ref().unwrap_or(&0));
+            let got = read.map_err(source)?;
             if got == 0 {
                 return Err(ReadError::Truncated {
                     expected: self.data_end,

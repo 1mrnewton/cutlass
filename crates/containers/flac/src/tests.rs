@@ -421,6 +421,58 @@ fn damaged_frames_never_panic_the_demuxer() {
     }
 }
 
+/// A reader that fails once, at the `fail_at`th read.
+struct Flaky {
+    inner: Cursor<Vec<u8>>,
+    reads: usize,
+    fail_at: usize,
+}
+
+impl std::io::Read for Flaky {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reads += 1;
+        if self.reads == self.fail_at {
+            return Err(std::io::Error::other("unplugged"));
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl std::io::Seek for Flaky {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+#[test]
+fn packets_after_a_failed_read_are_the_same_packets() {
+    let (bytes, packets) = file(&[4096; 12_000], false, 0);
+    let mut failed = 0;
+    for fail_at in 1..40 {
+        let flaky = Flaky {
+            inner: Cursor::new(bytes.clone()),
+            reads: 0,
+            fail_at,
+        };
+        let Ok(mut demux) = FlacDemux::open(flaky, bytes.len() as u64) else {
+            continue;
+        };
+        let mut read = Vec::new();
+        let mut errors = 0;
+        loop {
+            match demux.read_packet() {
+                Ok(Some(packet)) => read.push(packet),
+                Ok(None) => break,
+                Err(_) => errors += 1,
+            }
+            assert!(errors < 2);
+        }
+        failed += errors;
+        assert!(read == packets, "read {fail_at}");
+    }
+    assert!(failed > 0);
+}
+
 #[test]
 fn cancel_stops_reads_and_seeks() {
     let (bytes, _) = file(&[4096, 4096], false, 0);

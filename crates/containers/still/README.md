@@ -83,6 +83,8 @@ Not measured. A still file is one packet, or one packet per picture for a GIF or
 | Extents over all of a HEIC's items, and over all its tiles | 65 536 |
 | One HEIC item's extents together | the file or `idat` they are in |
 | All of a HEIC's tiles together | 128 MiB |
+| Crops, turns and flips of one HEIC | 8 |
+| Items in a HEIC's `ipma` boxes, and the properties they name, together | 65 536 |
 | Probe window | 12 bytes |
 
 The demuxer reads the whole file into memory at open and keeps it. Each packet read copies its bytes out of that buffer. The muxer also holds every packet in memory. A picture file above 128 MiB does not open at all.

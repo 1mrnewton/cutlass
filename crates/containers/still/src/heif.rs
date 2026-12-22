@@ -36,6 +36,10 @@ const GRID_BYTES: usize = 12;
 /// The most tiles in a grid. A 48 megapixel photo is 192 tiles of 512.
 pub const MAX_TILES: usize = 4096;
 
+/// The most crops, turns and flips of one photo. A photo has at most one of
+/// each. Each one is a pass over the whole picture, for a byte of the file.
+const MAX_TRANSFORMS: usize = 8;
+
 /// The longest edge of a photo, before or after its transforms.
 pub const MAX_EDGE: u32 = 32_768;
 
@@ -563,6 +567,7 @@ fn read_image(file: &[u8]) -> Result<HeifImage, Fail> {
 
 fn read_meta(file: &[u8], meta_box: Atom) -> Result<Meta, Fail> {
     let mut meta = Meta::default();
+    let mut linked = 0_usize;
     for atom in full_children(file, meta_box)? {
         let payload = atom.payload(file)?;
         match &atom.kind {
@@ -579,7 +584,16 @@ fn read_meta(file: &[u8], meta_box: Atom) -> Result<Meta, Fail> {
                 for child in atoms(file, atom.start, atom.end)? {
                     match &child.kind {
                         b"ipco" => meta.properties = atoms(file, child.start, child.end)?,
-                        b"ipma" => meta.associations.extend(read_ipma(child.payload(file)?)?),
+                        b"ipma" => {
+                            let found = read_ipma(child.payload(file)?)?;
+                            // An item counts too: it may name no property.
+                            linked += found.len();
+                            linked += found.iter().map(|(_, links)| links.len()).sum::<usize>();
+                            if linked > MAX_ENTRIES {
+                                return Err(hostile(as_u64(linked), as_u64(MAX_ENTRIES)));
+                            }
+                            meta.associations.extend(found);
+                        }
                         _ => {}
                     }
                 }
@@ -803,6 +817,9 @@ fn read_transforms(
                 });
             }
             _ => {}
+        }
+        if transforms.len() > MAX_TRANSFORMS {
+            return Err(hostile(as_u64(transforms.len()), as_u64(MAX_TRANSFORMS)));
         }
     }
     Ok((transforms, width, height))

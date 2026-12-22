@@ -1282,3 +1282,39 @@ fn heic_tiles_may_share_an_item_but_not_without_bound() {
     let error = heif_error(&shared(64, 64, &[0; 33_000], vec![(tile, 33_000)]));
     assert!(error.ends_with("past the limit of 134217728"), "{error}");
 }
+
+#[test]
+fn a_heic_turned_over_and_over_is_refused() {
+    let size = [64_u32.to_be_bytes(), 32_u32.to_be_bytes()].concat();
+    let turned = |turns: usize| {
+        let properties = [
+            full_box(b"ispe", 0, &size),
+            mp4_box(b"hvcC", &[1]),
+            mp4_box(b"irot", &[1]),
+        ];
+        let indices = [vec![1, 2], vec![3; turns]].concat();
+        let items = [(1, *b"hvc1", vec![(PAYLOAD_AT, 4)])];
+        heic_of(
+            b"tile",
+            &items,
+            &[heic_properties(&properties, 1, &indices)],
+        )
+    };
+    let image = crate::heif::read(&turned(3)).unwrap();
+    assert_eq!((image.width, image.height), (32, 64));
+    assert_eq!(image.transforms.len(), 3);
+    assert_eq!(
+        heif_error(&turned(200)),
+        "heif declares 9, past the limit of 8"
+    );
+}
+
+#[test]
+fn heic_property_links_are_counted_over_every_box() {
+    // 300 `ipma` boxes, each naming 255 properties of item 1.
+    let links = vec![1; 255];
+    let boxes = vec![heic_properties(&[], 1, &links); 300];
+    let file = heic_of(b"tile", &[(1, *b"hvc1", vec![(PAYLOAD_AT, 4)])], &boxes);
+    let error = heif_error(&file);
+    assert!(error.ends_with("past the limit of 65536"), "{error}");
+}

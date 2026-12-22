@@ -260,7 +260,7 @@ fn a_control_added_later_leaves_an_old_material_as_it_was() {
 /// project from before it: its value there plays as if it were not there.
 #[test]
 fn an_added_control_changes_nothing_an_old_project_shows() {
-    const ADDED: [(&str, &[&str]); 7] = [
+    const ADDED: [(&str, &[&str]); 8] = [
         ("neon-outline", &["colour"]),
         ("electric-edge", &["colour"]),
         ("blue-flame", &["colour"]),
@@ -279,6 +279,7 @@ fn an_added_control_changes_nothing_an_old_project_shows() {
             ],
         ),
         ("motion-blur", &["angle"]),
+        ("zoom-blur", &["clear"]),
         ("film-burn", &["size", "flash"]),
     ];
     let reveals = bundled()

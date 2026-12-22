@@ -342,11 +342,15 @@ const MIRROR: &[Param] = &[param("side", 0.0, 0.0, 3.0)];
 const PIXELATE: &[Param] = &[param("size", 0.0, 0.0, 0.25)];
 const INVERT: &[Param] = &[param("amount", 1.0, 0.0, 1.0)];
 /// `amount` is how far toward the point a pixel is smeared; `x` and `y`
-/// move the point from the middle.
+/// move the point from the middle. `clear` keeps a circle round the point
+/// sharp: its radius in shorter sides, the smear full at four times that.
+/// `fringe` pulls red and blue apart along the smear.
 const ZOOM_BLUR: &[Param] = &[
     param("amount", 0.0, 0.0, 0.5),
     param("x", 0.0, -0.5, 0.5),
     param("y", 0.0, -0.5, 0.5),
+    param("clear", 0.0, 0.0, 0.5),
+    param("fringe", 0.0, 0.0, 0.1),
 ];
 /// `length` is a fraction of the shorter side; `angle` 0 is across.
 const MOTION_BLUR: &[Param] = &[
@@ -2739,7 +2743,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 276] = [
+const BUNDLED_FILES: [&str; 280] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -3016,6 +3020,10 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/burning-edge.json"),
     include_str!("../recipes/endless-scroll.json"),
     include_str!("../recipes/flow-warp.json"),
+    include_str!("../recipes/focus-drop.json"),
+    include_str!("../recipes/edge-rush.json"),
+    include_str!("../recipes/negative-stutter.json"),
+    include_str!("../recipes/color-flash.json"),
 ];
 
 /// The recipes that ship in the app, in picker order.

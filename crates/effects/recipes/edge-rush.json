@@ -1,0 +1,16 @@
+{
+  "version": 7,
+  "id": "edge-rush",
+  "name": "Edge Rush",
+  "category": "Blur",
+  "preview": "road",
+  "poster": 0.5,
+  "controls": [
+    {"id": "amount", "name": "Amount", "default": 1, "min": 0, "max": 1.6, "unit": "percent", "scale": [[0, "amount"]]},
+    {"id": "clear", "name": "Clear Centre", "default": 0.16, "min": 0, "max": 0.5, "unit": "percent", "set": [[0, "clear"]]},
+    {"id": "fringe", "name": "Fringe", "default": 0.025, "min": 0, "max": 0.1, "unit": "percent", "set": [[0, "fringe"]]}
+  ],
+  "passes": [
+    {"block": "zoom_blur", "params": {"amount": 0.3, "clear": 0.16, "fringe": 0.025}}
+  ]
+}

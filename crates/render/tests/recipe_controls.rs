@@ -172,3 +172,112 @@ fn film_burn_leaves_black_black_away_from_its_light() {
     let before = draw(&renderer, &black, "film-burn", 320_000, &old);
     assert!(at(&before, 4, 116)[2] > 100, "the old flash is kept");
 }
+
+/// A road-like picture: fine upright and level stripes over the whole
+/// frame, so any smear shows.
+fn grid() -> Vec<u8> {
+    (0..SIZE.0 * SIZE.1)
+        .flat_map(|i| {
+            let on = (i % SIZE.0 / 3 + i / SIZE.0 / 3) % 2 == 0;
+            [if on { 230 } else { 30 }; 3].into_iter().chain([255])
+        })
+        .collect()
+}
+
+#[test]
+fn edge_rush_keeps_the_middle_sharp_and_pulls_colours_apart_at_the_edge() {
+    let Some(renderer) = renderer() else { return };
+    let grid = grid();
+    let rush = draw(&renderer, &grid, "edge-rush", 0, &[]);
+    let moved = |bytes: &[u8], x: u32, y: u32| {
+        (0..3)
+            .map(|c| at(bytes, x, y)[c].abs_diff(at(&grid, x, y)[c]))
+            .max()
+    };
+    // Within the clear circle nothing moves; at the corners all does.
+    for (x, y) in [(80, 60), (90, 60), (80, 48), (70, 66)] {
+        assert!(moved(&rush, x, y) <= Some(1), "{x} {y}");
+    }
+    assert!(moved(&rush, 4, 5) > Some(30));
+    // With the fringe off every pixel is still grey; with it on, not.
+    let coloured = |bytes: &[u8]| {
+        bytes
+            .chunks(4)
+            .filter(|pixel| pixel[0].abs_diff(pixel[2]) > 12)
+            .count()
+    };
+    let plain = draw(&renderer, &grid, "edge-rush", 0, &[("fringe", 0.0)]);
+    assert!(coloured(&rush) > 500 && coloured(&plain) == 0);
+    // Zoom Blur smears up to the middle until its own clear centre is set.
+    let zoom = draw(&renderer, &grid, "zoom-blur", 0, &[]);
+    let clear = draw(&renderer, &grid, "zoom-blur", 0, &[("clear", 0.3)]);
+    assert!(moved(&zoom, 100, 60) > Some(20) && moved(&clear, 100, 60) <= Some(1));
+}
+
+#[test]
+fn focus_drop_opens_smeared_and_settles_on_the_picture() {
+    let Some(renderer) = renderer() else { return };
+    let grid = grid();
+    let apart = |time: i64| -> u32 {
+        draw(&renderer, &grid, "focus-drop", time, &[])
+            .iter()
+            .zip(&grid)
+            .map(|(a, b)| u32::from(a.abs_diff(*b)))
+            .sum()
+    };
+    assert!(apart(0) > 1_000_000, "{}", apart(0));
+    assert!(apart(300_000) < 40_000 && apart(2_000_000) < 40_000);
+}
+
+/// At 30 frames a second each of its three looks is one frame long.
+#[test]
+fn negative_stutter_shows_three_looks_a_frame_each_then_the_picture() {
+    let Some(renderer) = renderer() else { return };
+    let red = solid([220, 40, 20, 255]);
+    let of = |frame: i64| {
+        let shot = draw(
+            &renderer,
+            &red,
+            "negative-stutter",
+            frame * 1_000_000 / 30,
+            &[],
+        );
+        at(&shot, 80, 60)
+    };
+    let grey = |pixel: [u8; 4]| pixel[0].abs_diff(pixel[2]) < 4;
+    let (first, second, third) = (of(0), of(1), of(2));
+    assert!(first[2] > first[0] + 100, "a colour negative: {first:?}");
+    assert!(grey(second) && second[0] > 140, "a grey one: {second:?}");
+    assert!(grey(third) && third[0] < 140, "then grey: {third:?}");
+    for frame in 3..30 {
+        assert!(at(&red, 0, 0)[0].abs_diff(of(frame)[0]) <= 1, "{frame}");
+    }
+    assert_eq!(of(30), first, "again each second");
+}
+
+#[test]
+fn color_flash_tints_with_one_colour_at_a_time() {
+    let Some(renderer) = renderer() else { return };
+    let grey = solid([128, 128, 128, 255]);
+    let colours = [
+        ("colour1", 16_711_680.0),
+        ("colour2", 65_280.0),
+        ("colour3", 255.0),
+        ("colour4", 0.0),
+    ];
+    for frame in 0..24 {
+        // The middle of each twelfth of a second.
+        let time = i64::from(frame) * 1_000_000 / 12 + 41_000;
+        let pixel = at(
+            &draw(&renderer, &grey, "color-flash", time, &colours),
+            80,
+            60,
+        );
+        for (c, value) in pixel[..3].iter().enumerate() {
+            let lit = c as i32 == frame % 4;
+            assert_eq!(*value > 128, lit, "{frame}: {pixel:?}");
+        }
+        let off = [&colours[..], &[("strength", 0.0)]].concat();
+        assert_eq!(draw(&renderer, &grey, "color-flash", time, &off), grey);
+    }
+}

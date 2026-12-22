@@ -255,3 +255,35 @@ fn a_control_added_later_leaves_an_old_material_as_it_was() {
         assert_eq!(effect.adjust_params.is_none(), old.is_empty());
     }
 }
+
+/// A control added to an effect that had shipped plays, for a project from
+/// before it, the passes as the recipe writes them.
+#[test]
+fn an_added_control_changes_nothing_an_old_project_shows() {
+    const ADDED: [&str; 7] = [
+        "neon-outline",
+        "electric-edge",
+        "blue-flame",
+        "body-fire",
+        "scratched-film",
+        "motion-blur",
+        "film-burn",
+    ];
+    let reveals = bundled()
+        .iter()
+        .filter(|recipe| recipe.category == "Reveal");
+    for recipe in ADDED.iter().map(|id| get(id)).chain(reveals) {
+        let mut bare = recipe.clone();
+        bare.controls.clear();
+        let unset: BTreeMap<String, f32> = recipe
+            .controls
+            .iter()
+            .filter_map(|control| Some((control.id.clone(), control.unset?)))
+            .collect();
+        for tenth in 0..15 {
+            let at = Micros(tenth * 130_000);
+            let what = format!("{} at {at:?}", recipe.id);
+            same(&recipe.steps_with(at, &unset), &bare.steps_at(at), &what);
+        }
+    }
+}

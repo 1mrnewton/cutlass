@@ -354,11 +354,11 @@ struct EditorScreen: View {
         } label: {
             Text("Export")
                 .fontWeight(.semibold)
-                .foregroundStyle(ready ? Palette.exportInk : Palette.muted)
+                .foregroundStyle(ready ? Palette.buttonInk : Palette.muted)
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
-        .tint(Palette.export)
+        .tint(Palette.button)
         .disabled(!ready)
     }
 

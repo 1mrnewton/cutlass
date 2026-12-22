@@ -198,8 +198,8 @@ struct TemplatePage: View {
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
-            .tint(Palette.accent)
-            .foregroundStyle(Palette.exportInk)
+            .tint(Palette.button)
+            .foregroundStyle(Palette.buttonInk)
             .accessibilityHint("Picks clips for this template")
         }
         .foregroundStyle(.white)

@@ -231,7 +231,7 @@ struct AIBanner: View {
                         .font(.footnote.weight(.medium))
                         .lineLimit(1)
                     if let fraction = work.fraction {
-                        ProgressView(value: fraction).tint(Palette.accent)
+                        ProgressView(value: fraction).tint(.black)
                             .frame(width: 160)
                     }
                 }

@@ -137,8 +137,8 @@ struct PlacesBar: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
-                .tint(Palette.accent)
-                .foregroundStyle(places.picked.isEmpty ? Palette.muted : Palette.exportInk)
+                .tint(Palette.button)
+                .foregroundStyle(places.picked.isEmpty ? Palette.muted : Palette.buttonInk)
                 .disabled(places.picked.isEmpty)
             }
             .padding(.horizontal, 16)

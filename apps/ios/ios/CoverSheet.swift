@@ -101,8 +101,8 @@ struct CoverSheet: View {
                 Text("Save this frame")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 40)
-                    .background(Palette.accent, in: RoundedRectangle(cornerRadius: 8))
-                    .foregroundStyle(.black)
+                    .background(Palette.button, in: RoundedRectangle(cornerRadius: 8))
+                    .foregroundStyle(Palette.buttonInk)
             }
         }
     }
@@ -129,8 +129,8 @@ struct CoverSheet: View {
                 Text("Choose a picture")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 40)
-                    .background(Palette.accent, in: RoundedRectangle(cornerRadius: 8))
-                    .foregroundStyle(.black)
+                    .background(Palette.button, in: RoundedRectangle(cornerRadius: 8))
+                    .foregroundStyle(Palette.buttonInk)
             }
         }
     }

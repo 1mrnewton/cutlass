@@ -2648,6 +2648,12 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_text_preset_looks(RustCallStatus 
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_THEME_COLORS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_THEME_COLORS
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_theme_colors(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CLEAR_UNDO_QUESTION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CLEAR_UNDO_QUESTION
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_clear_undo_question(RustCallStatus *_Nonnull out_status
@@ -3668,6 +3674,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_text_catalog_categories(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TEXT_PRESET_LOOKS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TEXT_PRESET_LOOKS
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_text_preset_looks(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_THEME_COLORS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_THEME_COLORS
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_theme_colors(void
     
 );
 #endif

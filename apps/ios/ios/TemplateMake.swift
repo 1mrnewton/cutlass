@@ -123,11 +123,11 @@ struct TemplateMakeScreen: View {
                         Button(action: save) {
                             Text("Save")
                                 .fontWeight(.semibold)
-                                .foregroundStyle(chosen > 0 && !saving ? Palette.exportInk : Palette.muted)
+                                .foregroundStyle(chosen > 0 && !saving ? Palette.buttonInk : Palette.muted)
                         }
                             .buttonStyle(.borderedProminent)
                             .buttonBorderShape(.capsule)
-                            .tint(Palette.export)
+                            .tint(Palette.button)
                             .disabled(chosen == 0 || saving)
                             .accessibilityHint(chosen == 0 ? "Choose a replaceable clip first" : "")
                     }
@@ -195,8 +195,8 @@ struct TemplateMakeScreen: View {
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
-            .tint(Palette.accent)
-            .foregroundStyle(named && model.hasClips ? Palette.exportInk : Palette.muted)
+            .tint(Palette.button)
+            .foregroundStyle(named && model.hasClips ? Palette.buttonInk : Palette.muted)
             .disabled(!named || !model.hasClips)
         }
         .padding(.horizontal, 16)
@@ -574,7 +574,7 @@ private struct TileFrame: ViewModifier {
                 Image(systemName: on ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 16, weight: .semibold))
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(on ? Palette.exportInk : .white, on ? Palette.accent : .white)
+                    .foregroundStyle(on ? Palette.accentInk : .white, on ? Palette.accent : .white)
                     .shadow(color: .black.opacity(on ? 0 : 0.6), radius: 2)
                     .padding(4)
             }

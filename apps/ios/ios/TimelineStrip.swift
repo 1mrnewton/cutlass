@@ -509,7 +509,7 @@ struct TimelineStrip: View {
             if slipMode, let look = model.slipLook.flatMap({ $0.id == clip.id ? $0.look : nil }) {
                 Text("\(slipClock(look.startUs)) – \(slipClock(look.startUs + look.lengthUs))")
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.black)
+                    .foregroundStyle(Palette.accentInk)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(Palette.accent, in: RoundedRectangle(cornerRadius: 3))
@@ -595,7 +595,7 @@ struct TimelineStrip: View {
             }
             .foregroundStyle(.black)
             .frame(width: 22, height: 22)
-            .background(chosen ? Color.cyan : .white, in: RoundedRectangle(cornerRadius: 5))
+            .background(chosen ? Palette.accent : .white, in: RoundedRectangle(cornerRadius: 5))
             .shadow(color: .black.opacity(0.4), radius: 2)
             .contentShape(Rectangle().inset(by: -6))
         }

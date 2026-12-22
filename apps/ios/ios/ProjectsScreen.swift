@@ -328,17 +328,32 @@ nonisolated enum ProjectPictures {
     }
 }
 
-/// The desktop's colors for the launch screen.
+/// The app's colors, by what they are for. The values live in the shared Rust
+/// crate `cutlass-theme`, which every platform reads: change them there.
 enum Palette {
-    static let panel = Color(red: 0x1c / 255, green: 0x1c / 255, blue: 0x1c / 255)
-    static let bar = Color(red: 0x26 / 255, green: 0x26 / 255, blue: 0x26 / 255)
-    static let export = Color(red: 0x00 / 255, green: 0xc8 / 255, blue: 0xd7 / 255)
-    static let exportInk = Color(red: 0x06 / 255, green: 0x22 / 255, blue: 0x26 / 255)
-    static let text = Color(red: 0xf3 / 255, green: 0xf3 / 255, blue: 0xf3 / 255)
-    static let muted = Color(red: 0xa3 / 255, green: 0xa3 / 255, blue: 0xa3 / 255)
-    static let faint = Color(red: 0x73 / 255, green: 0x73 / 255, blue: 0x73 / 255)
+    private static let shared = themeColors()
+
+    /// The button a screen is for, such as Export, and ink over it.
+    static let button = Color(hex: shared.button)
+    static let buttonInk = Color(hex: shared.buttonInk)
+    /// Sliders, the selected control, and other live accents, and ink over them.
+    static let accent = Color(hex: shared.accent)
+    static let accentInk = Color(hex: shared.accentInk)
+    static let panel = Color(hex: shared.panel)
+    static let bar = Color(hex: shared.bar)
     /// A project card's picture before it is drawn.
-    static let lane = Color(red: 0x24 / 255, green: 0x24 / 255, blue: 0x24 / 255)
-    /// Sliders, the selected control, and other live accents.
-    static let accent = export
+    static let lane = Color(hex: shared.lane)
+    static let text = Color(hex: shared.text)
+    static let muted = Color(hex: shared.muted)
+    static let faint = Color(hex: shared.faint)
+}
+
+extension Color {
+    /// From `0xRRGGBB`.
+    fileprivate init(hex: UInt32) {
+        self.init(
+            red: Double(hex >> 16 & 0xff) / 255,
+            green: Double(hex >> 8 & 0xff) / 255,
+            blue: Double(hex & 0xff) / 255)
+    }
 }

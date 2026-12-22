@@ -403,10 +403,10 @@ struct HomeScreen: View {
             } label: {
                 Text(asks ? "Show my clips" : "Choose clips")
                     .font(.headline)
-                    .foregroundStyle(Palette.exportInk)
+                    .foregroundStyle(Palette.buttonInk)
                     .frame(maxWidth: 260)
                     .padding(.vertical, 12)
-                    .background(Palette.accent, in: Capsule())
+                    .background(Palette.button, in: Capsule())
             }
             if asks {
                 Button("Choose clips without access") { systemPicking = true }
@@ -469,12 +469,12 @@ struct HomeScreen: View {
             } label: {
                 Text("Start editing")
                     .font(.headline)
-                    .foregroundStyle(Palette.exportInk)
+                    .foregroundStyle(Palette.buttonInk)
                     .lineLimit(1)
                     .fixedSize()
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
-                    .background(Palette.accent, in: Capsule())
+                    .background(Palette.button, in: Capsule())
             }
         }
         .padding(.horizontal, 16)

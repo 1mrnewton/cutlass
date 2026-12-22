@@ -193,7 +193,7 @@ struct SpeechBanner: View {
                     Text(title(work.stage))
                         .font(.footnote.weight(.medium))
                     if let fraction = work.fraction, work.stage == .downloading {
-                        ProgressView(value: fraction).tint(Palette.accent)
+                        ProgressView(value: fraction).tint(.black)
                             .frame(width: 140)
                     }
                 }

@@ -80,8 +80,8 @@ struct TemplatesScreen: View {
             Button("Go to projects", action: toProjects)
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
-                .tint(Palette.accent)
-                .foregroundStyle(Palette.exportInk)
+                .tint(Palette.button)
+                .foregroundStyle(Palette.buttonInk)
         }
     }
 

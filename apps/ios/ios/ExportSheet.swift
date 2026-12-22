@@ -225,10 +225,10 @@ struct ExportSheet: View {
         Button(action: action) {
             Text(title)
                 .font(.headline)
-                .foregroundStyle(Palette.exportInk)
+                .foregroundStyle(Palette.buttonInk)
                 .frame(maxWidth: .infinity)
                 .frame(height: 46)
-                .background(Palette.export, in: RoundedRectangle(cornerRadius: 10))
+                .background(Palette.button, in: RoundedRectangle(cornerRadius: 10))
         }
     }
 

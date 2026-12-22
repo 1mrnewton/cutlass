@@ -16284,6 +16284,107 @@ nonisolated public func FfiConverterTypeTextStyleRanges_lower(_ value: TextStyle
 
 
 /**
+ * The shared colors, each as `0xRRGGBB`.
+ */
+nonisolated public struct ThemeColors: Equatable, Hashable {
+    /**
+     * The button a screen is for, and ink over it.
+     */
+    public var button: UInt32
+    public var buttonInk: UInt32
+    /**
+     * What is picked or on, and ink over it.
+     */
+    public var accent: UInt32
+    public var accentInk: UInt32
+    public var panel: UInt32
+    public var bar: UInt32
+    public var lane: UInt32
+    public var text: UInt32
+    public var muted: UInt32
+    public var faint: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The button a screen is for, and ink over it.
+         */button: UInt32, buttonInk: UInt32, 
+        /**
+         * What is picked or on, and ink over it.
+         */accent: UInt32, accentInk: UInt32, panel: UInt32, bar: UInt32, lane: UInt32, text: UInt32, muted: UInt32, faint: UInt32) {
+        self.button = button
+        self.buttonInk = buttonInk
+        self.accent = accent
+        self.accentInk = accentInk
+        self.panel = panel
+        self.bar = bar
+        self.lane = lane
+        self.text = text
+        self.muted = muted
+        self.faint = faint
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ThemeColors: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeThemeColors: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ThemeColors {
+        return
+            try ThemeColors(
+                button: FfiConverterUInt32.read(from: &buf), 
+                buttonInk: FfiConverterUInt32.read(from: &buf), 
+                accent: FfiConverterUInt32.read(from: &buf), 
+                accentInk: FfiConverterUInt32.read(from: &buf), 
+                panel: FfiConverterUInt32.read(from: &buf), 
+                bar: FfiConverterUInt32.read(from: &buf), 
+                lane: FfiConverterUInt32.read(from: &buf), 
+                text: FfiConverterUInt32.read(from: &buf), 
+                muted: FfiConverterUInt32.read(from: &buf), 
+                faint: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ThemeColors, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.button, into: &buf)
+        FfiConverterUInt32.write(value.buttonInk, into: &buf)
+        FfiConverterUInt32.write(value.accent, into: &buf)
+        FfiConverterUInt32.write(value.accentInk, into: &buf)
+        FfiConverterUInt32.write(value.panel, into: &buf)
+        FfiConverterUInt32.write(value.bar, into: &buf)
+        FfiConverterUInt32.write(value.lane, into: &buf)
+        FfiConverterUInt32.write(value.text, into: &buf)
+        FfiConverterUInt32.write(value.muted, into: &buf)
+        FfiConverterUInt32.write(value.faint, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeThemeColors_lift(_ buf: RustBuffer) throws -> ThemeColors {
+    return try FfiConverterTypeThemeColors.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeThemeColors_lower(_ value: ThemeColors) -> RustBuffer {
+    return FfiConverterTypeThemeColors.lower(value)
+}
+
+
+/**
  * One ruler tick. A major tick carries its label.
  */
 nonisolated public struct Tick: Equatable, Hashable {
@@ -24766,6 +24867,16 @@ nonisolated public func textPresetLooks() -> [TextPresetLook]  {
 })
 }
 /**
+ * The colors every screen draws with.
+ */
+nonisolated public func themeColors() -> ThemeColors  {
+    return try!  FfiConverterTypeThemeColors_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_theme_colors(uniffiCallStatus
+    )
+})
+}
+/**
  * What to ask before Clear undo history forgets every step.
  */
 nonisolated public func clearUndoQuestion() -> String  {
@@ -25248,6 +25359,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_text_preset_looks() != 25231) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_theme_colors() != 1221) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question() != 21848) {

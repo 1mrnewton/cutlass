@@ -294,10 +294,10 @@ struct MediaBrowser: View {
             } label: {
                 Text("Continue")
                     .font(.headline)
-                    .foregroundStyle(Palette.exportInk)
+                    .foregroundStyle(Palette.buttonInk)
                     .frame(maxWidth: 260)
                     .padding(.vertical, 12)
-                    .background(Palette.accent, in: Capsule())
+                    .background(Palette.button, in: Capsule())
             }
             .padding(.top, 8)
             Button("Use the system picker", action: useSystemPicker)
@@ -402,10 +402,10 @@ struct MediaBrowser: View {
             } label: {
                 Text(most == 1 ? "Add" : "Add (\(picks.count))")
                     .font(.headline)
-                    .foregroundStyle(Palette.exportInk)
+                    .foregroundStyle(Palette.buttonInk)
                     .padding(.horizontal, 22)
                     .padding(.vertical, 10)
-                    .background(Palette.accent, in: Capsule())
+                    .background(Palette.button, in: Capsule())
             }
         }
         .padding(.horizontal, 16)
@@ -700,13 +700,13 @@ struct LibraryTile: View {
         if let number {
             Text("\(number)")
                 .font(.caption.weight(.bold).monospacedDigit())
-                .foregroundStyle(Palette.exportInk)
+                .foregroundStyle(Palette.accentInk)
                 .frame(width: 22, height: 22)
                 .background(Palette.accent, in: Circle())
         } else if count > 0 {
             Text("×\(count)")
                 .font(.caption.weight(.bold).monospacedDigit())
-                .foregroundStyle(Palette.exportInk)
+                .foregroundStyle(Palette.accentInk)
                 .padding(.horizontal, 6)
                 .frame(minWidth: 22, minHeight: 22)
                 .background(Palette.accent, in: Capsule())

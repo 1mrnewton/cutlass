@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 
 use crate::folder::read_existing;
 use crate::json::parse_struct;
-use crate::projects::{copy_tree, unix_millis};
+use crate::projects::{claim_folder, copy_tree, unix_millis};
 use crate::{Folder, StoreError};
 
 /// The file that makes a project folder a template.
@@ -189,7 +189,7 @@ pub fn save_as_template_with(
         return Err(StoreError::NoSlots);
     }
     fs::create_dir_all(root).map_err(|error| io(root, &error))?;
-    let target = free_folder(root, name)?;
+    let target = new_folder(root, name)?;
     let made = (|| {
         copy_tree(project, &target)?;
         let mut copied = Folder::read(&target)?;
@@ -339,9 +339,8 @@ pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside
 pub fn use_template(template: &Path, projects: &Path) -> Result<PathBuf, StoreError> {
     let info = read_info(template)?;
     fs::create_dir_all(projects).map_err(|error| io(projects, &error))?;
-    let target = free_folder(projects, &info.name)?;
+    let target = new_folder(projects, &info.name)?;
     let made = (|| {
-        fs::create_dir_all(&target).map_err(|error| io(&target, &error))?;
         let inside = template_inside(template, &target)?;
         let now = unix_millis();
         let mut draft = Draft::empty(format!("project-{now}"));
@@ -475,9 +474,9 @@ fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreErr
     Ok(())
 }
 
-/// The first free folder under `root` for `name`: the name made safe for
-/// a folder, then "… 2", "… 3", ….
-pub(crate) fn free_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError> {
+/// Make the first free folder under `root` for `name`: the name made safe
+/// for a folder, then "… 2", "… 3", …. It is empty and the caller's own.
+pub(crate) fn new_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError> {
     let stem: String = name
         .chars()
         .map(|c| {
@@ -490,19 +489,14 @@ pub(crate) fn free_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError
         .collect();
     let stem = stem.trim().trim_start_matches('.').trim();
     let stem = if stem.is_empty() { "Template" } else { stem };
-    (1..100_000)
-        .map(|index| {
-            if index == 1 {
-                root.join(stem)
-            } else {
-                root.join(format!("{stem} {index}"))
-            }
-        })
-        .find(|path| !path.exists())
-        .ok_or_else(|| StoreError::Io {
-            path: root.to_path_buf(),
-            message: "no free name for the folder".to_owned(),
-        })
+    claim_folder(root, |index| {
+        if index == 1 {
+            stem.to_owned()
+        } else {
+            format!("{stem} {index}")
+        }
+    })
+    .map(|(_, path)| path)
 }
 
 fn free_file(folder: &Path, name: &str) -> PathBuf {

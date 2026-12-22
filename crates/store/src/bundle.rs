@@ -18,7 +18,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
-use crate::templates::{free_folder, listed_template};
+use crate::projects::claim_folder;
+use crate::templates::{TEMPLATE_FILE, listed_template, new_folder};
 
 /// A shared template's file extension.
 pub const BUNDLE_EXTENSION: &str = "cutlassb";
@@ -96,10 +97,9 @@ pub fn install_bundle(file: &Path, root: &Path) -> Result<PathBuf, StoreError> {
         message: message.to_owned(),
     };
     fs::create_dir_all(root).map_err(|error| io(root, &error))?;
-    let aside = (0..1000)
-        .map(|index| root.join(format!(".installing-{}-{index}", std::process::id())))
-        .find(|path| !path.exists())
-        .ok_or_else(|| refused("no free folder to unpack into"))?;
+    let (_, aside) = claim_folder(root, |index| {
+        format!(".installing-{}-{index}", std::process::id())
+    })?;
     let unpacked = (|| {
         let mut input = fs::File::open(file).map_err(|error| io(file, &error))?;
         let mut info: Option<BundleInfo> = None;
@@ -166,14 +166,34 @@ pub fn install_bundle(file: &Path, root: &Path) -> Result<PathBuf, StoreError> {
         } else {
             listed.name
         };
-        let target = free_folder(root, &name)?;
-        fs::rename(&aside, &target).map_err(|error| io(&target, &error))?;
+        let target = new_folder(root, &name)?;
+        if let Err(error) = move_into(&aside, &target) {
+            let _ = fs::remove_dir_all(&target);
+            return Err(error);
+        }
         Ok(target)
     })();
     if unpacked.is_err() {
         let _ = fs::remove_dir_all(&aside);
     }
     unpacked
+}
+
+/// Move everything in `from` into the claimed, empty folder `to`, and
+/// remove `from`. A folder cannot be renamed onto one that exists on every
+/// system. The template file goes last, so the gallery never lists a
+/// template that is still arriving.
+fn move_into(from: &Path, to: &Path) -> Result<(), StoreError> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(from).map_err(|error| io(from, &error))? {
+        names.push(entry.map_err(|error| io(from, &error))?.file_name());
+    }
+    names.sort_by_key(|name| name == TEMPLATE_FILE);
+    for name in names {
+        let target = to.join(&name);
+        fs::rename(from.join(&name), &target).map_err(|error| io(&target, &error))?;
+    }
+    fs::remove_dir(from).map_err(|error| io(from, &error))
 }
 
 /// Whether `path` names a shared template file by its extension.

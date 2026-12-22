@@ -2683,7 +2683,10 @@ mod tests {
                 ],
             )
             .unwrap_err();
-        assert!(matches!(error, FfiError::Edit(EditError::MissingTrack)));
+        assert!(matches!(
+            error,
+            FfiError::Edit(EditError::MissingTrack { .. })
+        ));
         assert_eq!(host.draft(), &before);
         assert_eq!(host.revision(), 0);
         host.save().unwrap();

@@ -13,6 +13,17 @@ fn default_ceiling() -> Option<f32> {
     Some(cutlass_model::Mastering::DEFAULT_CEILING)
 }
 
+/// Which clips [`Request::ReplaceMediaEverywhere`] reaches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplaceScope {
+    /// The clip's group, and what the compound clips in it hold.
+    Group,
+    /// The whole project, inside compound clips too.
+    #[default]
+    Project,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportedMedium {
@@ -1464,6 +1475,15 @@ pub enum Request {
     ReplaceMedia {
         segment_id: SegmentId,
         material_id: MaterialId,
+    },
+    /// Play `material_id` in every clip of `scope` that plays the same file
+    /// as `segment_id`, in place of it. Each clip keeps its edits and its
+    /// own place in the media.
+    ReplaceMediaEverywhere {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        #[serde(default)]
+        scope: ReplaceScope,
     },
     /// Point a material at the file stored at `path`, for media that has
     /// moved. Every clip of the material plays the new file in place of

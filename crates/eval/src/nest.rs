@@ -605,6 +605,63 @@ mod tests {
     }
 
     #[test]
+    fn a_group_on_a_coloured_canvas_shows_what_is_under_it() {
+        use cutlass_session::{Request, Session};
+
+        let mut draft = Draft::empty("d");
+        draft.canvas_config.width = 32;
+        draft.canvas_config.height = 32;
+        let mut session = Session::open(draft);
+        let shape = |id: &str, size: f64, color: &str| {
+            [
+                Request::AddShape {
+                    track_id: format!("row-{id}").as_str().into(),
+                    segment_id: id.into(),
+                    material_id: format!("{id}-shape").as_str().into(),
+                    start: Micros(0),
+                    duration: Micros(1_000_000),
+                    kind: cutlass_model::ShapeKind::Rectangle,
+                },
+                Request::SetShapeSize {
+                    segment_id: id.into(),
+                    width: size,
+                    height: size,
+                },
+                Request::SetShapeFill {
+                    segment_id: id.into(),
+                    color: color.to_owned(),
+                    opacity: 1.0,
+                },
+            ]
+        };
+        let mut edit = vec![Request::SetCanvasBackground {
+            color: "#00ff00".to_owned(),
+        }];
+        edit.extend(shape("under", 24.0, "#0000ff"));
+        edit.extend(shape("over", 8.0, "#ff0000"));
+        session.apply(0, &edit).unwrap();
+        let apart = pixels(session.draft(), 0);
+        session
+            .apply(
+                1,
+                &[Request::CreateCompound {
+                    segment_ids: vec!["over".into()],
+                    segment_id: "group".into(),
+                    material_id: "group-draft".into(),
+                }],
+            )
+            .unwrap();
+        let grouped = pixels(session.draft(), 0);
+        let at = |pixels: &[u8], x: usize, y: usize| {
+            <[u8; 4]>::try_from(&pixels[(y * 32 + x) * 4..][..4]).unwrap()
+        };
+        assert_eq!(at(&grouped, 16, 16), [255, 0, 0, 255], "the grouped shape");
+        assert_eq!(at(&grouped, 7, 7), [0, 0, 255, 255], "the shape under it");
+        assert_eq!(at(&grouped, 1, 1), [0, 255, 0, 255], "the canvas");
+        assert_eq!(grouped, apart);
+    }
+
+    #[test]
     fn a_nested_draft_is_the_child_picture() {
         let child = painted("child", &[("0xFFFF0000", 0, 1_000)]);
         let draft = compound(

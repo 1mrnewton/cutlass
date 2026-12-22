@@ -13,7 +13,7 @@ pub fn set_track_attribute(
     }
     {
         let Some(track) = draft.tracks.iter_mut().find(|track| &track.id == track_id) else {
-            return Err(EditError::MissingTrack);
+            return Err(EditError::missing_track(track_id));
         };
         if on {
             track.attribute.0 |= bit;
@@ -119,7 +119,7 @@ fn new_lane(draft: &Draft, track_id: &TrackId, kind: &TrackType) -> Result<Track
 /// then removes dependents on other lanes.
 pub fn remove_track(draft: &mut Draft, track_id: &TrackId) -> Result<(), EditError> {
     let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) else {
-        return Err(EditError::MissingTrack);
+        return Err(EditError::missing_track(track_id));
     };
     if track.is_main() {
         return Err(EditError::MainTrack);
@@ -140,7 +140,7 @@ pub fn remove_track(draft: &mut Draft, track_id: &TrackId) -> Result<(), EditErr
 /// Name a lane. A blank name gives the lane back its default name.
 pub fn rename_track(draft: &mut Draft, track_id: &TrackId, name: &str) -> Result<(), EditError> {
     let Some(track) = draft.tracks.iter_mut().find(|track| &track.id == track_id) else {
-        return Err(EditError::MissingTrack);
+        return Err(EditError::missing_track(track_id));
     };
     let name = name.trim();
     track.name = name.to_owned();
@@ -215,7 +215,7 @@ pub(crate) fn wrong_row(kind: &TrackType, wants: &TrackType) -> EditError {
 
 #[cfg(test)]
 mod tests {
-    use cutlass_model::{Micros, Segment, TimeRange, TrackId, TrackType};
+    use cutlass_model::{Micros, Segment, ShapeKind, TimeRange, TrackId, TrackType};
 
     use super::{EditError, insert_track, lane_fits};
     use crate::Session;
@@ -413,6 +413,44 @@ mod tests {
     }
 
     #[test]
+    fn lanes_made_and_emptied_in_one_edit_go_as_they_do_in_two() {
+        let make: Vec<Request> = ["a", "b", "c"]
+            .iter()
+            .map(|id| Request::AddShape {
+                track_id: TrackId::new(format!("row-{id}")),
+                segment_id: (*id).into(),
+                material_id: format!("{id}-shape").as_str().into(),
+                start: Micros(0),
+                duration: Micros(1_000_000),
+                kind: ShapeKind::Rectangle,
+            })
+            .chain([Request::InsertTrack {
+                track_id: TrackId::new("spare"),
+                kind: TrackType::Text,
+            }])
+            .collect();
+        let group = Request::CreateCompound {
+            segment_ids: ["a", "b", "c"].iter().map(|id| (*id).into()).collect(),
+            segment_id: "group".into(),
+            material_id: "group-draft".into(),
+        };
+        let (mut two, main) = open();
+        two.apply(0, &make).unwrap();
+        two.apply(1, std::slice::from_ref(&group)).unwrap();
+        let (mut one, _) = open();
+        one.apply(0, &[make, vec![group]].concat()).unwrap();
+
+        assert_eq!(one.draft().tracks, two.draft().tracks);
+        let ids: Vec<&str> = one
+            .draft()
+            .tracks
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect();
+        assert_eq!(ids, ["spare", "group-video", main.as_str()]);
+    }
+
+    #[test]
     fn a_repeated_track_id_leaves_the_draft() {
         let (mut session, _) = open();
         let error = session
@@ -578,7 +616,7 @@ mod tests {
             session
                 .apply(1, &[remove(&TrackId::new("gone"))])
                 .unwrap_err(),
-            EditError::MissingTrack
+            EditError::MissingTrack { id: "gone".into() }
         );
         session
             .apply(

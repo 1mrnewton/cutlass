@@ -11,6 +11,8 @@ use cutlass_model::{Draft, MaterialId, Micros, Segment, SegmentId, TimeRange, Tr
 use cutlass_session::{EditError, Request, Session};
 use serde_json::Value;
 
+use crate::notes::notes;
+
 /// A compact read of the open draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DraftQuery {
@@ -388,12 +390,30 @@ pub struct ApplyInput {
 }
 
 /// The revision after a combo and whether that combo was committed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplyResult {
     /// The revision the combo reached, or the current revision when nothing ran.
     pub revision: u64,
     /// Set when the combo was written onto the session.
     pub committed: bool,
+    /// What the combo did that the caller may not have meant, such as a
+    /// clip the main track moved to close a gap.
+    pub notes: Vec<String>,
+}
+
+impl fmt::Display for ApplyResult {
+    /// The revision and whether it is written, then a line for each note.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "revision={} committed={}",
+            self.revision, self.committed
+        )?;
+        for note in &self.notes {
+            write!(formatter, "\nnote: {note}")?;
+        }
+        Ok(())
+    }
 }
 
 /// Why a draft tool did not return a view or commit a combo.
@@ -613,7 +633,7 @@ impl DraftTools {
             && let Some(kept) = self.idempotent.get(key)
         {
             if kept.expected_revision == expected_revision && kept.requests == requests {
-                return Ok(kept.result);
+                return Ok(kept.result.clone());
             }
             return Err(DraftError::RequestIdReused { id: key.clone() });
         }
@@ -629,7 +649,7 @@ impl DraftTools {
                 Committed {
                     expected_revision,
                     requests,
-                    result,
+                    result: result.clone(),
                 },
             );
         }
@@ -658,6 +678,16 @@ impl DraftTools {
         requests: &[Request],
         mode: ApplyMode,
     ) -> Result<ApplyResult, DraftError> {
+        if expected == self.session.revision()
+            && let Some((index, cause)) = self.session.short_source(requests)
+        {
+            return Err(DraftError::RequestFailed {
+                index,
+                name: requests.get(index).map_or("place", request_name),
+                cause,
+                missing: Box::default(),
+            });
+        }
         match mode {
             ApplyMode::DryRun => {
                 preview(&self.session, expected, requests, self.follow_up.as_ref())
@@ -691,6 +721,7 @@ impl DraftTools {
                 Ok(ApplyResult {
                     revision,
                     committed: !requests.is_empty(),
+                    notes: notes(self.session.draft(), requests),
                 })
             }
             Err(error) => Err(explain(&self.session, expected, requests, error)),
@@ -859,6 +890,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::KeyPose { .. } => "key_pose",
         Request::Import { .. } => "import",
         Request::ReplaceMedia { .. } => "replace_media",
+        Request::ReplaceMediaEverywhere { .. } => "replace_media_everywhere",
         Request::LinkMedia { .. } => "link_media",
         Request::CreateCompound { .. } => "create_compound",
         Request::Ungroup { .. } => "ungroup",
@@ -1312,17 +1344,19 @@ fn preview(
                 Some(follow) if !requests.is_empty() => (follow.0)(session.draft(), clone.draft()),
                 _ => Vec::new(),
             };
-            if more.is_empty() {
+            let revision = if more.is_empty() {
                 revision
             } else {
                 clone.fold(revision, &more).unwrap_or(revision)
-            }
+            };
+            (revision, notes(clone.draft(), requests))
         })
     };
     match outcome {
-        Ok(revision) => Ok(ApplyResult {
+        Ok((revision, notes)) => Ok(ApplyResult {
             revision,
             committed: false,
+            notes,
         }),
         Err(error) => Err(explain(session, expected, requests, error)),
     }
@@ -1541,7 +1575,8 @@ mod tests {
         let mut lines = clip.lines();
         assert_eq!(
             lines.next().unwrap(),
-            "revision=1 segment=a track=main kind=video material=media start=0 duration=1000000"
+            "revision=1 segment=a track=main kind=video material=media start=0 duration=1000000 \
+             source_start=0 source_duration=1000000"
         );
         // Only what differs from a plain clip is listed.
         let set: Value =
@@ -1922,10 +1957,60 @@ mod tests {
         assert_eq!(segment.material_id, MaterialId::new("media"));
         assert_eq!(segment.start, Micros(0));
         assert_eq!(segment.duration, Micros(1_000_000));
-        assert_eq!(segment.source_start, None);
-        assert_eq!(segment.source_duration, None);
+        assert_eq!(segment.source_start, Some(Micros(0)));
+        assert_eq!(segment.source_duration, Some(Micros(1_000_000)));
         assert!(view.to_string().contains("revision=1"));
         assert!(view.to_string().contains("kind=video"));
+    }
+
+    /// A 40 ms source range on a half-second clip used to draw black.
+    #[test]
+    fn a_source_range_too_short_for_its_clip_is_refused_by_its_place() {
+        let (mut tools, track) = open_tools();
+        let mut short = Segment::new("b", "media", TimeRange::new(1_000_000, 500_000));
+        short.source_range = Some(TimeRange::new(0, 40_000));
+        let place_short = Request::Place {
+            track_id: track.clone(),
+            segment: Box::new(short),
+        };
+        let before = tools.session().draft().clone();
+        for mode in [ApplyMode::DryRun, ApplyMode::Commit] {
+            let error = tools
+                .apply(apply_input(
+                    None,
+                    0,
+                    vec![
+                        place(&track, "a", 0, 1_000_000),
+                        place_short.clone(),
+                        place(&track, "c", 1_500_000, 1_000_000),
+                    ],
+                    mode,
+                ))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.starts_with("request 1 place failed: clip \"b\" would run out"),
+                "{error}"
+            );
+            assert!(error.contains("is 40000 microseconds (0.04 s)"), "{error}");
+            assert_eq!(tools.session().draft(), &before);
+        }
+        // Slowed in the same combo, its range lasts the clip.
+        let slowed = tools.apply(apply_input(
+            None,
+            0,
+            vec![
+                place_short,
+                Request::SetConstantSpeed {
+                    segment_id: SegmentId::new("b"),
+                    speed: 0.08,
+                },
+            ],
+            ApplyMode::Commit,
+        ));
+        assert!(slowed.is_ok(), "{slowed:?}");
+        let clip = &tools.session().draft().tracks[0].segments[0];
+        assert_eq!(clip.target.duration, Micros(500_000));
     }
 
     #[test]
@@ -1970,8 +2055,8 @@ mod tests {
         assert_eq!(segment.material_id, MaterialId::new("media"));
         assert_eq!(segment.start, Micros(250_000));
         assert_eq!(segment.duration, Micros(750_000));
-        assert_eq!(segment.source_start, None);
-        assert_eq!(segment.source_duration, None);
+        assert_eq!(segment.source_start, Some(Micros(0)));
+        assert_eq!(segment.source_duration, Some(Micros(750_000)));
         let text = view.to_string();
         assert!(text.contains("revision=1"));
         assert!(text.contains("segment=a"));
@@ -2228,6 +2313,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().revision(), 1);
@@ -2401,6 +2487,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: false,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().revision(), 0);
@@ -2421,6 +2508,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().draft().tracks[0].segments.len(), 1);
@@ -2439,6 +2527,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         // The same combo again, as after a lost answer: not written twice.
@@ -2498,6 +2587,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().draft().tracks[0].segments.len(), 1);
@@ -2552,6 +2642,7 @@ mod tests {
             ApplyResult {
                 revision: 0,
                 committed: false,
+                notes: Vec::new(),
             }
         );
         let preview = tools
@@ -2562,6 +2653,7 @@ mod tests {
             ApplyResult {
                 revision: 0,
                 committed: false,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().revision(), 0);

@@ -100,7 +100,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::RevisionMismatch { expected, actual } => {
             format!("revision {expected} is not the open revision {actual}")
         }
-        EditError::MissingTrack => "the track is not on the draft".to_owned(),
+        EditError::MissingTrack { .. } => "the track is not on the draft".to_owned(),
         EditError::MissingSegment => "the segment is not on the draft".to_owned(),
         EditError::DuplicateSegment { .. } => {
             "the segment id is empty or already on the draft".to_owned()
@@ -255,6 +255,14 @@ fn edit_cause(error: &EditError) -> String {
         EditError::Mastering => {
             "the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS".to_owned()
         }
+        EditError::ShortSource { .. } => {
+            "the clip's source range is shorter than the clip".to_owned()
+        }
+        EditError::FreezeRange { .. } => {
+            "the held frame is outside the part of the media the clip plays".to_owned()
+        }
+        EditError::ShortMedia { .. } => "the new media is too short for a clip".to_owned(),
+        EditError::NoGroup { .. } => "the clip is in no group".to_owned(),
         EditError::TooLong => "a clip would end past 24 hours".to_owned(),
         EditError::NothingToSlip => "that clip has no media to slip".to_owned(),
     }

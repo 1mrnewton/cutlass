@@ -63,7 +63,7 @@ pub fn lift(draft: &mut Draft, lift: &Lift<'_>) -> Result<(), EditError> {
         .tracks
         .iter()
         .find(|track| &track.id == lift.track_id)
-        .ok_or(EditError::MissingTrack)?;
+        .ok_or_else(|| EditError::missing_track(lift.track_id))?;
     ensure_unlocked(lane.attribute)?;
     if !matches!(lane.kind, TrackType::Video) {
         return Err(EditError::LaneKind);

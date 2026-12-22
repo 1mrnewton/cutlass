@@ -735,12 +735,7 @@ where
                 check_imports(&mut self.media, &mut input.requests)?;
                 self.draft.apply(input)
             }
-            .map(|result| {
-                format!(
-                    "revision={} committed={}",
-                    result.revision, result.committed
-                )
-            })
+            .map(|result| result.to_string())
             .map_err(ToolError::Draft),
             Invocation::DraftUndo { expected } => {
                 same_revision(&self.draft, expected)?;

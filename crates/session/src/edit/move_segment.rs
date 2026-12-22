@@ -20,7 +20,7 @@ pub fn move_segment(
         .tracks
         .iter()
         .position(|track| &track.id == track_id)
-        .ok_or(EditError::MissingTrack)?;
+        .ok_or_else(|| EditError::missing_track(track_id))?;
     ensure_unlocked(draft.tracks[from_index].attribute)?;
     ensure_unlocked(draft.tracks[to_index].attribute)?;
     super::lane::check(draft, &draft.tracks[to_index], &segment, start)?;
@@ -37,7 +37,7 @@ pub fn move_segment(
         .tracks
         .iter()
         .position(|track| &track.id == track_id)
-        .ok_or(EditError::MissingTrack)?;
+        .ok_or_else(|| EditError::missing_track(track_id))?;
     let packed = super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[dest_index]);
     let index = super::magnet::insert_at(
         &draft.tracks[dest_index].segments,

@@ -187,6 +187,9 @@ pub fn create_compound(
     inside.id = material_id.as_str().into();
     inside.name = COMPOUND_NAME.to_owned();
     inside.relationships.clear();
+    // The canvas colour stays the project's: inside the compound it would
+    // fill the picture and hide what is under it.
+    inside.canvas_config.background = None;
     // The clips keep their gaps inside, even on the main row.
     inside.config.maintrack_adsorb = false;
     inside.duration = Micros(finish - start);
@@ -596,6 +599,25 @@ mod tests {
             segment_id: "nest".into(),
             material_id: "inside".into(),
         }
+    }
+
+    #[test]
+    fn the_canvas_colour_stays_the_projects() {
+        let mut session = session();
+        session
+            .apply(
+                0,
+                &[Request::SetCanvasBackground {
+                    color: "#102030".to_owned(),
+                }],
+            )
+            .unwrap();
+        session.apply(1, &[create()]).unwrap();
+        let draft = session.draft();
+        assert_eq!(draft.canvas_config.background.as_deref(), Some("#102030"));
+        let inside = draft.materials.drafts[0].draft.as_deref().unwrap();
+        assert_eq!(inside.canvas_config.background, None);
+        assert_eq!(inside.canvas_config.width, draft.canvas_config.width);
     }
 
     fn ids(track: &Track) -> Vec<(String, i64, i64)> {

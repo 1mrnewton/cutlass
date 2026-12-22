@@ -44,6 +44,7 @@ mod subject;
 mod text;
 mod track;
 mod transition;
+mod worked;
 
 pub use audio::{AudioError, MixWindow, audio_slice};
 pub use clean_voice::{VOICE_MODEL, VoiceAsk, VoiceAskError, VoiceClean, isolate_ask, voice_ask};

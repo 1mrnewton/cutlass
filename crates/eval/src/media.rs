@@ -42,6 +42,7 @@ use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample, rgba_len};
 
 use crate::canvas::{Backdrop, cover, image_backdrop, over_backdrop, segment_backdrop};
 use crate::gpu::{GpuBackdrop, GpuLayer, GpuSource, YuvSamples};
+use crate::worked::{Work, WorkedPhotos};
 
 pub(crate) mod solid;
 
@@ -193,6 +194,11 @@ pub struct OpenClips {
     reframes: HashMap<SegmentId, Arc<crate::reframe::Reframed>>,
     /// Retouched clips' kept faces, by segment.
     faces: HashMap<SegmentId, Arc<crate::retouch::Faced>>,
+    /// Photos with their own work done, shared with the compounds' clips.
+    worked: Arc<WorkedPhotos>,
+    /// These are a compound's clips: its parent's revisions are the ones
+    /// `worked` follows.
+    nested: bool,
     /// The finder these clips use in place of the process's, if any.
     finder: Option<Arc<dyn crate::subject::SubjectFinder>>,
 }
@@ -222,6 +228,8 @@ impl OpenClips {
             steadies: HashMap::new(),
             reframes: HashMap::new(),
             faces: HashMap::new(),
+            worked: Arc::default(),
+            nested: false,
             finder: None,
         }
     }
@@ -248,6 +256,7 @@ impl OpenClips {
         self.kept.clear();
         self.kept_nests.clear();
         self.nests.clear();
+        self.worked.clear();
     }
 
     /// The longest edge a photo's picture is made at.
@@ -320,6 +329,7 @@ impl OpenClips {
         self.steadies.clear();
         self.reframes.clear();
         self.faces.clear();
+        self.worked.clear();
         self.draft = None;
         self.revision = 0;
         self.bound = false;
@@ -515,6 +525,7 @@ impl OpenClips {
         let root = self.root.clone();
         let patient = self.patient;
         let still_edge = self.still_edge;
+        let worked = Arc::clone(&self.worked);
         if !self.nests.contains_key(id)
             && let Some(kept) = self.kept_nests.remove(id)
         {
@@ -528,6 +539,8 @@ impl OpenClips {
             child.set_patient(patient);
         }
         child.set_still_edge(still_edge);
+        child.nested = true;
+        child.worked = worked;
         child
     }
 
@@ -614,6 +627,9 @@ impl OpenClips {
         self.texts.clear();
         self.captions.clear();
         self.lotties.clear();
+        if !self.nested {
+            self.worked.next_revision();
+        }
         self.draft = Some(draft.id.clone());
         self.revision = revision;
         self.bound = true;
@@ -834,6 +850,8 @@ pub(crate) struct Placed<'a> {
     /// What finds the clip's subject for the body effects bound to it, and
     /// how it is cut.
     subject: Option<(MatteFrom<'a>, Box<cutlass_effects::Matting>)>,
+    /// Where a photo's worked picture is kept.
+    worked: &'a WorkedPhotos,
 }
 
 /// `camera` is the camera clip seeing the canvas, `None` for the default;
@@ -1314,6 +1332,7 @@ pub(crate) fn video_layers<'a>(
                 retouch,
                 matte,
                 subject,
+                worked: &clips.worked,
             },
         });
     }
@@ -1405,6 +1424,7 @@ fn placed_alone<'a>(
         retouch,
         matte,
         subject,
+        worked: &clips.worked,
     })
 }
 
@@ -1550,9 +1570,12 @@ impl PictureSource for Placed<'_> {
         };
         match picture {
             Picture::Cpu(bytes) => {
-                let (bytes, display) = self.retouched(bytes);
-                let (bytes, display) = self.relit(bytes, display, time);
-                let (bytes, display) = self.cut_out(bytes, display, time);
+                let still = matches!(self.source.decoded_at(time), Ok(DecodedFrame::Still(_)));
+                let (bytes, display) = if still {
+                    self.worked_photo(bytes, time)
+                } else {
+                    self.worked(bytes, time)
+                };
                 finish_picture(
                     (self.width, self.height),
                     bytes,
@@ -1569,6 +1592,49 @@ impl PictureSource for Placed<'_> {
 }
 
 impl Placed<'_> {
+    /// The decoded `picture` with the clip's own work at `time` done:
+    /// touched up, lit, then cut out. The turn is what is left to turn it
+    /// by, none once any of that is done.
+    fn worked(&self, picture: CpuBytes, time: Micros) -> (CpuBytes, DisplayQuarter) {
+        let (picture, display) = self.retouched(picture);
+        let (picture, display) = self.relit(picture, display, time);
+        self.cut_out(picture, display, time)
+    }
+
+    /// As [`Self::worked`], for a photo's one `picture`: done once and
+    /// kept for as long as the photo, its work, its depth and its matte
+    /// stay what they are.
+    fn worked_photo(&self, picture: CpuBytes, time: Micros) -> (CpuBytes, DisplayQuarter) {
+        let decoded = |video: &VideoSource| {
+            let frame = video.decoded_at(time).ok()?;
+            Some(frame.on_cpu().ok()?.into_owned())
+        };
+        let work = Work {
+            photo: picture.clone(),
+            retouch: self.retouch.clone(),
+            light: self
+                .relight
+                .as_ref()
+                .and_then(|(depth, lit)| Some((decoded(depth)?, lit.clone()))),
+            cut: self.matte.as_ref().and_then(|(matte, matting)| {
+                let frame = match matte {
+                    MatteFrom::Made(video) => decoded(video)?,
+                    MatteFrom::Live(live) => DecodedFrame::Still(live.matte(self.source, time)?),
+                };
+                Some((frame, matting.clone()))
+            }),
+        };
+        let plain = (picture.clone(), self.source.display());
+        if work.is_none() {
+            return plain;
+        }
+        let made = self.worked.picture(work, || {
+            let (made, display) = self.worked(picture, time);
+            orient(made, display)
+        });
+        made.map_or(plain, |made| (made, DisplayQuarter::Zero))
+    }
+
     /// The decoded `picture` and its display turn, or, when the clip is
     /// retouched, the picture turned upright with its faces touched up,
     /// with no turn left.
@@ -1675,13 +1741,14 @@ impl Placed<'_> {
             retouch: None,
             matte: Some((*video, matting.as_ref().clone())),
             subject: None,
+            worked: self.worked,
         };
         cut.decoded_matte(time)?;
         cut.gpu(time).or_else(|| cut.on_cpu(time))
     }
 
     /// This clip drawn on the CPU as one canvas picture, for a clip the
-    /// GPU path does not draw, such as a photo.
+    /// GPU path does not draw; see [`Self::gpu`].
     fn on_cpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {
         match self.sample(time) {
             Sample::Ready(Picture::Cpu(picture)) => Some(vec![GpuLayer::canvas(picture)]),
@@ -1705,6 +1772,7 @@ impl Placed<'_> {
             retouch: None,
             matte: None,
             subject: None,
+            worked: self.worked,
         };
         let layers = whole
             .gpu(time)
@@ -1726,8 +1794,9 @@ impl Placed<'_> {
     /// that is not 8-bit 4:2:0, one whose matrix is not BT.709, BT.601 or
     /// BT.2020, one whose tags the color crate does not map, a crop
     /// quad that is not a parallelogram, an image backdrop, or the blur of
-    /// a relit or cut-out clip. The caller then uses the CPU picture. A
-    /// relit clip whose depth is decoded, or a cut-out clip whose matte is,
+    /// a photo or of a relit or cut-out clip. The caller then uses the CPU
+    /// picture. A photo is drawn with its own work already done. A relit
+    /// clip whose depth is decoded, or a cut-out clip whose matte is,
     /// is drawn upright on its own canvas, lit and cut there.
     /// See [`depth_row`]: the picture as decoded, turned and cropped.
     pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
@@ -1753,27 +1822,21 @@ impl Placed<'_> {
             // under the clip, so a video over it stays on the GPU.
             Backdrop::Image(image) => (Some(GpuLayer::canvas_picture(image.clone())), None),
         };
-        let (source, width, height) = match self.source.decoded_at(time).ok()? {
+        // `done` is whether the clip's own work is already in the picture.
+        let (source, (width, height), display, done) = match self.source.decoded_at(time).ok()? {
             // A still is the RGBA its CPU path draws, converted once and
-            // kept by its source: placed on the GPU, a drag no longer
-            // reads it again for every canvas pixel each frame, up to 64
-            // reads a pixel for a picture larger than the canvas. Its
-            // blurred backdrop, relighting and matte cut stay the CPU's: an
-            // RGBA layer has no backdrop, and the GPU passes are checked
-            // against the CPU for video only.
-            DecodedFrame::Still(_) => {
-                if blur.is_some()
-                    || self.relight.is_some()
-                    || self.retouch.is_some()
-                    || self.matte.is_some()
-                {
+            // kept by its source, or with its touch-up, light and cut done
+            // once and kept: placed on the GPU, a drag no longer reads it
+            // again for every canvas pixel each frame, up to 64 reads a
+            // pixel for a picture larger than the canvas. Its blurred
+            // backdrop stays the CPU's: an RGBA layer has none.
+            DecodedFrame::Still(picture) => {
+                if blur.is_some() {
                     return None;
                 }
-                let Picture::Cpu(picture) = self.source.picture_at(time).ok()? else {
-                    return None;
-                };
-                let (width, height) = (picture.width(), picture.height());
-                (GpuSource::Rgba(picture), width, height)
+                let (picture, display) = self.worked_photo(picture, time);
+                let size = (picture.width(), picture.height());
+                (GpuSource::Rgba(picture), size, display, true)
             }
             frame => {
                 let gpu = gpu_samples(frame)?;
@@ -1788,10 +1851,9 @@ impl Placed<'_> {
                     samples,
                     tone,
                 };
-                (source, width, height)
+                (source, (width, height), self.source.display(), false)
             }
         };
-        let display = self.source.display();
         let oriented = match display {
             DisplayQuarter::Zero | DisplayQuarter::Half => (width, height),
             DisplayQuarter::Clockwise90 | DisplayQuarter::Clockwise270 => (height, width),
@@ -1814,16 +1876,17 @@ impl Placed<'_> {
             opacity: f64::from(self.transform.opacity) / 255.0,
         };
         let mut layers: Vec<GpuLayer> = backdrop.into_iter().collect();
-        let lit = self.lit_depth(time);
-        let matte = self.decoded_matte(time);
-        if lit.is_some() || matte.is_some() || self.retouch.is_some() {
+        let retouch = self.retouch.as_ref().filter(|_| !done);
+        let lit = if done { None } else { self.lit_depth(time) };
+        let matte = if done { None } else { self.decoded_matte(time) };
+        if lit.is_some() || matte.is_some() || retouch.is_some() {
             // A blurred backdrop is a copy of the touched-up, lit or cut
             // picture: the CPU's.
             if blur.is_some() {
                 return None;
             }
             let mut passes = Vec::new();
-            if let Some(retouch) = &self.retouch {
+            if let Some(retouch) = retouch {
                 passes.push(GpuLayer {
                     source: GpuSource::Retouch(Box::new(retouch.clone())),
                     placement: Placement::canvas(oriented.0, oriented.1),

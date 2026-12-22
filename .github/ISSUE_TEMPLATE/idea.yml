@@ -1,0 +1,43 @@
+name: Idea
+description: Something you wish Cutlass could do. No technical knowledge needed
+title: "[idea] "
+labels: ["feature", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One idea per form, please. A quick search of the open issues first helps too: someone may have asked already.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What were you trying to make?
+      description: The video, or the part of it, that was hard or impossible.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: How you imagine it working. A sketch or a screenshot is welcome.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where do you use Cutlass?
+      multiple: true
+      options:
+        - Mac
+        - Windows
+        - Linux
+        - iPhone or iPad
+        - Android
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today?
+      description: Another app, a workaround, or not at all.
+    validations:
+      required: false

@@ -21946,15 +21946,39 @@ mod tests {
         let temp = Temp::new();
         let picture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../crates/engine/fixtures/pattern.png");
-        export_still(&temp.path, &picture);
+        export_still(&temp.path, &picture, 0);
+
+        // The preview reads a picture this wide at its own smaller size, so
+        // the full size the export draws comes out a few levels apart. Hard
+        // edges show it; a smooth picture is the same at both sizes.
+        let large_dir = Temp::new();
+        std::fs::create_dir_all(&large_dir.path).unwrap();
+        let large = large_dir.path.join("large.png");
+        let side = cutlass_playback::PREVIEW_STILL_EDGE + 448;
+        image::RgbImage::from_fn(side, side / 2, |x, y| {
+            let band = if (x / 101 + y / 67) % 2 == 0 { 100 } else { 0 };
+            let part = |at: u32, of: u32| u8::try_from(at * 155 / of + band).unwrap();
+            image::Rgb([part(x, side), part(y, side / 2), part(side - x, side)])
+        })
+        .save(&large)
+        .unwrap();
+        let apart = export_still(&large_dir.path.join("project"), &large, REDUCED_LEVELS);
+        assert!(apart > 0, "the preview read the large picture at full size");
 
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
         let Some(local) = smallest_png(&root) else {
             return;
         };
         let local_dir = Temp::new();
-        export_still(&local_dir.path, &local);
+        let (width, height) = image::image_dimensions(&local).unwrap();
+        let reduced = width.max(height) > cutlass_playback::PREVIEW_STILL_EDGE;
+        let levels = if reduced { REDUCED_LEVELS } else { 0 };
+        export_still(&local_dir.path, &local, levels);
     }
+
+    /// How far apart, in levels of 255, the preview and the export may draw a
+    /// picture larger than the preview reads. A 2946 pixel wide one was 7.
+    const REDUCED_LEVELS: u16 = 8;
 
     fn png_samples(bytes: &[u8]) -> (u32, u32, Vec<u16>) {
         assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]));
@@ -22041,7 +22065,9 @@ mod tests {
         assert_eq!(desktop.export_left_out(), None);
     }
 
-    fn export_still(dir: &Path, media: &Path) {
+    /// Export `media` on a small canvas and check every pixel is within
+    /// `levels` of the preview's. Returns the largest difference.
+    fn export_still(dir: &Path, media: &Path, levels: u16) -> u16 {
         let mut draft = Draft::empty("draft");
         draft.canvas_config.width = 16;
         draft.canvas_config.height = 16;
@@ -22072,6 +22098,7 @@ mod tests {
             .unwrap();
         let (width, height, samples) = png_samples(&std::fs::read(&destination).unwrap());
         assert_eq!((width, height), (preview.width * 30, preview.height * 30));
+        let mut worst = 0;
         for y in 0..height {
             for x in 0..width {
                 let sx = x * preview.width / width;
@@ -22079,17 +22106,21 @@ mod tests {
                 let from = usize::try_from((sy * preview.width + sx) * 4).unwrap();
                 let to = usize::try_from((y * width + x) * 4).unwrap();
                 let pixel = &preview.rgba[from..from + 4];
-                assert_eq!(
-                    samples[to..to + 4],
-                    [
-                        u16::from(pixel[0]),
-                        u16::from(pixel[1]),
-                        u16::from(pixel[2]),
-                        u16::from(pixel[3]),
-                    ]
+                let drawn = &samples[to..to + 4];
+                let apart = drawn
+                    .iter()
+                    .zip(pixel)
+                    .map(|(&out, &shown)| out.abs_diff(u16::from(shown)))
+                    .max()
+                    .unwrap();
+                assert!(
+                    apart <= levels,
+                    "at {x}, {y} the export drew {drawn:?} and the preview {pixel:?}"
                 );
+                worst = worst.max(apart);
             }
         }
+        worst
     }
 
     fn smallest_png(root: &Path) -> Option<PathBuf> {

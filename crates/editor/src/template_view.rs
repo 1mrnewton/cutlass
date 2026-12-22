@@ -30,7 +30,7 @@ pub struct SlotView {
     /// The material in the slot, for its thumbnail.
     pub material_id: String,
     /// The time in its file of the frame that stands for it: the cover
-    /// the author chose while it holds its sample, else its first frame.
+    /// the author chose while it holds its sample, else the first it plays.
     pub poster_at: Micros,
     /// Where its crop sits, for a filled slot that fills its box.
     pub framing: Option<SlotFraming>,
@@ -87,38 +87,7 @@ pub fn template_view(
         .into_iter()
         .filter_map(|place| {
             let count = place.len();
-            let slot = place.into_iter().next()?;
-            let segment = locate(inside, &slot.segment_id)?;
-            let material_id = segment.material_id.as_str().to_owned();
-            let video = match inside.materials.get(&material_id) {
-                Some(MaterialRef::Video(video)) => Some(video),
-                _ => None,
-            };
-            let stored = video.and_then(|video| file(video.path.as_str()));
-            let source = segment
-                .source_range
-                .as_ref()
-                .map_or(0, |range| range.start.0);
-            #[allow(clippy::cast_possible_truncation)]
-            let cover = (slot.cover.0 as f64 * segment.speed.max(0.0)) as i64;
-            let poster_at =
-                if slot.filled || video.is_some_and(|video| Medium::of(video) != Medium::Video) {
-                    Micros(0)
-                } else {
-                    Micros(source + cover)
-                };
-            let sound = video
-                .filter(|video| Medium::of(video) == Medium::Video)
-                .map(|_| segment.volume > 0.0);
-            Some(SlotView {
-                framing: slot_framing(inside, &slot.segment_id),
-                slot,
-                slots: count,
-                file: stored,
-                material_id,
-                poster_at,
-                sound,
-            })
+            slot_view(inside, place.into_iter().next()?, count, file)
         })
         .collect();
     let texts = template_texts(inside)
@@ -140,6 +109,61 @@ pub fn template_view(
         texts,
         music,
         flexible: material.template_rules.flexible,
+    })
+}
+
+/// Every slot of template clip `segment_id` on its own, in the order a
+/// person fills them, each as a place of one. Empty for any other clip.
+#[must_use]
+pub fn template_slot_views(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    file: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Vec<SlotView> {
+    let Some((_, inside)) = template_clip(draft, segment_id) else {
+        return Vec::new();
+    };
+    template_slots(inside)
+        .into_iter()
+        .filter_map(|slot| slot_view(inside, slot, 1, file))
+        .collect()
+}
+
+fn slot_view(
+    inside: &Draft,
+    slot: TemplateSlot,
+    slots: usize,
+    file: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Option<SlotView> {
+    let segment = locate(inside, &slot.segment_id)?;
+    let material_id = segment.material_id.as_str().to_owned();
+    let video = match inside.materials.get(&material_id) {
+        Some(MaterialRef::Video(video)) => Some(video),
+        _ => None,
+    };
+    let source = segment
+        .source_range
+        .as_ref()
+        .map_or(0, |range| range.start.0);
+    #[allow(clippy::cast_possible_truncation)]
+    let cover = (slot.cover.0 as f64 * segment.speed.max(0.0)) as i64;
+    let poster_at = if video.is_some_and(|video| Medium::of(video) != Medium::Video) {
+        Micros(0)
+    } else if slot.filled {
+        Micros(source)
+    } else {
+        Micros(source + cover)
+    };
+    Some(SlotView {
+        framing: slot_framing(inside, &slot.segment_id),
+        slots,
+        file: video.and_then(|video| file(video.path.as_str())),
+        material_id,
+        poster_at,
+        sound: video
+            .filter(|video| Medium::of(video) == Medium::Video)
+            .map(|_| segment.volume > 0.0),
+        slot,
     })
 }
 

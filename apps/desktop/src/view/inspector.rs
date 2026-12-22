@@ -22,7 +22,7 @@ use cutlass_model::{AnimType, Micros};
 use super::ViewState;
 
 /// The active tab color, and an on switch.
-pub(super) const ACCENT: Color32 = Color32::from_rgb(0x2a, 0xd4, 0xe0);
+pub(super) const ACCENT: Color32 = tokens::ACCENT;
 const PAGES: Color32 = tokens::INSET;
 const PAGE_ON: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
 pub(super) const BOX: Color32 = tokens::RAISED;
@@ -1962,7 +1962,7 @@ fn key_buttons(ui: &mut Ui, keys: &cutlass_editor::ClipKeys, playhead: Micros) -
                     c + Vec2::new(-6.0, 0.0),
                 ];
                 let (fill, edge) = if on {
-                    (tokens::EXPORT, tokens::EXPORT)
+                    (tokens::ACCENT, tokens::ACCENT)
                 } else {
                     (Color32::TRANSPARENT, color)
                 };
@@ -2062,7 +2062,7 @@ fn graph_row(ui: &mut Ui, keys: &cutlass_editor::ClipKeys) -> Option<Option<Stri
                 painter.rect_stroke(
                     rect,
                     CornerRadius::same(6),
-                    Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::EXPORT),
+                    Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::ACCENT),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -2115,7 +2115,7 @@ fn animation_side(
         for (name, preset) in tiles {
             let on = preset.map(|(id, _)| id) == chosen_id;
             let stroke = if on {
-                Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::EXPORT)
+                Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::ACCENT)
             } else {
                 Stroke::NONE
             };
@@ -4386,7 +4386,7 @@ fn caption_styles(shell: &mut Shell, ui: &mut Ui, inspection: &Inspection) {
         for (name, key) in tiles {
             let on = inspection.caption_style == key;
             let stroke = if on {
-                Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::EXPORT)
+                Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::ACCENT)
             } else {
                 Stroke::NONE
             };
@@ -4539,7 +4539,7 @@ pub(super) fn tile_frame(ui: &Ui, rect: Rect, response: &egui::Response, on: boo
         painter.rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::EXPORT),
+            Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::ACCENT),
             egui::StrokeKind::Inside,
         );
     }

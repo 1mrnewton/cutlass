@@ -23,6 +23,8 @@ pub struct ListedProject {
     /// The canvas in pixels, for the shape of the project's picture.
     pub width: i32,
     pub height: i32,
+    /// It opens as the template it was made from, not on the timeline.
+    pub as_template: bool,
 }
 
 /// When the project at `path` was last saved: its draft file's time. Other
@@ -43,6 +45,7 @@ pub fn listed_project(path: &Path) -> Option<ListedProject> {
     }
     let folder = Folder::read(path).ok()?;
     let modified = saved_at(path).unwrap_or(UNIX_EPOCH);
+    let as_template = folder.opens_as_template();
     let name = if folder.draft.name.is_empty() {
         path.file_name()?.to_string_lossy().into_owned()
     } else {
@@ -55,6 +58,7 @@ pub fn listed_project(path: &Path) -> Option<ListedProject> {
         modified,
         width: folder.draft.canvas_config.width,
         height: folder.draft.canvas_config.height,
+        as_template,
     })
 }
 

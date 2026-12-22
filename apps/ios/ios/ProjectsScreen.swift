@@ -21,6 +21,8 @@ struct AppScreen: View {
         let project: ProjectSummary
         var bringing: [PickedMedia] = []
         var tool: QuickTool?
+        /// Clips picked for the places of the template it was made from.
+        var places: [PlacePick] = []
         var id: String { project.path }
     }
 
@@ -33,11 +35,16 @@ struct AppScreen: View {
     var body: some View {
         HomeScreen(picks: picks, closed: closed) { project, items, tool in
             open = Opened(project: project, bringing: items, tool: tool)
+        } openTemplate: { project, places in
+            open = Opened(project: project, places: places)
         }
         // Read once more after the editor is gone: letting go of the
         // project can still write to it.
         .fullScreenCover(item: $open, onDismiss: { closed += 1 }) { opened in
-            EditorScreen(project: opened.project, bringing: opened.bringing, tool: opened.tool) {
+            EditorScreen(
+                project: opened.project, bringing: opened.bringing, tool: opened.tool,
+                places: opened.places
+            ) {
                 closed += 1
                 open = nil
             }
@@ -69,9 +76,13 @@ struct ProjectsScreen: View {
     @State private var newName = ""
     /// The project waiting for its delete to be confirmed.
     @State private var deleting: ProjectSummary?
-    /// The project being saved as a template, and the name typed so far.
-    @State private var templating: ProjectSummary?
-    @State private var templateName = ""
+    /// The project being made into a template.
+    @State private var templating: Templating?
+
+    private struct Templating: Identifiable {
+        let project: ProjectSummary
+        var id: String { project.path }
+    }
 
     private let columns = [GridItem(.adaptive(minimum: 160), spacing: 12)]
 
@@ -146,16 +157,15 @@ struct ProjectsScreen: View {
         } message: { _ in
             Text("The project and its imported media are removed from this phone.")
         }
-        .alert(
-            "Save as template",
-            isPresented: Binding(get: { templating != nil }, set: { if !$0 { templating = nil } }),
-            presenting: templating
-        ) { project in
-            TextField("Name", text: $templateName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { saveTemplate(project) }
-        } message: { _ in
-            Text("Clips marked Replaceable become the places to fill.")
+        .fullScreenCover(item: $templating) { made in
+            TemplateMakeCover(project: made.project) {
+                templating = nil
+                reload()
+            } saved: {
+                templating = nil
+                reload()
+                onTemplate()
+            }
         }
     }
 
@@ -167,10 +177,12 @@ struct ProjectsScreen: View {
         Button { duplicate(project) } label: {
             Label("Duplicate", image: HugeIcon.asset("duplicate"))
         }
-        Button {
-            templateName = project.name
-            templating = project
-        } label: { Label("Save as template", image: HugeIcon.asset("templates")) }
+        // One still filled in as a template has no clips of its own to mark.
+        if !project.asTemplate {
+            Button {
+                templating = Templating(project: project)
+            } label: { Label("Save as template", image: HugeIcon.asset("templates")) }
+        }
         Button(role: .destructive) { deleting = project } label: {
             Label("Delete", image: HugeIcon.asset("delete"))
         }
@@ -204,15 +216,6 @@ struct ProjectsScreen: View {
 
     private func reload() {
         projects = listProjects(root: Places.root)
-    }
-
-    private func saveTemplate(_ project: ProjectSummary) {
-        let name = templateName
-        change {
-            _ = try saveAsTemplate(
-                root: Places.root, project: project.path, name: name, category: "Mine")
-        }
-        if failure == nil { onTemplate() }
     }
 
     private func newProject(ratio: String) {
@@ -325,17 +328,32 @@ nonisolated enum ProjectPictures {
     }
 }
 
-/// The desktop's colors for the launch screen.
+/// The app's colors, by what they are for. The values live in the shared Rust
+/// crate `cutlass-theme`, which every platform reads: change them there.
 enum Palette {
-    static let panel = Color(red: 0x1c / 255, green: 0x1c / 255, blue: 0x1c / 255)
-    static let bar = Color(red: 0x26 / 255, green: 0x26 / 255, blue: 0x26 / 255)
-    static let export = Color(red: 0x00 / 255, green: 0xc8 / 255, blue: 0xd7 / 255)
-    static let exportInk = Color(red: 0x06 / 255, green: 0x22 / 255, blue: 0x26 / 255)
-    static let text = Color(red: 0xf3 / 255, green: 0xf3 / 255, blue: 0xf3 / 255)
-    static let muted = Color(red: 0xa3 / 255, green: 0xa3 / 255, blue: 0xa3 / 255)
-    static let faint = Color(red: 0x73 / 255, green: 0x73 / 255, blue: 0x73 / 255)
+    private static let shared = themeColors()
+
+    /// The button a screen is for, such as Export, and ink over it.
+    static let button = Color(hex: shared.button)
+    static let buttonInk = Color(hex: shared.buttonInk)
+    /// Sliders, the selected control, and other live accents, and ink over them.
+    static let accent = Color(hex: shared.accent)
+    static let accentInk = Color(hex: shared.accentInk)
+    static let panel = Color(hex: shared.panel)
+    static let bar = Color(hex: shared.bar)
     /// A project card's picture before it is drawn.
-    static let lane = Color(red: 0x24 / 255, green: 0x24 / 255, blue: 0x24 / 255)
-    /// Sliders, the selected control, and other live accents.
-    static let accent = export
+    static let lane = Color(hex: shared.lane)
+    static let text = Color(hex: shared.text)
+    static let muted = Color(hex: shared.muted)
+    static let faint = Color(hex: shared.faint)
+}
+
+extension Color {
+    /// From `0xRRGGBB`.
+    fileprivate init(hex: UInt32) {
+        self.init(
+            red: Double(hex >> 16 & 0xff) / 255,
+            green: Double(hex >> 8 & 0xff) / 255,
+            blue: Double(hex & 0xff) / 255)
+    }
 }

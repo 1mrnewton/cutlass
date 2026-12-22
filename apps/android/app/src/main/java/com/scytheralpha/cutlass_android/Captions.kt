@@ -188,7 +188,7 @@ fun SpeechBanner(model: EditorModel, modifier: Modifier = Modifier) {
                             Modifier
                                 .fillMaxWidth(share.coerceIn(0f, 1f))
                                 .fillMaxHeight()
-                                .background(Palette.accent, CircleShape),
+                                .background(Color.Black, CircleShape),
                         )
                     }
                 }

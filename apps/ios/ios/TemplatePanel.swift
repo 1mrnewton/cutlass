@@ -128,7 +128,7 @@ struct TemplatePanel: View {
         VStack(spacing: 4) {
             Button {
                 filling = place.slotId
-                fillingKinds = Self.kinds(place.takes)
+                fillingKinds = .taken(by: place.takes)
                 picking = true
             } label: {
                 Color(white: 0.18)
@@ -191,15 +191,6 @@ struct TemplatePanel: View {
             Text("\(Int((volume * 100).rounded()))")
                 .font(.footnote.monospacedDigit())
                 .frame(width: 36, alignment: .trailing)
-        }
-    }
-
-    /// A sticker place takes a still, so the browser shows photos for it.
-    private static func kinds(_ takes: SlotKind) -> MediaLibrary.Kinds {
-        switch takes {
-        case .either: .all
-        case .video: .videos
-        case .photo, .sticker: .photos
         }
     }
 

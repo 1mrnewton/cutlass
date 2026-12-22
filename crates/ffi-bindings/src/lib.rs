@@ -41,7 +41,11 @@ mod speed;
 mod stable;
 mod sticker_sets;
 mod template;
+mod template_make;
+mod template_pick;
+mod template_result;
 mod text_catalog;
+mod theme;
 mod undo;
 mod voice;
 
@@ -1896,6 +1900,8 @@ pub struct ProjectSummary {
     /// The canvas in pixels, for the shape of the card's picture.
     pub width: i32,
     pub height: i32,
+    /// It opens as the template it was made from, not on the timeline.
+    pub as_template: bool,
 }
 
 /// Lay out the Cutlass folder under `root` and open the process log in it.
@@ -2039,6 +2045,7 @@ pub fn list_projects(root: String) -> Vec<ProjectSummary> {
                 }),
             width: project.width,
             height: project.height,
+            as_template: project.as_template,
         })
         .collect()
 }
@@ -2127,8 +2134,14 @@ pub struct TemplateSummary {
     pub name: String,
     pub category: String,
     pub duration_us: i64,
-    /// How many photos or videos it takes.
+    /// How many photos or videos it takes, linked ones counted once.
     pub slots: u32,
+    /// How many clips it takes, as the clip picker shows them.
+    pub clips: u32,
+    /// How many of its texts can be changed.
+    pub texts: u32,
+    /// Whether its music can be swapped.
+    pub music: bool,
     pub width: i32,
     pub height: i32,
     pub modified_ms: i64,
@@ -2150,6 +2163,9 @@ pub fn list_templates(root: String) -> Vec<TemplateSummary> {
             category: template.category,
             duration_us: template.duration.0,
             slots: u32::try_from(template.slots).unwrap_or(u32::MAX),
+            clips: u32::try_from(template.clips).unwrap_or(u32::MAX),
+            texts: u32::try_from(template.summary.texts).unwrap_or(u32::MAX),
+            music: template.summary.music,
             width: template.width,
             height: template.height,
             modified_ms: millis(template.modified),
@@ -2326,49 +2342,29 @@ impl Editor {
         let home = open_home(&root)?;
         let project = PathBuf::from(project);
         project_in(&home, &project)?;
-        let cache = home.cache();
-        let looks = home.text_presets_file();
-        let effect_presets = home.effect_presets();
-        let speech_home = home.clone();
-        let (jobs, inbox) = mpsc::channel::<Job>();
-        let (opened, answer) = mpsc::sync_channel(1);
-        let host = std::thread::Builder::new()
-            .name("cutlass-editor".to_owned())
-            .spawn(move || {
-                cutlass_ffi::serve_the_interface();
-                let bundle = PathBuf::from(bundle);
-                let host = if project.join("draft_info.json").is_file() {
-                    PhoneHost::open(&project, &bundle, &cache, 0)
-                } else {
-                    PhoneHost::create(&project, "draft", &bundle, &cache, 0)
-                };
-                let mut host = match host {
-                    Ok(mut host) => {
-                        host.open_audio(device_audio());
-                        host.keep_looks_file(looks);
-                        host.keep_effects_folder(effect_presets);
-                        let _ = opened.send(Ok(()));
-                        host
-                    }
-                    Err(error) => {
-                        let _ = opened.send(Err(EditorError::from(error)));
-                        return;
-                    }
-                };
-                // The loop ends when the editor is dropped.
-                while let Ok(job) = inbox.recv() {
-                    job(&mut host);
-                }
-            })
-            .map_err(|error| EditorError::Failed {
-                message: error.to_string(),
-            })?;
-        answer.recv().map_err(|_| closed())??;
-        Ok(Arc::new(Self {
-            jobs: Some(jobs),
-            host: Some(host),
-            home: speech_home,
-        }))
+        Self::start(home, bundle, move |bundle, cache| {
+            if project.join("draft_info.json").is_file() {
+                PhoneHost::open(&project, bundle, cache, 0)
+            } else {
+                PhoneHost::create(&project, "draft", bundle, cache, 0)
+            }
+        })
+    }
+
+    /// Open template `template` in the Cutlass folder at `root` to play it
+    /// before it is used. Its folder is never written: a save is refused.
+    #[uniffi::constructor]
+    pub fn look_at_template(
+        root: String,
+        bundle: String,
+        template: String,
+    ) -> Result<Arc<Self>, EditorError> {
+        let home = open_home(&root)?;
+        let template = PathBuf::from(template);
+        inside(&home.templates(), &template, "template")?;
+        Self::start(home, bundle, move |bundle, cache| {
+            PhoneHost::look_at_template(&template, bundle, cache, 0)
+        })
     }
 
     /// Hear clip `clip_id` with the speech model and language the
@@ -3862,6 +3858,55 @@ impl Editor {
 }
 
 impl Editor {
+    /// Start the thread a project lives on, with the host `open` answers
+    /// given the bundle and the cache.
+    fn start(
+        home: Home,
+        bundle: String,
+        open: impl FnOnce(&Path, &Path) -> Result<PhoneHost, FfiError> + Send + 'static,
+    ) -> Result<Arc<Self>, EditorError> {
+        let cache = home.cache();
+        let looks = home.text_presets_file();
+        let effect_presets = home.effect_presets();
+        let speech_home = home.clone();
+        let (jobs, inbox) = mpsc::channel::<Job>();
+        let (opened, answer) = mpsc::sync_channel(1);
+        let host = std::thread::Builder::new()
+            .name("cutlass-editor".to_owned())
+            .spawn(move || {
+                cutlass_ffi::serve_the_interface();
+                let bundle = PathBuf::from(bundle);
+                let mut host = match open(&bundle, &cache) {
+                    Ok(mut host) => {
+                        host.open_audio(device_audio());
+                        host.keep_looks_file(looks);
+                        host.keep_effects_folder(effect_presets);
+                        let _ = opened.send(Ok(()));
+                        host
+                    }
+                    Err(error) => {
+                        let _ = opened.send(Err(EditorError::from(error)));
+                        return;
+                    }
+                };
+                // The loop ends when the editor is dropped.
+                while let Ok(job) = inbox.recv() {
+                    job(&mut host);
+                }
+            })
+            .map_err(|error| EditorError::Failed {
+                message: error.to_string(),
+            })?;
+        answer.recv().map_err(|_| closed())??;
+        Ok(Arc::new(Self {
+            jobs: Some(jobs),
+            host: Some(host),
+            home: speech_home,
+        }))
+    }
+}
+
+impl Editor {
     /// Run an edit on the host's thread and turn its failure into a message.
     fn edit(
         &self,
@@ -4722,6 +4767,10 @@ mod tests {
             );
             assert!(
                 delete_template(root.clone(), outside.clone()).is_err(),
+                "{outside}"
+            );
+            assert!(
+                Editor::look_at_template(root.clone(), root.clone(), outside.clone()).is_err(),
                 "{outside}"
             );
         }

@@ -231,7 +231,7 @@ pub fn sheet<R>(
                 ui.painter()
                     .circle_filled(close.center(), 7.0, tokens::CLOSE);
                 if close_response.hovered() {
-                    let stroke = egui::Stroke::new(1.3, tokens::EXPORT_INK);
+                    let stroke = egui::Stroke::new(1.3, tokens::BUTTON_INK);
                     let c = close.center();
                     ui.painter()
                         .line_segment([c + Vec2::splat(-2.5), c + Vec2::splat(2.5)], stroke);
@@ -330,9 +330,9 @@ pub fn sheet<R>(
 fn accent_button(ui: &mut Ui, rect: Rect, label: &str) -> egui::Response {
     let response = ui.allocate_rect(rect, Sense::click());
     let fill = if response.hovered() {
-        tokens::EXPORT.gamma_multiply(0.88)
+        tokens::BUTTON.gamma_multiply(0.88)
     } else {
-        tokens::EXPORT
+        tokens::BUTTON
     };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(tokens::EXPORT_RADIUS), fill);
@@ -341,7 +341,7 @@ fn accent_button(ui: &mut Ui, rect: Rect, label: &str) -> egui::Response {
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(14.0),
-        tokens::EXPORT_INK,
+        tokens::BUTTON_INK,
     );
     response
 }
@@ -493,7 +493,7 @@ pub fn select(ui: &mut Ui, id: &str, current: &str, options: &[&str]) -> Option<
                     Align2::LEFT_CENTER,
                     *option,
                     FontId::proportional(tokens::TYPE_SIZE + 1.0),
-                    if chosen { tokens::EXPORT } else { tokens::TEXT },
+                    if chosen { tokens::ACCENT } else { tokens::TEXT },
                 );
                 if row_response.clicked() {
                     picked = Some(index);
@@ -521,7 +521,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> egui::Response {
         }
         let shown = ui.ctx().animate_bool(response.id, *on);
         let track = if *on {
-            tokens::EXPORT
+            tokens::ACCENT
         } else {
             tokens::SWITCH_OFF
         };
@@ -532,7 +532,12 @@ pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> egui::Response {
         ui.painter().circle_filled(
             egui::pos2(x, rect.center().y),
             9.0,
-            egui::Color32::WHITE.gamma_multiply(if enabled { 1.0 } else { 0.5 }),
+            if *on {
+                tokens::ACCENT_INK
+            } else {
+                egui::Color32::WHITE
+            }
+            .gamma_multiply(if enabled { 1.0 } else { 0.5 }),
         );
         response
     })
@@ -599,7 +604,7 @@ mod tests {
                 },
             );
         });
-        assert!(has_color(&output, tokens::EXPORT));
+        assert!(has_color(&output, tokens::BUTTON));
         assert!(has_color(&output, tokens::ICON_BUTTON));
     }
 

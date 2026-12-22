@@ -3620,7 +3620,7 @@ const PEEK_FILLS: [Color32; 4] = [
     tokens::CLIP_VIDEO,
     tokens::MUTED,
     tokens::CLIP_AUDIO_BAR,
-    tokens::EXPORT,
+    tokens::ACCENT,
 ];
 
 /// A camera card under the pointer: its move played over a little scene
@@ -5167,7 +5167,7 @@ fn pen_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: Ve
     painter.rect_filled(chip, 6.0, Color32::from_black_alpha(170));
     painter.galley(chip.center() - galley.size() / 2.0, galley, Color32::WHITE);
     let screen = |p: [f64; 2]| screen_point(placed, size, (p[0], p[1]));
-    let line = egui::Stroke::new(1.5, tokens::EXPORT);
+    let line = egui::Stroke::new(1.5, tokens::ACCENT);
     let curve = |cubic: [[f64; 2]; 4], stroke: egui::Stroke| {
         egui::Shape::CubicBezier(egui::epaint::CubicBezierShape::from_points_stroke(
             cubic.map(screen),
@@ -5183,7 +5183,7 @@ fn pen_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: Ve
     if let Some(next) = hover.and_then(|at| pen.next_cubic(at)) {
         painter.add(curve(
             next,
-            egui::Stroke::new(1.0, tokens::EXPORT.gamma_multiply(0.6)),
+            egui::Stroke::new(1.0, tokens::ACCENT.gamma_multiply(0.6)),
         ));
     }
     let closing = hover.is_some_and(|at| pen.closes_at(at, reach));
@@ -5200,7 +5200,7 @@ fn pen_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: Ve
         let first = index == 0;
         let radius = if first && closing { 6.0 } else { 4.0 };
         let fill = if first {
-            tokens::EXPORT
+            tokens::ACCENT
         } else {
             Color32::WHITE
         };
@@ -5208,7 +5208,7 @@ fn pen_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: Ve
             Rect::from_center_size(at, Vec2::splat(radius * 2.0)),
             1.0,
             fill,
-            egui::Stroke::new(1.0, tokens::EXPORT),
+            egui::Stroke::new(1.0, tokens::ACCENT),
             egui::StrokeKind::Middle,
         );
     }
@@ -5265,7 +5265,7 @@ fn draw_layer(
         painter.circle_filled(center, swatch / 2.0, swatch_color(color));
         let on = color.eq_ignore_ascii_case(&chosen);
         let ring = if on {
-            tokens::EXPORT
+            tokens::ACCENT
         } else {
             Color32::from_white_alpha(90)
         };
@@ -5843,7 +5843,7 @@ fn stage_paint(
         }
     }
     if let Some(guides) = shell.stage_guides() {
-        let stroke = egui::Stroke::new(1.0, tokens::EXPORT);
+        let stroke = egui::Stroke::new(1.0, tokens::ACCENT);
         if guides.vertical {
             let x = placed.center().x;
             painter.line_segment(
@@ -5925,7 +5925,7 @@ fn pick_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: V
     {
         let at = screen_point(placed, size, click.canvas);
         let colour = if click.keep {
-            tokens::EXPORT
+            tokens::ACCENT
         } else {
             tokens::CLOSE
         };
@@ -5966,7 +5966,7 @@ fn paint_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: 
     let painter = ui.painter().with_clip_rect(frame.intersect(ui.clip_rect()));
     let colour = |keep: bool| {
         if keep {
-            tokens::EXPORT.gamma_multiply(0.35)
+            tokens::ACCENT.gamma_multiply(0.35)
         } else {
             tokens::CLOSE.gamma_multiply(0.35)
         }
@@ -6036,10 +6036,10 @@ fn track_layer(
             .collect();
         painter.add(egui::Shape::line(
             middles,
-            egui::Stroke::new(1.5, tokens::EXPORT.gamma_multiply(0.6)),
+            egui::Stroke::new(1.5, tokens::ACCENT.gamma_multiply(0.6)),
         ));
         if let Some(corners) = path.at(shell.playhead()) {
-            outline(corners, egui::Stroke::new(1.5, tokens::EXPORT));
+            outline(corners, egui::Stroke::new(1.5, tokens::ACCENT));
         }
     }
     let Some(tracking) = shell.tracking().cloned() else {
@@ -6471,7 +6471,7 @@ fn quality_button(shell: &mut Shell, ui: &mut Ui, rect: Rect) {
                             c + Vec2::new(-1.5, 3.5),
                             c + Vec2::new(5.0, -4.0),
                         ],
-                        egui::Stroke::new(2.0, tokens::EXPORT),
+                        egui::Stroke::new(2.0, tokens::ACCENT),
                     ));
                 }
                 ui.painter().text(
@@ -6747,7 +6747,7 @@ fn section_title(ui: &mut Ui, title: &str) {
         RichText::new(title)
             .size(15.0)
             .strong()
-            .color(tokens::EXPORT),
+            .color(tokens::ACCENT),
     );
     ui.add_space(14.0);
 }
@@ -8963,7 +8963,7 @@ fn paint_library_landing(
                 ui.painter().rect_stroke(
                     *row,
                     CornerRadius::same(4),
-                    egui::Stroke::new(tokens::STROKE, tokens::EXPORT),
+                    egui::Stroke::new(tokens::STROKE, tokens::ACCENT),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -9207,7 +9207,7 @@ fn paint_marks(ui: &Ui, shell: &Shell, ruler: Rect, lanes_left: f32) {
             painter.vline(
                 x,
                 ruler.y_range(),
-                egui::Stroke::new(tokens::STROKE, tokens::EXPORT),
+                egui::Stroke::new(tokens::STROKE, tokens::ACCENT),
             );
         }
     }
@@ -10708,7 +10708,7 @@ fn paint_clip_keys(
         let on = shell.playhead() == time;
         let color = if response.hovered() || response.dragged_by(egui::PointerButton::Primary) || on
         {
-            tokens::EXPORT
+            tokens::ACCENT
         } else {
             Color32::WHITE
         };
@@ -10716,7 +10716,7 @@ fn paint_clip_keys(
         // The picked key is a size larger, filled, with a white edge.
         let chosen = picked.contains(&time);
         let (reach, fill, edge) = if chosen {
-            (KEY_REACH_PICKED, tokens::EXPORT, Color32::WHITE)
+            (KEY_REACH_PICKED, tokens::ACCENT, Color32::WHITE)
         } else {
             (KEY_REACH, color, Color32::BLACK)
         };
@@ -16907,7 +16907,7 @@ mod tests {
         // The width of the front row, the one in the accent colour.
         fn front(shape: &egui::Shape) -> Option<f32> {
             match shape {
-                egui::Shape::Path(path) if path.fill == tokens::EXPORT => {
+                egui::Shape::Path(path) if path.fill == tokens::ACCENT => {
                     let (low, high) = path
                         .points
                         .iter()

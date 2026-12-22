@@ -51,6 +51,8 @@ struct HomeScreen: View {
     /// Open a project, bringing the picked items onto its main row, with a
     /// tool from the Tools tab ready when one was tapped.
     let open: (ProjectSummary, [PickedMedia], QuickTool?) -> Void
+    /// Open a project made from a template, putting the picks in its places.
+    let openTemplate: (ProjectSummary, [PlacePick]) -> Void
 
     @State private var projects: [ProjectSummary] = []
     @State private var failure: String?
@@ -103,7 +105,7 @@ struct HomeScreen: View {
                 .tag(HomeTab.home)
                 NavigationStack {
                     TemplatesScreen(
-                        closed: closed, onOpen: { open($0, [], nil) }, toProjects: { tab = .projects })
+                        closed: closed, onOpen: openTemplate, toProjects: { tab = .projects })
                 }
                 .tint(nil as Color?)
                 .tabItem { TabMark(name: "Templates", icon: "templates") }
@@ -401,10 +403,10 @@ struct HomeScreen: View {
             } label: {
                 Text(asks ? "Show my clips" : "Choose clips")
                     .font(.headline)
-                    .foregroundStyle(Palette.exportInk)
+                    .foregroundStyle(Palette.buttonInk)
                     .frame(maxWidth: 260)
                     .padding(.vertical, 12)
-                    .background(Palette.accent, in: Capsule())
+                    .background(Palette.button, in: Capsule())
             }
             if asks {
                 Button("Choose clips without access") { systemPicking = true }
@@ -467,12 +469,12 @@ struct HomeScreen: View {
             } label: {
                 Text("Start editing")
                     .font(.headline)
-                    .foregroundStyle(Palette.exportInk)
+                    .foregroundStyle(Palette.buttonInk)
                     .lineLimit(1)
                     .fixedSize()
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
-                    .background(Palette.accent, in: Capsule())
+                    .background(Palette.button, in: Capsule())
             }
         }
         .padding(.horizontal, 16)

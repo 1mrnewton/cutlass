@@ -657,12 +657,12 @@ private fun ExportWideButton(title: String, action: () -> Unit) {
             .fillMaxWidth()
             .height(46.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(Palette.export)
+            .background(Palette.button)
             .clickable(onClick = action)
             .semantics { role = Role.Button },
         contentAlignment = Alignment.Center,
     ) {
-        Text(title, color = Palette.exportInk, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+        Text(title, color = Palette.buttonInk, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
     }
 }
 

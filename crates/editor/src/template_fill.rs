@@ -17,8 +17,8 @@ use std::fmt;
 
 use cutlass_model::{
     Crop, Draft, MaterialAudio, MaterialId, MaterialRef, MaterialVideo, Medium, Micros, Segment,
-    SegmentId, SlotFit, TemplateMark, TemplateRules, template_clip, template_group_mates,
-    template_length, template_material, template_slots,
+    SegmentId, SlotFit, TemplateMark, TemplateRules, TemplateSlot, template_clip,
+    template_group_mates, template_length, template_material, template_slots,
 };
 use cutlass_session::{ImportedMedium, Request, Session};
 
@@ -115,6 +115,10 @@ pub struct TemplateFill {
     /// material is not on the draft yet: the fill imports it. Its id must
     /// be fresh.
     pub media: Vec<(SegmentId, MaterialVideo)>,
+    /// Each pick fills only the slot it names, so slots of one group may
+    /// play different media. Otherwise a pick fills its whole group. One
+    /// material may then be named for several slots.
+    pub apart: bool,
     /// New words for an editable text.
     pub texts: Vec<(SegmentId, String)>,
     /// A sound in place of the marked music. Its id must be fresh.
@@ -178,30 +182,50 @@ pub fn fits_slot(
         .ok_or_else(|| FillError::NotMarked {
             segment_id: segment_id.clone(),
         })?;
+    slots
+        .iter()
+        .filter(|other| {
+            other.segment_id == slot.segment_id || (slot.group > 0 && other.group == slot.group)
+        })
+        .try_for_each(|slot| takes(slot, material))
+}
+
+/// Whether `material` can go in the slot `segment_id` of `draft` alone,
+/// whatever the rest of its group takes.
+pub fn fits_slot_alone(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    material: &MaterialVideo,
+) -> Result<(), FillError> {
+    template_slots(draft)
+        .iter()
+        .find(|slot| &slot.segment_id == segment_id)
+        .ok_or_else(|| FillError::NotMarked {
+            segment_id: segment_id.clone(),
+        })
+        .and_then(|slot| takes(slot, material))
+}
+
+fn takes(slot: &TemplateSlot, material: &MaterialVideo) -> Result<(), FillError> {
     let medium = Medium::of(material);
-    let together = slots.iter().filter(|other| {
-        other.segment_id == slot.segment_id || (slot.group > 0 && other.group == slot.group)
-    });
-    for slot in together {
-        if !slot.takes.accepts(medium) {
-            return Err(FillError::Takes {
-                segment_id: slot.segment_id.clone(),
-            });
-        }
-        if medium == Medium::Video && material.duration < slot.needs {
-            return Err(FillError::TooShort {
-                segment_id: slot.segment_id.clone(),
-                needs: slot.needs,
-                has: material.duration,
-            });
-        }
+    if !slot.takes.accepts(medium) {
+        return Err(FillError::Takes {
+            segment_id: slot.segment_id.clone(),
+        });
+    }
+    if medium == Medium::Video && material.duration < slot.needs {
+        return Err(FillError::TooShort {
+            segment_id: slot.segment_id.clone(),
+            needs: slot.needs,
+            has: material.duration,
+        });
     }
     Ok(())
 }
 
 /// The requests that fill `draft` with `fill`, as one undo step. Nothing
 /// is built when any pick does not fit. A pick fills its slot and every
-/// slot of its group. A slot left out keeps its sample; a filled one is
+/// slot of its group, or its slot alone when the fill is apart. A slot left out keeps its sample; a filled one is
 /// marked as filled, and plays silent when the author left it so.
 pub fn template_fill_requests(
     draft: &Draft,
@@ -209,18 +233,31 @@ pub fn template_fill_requests(
 ) -> Result<Vec<Request>, FillError> {
     let mut requests = Vec::new();
     let mut seen: Vec<SegmentId> = Vec::new();
+    // Each material once, with every slot it fills.
+    let mut picks: Vec<(&MaterialVideo, Vec<SegmentId>)> = Vec::new();
     for (segment_id, material) in &fill.media {
         first_time(&mut seen, segment_id)?;
-        let mates = template_group_mates(draft, segment_id);
-        for mate in &mates {
-            first_time(&mut seen, mate)?;
+        let mut targets = vec![segment_id.clone()];
+        if fill.apart {
+            fits_slot_alone(draft, segment_id, material)?;
+        } else {
+            for mate in template_group_mates(draft, segment_id) {
+                first_time(&mut seen, &mate)?;
+                targets.push(mate);
+            }
+            fits_slot(draft, segment_id, material)?;
         }
-        fits_slot(draft, segment_id, material)?;
+        match picks.iter_mut().find(|(known, _)| known.id == material.id) {
+            Some((_, slots)) => slots.append(&mut targets),
+            None => picks.push((material, targets)),
+        }
+    }
+    for (material, targets) in picks {
         let mut material = material.clone();
         if Medium::of(&material) != Medium::Video {
             // A still or a sticker plays for as long as any slot it fills.
-            let longest = std::iter::once(segment_id)
-                .chain(&mates)
+            let longest = targets
+                .iter()
                 .filter_map(|id| locate(draft, id))
                 .map(|segment| segment.target.duration.max(plays_of(segment)))
                 .max()
@@ -230,7 +267,7 @@ pub fn template_fill_requests(
         requests.push(Request::Import {
             medium: ImportedMedium::Video(Box::new(material.clone())),
         });
-        for target in std::iter::once(segment_id).chain(&mates) {
+        for target in &targets {
             requests.extend(slot_fill_requests(draft, target, &material));
         }
     }
@@ -627,6 +664,7 @@ mod tests {
                 duration: Micros(30_000_000),
                 ..MaterialAudio::default()
             }),
+            apart: false,
         };
         let requests = template_fill_requests(&draft, &fill).unwrap();
         let mut session = Session::open(draft.clone());
@@ -864,6 +902,71 @@ mod tests {
     }
 
     #[test]
+    fn an_apart_fill_gives_slots_of_one_group_their_own_media() {
+        let mut draft = template();
+        for (at, id) in [(4_000_000, "one-b"), (6_000_000, "one-c")] {
+            let mut copy = segment(&draft, "one").clone();
+            copy.id = SegmentId::new(id);
+            copy.target = TimeRange::new(at, 2_000_000);
+            draft.tracks[0].segments.push(copy);
+        }
+        for segment in &mut draft.tracks[0].segments {
+            if let Some(TemplateMark::Slot { group, .. }) = segment.template_mark.as_mut()
+                && segment.id.as_str().starts_with("one")
+            {
+                *group = 1;
+            }
+        }
+        let mine = video("mine", MetaType::Video, (1080, 1920), 6_000_000);
+        let other = video("other", MetaType::Video, (1080, 1920), 6_000_000);
+        let fill = TemplateFill {
+            media: vec![
+                (SegmentId::new("one"), mine.clone()),
+                (SegmentId::new("one-b"), other),
+                (SegmentId::new("one-c"), mine),
+            ],
+            apart: true,
+            ..TemplateFill::default()
+        };
+        let requests = template_fill_requests(&draft, &fill).unwrap();
+        let imports = requests
+            .iter()
+            .filter(|request| matches!(request, Request::Import { .. }))
+            .count();
+        assert_eq!(imports, 2, "one file in two slots comes in once");
+        let mut session = Session::open(draft.clone());
+        session.apply(0, &requests).unwrap();
+        let plays = |id: &str| {
+            let material = &segment(session.draft(), id).material_id;
+            match session.draft().materials.get(material.as_str()) {
+                Some(MaterialRef::Video(video)) => video.path.clone(),
+                _ => String::new(),
+            }
+        };
+        assert_eq!(plays("one"), "Resources/mine.mp4");
+        assert_eq!(plays("one-b"), "Resources/other.mp4");
+        assert_eq!(plays("one-c"), "Resources/mine.mp4");
+
+        // A slot left out keeps its sample, and its group is not done.
+        let part = TemplateFill {
+            media: vec![(
+                SegmentId::new("one"),
+                video("mine", MetaType::Video, (1080, 1920), 6_000_000),
+            )],
+            apart: true,
+            ..TemplateFill::default()
+        };
+        let requests = template_fill_requests(&draft, &part).unwrap();
+        let mut session = Session::open(draft);
+        session.apply(0, &requests).unwrap();
+        assert_eq!(
+            segment(session.draft(), "one-b").material_id.as_str(),
+            "sample"
+        );
+        assert_eq!(cutlass_model::template_unfilled(session.draft()), 2);
+    }
+
+    #[test]
     fn a_sticker_slot_takes_a_sticker_or_a_picture_and_no_video() {
         let mut draft = template();
         draft
@@ -997,6 +1100,7 @@ mod tests {
             )],
             texts: vec![(SegmentId::new("tpl.title"), "Our trip".to_owned())],
             music: None,
+            apart: false,
         };
         let requests = template_clip_fill_requests(session.draft(), &clip, &fill).unwrap();
         assert_eq!(requests.len(), 1);

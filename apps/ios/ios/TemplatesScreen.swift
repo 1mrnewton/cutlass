@@ -1,17 +1,22 @@
 import SwiftUI
 
-/// The Templates tab: the templates saved on this phone. A tap starts a new
-/// project from one. With none yet, the page says how one is made.
+/// The Templates tab: the templates saved on this phone. A tap opens the
+/// template's own page, where it plays and is used. With none yet, the page
+/// says how one is made.
 struct TemplatesScreen: View {
     /// Changes when an editor closes over this page.
     let closed: Int
-    let onOpen: (ProjectSummary) -> Void
+    /// Open the project made from a template and put the picks in it.
+    let onOpen: (ProjectSummary, [PlacePick]) -> Void
     /// Go to the projects, where a template is made from.
     let toProjects: () -> Void
     @State private var templates = listTemplates(root: Places.root)
     @State private var failure: String?
     /// The template waiting for its delete to be confirmed.
     @State private var deleting: TemplateSummary?
+    /// The template whose page is open.
+    @State private var shown: TemplateSummary?
+    @Namespace private var space
 
     private let columns = [GridItem(.adaptive(minimum: 160), spacing: 12)]
 
@@ -25,14 +30,15 @@ struct TemplatesScreen: View {
                 }
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(templates, id: \.path) { template in
-                        Button { use(template) } label: { TemplateCard(template: template) }
+                        Button { shown = template } label: { TemplateCard(template: template) }
                             .buttonStyle(.plain)
+                            .modifier(GrowsFrom(id: template.path, space: space, page: false))
                             .contextMenu {
                                 Button(role: .destructive) { deleting = template } label: {
                                     Label("Delete", image: HugeIcon.asset("delete"))
                                 }
                             }
-                            .accessibilityHint("Starts a new project from this template")
+                            .accessibilityHint("Plays this template")
                     }
                 }
             }
@@ -45,6 +51,10 @@ struct TemplatesScreen: View {
         .modifier(FixedTitle(name: "Templates"))
         .onAppear(perform: reload)
         .onChange(of: closed) { reload() }
+        .navigationDestination(item: $shown) { template in
+            TemplatePage(template: template, onOpen: onOpen, delete: { delete(template) })
+                .modifier(GrowsFrom(id: template.path, space: space, page: true))
+        }
         .confirmationDialog(
             "Delete \(deleting?.name ?? "")?",
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
@@ -63,29 +73,19 @@ struct TemplatesScreen: View {
             Label("No templates yet", image: HugeIcon.asset("templates"))
         } description: {
             Text("""
-                Reuse an edit with new clips. In a project, tap a clip, then Template mark, \
-                then Replaceable. Then choose Save as template from the project's menu.
+                Reuse an edit with new clips. Choose Save as template from a project's menu, \
+                then tap the clips people can replace.
                 """)
         } actions: {
             Button("Go to projects", action: toProjects)
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
-                .tint(Palette.accent)
-                .foregroundStyle(Palette.exportInk)
+                .tint(Palette.button)
+                .foregroundStyle(Palette.buttonInk)
         }
     }
 
     private func reload() { templates = listTemplates(root: Places.root) }
-
-    /// Start a new project from the template and open it.
-    private func use(_ template: TemplateSummary) {
-        change {
-            let path = try useTemplate(root: Places.root, template: template.path)
-            if let made = listProjects(root: Places.root).first(where: { $0.path == path }) {
-                onOpen(made)
-            }
-        }
-    }
 
     private func delete(_ template: TemplateSummary) {
         change { try deleteTemplate(root: Places.root, template: template.path) }
@@ -102,6 +102,66 @@ struct TemplatesScreen: View {
             failure = error.localizedDescription
         }
         reload()
+    }
+}
+
+/// A template's length and how many clips it takes, each behind its icon.
+/// `full` adds the texts and the music a person may change.
+struct TemplateFacts: View {
+    let template: TemplateSummary
+    var full = false
+    var icon: CGFloat = 14
+
+    var body: some View {
+        HStack(spacing: 12) {
+            fact("clock", clock(timeUs: template.durationUs))
+            fact("clips", "\(template.clips)")
+            if full, template.texts > 0 { fact("text", "\(template.texts)") }
+            if full, template.music { HugeIcon("audio", size: icon) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+    }
+
+    private func fact(_ name: String, _ value: String) -> some View {
+        HStack(spacing: 4) {
+            HugeIcon(name, size: icon)
+            Text(value).monospacedDigit()
+        }
+    }
+
+    private var spoken: String {
+        var parts = [
+            Duration.microseconds(template.durationUs)
+                .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide)),
+            template.clips == 1 ? "1 clip" : "\(template.clips) clips",
+        ]
+        if full, template.texts > 0 {
+            parts.append(template.texts == 1 ? "1 text you can change" : "\(template.texts) texts you can change")
+        }
+        if full, template.music { parts.append("music you can change") }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// The page grows out of the card tapped and goes back into it, as the
+/// system does for a picture in a grid. Before iOS 18 it slides in.
+private struct GrowsFrom: ViewModifier {
+    let id: String
+    let space: Namespace.ID
+    /// The page, rather than the card.
+    let page: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            if page {
+                content.navigationTransition(.zoom(sourceID: id, in: space))
+            } else {
+                content.matchedTransitionSource(id: id, in: space)
+            }
+        } else {
+            content
+        }
     }
 }
 
@@ -127,7 +187,7 @@ struct TemplateCard: View {
                 Text(template.name)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Palette.text)
-                Text("\(template.slots) \(template.slots == 1 ? "clip" : "clips")  \(ProjectCard.length(template.durationUs))")
+                TemplateFacts(template: template)
                     .font(.caption)
                     .foregroundStyle(Palette.muted)
             }

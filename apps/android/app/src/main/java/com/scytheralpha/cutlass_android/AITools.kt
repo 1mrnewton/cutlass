@@ -331,7 +331,7 @@ fun AIBanner(model: EditorModel, modifier: Modifier = Modifier) {
                             Modifier
                                 .fillMaxWidth(share.toFloat().coerceIn(0f, 1f))
                                 .fillMaxHeight()
-                                .background(Palette.accent, CircleShape),
+                                .background(Color.Black, CircleShape),
                         )
                     }
                 }

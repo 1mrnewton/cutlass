@@ -398,9 +398,9 @@ struct TextToSpeechPanel: View {
             Button { model.makeSpeech(clip) } label: {
                 Text(lines > 1 ? "Make \(lines) lines" : "Make")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Palette.exportInk)
+                    .foregroundStyle(Palette.buttonInk)
                     .frame(maxWidth: .infinity, minHeight: 40)
-                    .background(Palette.accent, in: RoundedRectangle(cornerRadius: 8))
+                    .background(Palette.button, in: RoundedRectangle(cornerRadius: 8))
             }
             .accessibilityHint("Make the speech on this phone and place it on the timeline")
         }
@@ -436,7 +436,7 @@ struct VoiceBanner: View {
                         .font(.footnote.weight(.medium))
                         .lineLimit(1)
                     if work.measured {
-                        ProgressView(value: work.fraction).tint(Palette.accent)
+                        ProgressView(value: work.fraction).tint(.black)
                             .frame(width: 160)
                     }
                 }

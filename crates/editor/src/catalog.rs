@@ -2,7 +2,7 @@
 //! filters, transitions and animations, each as one line with the id a
 //! request takes.
 
-use cutlass_model::{ANIMATION_PRESETS, AnimType, Motion};
+use cutlass_model::{ANIMATION_PRESETS, AnimType};
 
 use crate::effect_shelf::{effect_cards, filter_cards};
 use crate::transition_shelf::transition_offers;
@@ -43,7 +43,7 @@ pub fn catalog_entries() -> Vec<String> {
             AnimType::Group => "group",
             AnimType::None => "none",
         };
-        let text_only = if matches!(preset.motion, Motion::Letters(_)) {
+        let text_only = if preset.motion.is_for_text() {
             " (text only)"
         } else {
             ""

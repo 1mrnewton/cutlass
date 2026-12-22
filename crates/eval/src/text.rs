@@ -307,7 +307,8 @@ pub(crate) fn text_layers(
                         (drawn, bytes) = again;
                     }
                 }
-                (bytes, None, transform.dense(drawn))
+                let streak = Streaking::at(draft, segment, &clip, &uniform, time);
+                (streak.apply(bytes, drawn), None, transform.dense(drawn))
             } else {
                 let mut wanted = shown_density(&clip, &uniform);
                 // A title in 3D is drawn as large as its camera shows it.
@@ -337,6 +338,7 @@ pub(crate) fn text_layers(
                         &draft.keyframe_graph_list,
                         time,
                     ),
+                    streak: Streaking::at(draft, segment, &clip, &uniform, time),
                 };
                 let title = Title {
                     faces: Faces { fonts, face },
@@ -347,7 +349,9 @@ pub(crate) fn text_layers(
                     motion: &motion,
                 };
                 let still = motion.steps.is_empty() && keyed.is_none() && motion.typed.is_none();
-                let kept = rasters.get(&segment.id).filter(|_| still);
+                let kept = rasters
+                    .get(&segment.id)
+                    .filter(|(_, _, _, part)| still && !(motion.streak.moving() && part.is_some()));
                 let Some((asked, drawn, bytes, part)) =
                     title_picture(&title, wanted, transform, (width, height), kept)
                 else {
@@ -357,6 +361,8 @@ pub(crate) fn text_layers(
                     let kept = (asked, drawn, bytes.clone(), part);
                     rasters.insert(segment.id.clone(), kept);
                 }
+                // Its rest is what is kept: a streak is drawn from it.
+                let bytes = motion.streak.apply(bytes, drawn);
                 (bytes, part, transform.dense(drawn))
             };
             layers.push(TextLayer {
@@ -374,6 +380,57 @@ pub(crate) fn text_layers(
         }
     }
     layers
+}
+
+/// How far across the canvas a streaking title comes from, as a share of
+/// its width.
+const STREAK_REACH: f64 = 0.42;
+
+/// How a title or caption streaks in or out at a moment.
+#[derive(Clone, Copy)]
+struct Streaking {
+    streak: cutlass_text::Streak,
+    /// How far it comes from, in shown pixels at density 1.
+    reach: f64,
+}
+
+impl Streaking {
+    fn at(
+        draft: &Draft,
+        segment: &Segment,
+        clip: &Clip,
+        uniform: &UniformScale,
+        time: Micros,
+    ) -> Self {
+        let away = cutlass_model::streak_at(draft, segment, time);
+        let scale = if uniform.on {
+            uniform.value.abs()
+        } else {
+            clip.scale.x.abs()
+        };
+        // It comes as far across the canvas whatever its own scale, short
+        // of a scale so small that its picture would be all trail.
+        Self {
+            streak: cutlass_text::Streak {
+                away: away.abs(),
+                from_left: away < 0.0,
+            },
+            reach: STREAK_REACH * f64::from(draft.canvas_config.width) / scale.max(0.25),
+        }
+    }
+
+    /// Whether the title is off its place.
+    fn moving(self) -> bool {
+        self.streak.away > 0.0
+    }
+
+    /// `picture`, drawn with `density` pixels to each shown pixel, streaked.
+    fn apply(self, picture: CpuBytes, density: f64) -> CpuBytes {
+        if !self.moving() {
+            return picture;
+        }
+        cutlass_text::streaked(picture, self.streak, self.reach * density)
+    }
 }
 
 /// `material` with its letters, and every rich range's, in `rgb`.
@@ -464,7 +521,8 @@ impl Title<'_> {
     /// The part of it a canvas shows, with `density` pixels to each shown
     /// pixel, or the most past `least` that part can have, and that
     /// density. `None` for a title that has to be drawn whole: a solid
-    /// card, one whose glow has rays, and one the canvas does not show.
+    /// card, one whose glow has rays, one that streaks, and one the canvas
+    /// does not show.
     fn part(
         &self,
         density: f64,
@@ -472,7 +530,7 @@ impl Title<'_> {
         transform: PictureTransform,
         canvas: (u32, u32),
     ) -> Option<(f64, CpuBytes, Part)> {
-        if transform.is_solid() {
+        if transform.is_solid() || self.motion.streak.moving() {
             return None;
         }
         let most = PART_PIXELS.max(PART_CANVASES * f64::from(canvas.0) * f64::from(canvas.1));
@@ -589,9 +647,10 @@ fn title_picture(
 }
 
 /// How a title's letters move at a moment: the letter animations' steps,
-/// and how much of it is typed.
+/// how much of it is typed, and how it streaks as a whole.
 struct Motion {
     steps: Vec<LetterStep>,
+    streak: Streaking,
     typed: Option<cutlass_model::Typed>,
 }
 
@@ -1739,6 +1798,64 @@ mod tests {
         // At rest it is the title without an animation.
         let still = text_segment("AAAA", false);
         assert_eq!(pixels(&draft, 900_000), pixels(&still, 900_000));
+    }
+
+    #[test]
+    fn a_title_streaks_in_from_the_side_and_out_the_other_way() {
+        let animated = |kind: cutlass_model::AnimType, id: &str| {
+            let mut draft = text_segment("AA", false);
+            draft.canvas_config.width = 256;
+            draft.materials.texts[0].font_size = 32.0;
+            let mut session = cutlass_session::Session::open(draft);
+            session
+                .apply(
+                    0,
+                    &[cutlass_session::Request::SetAnimation {
+                        segment_id: cutlass_model::SegmentId::new("line"),
+                        kind,
+                        animation: Some(id.to_owned()),
+                        duration: Micros(400_000),
+                    }],
+                )
+                .unwrap();
+            session.draft().clone()
+        };
+        let mut still = text_segment("AA", false);
+        still.materials.texts[0].font_size = 32.0;
+        let rest = inked_columns(&pixels(&still, 0));
+        let enters = animated(cutlass_model::AnimType::In, "cutlass-anim-in-streak-left");
+        // Travelling left it stands right of its place, and comes nearer.
+        let last = |draft: &Draft, at: i64| *inked_columns(&pixels(draft, at)).last().unwrap();
+        let (first, later) = (last(&enters, 0), last(&enters, 200_000));
+        assert!(
+            first > later && later > rest[rest.len() - 1],
+            "{first} {later} {rest:?}"
+        );
+        // Its trail reaches back to its place.
+        let faint = |rgba: &[u8], to: usize| {
+            rgba.chunks(4)
+                .enumerate()
+                .filter(|(at, pixel)| at % 256 < to && pixel[3] > 0 && pixel[3] < 200)
+                .count()
+        };
+        assert!(faint(&pixels(&enters, 0), first - 40) > 100);
+        assert_eq!(pixels(&enters, 400_000), pixels(&still, 400_000));
+        // An out leaves the way it is named, faster and faster.
+        let leaves = animated(
+            cutlass_model::AnimType::Out,
+            "cutlass-anim-out-streak-right",
+        );
+        assert_eq!(pixels(&leaves, 600_000), pixels(&still, 600_000));
+        let (soon, late) = (last(&leaves, 800_000), last(&leaves, 950_000));
+        assert!(
+            soon > rest[rest.len() - 1] && late > soon + 20,
+            "{soon} {late}"
+        );
+        // Turned a quarter, it streaks along its own line: down the canvas.
+        let mut turned = enters.clone();
+        turned.tracks[0].segments[0].clip.rotation = 90.0;
+        let columns = inked_columns(&pixels(&turned, 0));
+        assert!(columns.iter().all(|x| (90..166).contains(x)), "{columns:?}");
     }
 
     #[test]

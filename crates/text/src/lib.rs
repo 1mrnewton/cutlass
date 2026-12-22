@@ -23,6 +23,7 @@ mod script;
 mod shape;
 mod shaper;
 mod source;
+mod streak;
 mod style;
 mod unicode;
 
@@ -39,6 +40,7 @@ pub use paint::{DrawnGlyph, paint_glyphs};
 pub use script::script_tag;
 pub use shape::{MAX_CHARS, Paragraph, Shaped, ShapedGlyph, shape, shape_text};
 pub use source::{Caret, GlyphLook, TextSource, text_caret, text_fill};
+pub use streak::{Streak, streaked};
 pub use unicode::unicode_version;
 
 use std::error::Error;

@@ -4690,6 +4690,48 @@ mod tests {
     }
 
     #[test]
+    fn a_held_clip_lands_where_the_editor_says_it_would() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        text_over_two_overlays(&mut host);
+        host.add_text("Yo", "", Micros(3_000_000)).unwrap();
+        let clips: Vec<_> = rows(&host).into_iter().flatten().collect();
+        assert_eq!(clips.len(), 5);
+        let (mut opened, mut on_row, mut missed) = (0, 0, 0);
+        for clip in &clips {
+            let held = host.drag_snap(clip, None, Micros(100_000)).unwrap();
+            // The last rows are under them all, and just off them.
+            for row in 0..7 {
+                for time in [-1_000_000, 0, 950_000, 1_000_000, 3_000_000, 9_000_000] {
+                    for (snap, playhead) in [(100_000, 1_040_000), (0, 0), (-1, 0)] {
+                        for spot in [crate::Spot::On, crate::Spot::Between] {
+                            let drag = crate::timeline::Drag {
+                                row,
+                                time: Micros(time),
+                                snap: Micros(snap),
+                                playhead: Micros(playhead),
+                            };
+                            let landing = held.landing(drag, spot).unwrap();
+                            assert_eq!(
+                                landing,
+                                host.move_landing(clip, drag, spot).unwrap(),
+                                "{clip:?} {drag:?} {spot:?}"
+                            );
+                            match landing {
+                                None => missed += 1,
+                                Some(landing) if landing.opens => opened += 1,
+                                Some(_) => on_row += 1,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(opened > 0 && on_row > 0 && missed > 0);
+    }
+
+    #[test]
     fn a_picked_file_is_probed_here_and_a_file_that_is_not_media_is_refused() {
         let temp = Temp::new();
         let roots = Roots::new(&temp);

@@ -4,7 +4,7 @@ Cutlass is for anyone who wants to make a video or help build the editor. Everyo
 
 ## Where it applies
 
-Everywhere the project meets: this repository, its issues, pull requests and discussions, and any chat or event run for Cutlass. It also covers messages sent in private to someone because of their part in the project.
+Everywhere the project meets: this repository, its issues, pull requests and discussions, the Cutlass Discord server, and any event run for Cutlass. It also covers messages sent in private to someone because of their part in the project.
 
 ## What we ask
 

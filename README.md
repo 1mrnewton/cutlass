@@ -13,6 +13,7 @@
   <a href="https://github.com/1mrnewton/cutlass/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/1mrnewton/cutlass?style=flat-square&label=release"></a>
   <a href="https://github.com/1mrnewton/cutlass/actions/workflows/ci.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/1mrnewton/cutlass/ci.yml?branch=main&style=flat-square&label=build"></a>
   <a href="#license"><img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue?style=flat-square"></a>
+  <a href="https://discord.gg/yn4Zm8e9Gg"><img alt="Chat on Discord" src="https://img.shields.io/badge/chat-Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -164,7 +165,7 @@ A bug report with the file that caused it is the most useful thing you can send.
 
 Use Cutlass on real footage and tell us where it breaks. The [issue forms](https://github.com/1mrnewton/cutlass/issues/new/choose) cover bugs, features, performance, and files that will not open.
 
-Sending code? The [contributing guide](CONTRIBUTING.md) has the checks and the rules. Questions go in [Discussions](https://github.com/1mrnewton/cutlass/discussions), and security problems go through the [security policy](SECURITY.md), not an issue. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+Sending code? The [contributing guide](CONTRIBUTING.md) has the checks and the rules. Ask questions and show what you made on [Discord](https://discord.gg/yn4Zm8e9Gg) or in [Discussions](https://github.com/1mrnewton/cutlass/discussions). Bugs and ideas go in an issue, and security problems go through the [security policy](SECURITY.md), not an issue. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Star history
 

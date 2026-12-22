@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Chat on Discord
+    url: https://discord.gg/yn4Zm8e9Gg
+    about: Quick questions, help with an edit, and showing what you made.
   - name: Ask a question
     url: https://github.com/1mrnewton/cutlass/discussions
     about: Use a discussion for a question that is not a change to make.

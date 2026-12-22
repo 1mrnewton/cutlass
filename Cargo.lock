@@ -1566,11 +1566,18 @@ version = "0.9.1"
 name = "cutlass-speech"
 version = "0.9.1"
 dependencies = [
+ "cutlass-aac",
+ "cutlass-audio",
+ "cutlass-codec",
+ "cutlass-container",
  "cutlass-download",
  "cutlass-engine",
+ "cutlass-isobmff",
  "cutlass-logger",
  "cutlass-model",
+ "cutlass-pcm",
  "cutlass-platform-apple",
+ "cutlass-riff",
  "cutlass-session",
  "cutlass-transcription",
 ]

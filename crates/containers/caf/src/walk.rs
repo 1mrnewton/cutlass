@@ -78,6 +78,7 @@ struct Walk {
     table: Option<Table>,
     chan: Option<ChannelLayout>,
     info: Vec<InfoEntry>,
+    info_bytes: u64,
     kept: Vec<KeptChunk>,
     kept_bytes: u64,
     data: Option<DataChunk>,
@@ -128,6 +129,7 @@ pub(crate) fn scan<R: Read + Seek>(input: &mut Input<R>) -> Result<Scanned, Open
         table: None,
         chan: None,
         info: Vec::new(),
+        info_bytes: 0,
         kept: Vec::new(),
         kept_bytes: 0,
         data: None,
@@ -316,8 +318,9 @@ impl Walk {
                 self.chan = Some(ChannelLayout::parse(&body)?);
                 Ok(())
             }
-            b"info" if size <= MAX_INFO_BYTES => {
+            b"info" if size <= MAX_INFO_BYTES.saturating_sub(self.info_bytes) => {
                 let body = read_bytes(input, size, MAX_INFO_BYTES)?;
+                self.info_bytes = self.info_bytes.saturating_add(size);
                 self.info.extend(info::parse(&body));
                 Ok(())
             }

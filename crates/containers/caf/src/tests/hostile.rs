@@ -382,6 +382,19 @@ fn a_missing_data_chunk_is_refused() {
     assert!(open_forward(&bytes).is_err());
 }
 
+#[test]
+fn text_from_many_info_chunks_is_bounded() {
+    // Pairs of empty strings: two bytes in the file, two strings in memory.
+    let mut info = 30_000_u32.to_be_bytes().to_vec();
+    info.resize(4 + 60_000, 0);
+    let mut chunks = vec![chunk(b"desc", &desc_body(8_000.0, b"ulaw", 0, 1, 1, 1, 8))];
+    chunks.extend((0..50).map(|_| chunk(b"info", &info)));
+    chunks.push(chunk(b"data", &data_body(&[0x7F; 50])));
+    let demux = open(&file(&chunks)).expect("open");
+    assert_eq!(demux.info().len(), 30_000);
+    assert_eq!(demux.chunks().len(), 52);
+}
+
 fn sample_files() -> Vec<Vec<u8>> {
     let sizes: Vec<u32> = (0..70).map(|i| 3 + i % 9).collect();
     let mut flac_table = Vec::new();

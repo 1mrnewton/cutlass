@@ -242,3 +242,65 @@ fn a_file_of_empty_fragments_and_media_is_read_in_one_pass() {
     assert_eq!(packets(&file), Ok(0));
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
 }
+
+/// A HEIF file whose `meta` lists `ids` as items of kind `kind`, then `boxes`.
+fn heif(ids: std::ops::RangeInclusive<u32>, boxes: &[Vec<u8>]) -> Vec<u8> {
+    let mut iinf = words(&[0x0100_0000, u32::try_from(ids.clone().count()).unwrap()]);
+    for id in ids {
+        let mut infe = words(&[0x0300_0000, id]);
+        infe.extend([0, 0]);
+        infe.extend(b"hvc1");
+        iinf.extend(boxed(b"infe", &infe));
+    }
+    let mut meta = vec![0; 4];
+    meta.extend(boxed(b"hdlr", b"\0\0\0\0\0\0\0\0pict"));
+    meta.extend(boxed(b"iinf", &iinf));
+    meta.extend(boxes.concat());
+    let mut file = boxed(b"ftyp", b"mif1\0\0\0\0heic");
+    file.extend(boxed(b"meta", &meta));
+    file
+}
+
+/// An `iloc` of version 2, whose rows are `(id, extent_count, extents)`.
+fn iloc(widths: u8, rows: &[(u32, u16, Vec<u8>)]) -> Vec<u8> {
+    let mut body = vec![2, 0, 0, 0, widths, 0];
+    body.extend(words(&[u32::try_from(rows.len()).unwrap()]));
+    for (id, count, extents) in rows {
+        body.extend(words(&[*id]));
+        body.extend([0; 4]);
+        body.extend(count.to_be_bytes());
+        body.extend(extents);
+    }
+    boxed(b"iloc", &body)
+}
+
+#[test]
+fn item_extents_of_no_width_are_not_walked() {
+    // 200,000 rows of 65,535 extents: thirteen billion, in 2.4 MB.
+    let rows: Vec<_> = (0..200_000).map(|_| (1, u16::MAX, Vec::new())).collect();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        refused(&heif(1..=1, &[iloc(0, &rows)])),
+        Error::Unsupported {
+            what: "split item extents"
+        }
+    );
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    // The rows after an item in pieces are still found: item 2 is read at
+    // its own place, and a list cut short is an error.
+    let split = words(&[1, 1, 2, 1, 3, 1]);
+    let short = heif(1..=1, &[iloc(0x44, &[(1, 3, split[..20].to_vec())])]);
+    assert!(matches!(refused(&short), Error::Truncated { .. }));
+    let file = heif(
+        2..=2,
+        &[iloc(0x44, &[(1, 3, split), (2, 1, words(&[4, 4]))])],
+    );
+    let mut file = file;
+    file.extend(boxed(b"mdat", b"x"));
+    let mut source = SliceSource::new(&file);
+    let mut movie = IsoBmff::open(&mut source).unwrap();
+    assert_eq!(
+        movie.read_packet(&mut source),
+        Err(Error::SampleExtendsPastMedia { offset: 4, size: 4 })
+    );
+}

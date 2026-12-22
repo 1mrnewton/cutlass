@@ -15,7 +15,10 @@ struct Item {
     kind: [u8; 4],
     method: u8,
     base: u64,
-    extents: Vec<(u64, u64)>,
+    /// How many pieces the item is in, and the first one's offset and
+    /// length. Only an item in one piece is read, so the rest are not kept.
+    extent_count: u16,
+    extent: (u64, u64),
     extradata: Vec<u8>,
     width: u32,
     height: u32,
@@ -65,7 +68,7 @@ pub fn parse_meta(
     }
     let mut groups: Vec<BuiltTrack> = Vec::new();
     for item in items {
-        if item.extents.is_empty() {
+        if item.extent_count == 0 {
             continue;
         }
         let (offset, size) = place(&item, idat_at)?;
@@ -142,16 +145,12 @@ pub fn parse_meta(
 }
 
 fn place(item: &Item, idat_at: Option<u64>) -> Result<(u64, u32), Error> {
-    if item.extents.len() != 1 {
+    if item.extent_count != 1 {
         return Err(Error::Unsupported {
             what: "split item extents",
         });
     }
-    let Some((extent_off, extent_len)) = item.extents.first().copied() else {
-        return Err(Error::Missing {
-            what: "item extent",
-        });
-    };
+    let (extent_off, extent_len) = item.extent;
     if extent_len == 0 || extent_len > MAX_PACKET_BYTES {
         return Err(Error::Limit {
             what: "packet",
@@ -236,7 +235,8 @@ fn parse_infe(payload: &[u8]) -> Result<Option<Item>, Error> {
         kind,
         method: 0,
         base: 0,
-        extents: Vec::new(),
+        extent_count: 0,
+        extent: (0, 0),
         extradata: Vec::new(),
         width: 0,
         height: 0,
@@ -273,19 +273,20 @@ fn apply_iloc(items: &mut [Item], payload: &[u8]) -> Result<(), Error> {
         let _data_ref = reader.u16()?;
         let base = read_sized(&mut reader, base_size)?;
         let extent_count = reader.u16()?;
-        let mut extents = Vec::new();
-        for _ in 0..extent_count {
-            if index_size > 0 {
-                let _index = read_sized(&mut reader, index_size)?;
-            }
-            let off = read_sized(&mut reader, offset_size)?;
-            let len = read_sized(&mut reader, length_size)?;
-            extents.push((off, len));
+        let mut extent = (0, 0);
+        if let Some(rest) = extent_count.checked_sub(1) {
+            let _index = read_sized(&mut reader, index_size)?;
+            extent.0 = read_sized(&mut reader, offset_size)?;
+            extent.1 = read_sized(&mut reader, length_size)?;
+            // The rows may have no width, so they are passed in one step.
+            let row = usize::from(index_size) + usize::from(offset_size) + usize::from(length_size);
+            reader.skip(usize::from(rest) * row)?;
         }
         if let Some(item) = items.iter_mut().find(|item| item.id == id) {
             item.method = method;
             item.base = base;
-            item.extents = extents;
+            item.extent_count = extent_count;
+            item.extent = extent;
         }
     }
     Ok(())

@@ -28,7 +28,7 @@ What is refused, each with `CodecError::Unsupported`:
 - Data partitioning combined with interlace.
 - In short-header streams: four motion vectors and the optional H.263 modes.
 
-A layer above the pixel cap, or more than three VOPs in one packet, returns `CodecError::Limit`. After a failed packet, the pictures that packet completed before the error come out with the next `push` or `drain`.
+A layer above the pixel cap, or more than three VOPs in one packet, returns `CodecError::Limit`. After a failed packet, the pictures that packet completed before the error come out with the next `push` or `drain`. When packet after packet fails, the newest four such pictures are kept.
 
 ### Encoder
 

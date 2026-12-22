@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod index;
 mod latm;
 mod m4a;
 mod seek;

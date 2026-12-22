@@ -205,6 +205,13 @@ opt-level = 3
 [profile.dev.package.cutlass-mpeg4]
 opt-level = 3
 
+# A model file holds up to millions of vertices, each checked and gathered.
+# Unoptimised, the tests of its limits take eight seconds, and a debug build
+# of the app is as slow to open one. Overflow checks and debug assertions
+# stay on.
+[profile.dev.package.cutlass-glb]
+opt-level = 3
+
 # The H.264 decoder's hot paths cross many small functions; built as one
 # unit, the compiler inlines across them. A 4K film at 24 frames a second
 # decodes in 2% fewer cycles and a 1080p one in 1%, for a longer build of

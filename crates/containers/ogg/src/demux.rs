@@ -211,6 +211,9 @@ impl Gaps {
     }
 }
 
+/// A stream's final granule position and the samples its last page trims.
+type Tail = (Option<i64>, Option<i64>);
+
 /// Reading state a failed seek puts back.
 struct Snapshot {
     position: u64,
@@ -413,7 +416,7 @@ impl<R: Read + Seek> OggDemux<R> {
             let (link_end, chained) = demux.find_link_end()?;
             demux.link_end = Some(link_end);
             demux.chained = chained;
-            tails = demux.scan_tails();
+            tails = demux.scan_tails()?;
         }
 
         let mut infos = Vec::with_capacity(demux.kinds.len());
@@ -638,10 +641,10 @@ impl<R: Read + Seek> OggDemux<R> {
 
     /// Each Opus stream's final granule and trailing trim, read from the
     /// end of the first link.
-    fn scan_tails(&mut self) -> Vec<(Option<i64>, Option<i64>)> {
+    fn scan_tails(&mut self) -> Result<Vec<Tail>, Fault> {
         let mut tails = vec![(None, None); self.kinds.len()];
         let Some(link_end) = self.link_end else {
-            return tails;
+            return Ok(tails);
         };
         // The last two pages with a granule position, per stream.
         let mut marks: Vec<Vec<(u64, i64)>> = vec![Vec::new(); self.kinds.len()];
@@ -655,14 +658,12 @@ impl<R: Read + Seek> OggDemux<R> {
             };
             let mut found: Vec<Vec<(u64, i64)>> = vec![Vec::new(); self.kinds.len()];
             for page in pages {
-                if page.granule == -1 {
-                    continue;
-                }
                 if let Some(index) = self.index_of(page.serial)
                     && let Kind::Logical(opus) = &self.kinds[index]
                     && page.sequence >= opus.first_audio_sequence
+                    && let Some(granule) = opus.granule(&page)?
                 {
-                    found[index].push((page.offset, page.granule));
+                    found[index].push((page.offset, granule));
                 }
             }
             for (index, mut chunk) in found.into_iter().enumerate() {
@@ -694,7 +695,7 @@ impl<R: Read + Seek> OggDemux<R> {
             let trailing = self.trailing(index, previous, last_offset);
             tails[index] = (Some(last_granule), trailing);
         }
-        tails
+        Ok(tails)
     }
 
     /// Samples the last page of stream `index` trims, decoded from the page
@@ -819,7 +820,8 @@ impl<R: Read + Seek> OggDemux<R> {
             let mid = match hi_granule {
                 Some(hi_g) if same_side < 3 && hi_g > lo_granule => {
                     let span = i128::from(hi - lo);
-                    let along = i128::from(aim - lo_granule) * span / i128::from(hi_g - lo_granule);
+                    let low = i128::from(lo_granule);
+                    let along = (i128::from(aim) - low) * span / (i128::from(hi_g) - low);
                     let guess = lo.saturating_add(u64::try_from(along).unwrap_or(0));
                     let step = (BISECT_WINDOW / 4) << same_side.saturating_sub(1);
                     let biased = if last_low == Some(true) {

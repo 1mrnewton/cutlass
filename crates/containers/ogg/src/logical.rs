@@ -23,6 +23,7 @@
 use cutlass_container::{Gap, TrackId};
 
 use crate::error::OggError;
+use crate::limits::MAX_GRANULE;
 use crate::opus::packet_samples;
 use crate::page::Page;
 use crate::vorbis::{self, VorbisModes};
@@ -213,6 +214,22 @@ impl Logical {
             .collect()
     }
 
+    /// A page's granule position, when it has one. A position no timeline
+    /// reaches is refused, so sums and differences of the rest cannot
+    /// overflow.
+    pub fn granule(&self, page: &Page) -> Result<Option<i64>, OggError> {
+        if page.granule == -1 {
+            return Ok(None);
+        }
+        if page.granule.unsigned_abs() > MAX_GRANULE.unsigned_abs() {
+            return Err(OggError::GranuleOutOfRange {
+                serial: self.serial,
+                granule: page.granule,
+            });
+        }
+        Ok(Some(page.granule))
+    }
+
     /// Takes one page of this stream. Completed packets go to `out` in
     /// order; a timeline jump goes to `gaps`.
     pub fn take_page(
@@ -271,11 +288,14 @@ impl Logical {
             }
             return Ok(());
         }
+        let granule = self.granule(page)?;
         let samples = self.samples(&completed);
         let total: i64 = samples.iter().sum();
         let shortest = self.shortest_packet();
         let state = &mut self.state;
-        let granule = if page.granule == -1 {
+        let granule = if let Some(granule) = granule {
+            granule
+        } else {
             // A page that completes packets must carry a granule position.
             // Running streams can still time the packets; others cannot.
             if state.phase != Phase::Running {
@@ -284,8 +304,6 @@ impl Logical {
                 });
             }
             state.next.saturating_add(total)
-        } else {
-            page.granule
         };
 
         let start = match state.phase {
@@ -399,6 +417,7 @@ impl Logical {
 mod tests {
     use super::{Counters, Logical, Phase, Ready, State, Timing};
     use crate::error::OggError;
+    use crate::limits::MAX_GRANULE;
     use crate::page::{FLAG_CONTINUED, FLAG_EOS, Page};
     use crate::vorbis::VorbisModes;
     use cutlass_container::Gap;
@@ -524,6 +543,42 @@ mod tests {
             take(&mut eos_back, &page(3, FLAG_EOS, 1900, &[packet(10)])),
             Err(OggError::GranuleBackwards { .. })
         ));
+    }
+
+    #[test]
+    fn a_granule_past_any_timeline_is_refused_on_every_kind_of_page() {
+        let far = [
+            i64::MIN,
+            i64::MIN + 5_000,
+            -MAX_GRANULE - 1,
+            MAX_GRANULE + 1,
+            i64::MAX,
+        ];
+        for granule in far {
+            for flags in [0, FLAG_EOS] {
+                let mut opus = stream();
+                let refused = |result| matches!(result, Err(OggError::GranuleOutOfRange { .. }));
+                assert!(refused(take(
+                    &mut opus,
+                    &page(2, flags, granule, &[packet(10)])
+                )));
+                take(&mut opus, &page(3, 0, 960, &[packet(10)])).expect("page");
+                assert!(refused(take(
+                    &mut opus,
+                    &page(4, flags, granule, &[packet(10)])
+                )));
+                opus.state = State::resume(false);
+                assert!(refused(take(
+                    &mut opus,
+                    &page(5, flags, granule, &[packet(10)])
+                )));
+            }
+        }
+        // The edge itself is a time, and later pages without a granule run on.
+        let mut opus = stream();
+        take(&mut opus, &page(2, 0, MAX_GRANULE, &[packet(10)])).expect("edge");
+        let out = take(&mut opus, &page(3, 0, -1, &[packet(10)])).expect("runs on");
+        assert_eq!(times(&out), vec![(MAX_GRANULE, 960)]);
     }
 
     #[test]

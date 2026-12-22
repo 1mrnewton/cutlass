@@ -719,6 +719,48 @@ fn a_granule_that_goes_back_is_a_typed_read_error() {
 }
 
 #[test]
+fn a_last_granule_past_any_timeline_fails_open() {
+    for granule in [i64::MIN, i64::MIN + 1, i64::MAX] {
+        let bytes = crafted(
+            &head(2, 312),
+            &[
+                (0, 960, vec![payload(10, 0)]),
+                (FLAG_EOS, granule, vec![payload(10, 1)]),
+            ],
+        );
+        assert!(
+            matches!(try_open(&bytes), Err(OpenError::Source { message }) if message.contains("out of range")),
+            "{granule}"
+        );
+    }
+}
+
+#[test]
+fn a_seek_past_every_page_with_a_strange_granule_ends_or_fails() {
+    // Pages between the first and the last are not looked at by open.
+    let filler = vec![payload(60_000, 3)];
+    let bytes = crafted(
+        &head(2, 0),
+        &[
+            (0, 960, filler.clone()),
+            (0, i64::MIN, filler.clone()),
+            (0, i64::MAX, filler.clone()),
+            (0, i64::MIN, filler.clone()),
+            (0, 4_800, filler.clone()),
+            (FLAG_EOS, 5_760, filler),
+        ],
+    );
+    let mut demux = open(&bytes);
+    for time in [0, 2_000, 5_000, i64::MAX] {
+        let _ = demux.seek(SeekTo {
+            track: 0,
+            time,
+            end: None,
+        });
+    }
+}
+
+#[test]
 fn a_first_granule_below_its_samples_fails_open_unless_the_page_ends_the_stream() {
     let invalid = crafted(&head(2, 312), &[(0, 900, vec![payload(10, 0)])]);
     assert!(matches!(

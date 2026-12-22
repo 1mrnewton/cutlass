@@ -53,5 +53,9 @@ pub const OPUS_PREROLL: i64 = 3_840;
 /// Opus granule positions count 48 kHz samples (RFC 7845 section 4).
 pub const OPUS_RATE: u32 = 48_000;
 
+/// Largest granule position either side of zero: over 95,000 years at
+/// 384 kHz. Sums and differences of positions inside it fit an `i64`.
+pub const MAX_GRANULE: i64 = 1 << 60;
+
 /// The mux closes a page once its body reaches this many bytes.
 pub const MUX_PAGE_BYTES: usize = 4_096;

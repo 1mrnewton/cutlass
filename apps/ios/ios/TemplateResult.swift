@@ -172,12 +172,7 @@ struct TemplateResultScreen: View {
                 Button(action: openEditor) {
                     Text("Edit")
                         .fontWeight(.semibold)
-                        .padding(.horizontal, 16)
-                        .frame(height: 34)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.18))
-                        }
-                        .frame(height: 44)
+                        .frame(minWidth: 56, minHeight: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .accessibilityHint("Opens the timeline")

@@ -304,3 +304,62 @@ fn item_extents_of_no_width_are_not_walked() {
         Err(Error::SampleExtendsPastMedia { offset: 4, size: 4 })
     );
 }
+
+/// An `iprp` whose one property is the `config` that every id is given.
+fn iprp(ids: std::ops::RangeInclusive<u32>, config: &[u8]) -> Vec<u8> {
+    let mut ipma = words(&[0x0100_0000, u32::try_from(ids.clone().count()).unwrap()]);
+    for id in ids {
+        ipma.extend(words(&[id]));
+        ipma.extend([1, 1]);
+    }
+    let mut body = boxed(b"ipco", &boxed(b"hvcC", config));
+    body.extend(boxed(b"ipma", &ipma));
+    boxed(b"iprp", &body)
+}
+
+#[test]
+fn items_that_share_a_configuration_do_not_each_copy_it() {
+    // 20,000 items and one megabyte: 20 GB as copies, and a copy each is
+    // seconds of work even when none is kept.
+    let config = vec![7; 1 << 20];
+    let rows: Vec<_> = (1..=20_000).map(|id| (id, 1, words(&[0, 1]))).collect();
+    let file = heif(1..=20_000, &[iloc(0x44, &rows), iprp(1..=20_000, &config)]);
+    let started = std::time::Instant::now();
+    let movie = open(&file).unwrap();
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    assert_eq!(movie.streams().len(), 1);
+    assert_eq!(movie.streams()[0].params.extradata, config);
+    assert_eq!(movie.streams()[0].params.duration_ticks, 20_000);
+}
+
+#[test]
+fn kinds_of_item_do_not_multiply_a_configuration() {
+    // 64 kinds that share 2 MB: 128 MB of streams from one property.
+    let mut file = heif(
+        1..=64,
+        &[
+            iloc(
+                0x44,
+                &(1..=64)
+                    .map(|id| (id, 1, words(&[0, 1])))
+                    .collect::<Vec<_>>(),
+            ),
+            iprp(1..=64, &vec![7; 2 << 20]),
+        ],
+    );
+    let mut kind = 0u8;
+    for at in 0..2_000 {
+        if file[at..].starts_with(b"hvc1") {
+            file[at + 3] = kind;
+            kind += 1;
+        }
+    }
+    assert_eq!(kind, 64);
+    assert!(matches!(
+        refused(&file),
+        Error::Limit {
+            what: "item configuration",
+            ..
+        }
+    ));
+}

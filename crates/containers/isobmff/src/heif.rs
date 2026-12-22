@@ -5,12 +5,12 @@ use cutlass_container::DisplayQuarter;
 
 use crate::index::Sample;
 use crate::legacy::{Error, MediaKind, Stream, StreamParams, Timescale, VideoParams};
-use crate::limits::{MAX_PACKET_BYTES, MAX_SAMPLES, MAX_TRACKS};
+use crate::limits::{MAX_METADATA_BYTES, MAX_PACKET_BYTES, MAX_SAMPLES, MAX_TRACKS};
 use crate::movie::BuiltTrack;
-use crate::parse::{self, Reader};
+use crate::parse::{self, Atom, Reader};
 use crate::stsd::codec_for;
 
-struct Item {
+struct Item<'a> {
     id: u32,
     kind: [u8; 4],
     method: u8,
@@ -19,7 +19,8 @@ struct Item {
     /// length. Only an item in one piece is read, so the rest are not kept.
     extent_count: u16,
     extent: (u64, u64),
-    extradata: Vec<u8>,
+    /// The codec configuration, where it lies in the `meta` box.
+    extradata: &'a [u8],
     width: u32,
     height: u32,
 }
@@ -39,7 +40,7 @@ pub fn parse_meta(
     let body_at = payload_at
         .saturating_add(u64::try_from(payload.len().saturating_sub(body.len())).unwrap_or(0));
     let children = parse::atoms(body, body_at, budget)?;
-    let mut items: Vec<Item> = Vec::new();
+    let mut items: Vec<Item<'_>> = Vec::new();
     let mut primary = 0u32;
     let mut idat_at = None;
     let mut iloc = None;
@@ -67,6 +68,7 @@ pub fn parse_meta(
         items.swap(0, index);
     }
     let mut groups: Vec<BuiltTrack> = Vec::new();
+    let mut configured = 0u64;
     for item in items {
         if item.extent_count == 0 {
             continue;
@@ -104,6 +106,16 @@ pub fn parse_meta(
                     value: u64::try_from(groups.len()).unwrap_or(u64::MAX),
                 });
             }
+            // Configurations of their own fit in the `meta` box together, so
+            // only one that many kinds of item share can pass its limit.
+            configured =
+                configured.saturating_add(u64::try_from(item.extradata.len()).unwrap_or(u64::MAX));
+            if configured > MAX_METADATA_BYTES {
+                return Err(Error::Limit {
+                    what: "item configuration",
+                    value: configured,
+                });
+            }
             let kind = if item.width > 0 || item.height > 0 {
                 MediaKind::Video(VideoParams {
                     width: item.width,
@@ -126,7 +138,7 @@ pub fn parse_meta(
                         kind,
                         timescale: Timescale(1),
                         language: *b"und",
-                        extradata: item.extradata,
+                        extradata: item.extradata.to_vec(),
                         duration_ticks: 1,
                         sample_entry: item.kind,
                         color: None,
@@ -144,7 +156,7 @@ pub fn parse_meta(
     Ok(groups)
 }
 
-fn place(item: &Item, idat_at: Option<u64>) -> Result<(u64, u32), Error> {
+fn place(item: &Item<'_>, idat_at: Option<u64>) -> Result<(u64, u32), Error> {
     if item.extent_count != 1 {
         return Err(Error::Unsupported {
             what: "split item extents",
@@ -191,7 +203,7 @@ fn parse_pitm(payload: &[u8]) -> Result<u32, Error> {
     }
 }
 
-fn parse_iinf(payload: &[u8], budget: &mut u32) -> Result<Vec<Item>, Error> {
+fn parse_iinf<'a>(payload: &[u8], budget: &mut u32) -> Result<Vec<Item<'a>>, Error> {
     let mut reader = Reader::new(payload, 0);
     let version = reader.u8()?;
     reader.skip(3)?;
@@ -215,7 +227,7 @@ fn parse_iinf(payload: &[u8], budget: &mut u32) -> Result<Vec<Item>, Error> {
     Ok(items)
 }
 
-fn parse_infe(payload: &[u8]) -> Result<Option<Item>, Error> {
+fn parse_infe<'a>(payload: &[u8]) -> Result<Option<Item<'a>>, Error> {
     let mut reader = Reader::new(payload, 0);
     let version = reader.u8()?;
     reader.skip(3)?;
@@ -237,13 +249,13 @@ fn parse_infe(payload: &[u8]) -> Result<Option<Item>, Error> {
         base: 0,
         extent_count: 0,
         extent: (0, 0),
-        extradata: Vec::new(),
+        extradata: &[],
         width: 0,
         height: 0,
     }))
 }
 
-fn apply_iloc(items: &mut [Item], payload: &[u8]) -> Result<(), Error> {
+fn apply_iloc(items: &mut [Item<'_>], payload: &[u8]) -> Result<(), Error> {
     let mut reader = Reader::new(payload, 0);
     let version = reader.u8()?;
     reader.skip(3)?;
@@ -292,44 +304,32 @@ fn apply_iloc(items: &mut [Item], payload: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-struct ItemProperty {
-    kind: [u8; 4],
-    body: Vec<u8>,
-}
-
-fn parse_iprp(
-    payload: &[u8],
-    items: &mut [Item],
+fn parse_iprp<'a>(
+    payload: &'a [u8],
+    items: &mut [Item<'a>],
     budget: &mut u32,
     depth: u32,
 ) -> Result<(), Error> {
     let _depth = parse::enter(depth)?;
     let mut properties = Vec::new();
-    let mut ipma = Vec::new();
+    let mut ipma: &[u8] = &[];
     for atom in parse::atoms(payload, 0, budget)? {
         match &atom.kind {
-            b"ipco" => {
-                for prop in parse::atoms(atom.payload, 0, budget)? {
-                    properties.push(ItemProperty {
-                        kind: prop.kind,
-                        body: prop.payload.to_vec(),
-                    });
-                }
-            }
-            b"ipma" => ipma = atom.payload.to_vec(),
+            b"ipco" => properties.extend(parse::atoms(atom.payload, 0, budget)?),
+            b"ipma" => ipma = atom.payload,
             _ => {}
         }
     }
     if !ipma.is_empty() {
-        apply_ipma(&ipma, &properties, items)?;
+        apply_ipma(ipma, &properties, items)?;
     }
     Ok(())
 }
 
-fn apply_ipma(
+fn apply_ipma<'a>(
     payload: &[u8],
-    properties: &[ItemProperty],
-    items: &mut [Item],
+    properties: &[Atom<'a>],
+    items: &mut [Item<'a>],
 ) -> Result<(), Error> {
     let mut reader = Reader::new(payload, 0);
     let version = reader.u8()?;
@@ -343,7 +343,7 @@ fn apply_ipma(
             reader.u32()?
         };
         let assocs = reader.u8()?;
-        let mut extradata = Vec::new();
+        let mut extradata: &[u8] = &[];
         let mut width = 0u32;
         let mut height = 0u32;
         for _ in 0..assocs {
@@ -359,10 +359,10 @@ fn apply_ipma(
                 continue;
             };
             if matches!(&property.kind, b"hvcC" | b"av1C" | b"avcC" | b"vpcC") {
-                extradata = property.body.clone();
+                extradata = property.payload;
             }
-            if property.kind == *b"ispe" && property.body.len() >= 12 {
-                let body = &property.body;
+            if property.kind == *b"ispe" && property.payload.len() >= 12 {
+                let body = property.payload;
                 width = u32::from_be_bytes([body[4], body[5], body[6], body[7]]);
                 height = u32::from_be_bytes([body[8], body[9], body[10], body[11]]);
             }

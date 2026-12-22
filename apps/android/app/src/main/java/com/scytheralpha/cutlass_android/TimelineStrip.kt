@@ -795,7 +795,7 @@ private fun Junction(model: EditorModel, cut: Cut, openCut: (String) -> Unit, mo
             Modifier
                 .size(22.dp)
                 .shadow(2.dp, shape, ambientColor = Color.Black.copy(alpha = 0.4f), spotColor = Color.Black.copy(alpha = 0.4f))
-                .background(if (chosen) Color.Cyan else Color.White, shape),
+                .background(if (chosen) Palette.accent else Color.White, shape),
             contentAlignment = Alignment.Center,
         ) {
             if (cut.transition != null || cut.name.isNotEmpty()) {

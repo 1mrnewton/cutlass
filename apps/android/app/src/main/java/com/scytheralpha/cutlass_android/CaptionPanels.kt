@@ -140,7 +140,7 @@ private fun AllCaptionsToggle(model: EditorModel, clip: String) {
             },
             colors = SwitchDefaults.colors(
                 checkedTrackColor = Palette.accent,
-                checkedThumbColor = Color.White,
+                checkedThumbColor = Palette.accentInk,
                 uncheckedTrackColor = Palette.white(0.2),
                 uncheckedBorderColor = Color.Transparent,
                 uncheckedThumbColor = Color.White,

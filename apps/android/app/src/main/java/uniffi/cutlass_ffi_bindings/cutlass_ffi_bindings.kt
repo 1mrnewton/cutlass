@@ -1047,6 +1047,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_preset_looks(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_theme_colors(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_download_voice_model(
@@ -2606,6 +2608,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_text_preset_looks(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_theme_colors(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_clear_undo_question(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_download_voice_model(`root`: RustBuffer.ByValue,`memory`: Long,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -3098,6 +3102,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_text_preset_looks() and 0xFFFF) != 25231) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_theme_colors() and 0xFFFF) != 1221) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question() and 0xFFFF) != 21848) {
@@ -20811,6 +20818,93 @@ public object FfiConverterTypeTextStyleRanges: FfiConverterRustBuffer<TextStyleR
 
 
 /**
+ * The shared colors, each as `0xRRGGBB`.
+ */
+data class ThemeColors (
+    /**
+     * The button a screen is for, and ink over it.
+     */
+    var `button`: kotlin.UInt
+    , 
+    var `buttonInk`: kotlin.UInt
+    , 
+    /**
+     * What is picked or on, and ink over it.
+     */
+    var `accent`: kotlin.UInt
+    , 
+    var `accentInk`: kotlin.UInt
+    , 
+    var `panel`: kotlin.UInt
+    , 
+    var `bar`: kotlin.UInt
+    , 
+    var `lane`: kotlin.UInt
+    , 
+    var `text`: kotlin.UInt
+    , 
+    var `muted`: kotlin.UInt
+    , 
+    var `faint`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeThemeColors: FfiConverterRustBuffer<ThemeColors> {
+    override fun read(buf: ByteBuffer): ThemeColors {
+        return ThemeColors(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ThemeColors) = (
+            FfiConverterUInt.allocationSize(value.`button`) +
+            FfiConverterUInt.allocationSize(value.`buttonInk`) +
+            FfiConverterUInt.allocationSize(value.`accent`) +
+            FfiConverterUInt.allocationSize(value.`accentInk`) +
+            FfiConverterUInt.allocationSize(value.`panel`) +
+            FfiConverterUInt.allocationSize(value.`bar`) +
+            FfiConverterUInt.allocationSize(value.`lane`) +
+            FfiConverterUInt.allocationSize(value.`text`) +
+            FfiConverterUInt.allocationSize(value.`muted`) +
+            FfiConverterUInt.allocationSize(value.`faint`)
+    )
+
+    override fun write(value: ThemeColors, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`button`, buf)
+            FfiConverterUInt.write(value.`buttonInk`, buf)
+            FfiConverterUInt.write(value.`accent`, buf)
+            FfiConverterUInt.write(value.`accentInk`, buf)
+            FfiConverterUInt.write(value.`panel`, buf)
+            FfiConverterUInt.write(value.`bar`, buf)
+            FfiConverterUInt.write(value.`lane`, buf)
+            FfiConverterUInt.write(value.`text`, buf)
+            FfiConverterUInt.write(value.`muted`, buf)
+            FfiConverterUInt.write(value.`faint`, buf)
+    }
+}
+
+
+
+/**
  * One ruler tick. A major tick carries its label.
  */
 data class Tick (
@@ -28949,6 +29043,19 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterSequenceTypeTextPresetLook.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_text_preset_looks(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The colors every screen draws with.
+         */ fun `themeColors`(): ThemeColors {
+            return FfiConverterTypeThemeColors.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_theme_colors(
     
         _status)
 }

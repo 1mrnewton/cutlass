@@ -14,7 +14,9 @@ use cutlass_decode::{
     PictureOutput, PixelFormat, Transfer,
 };
 
-/// The largest screen this decoder paints, in pixels.
+/// The largest screen this decoder paints, in pixels, and the most pixels one
+/// packet's pictures hold together. Each image, however small, is returned as
+/// the whole screen.
 const MAX_PIXELS: usize = 16_384 * 16_384 / 4;
 
 /// LZW codes are at most twelve bits wide.
@@ -98,11 +100,17 @@ impl Decoder for GifDecoder {
             .take()
             .ok_or(CodecError::InvalidApi { what: "gif header" })?;
         let mut outputs = Vec::new();
+        let screen_pixels = screen.width.saturating_mul(screen.height);
+        let mut pixels = 0_usize;
         let result = (|| {
             while at < data.len() {
                 match data[at] {
                     0x21 => at = self.extension(data, at)?,
                     0x2C => {
+                        pixels = pixels.saturating_add(screen_pixels);
+                        if pixels > MAX_PIXELS {
+                            return Err(limit("gif packet"));
+                        }
                         at = self.image(&mut screen, data, at)?;
                         outputs.push(self.picture(&screen, packet)?);
                     }
@@ -576,6 +584,29 @@ mod tests {
             pixels(&frames[0]),
             [BLUE, BLUE, BLUE, BLUE, RED, RED, RED, RED]
         );
+    }
+
+    #[test]
+    fn one_packet_returns_a_bounded_number_of_screens() {
+        let dot = Rect {
+            left: 0,
+            top: 0,
+            width: 1,
+            height: 1,
+        };
+        // Each picture is a little over half of what a packet may return.
+        let resized = |frames: usize| {
+            let mut data = file(&vec![(dot, 0, None, vec![0], false); frames]);
+            data[6..8].copy_from_slice(&8192_u16.to_le_bytes());
+            data[8..10].copy_from_slice(&4097_u16.to_le_bytes());
+            data
+        };
+        let mut decoder = GifDecoder::default();
+        assert_eq!(decoder.push(&packet(resized(1), 0)).unwrap().len(), 1);
+        assert!(matches!(
+            decoder.push(&packet(resized(2), 0)),
+            Err(CodecError::Limit { what: "gif packet" })
+        ));
     }
 
     #[test]

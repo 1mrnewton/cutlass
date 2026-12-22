@@ -15,7 +15,18 @@
 
 /// The subject's binding and the body blocks, after the effect module's
 /// own WGSL and the drawn blocks' helpers it uses.
-pub(crate) const BODY: &str = include_str!("../shaders/effects/body.wgsl");
+pub(crate) const BODY: &str = concat!(
+    include_str!("../shaders/effects/body.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/body/waves.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/body/middle.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/body/trace.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/body/dust.wgsl"),
+    "\n",
+);
 
 #[cfg(test)]
 mod tests {
@@ -127,6 +138,9 @@ mod tests {
             step(Block::SubjectFlames, &[]),
             step(Block::SubjectSparks, &[(3, 2.0)]),
             step(Block::SubjectEcho, &[]),
+            step(Block::SubjectWaves, &[(3, 1.0)]),
+            step(Block::SubjectTrace, &[(1, 1.4)]),
+            step(Block::SubjectDust, &[(0, 0.5)]),
         ]
     }
 
@@ -218,6 +232,144 @@ mod tests {
             below <= u32::from(GREY) * 6 + 6,
             "nothing burns under it: {below}"
         );
+    }
+
+    #[test]
+    fn waves_curl_off_the_edge_in_their_colour_and_climb() {
+        let Some(renderer) = renderer() else { return };
+        let grey = flat(255);
+        // Pure green strands.
+        let waves = |time: f32, height: f32| {
+            let set = [(1, height), (3, time), (5, 65_280.0)];
+            let steps = [step(Block::SubjectWaves, &set)];
+            draw(&renderer, &grey, Some(&disc(12.0)), &steps)
+        };
+        let got = waves(1.0, 0.1);
+        let middle = SIDE / 2;
+        assert!(at(&got, middle, middle)[1].abs_diff(GREY) <= 1);
+        assert!(at(&got, 2, 2)[1].abs_diff(GREY) <= 1);
+        let mut lit = 0;
+        let mut above = 0;
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let pixel = at(&got, x, y);
+                if pixel[1] > GREY + 60 {
+                    lit += 1;
+                    above += u32::from(y < middle);
+                    assert!(pixel[1] > pixel[0] + 40, "green: {pixel:?}");
+                }
+            }
+        }
+        assert!(lit > 60, "{lit} lit");
+        assert!(above * 2 > lit, "{above} of {lit} above the middle");
+        assert_eq!(got, waves(1.0, 0.1));
+        assert_ne!(got, waves(1.2, 0.1));
+    }
+
+    /// A disc of 8 pixels away from the middle of a wide picture, and what
+    /// the trace draws round it: the light goes by the disc's own middle.
+    #[test]
+    fn a_trace_runs_clockwise_round_the_subject_wherever_it_is() {
+        let Some(renderer) = renderer() else { return };
+        let (width, height) = (128_u32, 64_u32);
+        let (cx, cy) = (96_u32, 28_u32);
+        let mut subject = vec![0_u8; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let far = (x as f32 - cx as f32).hypot(y as f32 - cy as f32);
+                let at = ((y * width + x) * 4) as usize;
+                // Off the disc, the frame's faint mark.
+                let alpha = if far <= 8.0 { 255 } else { 2 };
+                subject[at + 3] = alpha;
+            }
+        }
+        let black = [0, 0, 0, 255].repeat((width * height) as usize);
+        let whole = |bytes| {
+            let picture = Rgba {
+                width,
+                height,
+                bytes,
+            };
+            Layer::Rgba(picture, Placement::canvas(width, height))
+        };
+        // The light at each side of the disc: bottom, left, top, right.
+        let sides = |time: f32, laps: f32| {
+            let steps = [step(
+                Block::SubjectTrace,
+                &[(1, time), (2, 0.2), (3, laps), (4, 0.05), (5, 0.0)],
+            )];
+            let canvas = renderer.canvas(width, height).expect("canvas");
+            let effect = Layer::BodyEffect {
+                steps: &steps,
+                subject: vec![whole(&subject)],
+                mask: None,
+            };
+            renderer
+                .draw(&canvas, &[whole(&black), effect])
+                .expect("draw");
+            let got = renderer.read(&canvas).expect("read");
+            [(cx, cy + 10), (cx - 10, cy), (cx, cy - 10), (cx + 10, cy)]
+                .map(|(x, y)| got[((y * width + x) * 4) as usize + 2])
+        };
+        for (time, lit) in [(1.05, 0), (1.3, 1), (1.55, 2), (1.8, 3)] {
+            let sides = sides(time, 0.0);
+            for (side, level) in sides.iter().enumerate() {
+                assert_eq!(*level > 90, side == lit, "{time}: {sides:?}");
+            }
+        }
+        // Not yet set off, and gone out after its one lap.
+        assert_eq!(sides(0.0, 0.0), [0; 4]);
+        assert!(sides(0.8, 1.0)[3] > 90);
+        assert_eq!(sides(1.3, 1.0), [0; 4]);
+    }
+
+    #[test]
+    fn a_subject_turns_to_dust_and_leaves_nothing_of_itself() {
+        let Some(renderer) = renderer() else { return };
+        // A white disc on grey, and the same disc cut out.
+        let cut = disc(12.0);
+        let mut uncut = flat(255);
+        for (pixel, cover) in uncut
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(cut.as_chunks::<4>().0)
+        {
+            if cover[3] > 128 {
+                pixel[..3].fill(255);
+            }
+        }
+        let alone: Vec<u8> = cut
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|cover| [if cover[3] > 128 { 255 } else { 0 }; 4])
+            .collect();
+        let dust = |under: &[u8], progress: f32, set: &[(usize, f32)]| {
+            let mut values = vec![(0, progress)];
+            values.extend_from_slice(set);
+            let steps = [step(Block::SubjectDust, &values)];
+            draw(&renderer, under, Some(&cut), &steps)
+        };
+        let middle = SIDE / 2;
+        // Dust goes up by default, so the top is taken first.
+        let half = dust(&uncut, 0.4, &[(3, 0.0)]);
+        assert!(at(&half, middle, middle + 9)[1] > 250);
+        let whole = (0..SIDE * SIDE)
+            .filter(|i| at(&half, i % SIDE, i / SIDE)[1] > 250)
+            .count();
+        assert!((40..400).contains(&whole), "{whole} still white");
+        // Gone: the grey round it covers the hole of a clip that is not
+        // cut out, and a cut out one is clear, not black.
+        for pixel in dust(&uncut, 1.0, &[]).as_chunks::<4>().0 {
+            assert!(pixel[1].abs_diff(GREY) <= 3 && pixel[3] == 255, "{pixel:?}");
+        }
+        assert!(dust(&alone, 1.0, &[]).iter().all(|byte| *byte <= 2));
+        assert_eq!(at(&dust(&uncut, 1.0, &[(5, 0.0)]), middle, middle)[3], 0);
+        // Reversed it ends whole, and the same moment is the same dust.
+        assert_eq!(dust(&uncut, 1.0, &[(1, 1.0)]), dust(&uncut, 0.0, &[]));
+        assert_eq!(half, dust(&uncut, 0.4, &[(3, 0.0)]));
+        assert_ne!(half, dust(&uncut, 0.4, &[(3, 0.0), (6, 2.0)]));
     }
 
     #[test]

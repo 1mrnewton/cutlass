@@ -67,6 +67,8 @@ pub(crate) const DRAWN: &str = concat!(
     "\n",
     include_str!("../shaders/effects/drawn/film/flicker.wgsl"),
     "\n",
+    include_str!("../shaders/effects/drawn/film/film_gate.wgsl"),
+    "\n",
     include_str!("../shaders/effects/drawn/tape/tape.wgsl"),
     "\n",
     include_str!("../shaders/effects/drawn/tape/band_tear.wgsl"),

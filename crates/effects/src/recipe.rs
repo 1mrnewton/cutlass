@@ -300,6 +300,32 @@ pub enum Block {
     /// The end of a film roll washing over the picture as `progress` goes
     /// 0 to 1: uneven upright bands of red, orange, yellow and white.
     FilmEnd,
+    /// The picture again inside itself, each copy smaller than the last
+    /// and all of them growing, until the first has become the whole
+    /// frame and it starts over without a seam.
+    EchoFrames,
+    /// A clear band of the picture between two slanting lines; outside it
+    /// the picture is coloured dots of light on black, its colours pulled
+    /// a little apart.
+    SlantSplit,
+    /// The picture gone in threads: a ragged front crosses it, the bright
+    /// parts holding on longest, and behind the front only fine glowing
+    /// threads in the picture's own colours are left, drifting apart until
+    /// they go out too.
+    Filament,
+    /// Thin strands of light curling up off the subject, each a closed
+    /// line round its softened edge that rising noise bends.
+    SubjectWaves,
+    /// A light that runs round the subject's edge with a fading tail
+    /// behind it, round and round or a number of laps.
+    SubjectTrace,
+    /// The subject carried off as dust: a ragged front crosses it, and what
+    /// it passes blows away in grains and fine threads until none is left.
+    SubjectDust,
+    /// The picture in a rough black film gate that opens, a sprocket
+    /// hole's outline and light leaking in at its side, and burnt patches
+    /// that jump to a new place a dozen times a second.
+    FilmGate,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -1253,9 +1279,115 @@ const FILM_END: &[Param] = &[
     param("dark", 1.0, 0.0, 1.0),
 ];
 
+/// `time` is how many copies have grown to fill the frame, so a clock
+/// loops it. Each copy is `step` the size of the one it sits in, `copies`
+/// deep, round `x` and `y`, shares of the frame from its top left.
+const ECHO_FRAMES: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("copies", 4.0, 1.0, 8.0),
+    param("step", 0.55, 0.2, 0.9),
+    param("x", 0.5, 0.0, 1.0),
+    param("y", 0.5, 0.0, 1.0),
+];
+
+/// `angle` is the band's slant in degrees, 0 upright, and `turn` is added
+/// to it, so a wave can swing the band about the angle set. `width` is the
+/// band's, `dots` the size of a dot's cell and `line` the lines', all in
+/// shorter sides. `split` pulls the outside's colours apart, and `dark`
+/// 1 leaves only its brightest parts. `colour` is the lines', `0xRRGGBB`.
+const SLANT_SPLIT: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("turn", 0.0, -180.0, 180.0),
+    param("width", 0.48, 0.0, 2.0),
+    param("dots", 0.0105, 0.003, 0.1),
+    param("line", 0.013, 0.0, 0.1),
+    param("dark", 0.3, 0.0, 1.0),
+    param("split", 0.012, 0.0, 0.1),
+    param("colour", 16_446_950.0, 0.0, PACKED_WHITE),
+];
+
+/// `progress` 0 is the whole picture and 1 none of it; `reverse` 1 turns
+/// that round, so the picture comes in out of its threads. The front runs
+/// along `angle` (degrees, 0 to the right, 90 down). `size` is how big
+/// the threads' curls are, `glow` how strong their light is, `hold` how
+/// much longer bright parts stay, and `colour` (`0xRRGGBB`) tints the
+/// threads, white leaving them the picture's colours.
+const FILAMENT: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("reverse", 0.0, 0.0, 1.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("size", 1.0, 0.25, 4.0),
+    param("glow", 1.0, 0.0, 3.0),
+    param("hold", 1.0, 0.0, 2.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("colour", PACKED_WHITE, 0.0, PACKED_WHITE),
+];
+
+/// `height` is how far the strands curl from the edge, in shorter sides,
+/// and `strands` how many there are. `colour` is `0xRRGGBB`; the strands
+/// run white hot where they cross.
+const SUBJECT_WAVES: &[Param] = &[
+    param("amount", 1.0, 0.0, 2.0),
+    param("height", 0.1, 0.0, 0.3),
+    param("strands", 3.0, 1.0, 5.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("colour", 5_909_759.0, 0.0, PACKED_WHITE),
+];
+
+/// `time` is how many times the light has gone round, clockwise from the
+/// bottom, so a clock runs it. `tail` is how much of the way round its
+/// tail is, `laps` how many times it goes before it goes out, 0 for
+/// always. `width` is the line's, in shorter sides, `glow` the soft light
+/// off it and `colour` is `0xRRGGBB`.
+const SUBJECT_TRACE: &[Param] = &[
+    param("amount", 1.0, 0.0, 2.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("tail", 0.4, 0.02, 1.0),
+    param("laps", 0.0, 0.0, 20.0),
+    param("width", 0.007, 0.0, 0.03),
+    param("glow", 1.0, 0.0, 2.0),
+    param("colour", 5105151.0, 0.0, PACKED_WHITE),
+];
+
+/// `progress` 0 is the whole subject and 1 none of it, its dust gone too;
+/// `reverse` 1 turns that round, so it gathers out of dust. The dust
+/// blows along `angle` (degrees, 0 to the right, 90 down) and `drift` is
+/// how far, in shorter sides; the side it blows to goes first. `grain` is
+/// how big a grain is, `colour` (`0xRRGGBB`) the light on the dust, and
+/// `fill` how much of the hole is covered by the picture round it; where
+/// that is clear, as round a cut out subject, the hole is too.
+const SUBJECT_DUST: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("reverse", 0.0, 0.0, 1.0),
+    param("angle", -70.0, -180.0, 180.0),
+    param("drift", 0.25, 0.0, 1.0),
+    param("grain", 1.0, 0.5, 4.0),
+    param("fill", 1.0, 0.0, 1.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("colour", 12_573_142.0, 0.0, PACKED_WHITE),
+];
+
+/// `open` 0 is the gate at its smallest and 1 as wide as it goes, a thin
+/// black edge left round the picture. `burns` is how much of the frame is
+/// burnt, `light` how strong the leak at the left is, `sprocket` how
+/// strong the hole's outline, and `colour` (`0xRRGGBB`) the colour of the
+/// leak and of a burn's rim; a red burn runs to yellow at its heart.
+const FILM_GATE: &[Param] = &[
+    param("open", 1.0, 0.0, 1.0),
+    param("burns", 0.36, 0.0, 1.0),
+    param("light", 1.0, 0.0, 2.0),
+    param("sprocket", 1.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("colour", 16_717_576.0, 0.0, PACKED_WHITE),
+];
+
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 77] = [
+    pub const ALL: [Self; 84] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1333,6 +1465,13 @@ impl Block {
         Self::Quarters,
         Self::StreakTear,
         Self::FilmEnd,
+        Self::EchoFrames,
+        Self::SlantSplit,
+        Self::Filament,
+        Self::SubjectWaves,
+        Self::SubjectTrace,
+        Self::SubjectDust,
+        Self::FilmGate,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1416,6 +1555,13 @@ impl Block {
             Self::Quarters => QUARTERS,
             Self::StreakTear => STREAK_TEAR,
             Self::FilmEnd => FILM_END,
+            Self::EchoFrames => ECHO_FRAMES,
+            Self::SlantSplit => SLANT_SPLIT,
+            Self::Filament => FILAMENT,
+            Self::SubjectWaves => SUBJECT_WAVES,
+            Self::SubjectTrace => SUBJECT_TRACE,
+            Self::SubjectDust => SUBJECT_DUST,
+            Self::FilmGate => FILM_GATE,
         }
     }
 
@@ -1430,6 +1576,9 @@ impl Block {
                 | Self::SubjectFlames
                 | Self::SubjectSparks
                 | Self::SubjectEcho
+                | Self::SubjectDust
+                | Self::SubjectTrace
+                | Self::SubjectWaves
         )
     }
 
@@ -1456,7 +1605,14 @@ impl Block {
             | Self::ScanOut
             | Self::Quarters
             | Self::StreakTear
-            | Self::FilmEnd => LOOKS_VERSION,
+            | Self::FilmEnd
+            | Self::EchoFrames
+            | Self::SlantSplit
+            | Self::Filament
+            | Self::SubjectWaves
+            | Self::SubjectTrace
+            | Self::SubjectDust
+            | Self::FilmGate => LOOKS_VERSION,
             _ => 1,
         }
     }
@@ -1542,6 +1698,13 @@ impl Block {
             Self::Quarters => 74,
             Self::StreakTear => 75,
             Self::FilmEnd => 76,
+            Self::EchoFrames => 77,
+            Self::SlantSplit => 78,
+            Self::Filament => 79,
+            Self::SubjectWaves => 80,
+            Self::SubjectTrace => 81,
+            Self::SubjectDust => 82,
+            Self::FilmGate => 83,
         }
     }
 }
@@ -2883,7 +3046,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 287] = [
+const BUNDLED_FILES: [&str; 294] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -3022,6 +3185,7 @@ const BUNDLED_FILES: [&str; 287] = [
     include_str!("../recipes/film-scratches.json"),
     include_str!("../recipes/faded-film.json"),
     include_str!("../recipes/super-8.json"),
+    include_str!("../recipes/film-gate.json"),
     include_str!("../recipes/newsprint.json"),
     include_str!("../recipes/pocket-game.json"),
     include_str!("../recipes/vhs-rewind.json"),
@@ -3081,6 +3245,8 @@ const BUNDLED_FILES: [&str; 287] = [
     include_str!("../recipes/six-grid.json"),
     include_str!("../recipes/nine-grid.json"),
     include_str!("../recipes/pattern.json"),
+    include_str!("../recipes/echo-frames.json"),
+    include_str!("../recipes/slant-split.json"),
     include_str!("../recipes/prism.json"),
     include_str!("../recipes/mandala.json"),
     include_str!("../recipes/lens-fringe.json"),
@@ -3140,7 +3306,10 @@ const BUNDLED_FILES: [&str; 287] = [
     include_str!("../recipes/burn-out.json"),
     include_str!("../recipes/burn-from-corner.json"),
     include_str!("../recipes/neon-outline.json"),
+    include_str!("../recipes/outline-trace.json"),
+    include_str!("../recipes/disintegrate.json"),
     include_str!("../recipes/electric-edge.json"),
+    include_str!("../recipes/wavy-flame.json"),
     include_str!("../recipes/golden-aura.json"),
     include_str!("../recipes/rainbow-aura.json"),
     include_str!("../recipes/body-fire.json"),
@@ -3163,6 +3332,7 @@ const BUNDLED_FILES: [&str; 287] = [
     include_str!("../recipes/caustics.json"),
     include_str!("../recipes/living-texture.json"),
     include_str!("../recipes/noise-dissolve.json"),
+    include_str!("../recipes/filament-dissolve.json"),
     include_str!("../recipes/smoke-reveal.json"),
     include_str!("../recipes/burning-edge.json"),
     include_str!("../recipes/endless-scroll.json"),

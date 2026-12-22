@@ -170,17 +170,15 @@ struct TemplateResultScreen: View {
                 Text(clock(timeUs: model.durationUs)).foregroundStyle(Palette.muted)
                 Spacer()
                 Button(action: openEditor) {
-                    HStack(spacing: 6) {
-                        HugeIcon("scissors", size: 18)
-                        Text("Edit more").fontWeight(.semibold)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 34)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.18))
-                    }
-                    .frame(height: 44)
-                    .contentShape(Rectangle())
+                    Text("Edit")
+                        .fontWeight(.semibold)
+                        .padding(.horizontal, 16)
+                        .frame(height: 34)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.18))
+                        }
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityHint("Opens the timeline")
             }
@@ -390,14 +388,14 @@ struct TemplateResultScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         } else {
-            nothing("This template has no music to change. Tap Edit more to add a sound.")
+            nothing("This template has no music to change. Tap Edit to add a sound.")
         }
     }
 
     @ViewBuilder
     private func texts(_ result: TemplateResult) -> some View {
         if result.texts.isEmpty {
-            nothing("This template has no text to change. Tap Edit more to add one.")
+            nothing("This template has no text to change. Tap Edit to add one.")
         } else {
             VStack(alignment: .leading, spacing: 20) {
                 ScrollView(.horizontal) {

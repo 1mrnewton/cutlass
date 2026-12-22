@@ -37,6 +37,8 @@ What is refused:
 | A header that ends early, or an audio packet that ends before its mode and window flags | `Truncated` |
 | An empty packet | `InvalidApi` |
 | An audio packet naming a mode the setup lacks | `Malformed` |
+| A codebook whose vector values pass the `f32` range | `Malformed` |
+| An audio packet with a spectrum value that is not finite or is past 1e30 | `NonFinite` |
 | Encoder rate outside 8 kHz to 192 kHz, or a layout that is not the Vorbis order | `Unsupported` |
 | Encoder opened with no layout, a non-finite quality, or pushed after `drain` | `InvalidApi` |
 | Encoder input that is not finite, or beyond full scale | `NonFinite`, `OutOfRange` |

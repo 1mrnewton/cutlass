@@ -110,6 +110,21 @@ pub(crate) fn vorbis_layout(channels: usize) -> Result<ChannelLayout, CodecError
     })
 }
 
+/// Largest spectrum value a block may hold, full scale being near 1. A
+/// sample is a sum of at most 4096 of them, so under this bound the inverse
+/// MDCT and the overlap cannot pass the `f32` range.
+const LARGEST: f32 = 1.0e30;
+
+/// Whether every value is a number of at most [`LARGEST`] in size. The bits
+/// of a magnitude order as the magnitudes do, with infinity and NaN on top,
+/// and an integer maximum with no early exit vectorizes.
+fn in_range(spectra: &[f32]) -> bool {
+    let largest = spectra
+        .iter()
+        .fold(0_u32, |most, value| most.max(value.to_bits() & 0x7fff_ffff));
+    largest <= LARGEST.to_bits()
+}
+
 /// What stays between packets: the windowed right half of the last block.
 #[derive(Clone, Debug, Default)]
 struct Overlap {
@@ -209,7 +224,8 @@ impl VorbisDecoder {
     ///
     /// `InvalidApi` for an empty packet, `Truncated` when an audio packet
     /// ends before its mode and window flags, `Malformed` for a bad mode or
-    /// floor 0 book, and header errors for a bad in-band header. The
+    /// floor 0 book, `NonFinite` when the setup's numbers take the block near
+    /// or past the `f32` range, and header errors for a bad in-band header. The
     /// decoder is unchanged after an error.
     pub fn decode(&mut self, data: &[u8]) -> Result<Vec<f32>, CodecError> {
         let Some(&first) = data.first() else {
@@ -420,6 +436,11 @@ impl VorbisDecoder {
                     work.floors[channel].apply_floor0(floor, mode.long, spectrum)?
                 }
             }
+        }
+        // Checked here, before the overlap takes the block: a bad value kept
+        // there would spoil the packets after this one.
+        if !in_range(&work.spectra) {
+            return Err(CodecError::NonFinite);
         }
         Ok(Decoded {
             long: mode.long,

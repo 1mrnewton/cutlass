@@ -334,6 +334,66 @@ fn truncated_and_damaged_packets_fail_or_decode_without_panic() {
     }
 }
 
+/// `config` with bits flipped.
+fn damaged(config: &[u8], flips: &[(usize, u8)]) -> CodecParams {
+    let mut params = CodecParams::audio(CodecId::Vorbis, 44_100, ChannelLayout::stereo());
+    params.extra = config.to_vec();
+    for &(at, mask) in flips {
+        params.extra[at] ^= mask;
+    }
+    params
+}
+
+#[test]
+fn a_codebook_float_past_the_range_is_refused_at_open() {
+    // Each flip adds 128 to the exponent of a float a codebook stores.
+    let sweep = [
+        (499, 0x04),
+        (503, 0x04),
+        (1459, 0x40),
+        (1463, 0x40),
+        (1674, 0x20),
+        (1678, 0x20),
+        (1768, 0x08),
+        (1772, 0x08),
+    ];
+    for (name, flips) in [
+        ("sweep_8000_mono_q0.ogg", &sweep[..]),
+        ("clicks_48000_q9.ogg", &[(2592, 0x08)]),
+    ] {
+        let (config, _) = split_stream(&fixture(name));
+        for &flip in flips {
+            assert!(
+                matches!(
+                    VorbisDecoder::open(&damaged(&config, &[flip])),
+                    Err(CodecError::Malformed { .. })
+                ),
+                "{name} {flip:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_packet_near_the_end_of_the_float_range_is_refused() {
+    let (config, packets) = split_stream(&fixture("sweep_8000_mono_q0.ogg"));
+    // The same float with 112 added to its exponent: the codebook is finite
+    // and opens, and the blocks built from it are past any real signal.
+    let params = damaged(&config, &[(499, 0x03), (498, 0x80)]);
+    let mut decoder = VorbisDecoder::open(&params).unwrap();
+    let mut refused = 0;
+    for p in &packets {
+        match decoder.push(&packet(&p.data, 0, 8_000)) {
+            Ok(outputs) => assert!(samples(outputs).iter().all(|sample| sample.is_finite())),
+            Err(error) => {
+                assert!(matches!(error, CodecError::NonFinite), "{error}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(refused > 0);
+}
+
 #[test]
 fn decoding_is_deterministic() {
     let bytes = fixture("surround51_48000_q4.ogg");

@@ -3,7 +3,8 @@
 //! Frame jobs each reconstruct one picture. Slice jobs split one picture.
 //! [`Rows`] is how a picture waits until another worker has written a row it
 //! still needs. One worker runs the job on the caller, which is the
-//! single-thread picture check. The codec calls this crate. The engine does not.
+//! single-thread picture check. The codecs and the sound matcher call
+//! this crate. The engine does not.
 //!
 //! The workers are started once and kept. Frame jobs and
 //! [`Pool::slices_owned`] run on them. [`Pool::slices`] lends the caller's

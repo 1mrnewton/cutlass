@@ -202,7 +202,7 @@ fn kaiser(offset: f64, norm: f64) -> f64 {
     bessel_i0(BETA * inside) / norm
 }
 
-fn bessel_i0(x: f64) -> f64 {
+pub(crate) fn bessel_i0(x: f64) -> f64 {
     let mut sum = 1.0;
     let mut term = 1.0;
     let half_sq = (x * 0.5) * (x * 0.5);

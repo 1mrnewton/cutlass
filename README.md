@@ -164,7 +164,16 @@ A bug report with the file that caused it is the most useful thing you can send.
 
 Use Cutlass on real footage and tell us where it breaks. The [issue forms](https://github.com/1mrnewton/cutlass/issues/new/choose) cover bugs, features, performance, and files that will not open.
 
-Sending code? Run the three checks above first. Shared crates stay free of any one platform, so the same edit works on the desktop and on phones.
+Sending code? The [contributing guide](CONTRIBUTING.md) has the checks and the rules. Questions go in [Discussions](https://github.com/1mrnewton/cutlass/discussions), and security problems go through the [security policy](SECURITY.md), not an issue. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Star history
+
+<a href="https://star-history.com/#1mrnewton/cutlass&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=1mrnewton/cutlass&type=Date&theme=dark">
+    <img alt="A chart of Cutlass's GitHub stars over time" src="https://api.star-history.com/svg?repos=1mrnewton/cutlass&type=Date">
+  </picture>
+</a>
 
 ## License
 
@@ -175,4 +184,4 @@ Cutlass is free under either license. Pick one.
 
 Copyright (c) 2026 1mrnewton
 
-Windows releases will be signed under the [code signing policy](CODE_SIGNING_POLICY.md).
+The [code signing policy](CODE_SIGNING_POLICY.md) says how releases are built, and which ones are signed.

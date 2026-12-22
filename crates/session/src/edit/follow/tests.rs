@@ -480,9 +480,10 @@ fn a_clip_with_no_mask_gets_a_box_that_follows_the_target() {
 }
 
 #[test]
-fn a_mask_keeps_its_place_size_and_turn_against_the_box() {
+fn a_mask_measured_the_old_way_keeps_its_place_size_and_turn_against_the_box() {
     let mut draft = draft();
     let mask = Mask {
+        true_shape: false,
         x: 0.2,
         y: 0.0,
         width: 0.05,
@@ -522,6 +523,66 @@ fn a_mask_keeps_its_place_size_and_turn_against_the_box() {
     assert!(close(end.width, 0.1) && close(end.height, 0.2));
     assert!(close(end.rotation, 100.0), "{}", end.rotation);
     assert!(close(end.feather, 0.3), "feather stays");
+}
+
+/// On a clip 1920 by 1080 a box that turns as it is seen to: its corners
+/// turn in pixels, not in clip parts. The mask on it turns by as much,
+/// keeps its size, and stays where it was against the box.
+#[test]
+fn a_mask_follows_a_turning_box_on_a_wide_clip_without_growing() {
+    let on_clip = |(x, y): (f64, f64)| (x / 960.0, y / 540.0);
+    let own = TrackPath {
+        mode: TrackMode::Object,
+        samples: (0..31)
+            .map(|i| {
+                let (sin, cos) = (3.0 * f64::from(i)).to_radians().sin_cos();
+                TrackSample {
+                    time: Micros(i64::from(i) * 1_000_000 / 30),
+                    corners: [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)].map(
+                        |(x, y): (f64, f64)| {
+                            let (x, y) = (x * 200.0, y * 100.0);
+                            on_clip((cos * x - sin * y, sin * x + cos * y))
+                        },
+                    ),
+                }
+            })
+            .collect(),
+    };
+    let canvas = path(31, |t| ((0.0, 0.0), 0.1, 3.0 * t));
+    let track_it = |draft: &mut Draft| {
+        track(
+            draft,
+            &"v".into(),
+            &[],
+            &[("v".into(), own.clone()).into()],
+            &"t1".into(),
+            Micros(0),
+            &canvas,
+        )
+        .unwrap();
+    };
+    let mut made = draft();
+    track_it(&mut made);
+    let end = mask_at(&made, 1_000_000);
+    assert!(close(end.width, 200.0 / 960.0), "{}", end.width);
+    assert!(close(end.height, 100.0 / 540.0), "{}", end.height);
+    assert!(close(end.rotation, 90.0), "{}", end.rotation);
+
+    let mut draft = draft();
+    let beside = Mask {
+        x: (300.0 / 960.0) as f32,
+        width: 0.05,
+        height: 0.1,
+        ..Mask::new(MaskShape::Circle)
+    };
+    crate::edit::mask::set_mask(&mut draft, &"v".into(), &"mask".into(), Some(&beside), None)
+        .unwrap();
+    track_it(&mut draft);
+    let end = mask_at(&draft, 1_000_000);
+    // 300 pixels to the right, a quarter turn on, is 300 pixels up.
+    let (x, y) = on_clip((0.0, 300.0));
+    assert!(close(end.x, x) && close(end.y, y), "{} {}", end.x, end.y);
+    assert!(close(end.width, 0.05) && close(end.height, 0.1));
 }
 
 #[test]

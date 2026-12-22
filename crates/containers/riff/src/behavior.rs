@@ -534,6 +534,57 @@ fn mpeg_in_wav_is_one_frame_and_not_pcm() {
     assert!(matches!(past.landing, Landing::End));
 }
 
+/// Counts the bytes taken from the file.
+struct Counted {
+    inner: Cursor<Vec<u8>>,
+    read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl std::io::Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let got = self.inner.read(buf)?;
+        self.read
+            .fetch_add(got, std::sync::atomic::Ordering::Relaxed);
+        Ok(got)
+    }
+}
+
+impl std::io::Seek for Counted {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+#[test]
+fn junk_between_mpeg_frames_does_not_read_the_file_over_and_over() {
+    for (junk, count) in [(3usize, 1_000usize), (1_000, 200), (60_000, 10)] {
+        let mut data = Vec::new();
+        for n in 0..count {
+            let mut frame = mpeg_frame();
+            frame[100] = u8::try_from(n % 200).expect("byte");
+            data.extend(frame);
+            data.resize(data.len() + junk, 0);
+        }
+        data.extend(mpeg_frame());
+        let bytes = riff(&[chunk(b"fmt ", &mp3_fmt()), chunk(b"data", &data)].concat());
+        let len = bytes.len();
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Counted {
+            inner: Cursor::new(bytes),
+            read: read.clone(),
+        };
+        let mut demux = WavDemux::open(counted, u64::try_from(len).expect("len")).expect("open");
+        for n in 0..=count {
+            let packet = demux.read_packet().expect("read").expect("frame");
+            assert_eq!(packet.bytes().len(), 417);
+            assert_eq!(usize::from(packet.bytes()[100]), (n % count) % 200);
+        }
+        assert!(demux.read_packet().expect("end").is_none());
+        let read = read.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(read < 5 * len, "{junk}: {read} of {len}");
+    }
+}
+
 fn mpeg_frame() -> Vec<u8> {
     let mut bits = 0u32;
     bits |= 0x7FF << 21;

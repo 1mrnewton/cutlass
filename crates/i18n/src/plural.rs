@@ -6,7 +6,7 @@
 //! from 103 on, and it also takes 3.5 for a 3. The languages with such rules
 //! are Arabic, Belarusian, Breton, Latvian, Lithuanian, Maltese, Prussian and
 //! Romanian. Every language the app has, and these but Latvian fractions, was
-//! compared with ICU for 0 to 3,000 and for halves (Dec 2026).
+//! compared with ICU for 0 to 2,999 and for halves to 999.5 (Dec 2026).
 //!
 //! Here such a number is replaced by a smaller one that the rules read
 //! rightly and that takes the same plural, and carries the digits to show

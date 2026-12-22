@@ -658,6 +658,16 @@ impl DraftTools {
         requests: &[Request],
         mode: ApplyMode,
     ) -> Result<ApplyResult, DraftError> {
+        if expected == self.session.revision()
+            && let Some((index, cause)) = self.session.short_source(requests)
+        {
+            return Err(DraftError::RequestFailed {
+                index,
+                name: requests.get(index).map_or("place", request_name),
+                cause,
+                missing: Box::default(),
+            });
+        }
         match mode {
             ApplyMode::DryRun => {
                 preview(&self.session, expected, requests, self.follow_up.as_ref())
@@ -1927,6 +1937,56 @@ mod tests {
         assert_eq!(segment.source_duration, Some(Micros(1_000_000)));
         assert!(view.to_string().contains("revision=1"));
         assert!(view.to_string().contains("kind=video"));
+    }
+
+    /// A 40 ms source range on a half-second clip used to draw black.
+    #[test]
+    fn a_source_range_too_short_for_its_clip_is_refused_by_its_place() {
+        let (mut tools, track) = open_tools();
+        let mut short = Segment::new("b", "media", TimeRange::new(1_000_000, 500_000));
+        short.source_range = Some(TimeRange::new(0, 40_000));
+        let place_short = Request::Place {
+            track_id: track.clone(),
+            segment: Box::new(short),
+        };
+        let before = tools.session().draft().clone();
+        for mode in [ApplyMode::DryRun, ApplyMode::Commit] {
+            let error = tools
+                .apply(apply_input(
+                    None,
+                    0,
+                    vec![
+                        place(&track, "a", 0, 1_000_000),
+                        place_short.clone(),
+                        place(&track, "c", 1_500_000, 1_000_000),
+                    ],
+                    mode,
+                ))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.starts_with("request 1 place failed: clip \"b\" would run out"),
+                "{error}"
+            );
+            assert!(error.contains("is 40000 microseconds (0.04 s)"), "{error}");
+            assert_eq!(tools.session().draft(), &before);
+        }
+        // Slowed in the same combo, its range lasts the clip.
+        let slowed = tools.apply(apply_input(
+            None,
+            0,
+            vec![
+                place_short,
+                Request::SetConstantSpeed {
+                    segment_id: SegmentId::new("b"),
+                    speed: 0.08,
+                },
+            ],
+            ApplyMode::Commit,
+        ));
+        assert!(slowed.is_ok(), "{slowed:?}");
+        let clip = &tools.session().draft().tracks[0].segments[0];
+        assert_eq!(clip.target.duration, Micros(500_000));
     }
 
     #[test]

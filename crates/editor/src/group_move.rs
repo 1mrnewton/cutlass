@@ -7,10 +7,10 @@
 use cutlass_model::{Draft, Micros, SegmentId, TrackId, TrackType};
 use cutlass_session::{Request, lane_fits, new_lane_index};
 
-use crate::gesture::{GestureError, GestureOutcome, MoveGesture, move_gesture};
+use crate::gesture::{GestureError, GestureOutcome, MoveGesture, move_gesture_with};
 use crate::hit::{BadScale, Pointer, hit_test, time_at};
 use crate::lane::{Lane, lanes_for};
-use crate::snap::snap_span;
+use crate::snap::{DraftSnap, Snapping};
 
 /// A lane a drag opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +101,21 @@ pub fn plan_move(
     gesture: &MoveGesture,
     selection: &[SegmentId],
 ) -> Result<MovePlan, GestureError> {
+    let snapping = DraftSnap {
+        draft,
+        ignore: Some(&gesture.segment_id),
+    };
+    plan_move_with(draft, gesture, selection, &snapping)
+}
+
+/// [`plan_move`] with the snapping given. It must leave out the dragged clip
+/// and come from this `draft`.
+pub fn plan_move_with(
+    draft: &Draft,
+    gesture: &MoveGesture,
+    selection: &[SegmentId],
+    snapping: &impl Snapping,
+) -> Result<MovePlan, GestureError> {
     let dragged = &gesture.segment_id;
     let (track_id, origin, duration) = clip(draft, dragged).ok_or(GestureError::UnknownSegment)?;
     let (raw, pointer_row) = match hit_test(draft, gesture.scale, gesture.pointer) {
@@ -108,14 +123,7 @@ pub fn plan_move(
         Ok(None) => return Ok(MovePlan::Miss),
         Err(BadScale) => return Err(GestureError::BadScale),
     };
-    let snapped = snap_span(
-        draft,
-        raw,
-        duration,
-        gesture.playhead,
-        gesture.snap_threshold,
-        Some(dragged),
-    );
+    let snapped = snapping.span(raw, duration, gesture.playhead, gesture.snap_threshold);
     if selection.contains(dragged) && selection.len() > 1 {
         let start = Micros(snapped.map_or(raw, |(start, _)| start).0.max(0));
         let lead = ClipMove {
@@ -128,7 +136,7 @@ pub fn plan_move(
         };
         return Ok(MovePlan::Moves(group(draft, lead, origin, selection)));
     }
-    match move_gesture(draft, gesture)? {
+    match move_gesture_with(draft, gesture, snapping)? {
         GestureOutcome::Edit(Request::Move {
             segment_id,
             track_id,
@@ -182,6 +190,22 @@ pub fn plan_move_between(
     boundary: usize,
     selection: &[SegmentId],
 ) -> Result<MovePlan, GestureError> {
+    let snapping = DraftSnap {
+        draft,
+        ignore: Some(&gesture.segment_id),
+    };
+    plan_move_between_with(draft, gesture, boundary, selection, &snapping)
+}
+
+/// [`plan_move_between`] with the snapping given, as [`plan_move_with`]
+/// takes it.
+pub fn plan_move_between_with(
+    draft: &Draft,
+    gesture: &MoveGesture,
+    boundary: usize,
+    selection: &[SegmentId],
+    snapping: &impl Snapping,
+) -> Result<MovePlan, GestureError> {
     let dragged = &gesture.segment_id;
     let (track_id, _, duration) = clip(draft, dragged).ok_or(GestureError::UnknownSegment)?;
     let rows = lanes_for(draft, gesture.scale.empty_lanes);
@@ -211,17 +235,10 @@ pub fn plan_move_between(
             && (at == index || at.saturating_add(1) == index)
     });
     if group || rows.is_empty() || alone_beside || !lane_fits(&draft.tracks, &kind, index) {
-        return plan_move(draft, &on_row, selection);
+        return plan_move_with(draft, &on_row, selection, snapping);
     }
     let raw = time_at(gesture.scale.pixel_size, gesture.pointer.x).ok_or(GestureError::BadScale)?;
-    let snapped = snap_span(
-        draft,
-        raw,
-        duration,
-        gesture.playhead,
-        gesture.snap_threshold,
-        Some(dragged),
-    );
+    let snapped = snapping.span(raw, duration, gesture.playhead, gesture.snap_threshold);
     let start = Micros(snapped.map_or(raw, |(start, _)| start).0.max(0));
     Ok(MovePlan::NewLane {
         lane: NewLane { kind, index },

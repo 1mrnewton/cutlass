@@ -6,7 +6,7 @@ use cutlass_session::{Request, TrimEdge};
 
 use crate::hit::{BadScale, Pointer, TimelineScale, hit_test, time_at};
 use crate::lane::{Lane, lanes_for};
-use crate::snap::{snap, snap_span};
+use crate::snap::{DraftSnap, Snapping, snap};
 
 /// Why a gesture could not name a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,21 +80,33 @@ pub struct MoveGesture {
 /// of the same type, then a new lane. Snap may replace the pointer time.
 /// Neither step writes the draft.
 pub fn move_gesture(draft: &Draft, gesture: &MoveGesture) -> Result<GestureOutcome, GestureError> {
+    let snapping = DraftSnap {
+        draft,
+        ignore: Some(&gesture.segment_id),
+    };
+    move_gesture_with(draft, gesture, &snapping)
+}
+
+/// [`move_gesture`] with the snapping given.
+pub(crate) fn move_gesture_with(
+    draft: &Draft,
+    gesture: &MoveGesture,
+    snapping: &impl Snapping,
+) -> Result<GestureOutcome, GestureError> {
     let located = locate(draft, &gesture.segment_id).ok_or(GestureError::UnknownSegment)?;
     let hit = match hit_test(draft, gesture.scale, gesture.pointer) {
         Ok(Some(hit)) => hit,
         Ok(None) => return Ok(GestureOutcome::Miss),
         Err(BadScale) => return Err(GestureError::BadScale),
     };
-    let start = snap_span(
-        draft,
-        hit.time,
-        located.segment.target.duration,
-        gesture.playhead,
-        gesture.snap_threshold,
-        Some(&gesture.segment_id),
-    )
-    .map_or(hit.time, |(start, _)| start);
+    let start = snapping
+        .span(
+            hit.time,
+            located.segment.target.duration,
+            gesture.playhead,
+            gesture.snap_threshold,
+        )
+        .map_or(hit.time, |(start, _)| start);
     let rows = lanes_for(draft, gesture.scale.empty_lanes);
     let placed = placement(
         draft,
@@ -195,17 +207,26 @@ impl TrimPlan {
 /// begins. A curve speed is left for the session to map. This does not write
 /// the draft.
 pub fn trim_gesture(draft: &Draft, gesture: &TrimGesture) -> Result<TrimPlan, GestureError> {
+    let snapping = DraftSnap {
+        draft,
+        ignore: Some(&gesture.segment_id),
+    };
+    trim_gesture_with(draft, gesture, &snapping)
+}
+
+/// [`trim_gesture`] with the snapping given. It must leave out the trimmed
+/// clip and come from this `draft`.
+pub fn trim_gesture_with(
+    draft: &Draft,
+    gesture: &TrimGesture,
+    snapping: &impl Snapping,
+) -> Result<TrimPlan, GestureError> {
     let located = locate(draft, &gesture.segment_id).ok_or(GestureError::UnknownSegment)?;
     let pointer_time =
         time_at(gesture.scale.pixel_size, gesture.pointer.x).ok_or(GestureError::BadScale)?;
-    let snapped_to = snap(
-        draft,
-        pointer_time,
-        gesture.playhead,
-        gesture.snap_threshold,
-        Some(&gesture.segment_id),
-    )
-    .map(|target| target.time);
+    let snapped_to = snapping
+        .nearest(pointer_time, gesture.playhead, gesture.snap_threshold)
+        .map(|target| target.time);
     let chosen = snapped_to.unwrap_or(pointer_time);
     let time = clamp_trim(draft, located.track, located.segment, gesture.edge, chosen);
     Ok(TrimPlan {

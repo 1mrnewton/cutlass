@@ -10704,6 +10704,12 @@ fn clip_name(draft: &Draft, segment: &Segment) -> String {
         Some(MaterialRef::Camera(camera)) => cutlass_model::camera_preset(&camera.preset)
             .map_or("Camera", |preset| preset.name)
             .to_owned(),
+        Some(MaterialRef::VideoEffect(effect)) if !effect.name.is_empty() => effect.name.clone(),
+        // A filter carries its name; an adjustment layer has none.
+        Some(MaterialRef::Effect(effect)) if !effect.name.is_empty() => effect.name.clone(),
+        Some(MaterialRef::Effect(effect)) if effect.kind == cutlass_effects::ADJUSTMENT => {
+            "Adjustment".to_owned()
+        }
         _ => segment.id.as_str().to_owned(),
     }
 }
@@ -14784,6 +14790,11 @@ mod tests {
         assert_eq!(bound[0].target, TimeRange::new(1_000_000, 1_000_000));
         assert_eq!(bound[0].bound_clip(), Some(SegmentId::new("right")));
         assert_eq!(desktop.selected(), Some(&bound[0].id));
+        // The timeline names it as the shelf does.
+        let draft = desktop.draft().unwrap();
+        let effect = &draft.materials.video_effects[0];
+        assert!(!effect.name.is_empty());
+        assert_eq!(super::clip_name(draft, &bound[0]), effect.name);
 
         desktop.seek(Micros(0));
         desktop.add_effect(&card).unwrap();
@@ -18154,6 +18165,7 @@ mod tests {
         let draft = desktop.draft().unwrap();
         let (segment, kind) = super::placed(draft, &layer).unwrap();
         assert_eq!(*kind, TrackType::Adjust);
+        assert_eq!(super::clip_name(draft, segment), "Adjustment");
         assert_eq!(segment.target.start, Micros(1_000_000));
         assert_eq!(desktop.panel(), Some(cutlass_editor::Panel::Adjust));
         desktop.set_adjust(AdjustKey::Exposure, 0.3).unwrap();
@@ -18213,6 +18225,8 @@ mod tests {
             .unwrap();
         desktop.add_filter(&card).unwrap();
         let clip = desktop.selected().cloned().unwrap();
+        let (segment, _) = super::placed(desktop.draft().unwrap(), &clip).unwrap();
+        assert_eq!(super::clip_name(desktop.draft().unwrap(), segment), "Noir");
         let draft = desktop.draft().unwrap();
         let (segment, kind) = super::placed(draft, &clip).unwrap();
         assert_eq!(*kind, TrackType::Filter);

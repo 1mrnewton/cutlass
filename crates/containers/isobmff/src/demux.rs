@@ -9,6 +9,7 @@ use crate::legacy::{Demux, Error, Packet, SeekAt, Source, Stream, Timescale};
 use crate::limits::{MAX_ATOMS, MAX_FILE_SAMPLES, MAX_METADATA_BYTES, MAX_SAMPLES};
 use crate::movie::{self, BuiltTrack, Trex};
 use crate::parse::{self, file_header};
+use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 
 struct Runtime {
@@ -22,7 +23,7 @@ struct Runtime {
 struct Fragments {
     first: u64,
     next: u64,
-    trex: Vec<Trex>,
+    trex: BTreeMap<u32, Trex>,
     sidx: Vec<SidxRef>,
     mfra: Option<Vec<Tfra>>,
     /// Built by walking every `moof` when the file has neither `sidx` nor `mfra`.
@@ -775,13 +776,10 @@ impl IsoBmff {
     /// Each fragment with a sync sample becomes a seek row at that sample's
     /// earliest presentation time. Returns the end of each track's last sample.
     fn walk_fragments(&mut self, source: &mut dyn Source) -> Result<Vec<(u32, i64)>, Error> {
-        let Some((mut at, trex)) = self
-            .fragments
-            .as_ref()
-            .map(|fragments| (fragments.first, fragments.trex.clone()))
-        else {
+        let Some(fragments) = &self.fragments else {
             return Ok(Vec::new());
         };
+        let mut at = fragments.first;
         let mut ends: Vec<(u32, i64)> = self
             .streams
             .iter()
@@ -810,7 +808,7 @@ impl IsoBmff {
                 let groups = fragment::parse_moof(
                     &payload,
                     header.start,
-                    &trex,
+                    &fragments.trex,
                     &ends,
                     &mut allowance,
                     &mut budget,
@@ -849,9 +847,10 @@ impl IsoBmff {
     }
 
     fn load_fragment(&mut self, source: &mut dyn Source, append: bool) -> Result<bool, Error> {
-        let Some(mut at) = self.fragments.as_ref().map(|fragments| fragments.next) else {
+        let Some(fragments) = &self.fragments else {
             return Ok(false);
         };
+        let mut at = fragments.next;
         if self.fragment_done() {
             return Ok(false);
         }
@@ -874,11 +873,6 @@ impl IsoBmff {
             at = header.end;
         };
         let payload = parse::load_payload(source, &moof, MAX_METADATA_BYTES)?;
-        let trex = self
-            .fragments
-            .as_ref()
-            .map(|fragments| fragments.trex.clone())
-            .unwrap_or_default();
         let next_dts: Vec<(u32, i64)> = self
             .streams
             .iter()
@@ -889,7 +883,7 @@ impl IsoBmff {
         let groups = fragment::parse_moof(
             &payload,
             moof.start,
-            &trex,
+            &fragments.trex,
             &next_dts,
             &mut RunAllowance::new(self.file_len),
             &mut budget,

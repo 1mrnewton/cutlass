@@ -3,6 +3,7 @@
 //! Edit lists are stored on the track. They are not applied to packet timestamps.
 
 use cutlass_container::DisplayQuarter;
+use std::collections::BTreeMap;
 
 use crate::index::{
     self, Allowance, ChunkMap, CtsRun, Framing, Grouped, Run, Sample, Sizes, Sync, Tables,
@@ -20,7 +21,6 @@ const IDENTITY: [i32; 9] = [FIXED_ONE, 0, 0, 0, FIXED_ONE, 0, 0, 0, 1 << 30];
 
 #[derive(Clone, Copy)]
 pub struct Trex {
-    pub track_id: u32,
     pub duration: u32,
     pub size: u32,
     pub flags: u32,
@@ -42,7 +42,8 @@ pub struct Built {
     /// Beside `tracks`: the packets of a constant-size audio track, whose
     /// `samples` stay empty.
     pub grouped: Vec<Option<Grouped>>,
-    pub trex: Vec<Trex>,
+    /// Fragment defaults by track id. The first row for a track counts.
+    pub trex: BTreeMap<u32, Trex>,
     pub fragmented: bool,
 }
 
@@ -81,7 +82,7 @@ pub fn parse_moov(
         matrix: IDENTITY,
         tracks: Vec::new(),
         grouped: Vec::new(),
-        trex: Vec::new(),
+        trex: BTreeMap::new(),
         fragmented: false,
     };
     for atom in parse::atoms(payload, 0, budget)? {
@@ -185,12 +186,12 @@ fn parse_mvex(
         reader.skip(4)?;
         let track_id = reader.u32()?;
         reader.skip(4)?;
-        built.trex.push(Trex {
-            track_id,
+        let row = Trex {
             duration: reader.u32()?,
             size: reader.u32()?,
             flags: reader.u32()?,
-        });
+        };
+        built.trex.entry(track_id).or_insert(row);
     }
     Ok(())
 }

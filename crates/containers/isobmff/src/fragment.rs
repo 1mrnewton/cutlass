@@ -8,6 +8,7 @@ use crate::legacy::Error;
 use crate::limits::{MAX_FILE_SAMPLES, MAX_PACKET_BYTES, MAX_SAMPLES};
 use crate::movie::Trex;
 use crate::parse::{self, Reader};
+use std::collections::BTreeMap;
 
 const TFHD_BASE_DATA_OFFSET: u32 = 0x01;
 const TFHD_STSD_ID: u32 = 0x02;
@@ -185,7 +186,7 @@ fn parse_tfra(payload: &[u8]) -> Result<Vec<Tfra>, Error> {
 pub fn parse_moof(
     payload: &[u8],
     moof_offset: u64,
-    trex: &[Trex],
+    trex: &BTreeMap<u32, Trex>,
     next_dts: &[(u32, i64)],
     allowance: &mut RunAllowance,
     budget: &mut u32,
@@ -231,7 +232,7 @@ fn parse_traf(
     payload: &[u8],
     moof_offset: u64,
     implicit: &mut u64,
-    trex: &[Trex],
+    trex: &BTreeMap<u32, Trex>,
     next_dts: &[(u32, i64)],
     allowance: &mut RunAllowance,
     budget: &mut u32,
@@ -285,14 +286,14 @@ struct Tfhd {
     base_is_explicit: bool,
 }
 
-fn parse_tfhd(payload: &[u8], moof_offset: u64, trex: &[Trex]) -> Result<Tfhd, Error> {
+fn parse_tfhd(payload: &[u8], moof_offset: u64, trex: &BTreeMap<u32, Trex>) -> Result<Tfhd, Error> {
     if payload.len() < 8 {
         return Err(Error::Truncated { at: 0, needed: 8 });
     }
     let flags = u32::from_be_bytes([0, payload[1], payload[2], payload[3]]);
     let mut reader = Reader::new(&payload[4..], 0);
     let track_id = reader.u32()?;
-    let defaults = trex.iter().find(|row| row.track_id == track_id);
+    let defaults = trex.get(&track_id);
     let base = if flags & TFHD_BASE_DATA_OFFSET != 0 {
         reader.u64()?
     } else {

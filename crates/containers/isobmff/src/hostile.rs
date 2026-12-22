@@ -197,3 +197,35 @@ fn a_fragment_of_an_unknown_track_costs_nothing_and_keeps_the_next_ones_place() 
     }
     assert_eq!(packets(&file), Ok(0));
 }
+
+#[test]
+fn fragment_defaults_are_found_by_track_and_not_by_a_scan() {
+    // 60,000 defaults and 60,000 fragments that name the last one: 3.6
+    // billion comparisons by scan, and a copy of every default per `moof`.
+    let rows: Vec<Vec<u8>> = (2..60_000).chain([1]).map(|id| trex(id, 1)).collect();
+    let mut file = fragmented(&rows);
+    let empty = boxed(b"traf", &boxed(b"tfhd", &words(&[0, 1])));
+    file.extend(boxed(b"moof", &empty.repeat(60_000)));
+    for _ in 0..20_000 {
+        file.extend(boxed(b"moof", &[]));
+    }
+    let started = std::time::Instant::now();
+    assert_eq!(packets(&file), Ok(0));
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+
+    // The first default for a track is the one that counts.
+    let mut file = fragmented(&[trex(1, 2), trex(1, 3)]);
+    let mut run = boxed(b"tfhd", &words(&[0x02_0000, 1]));
+    let offset = u32::try_from(8 + 8 + 16 + 20 + 8).unwrap();
+    run.extend(boxed(b"trun", &words(&[1, 2, offset])));
+    file.extend(boxed(b"moof", &boxed(b"traf", &run)));
+    file.extend(boxed(b"mdat", b"aabb"));
+    let mut source = SliceSource::new(&file);
+    let mut movie = IsoBmff::open(&mut source).unwrap();
+    for want in [b"aa", b"bb"] {
+        assert_eq!(
+            movie.read_packet(&mut source).unwrap().unwrap().payload,
+            want
+        );
+    }
+}

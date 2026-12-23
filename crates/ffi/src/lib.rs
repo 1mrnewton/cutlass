@@ -33,6 +33,7 @@ mod home;
 mod host;
 mod keys;
 mod layer;
+mod leftover;
 mod library_pick;
 mod link;
 mod look;
@@ -307,6 +308,9 @@ pub struct PhoneHost {
     /// The cleaned sounds whose sweep failed or was stopped, which the
     /// next sweep leaves until an export asks again.
     voices_held: std::collections::HashSet<String>,
+    /// Paths in `Resources` the phone was given to write to and has not
+    /// imported yet: Clear undo history leaves them.
+    awaited: std::collections::HashSet<PathBuf>,
 }
 
 impl PhoneHost {
@@ -377,6 +381,7 @@ impl PhoneHost {
             visits: 0,
             play_gain: cutlass_export::PlayGain::default(),
             voices_held: std::collections::HashSet::new(),
+            awaited: std::collections::HashSet::new(),
         })
     }
 
@@ -581,8 +586,10 @@ impl PhoneHost {
     /// Where the phone may write a library item called `name` straight
     /// into the project, for [`Self::import_in_place`]: a free path in the
     /// project's `Resources` folder. Nothing is written.
-    pub fn library_destination(&self, name: &str) -> Result<PathBuf, FfiError> {
-        media::reserve_in(self.root(), name).map(|(_, path)| path)
+    pub fn library_destination(&mut self, name: &str) -> Result<PathBuf, FfiError> {
+        let (_, path) = media::reserve_in(self.root(), name)?;
+        self.awaited.insert(path.clone());
+        Ok(path)
     }
 
     /// Import a library item the phone wrote at `file`, a path from
@@ -596,6 +603,7 @@ impl PhoneHost {
             reason: "the file is not in the project's Resources folder".to_owned(),
         })?;
         let result = self.import_placed(file, stored, library_id);
+        self.awaited.remove(file);
         if result.is_err() {
             let _ = std::fs::remove_file(file);
         }

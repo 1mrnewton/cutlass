@@ -78,6 +78,7 @@ cutlass-opus = { path = "../codecs/opus", version = "0.9.1" }
 cutlass-vorbis = { path = "../codecs/vorbis", version = "0.9.1" }
 cutlass-prores = { path = "../codecs/prores", version = "0.9.1" }
 cutlass-mjpeg = { path = "../codecs/mjpeg", version = "0.9.1" }
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 cutlass-platform-apple = { path = "../platform-apple", version = "0.9.1" }

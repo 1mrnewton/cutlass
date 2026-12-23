@@ -10,6 +10,7 @@ use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId};
 use cutlass_session::{Request, SavedHistory};
 
 use crate::host::Commands;
+use crate::leftover::without_unplayed;
 use crate::{FfiError, PhoneHost, clip};
 
 /// A level the host went into: the session it left, the compound clip it
@@ -242,11 +243,28 @@ impl PhoneHost {
     }
 
     /// Forget every undo and redo step, at every level of compound clips
-    /// open.
+    /// open, and with them the media only those steps played. What changed
+    /// inside an open compound clip is stored on it now, so Back from it is
+    /// no step to one of the forgotten drafts.
     pub(crate) fn clear_every_history(&mut self) -> Result<(), FfiError> {
-        self.commands.clear_history()?;
-        for outer in &mut self.outer {
-            outer.commands.clear_history()?;
+        let library = self.project.library();
+        let mut inside = without_unplayed(self.commands.draft(), library)?;
+        let mut levels = vec![inside.clone()];
+        for outer in self.outer.iter().rev() {
+            let around =
+                cutlass_editor::with_inside(outer.commands.draft(), &outer.material_id, inside)
+                    .ok_or_else(|| refused("the compound clip is gone"))?;
+            inside = without_unplayed(&around, library)?;
+            levels.push(inside.clone());
+        }
+        let mut levels = levels.into_iter();
+        if let Some(draft) = levels.next() {
+            self.commands.start_over(draft)?;
+        }
+        let mut opened = self.commands.draft().clone();
+        for (outer, draft) in self.outer.iter_mut().rev().zip(levels) {
+            outer.opened = std::mem::replace(&mut opened, draft.clone());
+            outer.commands.start_over(draft)?;
         }
         Ok(())
     }

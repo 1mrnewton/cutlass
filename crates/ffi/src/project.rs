@@ -115,6 +115,12 @@ impl Project {
         &self.folder.draft
     }
 
+    /// The desktop's library folders, when the project has any.
+    #[must_use]
+    pub fn library(&self) -> Option<&cutlass_model::VirtualStore> {
+        self.folder.virtual_store.as_ref()
+    }
+
     #[must_use]
     pub fn report(&self) -> &[RepairNote] {
         &self.report

@@ -1306,6 +1306,14 @@ fn an_indexed_file_opens_once_and_reads_no_packet_for_its_duration() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// Readers of WAV files alone.
+pub(crate) fn sound_readers() -> ReaderFactory {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(cutlass_riff::probe, open_wav);
+    cutlass_pcm::register_decoders(readers.decoders_mut());
+    readers
+}
+
 fn open_wav(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
     let file = File::open(path).map_err(|error| OpenError::Source {
         message: error.to_string(),

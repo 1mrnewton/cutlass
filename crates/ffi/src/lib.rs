@@ -4152,6 +4152,43 @@ mod tests {
         assert!(host.waves(Micros(0), Micros(1), f64::NAN).is_empty());
     }
 
+    /// The phone asks again only while a clip says it is not ready, so a
+    /// sound has to say so before any of it is read, and a cut of more
+    /// files than were once kept at a time has to come to rest.
+    #[test]
+    fn many_sounds_say_they_are_on_their_way_and_all_come() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let file = temp.path.join("tone.wav");
+        tone(&file, 1);
+        let count = 80;
+        for _ in 0..count {
+            let material = host.import(&file).unwrap();
+            host.append(&material).unwrap();
+        }
+        let end = Micros(count * 1_000_000);
+        let size = 4.0 / 1e6;
+        let mut waves = host.waves(Micros(0), end, size);
+        assert_eq!(waves.len(), 80);
+        assert!(
+            waves
+                .iter()
+                .all(|wave| !wave.ready && wave.levels.is_empty())
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while waves.iter().any(|wave| !wave.ready) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            waves = host.waves(Micros(0), end, size);
+        }
+        assert!(
+            waves
+                .iter()
+                .all(|wave| wave.ready && wave.levels.len() == 4)
+        );
+        assert_eq!(waves.len(), 80);
+    }
+
     /// A 16-bit 5.1 wave file (WAVEFORMATEXTENSIBLE, mask 0x3F): `seconds`
     /// of a loud tone on the center channel and silence on the other five.
     fn surround_tone(path: &Path, seconds: u32) {

@@ -11,6 +11,7 @@ mod ahead;
 mod cache;
 mod clock;
 mod error;
+mod kept;
 mod map;
 mod mix;
 mod reader;

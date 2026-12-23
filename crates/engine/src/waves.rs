@@ -6,9 +6,12 @@
 //! every [`PUBLISH_SECONDS`] of audio, so a long file draws as it is read.
 //! A lookup never reads and never waits. While paused the worker stops
 //! between buffers, so playback keeps the decoder to itself.
+//!
+//! Each ask names every file whose waveform the timeline shows, those read
+//! already too, so reading one never drops another that is in view.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -17,6 +20,7 @@ use cutlass_codec::access::Pcm;
 use cutlass_model::Micros;
 
 use crate::error::EngineError;
+use crate::kept::Kept;
 use crate::reader::ReaderFactory;
 
 /// Peak buckets in one second of audio.
@@ -25,10 +29,10 @@ pub const BUCKETS_PER_SECOND: u32 = 100;
 /// Seconds of audio read between two publishes of a file's peaks.
 const PUBLISH_SECONDS: u32 = 10;
 
-/// Files whose peaks are kept. The oldest is dropped past this, and one ask
-/// takes no more than this many files, so the files in view all fit and
-/// reading one never drops another that is in view.
-const MAX_FILES: usize = 64;
+/// Bytes of peaks kept at once, 46 hours of sound however many files it is
+/// in. Past this the oldest file out of view is dropped, and files in view
+/// that do not fit are left without a waveform rather than read in turns.
+const MAX_PEAK_BYTES: usize = 64 << 20;
 
 /// How long a file that failed is left alone before an ask tries it again:
 /// long enough that a broken file is not reread every frame, short enough
@@ -93,19 +97,38 @@ struct Shared {
     wake: Condvar,
 }
 
-#[derive(Default)]
 struct State {
-    stored: HashMap<PathBuf, Arc<Peaks>>,
-    order: VecDeque<PathBuf>,
+    stored: Kept<PathBuf, Arc<Peaks>>,
     wanted: VecDeque<PathBuf>,
-    /// The files the last ask named, which eviction keeps while it can.
-    view: HashSet<PathBuf>,
     /// When each file last failed to read.
     failed: HashMap<PathBuf, Instant>,
     /// The file the worker is reading now.
     reading: Option<PathBuf>,
     paused: bool,
     closed: bool,
+}
+
+impl State {
+    fn holding(bytes: usize) -> Self {
+        Self {
+            stored: Kept::new(usize::MAX, bytes),
+            wanted: VecDeque::new(),
+            failed: HashMap::new(),
+            reading: None,
+            paused: false,
+            closed: false,
+        }
+    }
+
+    /// Store `peaks` for `path`, and ask no more for files the store has no
+    /// room for beside those wanted more.
+    fn keep(&mut self, path: &Path, peaks: Peaks) {
+        let bytes = peaks.levels.len().saturating_mul(size_of::<f32>());
+        self.stored
+            .store(path.to_path_buf(), Arc::new(peaks), bytes);
+        let Self { stored, wanted, .. } = self;
+        wanted.retain(|path| !stored.left_out(path));
+    }
 }
 
 impl Shared {
@@ -130,8 +153,17 @@ impl Waveforms {
     /// Start the worker. `ready` runs on the worker after each publish, so
     /// the caller can draw again.
     pub fn start(factory: ReaderFactory, ready: impl Fn() + Send + 'static) -> Self {
+        Self::start_holding(MAX_PEAK_BYTES, factory, ready)
+    }
+
+    /// [`Self::start`], keeping at most `bytes` of peaks.
+    fn start_holding(
+        bytes: usize,
+        factory: ReaderFactory,
+        ready: impl Fn() + Send + 'static,
+    ) -> Self {
         let shared = Arc::new(Shared {
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State::holding(bytes)),
             wake: Condvar::new(),
         });
         let worker = {
@@ -146,38 +178,43 @@ impl Waveforms {
 
     /// The peaks read so far for `path`. This never reads.
     #[must_use]
-    pub fn get(&self, path: &std::path::Path) -> Option<Arc<Peaks>> {
+    pub fn get(&self, path: &Path) -> Option<Arc<Peaks>> {
         self.shared.lock().stored.get(path).cloned()
     }
 
-    /// Ask for `paths`, most wanted first, the first [`MAX_FILES`] of them.
-    /// The asks replace the earlier ones. A file read to its end or being
-    /// read is not asked again; one whose read stopped part way is; one that
-    /// failed is asked again once [`RETRY_AFTER`] has passed.
+    /// Whether `path` was named by the last ask and has no room beside the
+    /// files wanted more, so its peaks are not coming.
+    #[must_use]
+    pub fn left_out(&self, path: &Path) -> bool {
+        let state = self.shared.lock();
+        state.stored.left_out(path) && state.reading.as_deref() != Some(path)
+    }
+
+    /// Show the waveforms of `paths`, every file in view, most wanted first,
+    /// and read those that are missing. The asks replace the earlier ones. A
+    /// file read to its end or being read is not read again; one whose read
+    /// stopped part way is; one that failed is once [`RETRY_AFTER`] has
+    /// passed. A file named here stays while those before it leave it room.
     pub fn want(&self, paths: impl IntoIterator<Item = PathBuf>) {
         let now = Instant::now();
         let mut state = self.shared.lock();
-        let mut view = HashSet::new();
-        let named: Vec<PathBuf> = paths
-            .into_iter()
-            .filter(|path| view.insert(path.clone()))
-            .take(MAX_FILES)
-            .collect();
-        view.clear();
-        view.extend(named.iter().cloned());
+        let view: Vec<PathBuf> = paths.into_iter().collect();
+        state.stored.look(view.clone());
+        let mut seen = HashSet::new();
         state
             .failed
             .retain(|_, when| now.duration_since(*when) < RETRY_AFTER);
-        let wanted: VecDeque<PathBuf> = named
+        let wanted: VecDeque<PathBuf> = view
             .into_iter()
             .filter(|path| {
                 !state.stored.get(path).is_some_and(|peaks| peaks.complete)
+                    && !state.stored.left_out(path)
                     && !state.failed.contains_key(path)
                     && state.reading.as_ref() != Some(path)
             })
+            .filter(|path| seen.insert(path.clone()))
             .collect();
         state.wanted = wanted;
-        state.view = view;
         drop(state);
         self.shared.wake.notify_all();
     }
@@ -238,30 +275,10 @@ fn work(shared: &Shared, factory: &ReaderFactory, ready: &dyn Fn()) {
     }
 }
 
-impl State {
-    /// Store `peaks` for `path` as the newest file, dropping the oldest past
-    /// [`MAX_FILES`]: first those out of view, then the oldest in view.
-    fn keep(&mut self, path: &PathBuf, peaks: Peaks) {
-        self.order.retain(|kept| kept != path);
-        self.order.push_back(path.clone());
-        self.stored.insert(path.clone(), Arc::new(peaks));
-        while self.order.len() > MAX_FILES {
-            let out = self
-                .order
-                .iter()
-                .position(|kept| !self.view.contains(kept))
-                .unwrap_or(0);
-            if let Some(oldest) = self.order.remove(out) {
-                self.stored.remove(&oldest);
-            }
-        }
-    }
-}
-
 /// Read `path` start to end, publishing its peaks as they grow.
 fn read_peaks(
     factory: &ReaderFactory,
-    path: &std::path::Path,
+    path: &Path,
     shared: &Shared,
     publish: &dyn Fn(Peaks),
 ) -> Result<(), EngineError> {
@@ -271,6 +288,7 @@ fn read_peaks(
     while shared.resume() {
         let Some(ready) = media.pull_audio()? else {
             folder.finish();
+            folder.levels.shrink_to_fit();
             publish(Peaks {
                 levels: folder.levels,
                 complete: true,
@@ -465,35 +483,82 @@ mod tests {
         assert_eq!(waves.shared.lock().wanted, [part]);
     }
 
-    #[test]
-    fn more_files_in_view_than_are_kept_do_not_push_each_other_out() {
-        let waves = Waveforms::start(ReaderFactory::new(), || {});
-        waves.set_paused(true);
-        let path = |n: usize| PathBuf::from(format!("/a/{n}.wav"));
-        // One ask names 70 files: only the first 64 are taken.
-        waves.want((0..70).map(path));
-        assert_eq!(waves.shared.lock().wanted.len(), MAX_FILES);
-        // Storing them all, plus one out of view stored first, drops the
-        // one out of view and keeps every file in view.
-        let mut state = waves.shared.lock();
-        let peaks = || Peaks {
-            levels: vec![0.5],
-            complete: true,
+    /// Ask for `paths` as a phone does, four times a second, until every
+    /// one is read or left out. Answers how many reads ended.
+    fn poll(waves: &Waveforms, paths: &[PathBuf], reads: &std::sync::atomic::AtomicUsize) -> usize {
+        let settled = |path: &PathBuf| {
+            waves.get(path).is_some_and(|peaks| peaks.complete) || waves.left_out(path)
         };
-        state.view.remove(&path(0));
-        state.keep(&path(999), peaks());
-        state.view.insert(path(0));
-        for n in 0..MAX_FILES {
-            state.keep(&path(n), peaks());
+        let before = reads.load(std::sync::atomic::Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            waves.want(paths.to_vec());
+            if paths.iter().all(settled) {
+                return reads.load(std::sync::atomic::Ordering::SeqCst) - before;
+            }
+            assert!(Instant::now() < until, "the waveforms never settle");
+            std::thread::sleep(Duration::from_millis(2));
         }
-        assert_eq!(state.stored.len(), MAX_FILES);
-        assert!(!state.stored.contains_key(&path(999)));
-        assert!((0..MAX_FILES).all(|n| state.stored.contains_key(&path(n))));
-        // Storing a file again moves it to the newest, with no copy left
-        // behind in the order.
-        state.keep(&path(0), peaks());
-        assert_eq!(state.order.len(), MAX_FILES);
-        assert_eq!(state.order.back(), Some(&path(0)));
+    }
+
+    /// `count` files of a tenth of a second of sound, ten buckets each.
+    fn tones(name: &str, count: usize) -> (PathBuf, Vec<PathBuf>) {
+        let folder =
+            std::env::temp_dir().join(format!("cutlass-waves-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut wave = b"RIFF".to_vec();
+        wave.extend_from_slice(&(36 + 1600_u32).to_le_bytes());
+        wave.extend_from_slice(b"WAVEfmt ");
+        for word in [16_u32, 0x0001_0001, 8_000, 16_000, 0x0010_0002] {
+            wave.extend_from_slice(&word.to_le_bytes());
+        }
+        wave.extend_from_slice(b"data");
+        wave.extend_from_slice(&1600_u32.to_le_bytes());
+        wave.extend(std::iter::repeat_n([0_u8, 0x40], 800).flatten());
+        let paths = (0..count)
+            .map(|index| {
+                let path = folder.join(format!("{index}.wav"));
+                std::fs::write(&path, &wave).unwrap();
+                path
+            })
+            .collect();
+        (folder, paths)
+    }
+
+    fn counting(bytes: usize) -> (Waveforms, Arc<std::sync::atomic::AtomicUsize>) {
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&reads);
+        let waves = Waveforms::start_holding(bytes, crate::tests::sound_readers(), move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        (waves, reads)
+    }
+
+    #[test]
+    fn every_file_in_view_is_read_once_however_many_there_are() {
+        let (folder, paths) = tones("many", 200);
+        let (waves, reads) = counting(MAX_PEAK_BYTES);
+        assert_eq!(poll(&waves, &paths, &reads), 200);
+        assert!(paths.iter().all(|path| waves.get(path).is_some()));
+        assert_eq!(poll(&waves, &paths, &reads), 0);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn files_in_view_past_the_room_are_left_out_and_not_read_in_turns() {
+        let (folder, paths) = tones("room", 40);
+        // Room for twelve files of ten buckets.
+        let (waves, reads) = counting(12 * 10 * 4);
+        let read = poll(&waves, &paths, &reads);
+        assert!((12..=13).contains(&read), "{read} files were read");
+        // The most wanted are the ones that show.
+        assert!(paths[..12].iter().all(|path| waves.get(path).is_some()));
+        assert!(paths[12..].iter().all(|path| waves.left_out(path)));
+        assert_eq!(poll(&waves, &paths, &reads), 0);
+        // What comes into view takes the room of what left it.
+        assert!(poll(&waves, &paths[20..32], &reads) <= 13);
+        assert!(paths[20..32].iter().all(|path| waves.get(path).is_some()));
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

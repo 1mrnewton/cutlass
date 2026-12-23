@@ -33,7 +33,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use cutlass_agent::{
@@ -158,7 +158,7 @@ fn serve_with(
         .name("mcp client".to_owned())
         .spawn(move || read_lines(input, &events))
         .map_err(|error| error.to_string())?;
-    for event in waiting {
+    while let Some(event) = next_event(&waiting, || server.sink_mut().0.rest_idle()) {
         let answer = match event {
             Event::Line(line) if line.is_empty() => None,
             Event::Line(line) => server.handle(&line),
@@ -186,6 +186,25 @@ fn serve_with(
         }
     }
     Ok(())
+}
+
+/// The next event, or `None` when nothing can send one any more. While it
+/// waits, `rest` is called each time the wait it returned has passed, to let
+/// go of what has gone unused.
+fn next_event(
+    waiting: &Receiver<Event>,
+    mut rest: impl FnMut() -> Option<Duration>,
+) -> Option<Event> {
+    loop {
+        let Some(wait) = rest() else {
+            return waiting.recv().ok();
+        };
+        match waiting.recv_timeout(wait) {
+            Ok(event) => return Some(event),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
 }
 
 /// Send each line of `input` to the serving loop, then that it closed. A
@@ -457,6 +476,15 @@ impl Host {
         cutlass_logger::info!("mcp: forwarding {} to {address}", path.display());
         self.place = Place::Forward(forward);
         Ok(())
+    }
+
+    /// Let go of what the project this host holds has not used for a while,
+    /// and return how long until there is more to let go.
+    fn rest_idle(&mut self) -> Option<Duration> {
+        match &self.place {
+            Place::Own(own) => own.shell.borrow_mut().rest_idle(),
+            Place::Forward(_) | Place::Unset => None,
+        }
     }
 
     /// Run the calls other hosts sent to the project this host holds. A
@@ -1178,6 +1206,33 @@ mod tests {
             .iter()
             .map(|message| format!("{message}\n"))
             .collect()
+    }
+
+    #[test]
+    fn a_quiet_client_does_not_keep_what_is_unused_in_memory() {
+        use std::time::Duration;
+
+        use super::{Event, next_event};
+
+        let (send, waiting) = std::sync::mpsc::channel();
+        // Two waits pass with no call from the client; at the second what
+        // was held is let go, and then the loop waits for as long as it takes.
+        let mut looks = 0;
+        let mut late = Some(send);
+        let event = next_event(&waiting, || {
+            looks += 1;
+            if looks < 3 {
+                return Some(Duration::from_millis(5));
+            }
+            if let Some(send) = late.take() {
+                let _ = send.send(Event::Stopped);
+            }
+            None
+        });
+        assert!(matches!(event, Some(Event::Stopped)));
+        assert_eq!(looks, 3);
+        assert!(next_event(&waiting, || None).is_none(), "no one is left");
+        assert!(next_event(&waiting, || Some(Duration::from_secs(60))).is_none());
     }
 
     #[test]

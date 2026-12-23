@@ -157,8 +157,8 @@ impl Shell {
             };
             let kept = recognizer.ok();
             Box::new(move |shell: &mut Shell| {
-                if kept.is_some() {
-                    shell.speech.replace(kept);
+                if let Some(kept) = kept {
+                    shell.speech.give_back(kept);
                 }
                 shell.heard.insert(landed, heard);
                 Ok(())

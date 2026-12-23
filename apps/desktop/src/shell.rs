@@ -1038,8 +1038,9 @@ pub struct Shell {
     /// caption on that row, as "Apply to all main captions" says.
     all_captions: bool,
     next_id: u64,
-    /// The local speech model, loaded on the first transcript that can hear a clip.
-    speech: RefCell<Option<cutlass_speech::model::Speech>>,
+    /// The local speech model, loaded on the first transcript that can hear
+    /// a clip and let go when the project closes or none follows for a while.
+    speech: idle::Loaned<cutlass_speech::model::Speech>,
     /// The selection model, loaded on the first click-to-select.
     vision: Option<select::VisionModel>,
     /// The face, body and hand detectors loaded so far.
@@ -1245,7 +1246,7 @@ impl Shell {
             saved: None,
             all_captions: true,
             next_id: 0,
-            speech: RefCell::new(None),
+            speech: idle::Loaned::none(),
             vision: None,
             detectors: Vec::new(),
             picking: None,
@@ -1864,6 +1865,7 @@ impl Shell {
             cutlass_logger::info!("close project {}", path.display());
         }
         self.session = None;
+        self.speech = idle::Loaned::none();
         self.close_media();
         self.close_proxies();
         self.waiting_imports.clear();
@@ -6515,8 +6517,8 @@ impl Shell {
                 then(progress, &clip, words, heard).map_err(ShellError::Unavailable)
             });
             Box::new(move |shell: &mut Shell| {
-                if recognizer.is_some() {
-                    shell.speech.replace(recognizer);
+                if let Some(recognizer) = recognizer {
+                    shell.speech.give_back(recognizer);
                 }
                 let made = made?;
                 shell.still_heard(&clip)?;
@@ -12711,7 +12713,7 @@ mod tests {
             "no caption landed"
         );
         // The model stays loaded for the next transcript.
-        assert!(desktop.speech.borrow().is_some());
+        assert!(desktop.speech.get().is_some());
 
         // Re-run hears the same project-relative file again.
         let caption = draft
@@ -12749,6 +12751,13 @@ mod tests {
             .find(|text| !text.words.text.is_empty())
             .expect("the caption keeps words");
         assert_eq!(text.caption_style, "pop");
+
+        // The window looks again to let the model go once it is idle, and
+        // it does not outlive the project.
+        assert!(desktop.speech.get().is_some());
+        assert!(desktop.rest_idle().is_some());
+        desktop.close_project().unwrap();
+        assert!(desktop.speech.get().is_none(), "the model is still held");
     }
 
     #[test]

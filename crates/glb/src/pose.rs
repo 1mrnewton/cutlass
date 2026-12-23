@@ -295,11 +295,8 @@ fn each_point(
         place(match skinned {
             Some((matrices, influences)) => {
                 let mut sum = [0.0; 3];
-                let pulls = influences.joints[vertex]
-                    .iter()
-                    .zip(influences.weights[vertex]);
-                for (joint, weight) in pulls.filter(|(_, weight)| *weight > 0.0) {
-                    let moved = transform(&matrices[usize::from(*joint)], point);
+                for (joint, weight) in influences.of(vertex) {
+                    let moved = transform(&matrices[usize::from(joint)], point);
                     for (part, by) in sum.iter_mut().zip(moved) {
                         *part += by * weight;
                     }

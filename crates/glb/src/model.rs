@@ -179,13 +179,31 @@ pub struct Primitive {
     pub morphs: Vec<Morph>,
 }
 
-/// The four joints that move each vertex the most.
+/// The joints that move each vertex.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Influences {
+    /// How many each vertex has in the two lists: 8 when one of them has a
+    /// use for more than 4, else 4.
+    pub each: usize,
     /// Indices into the skin's joints; 0 where the weight is 0.
-    pub joints: Vec<[u16; 4]>,
-    /// None negative, adding up to one.
-    pub weights: Vec<[f32; 4]>,
+    pub joints: Vec<u16>,
+    /// None negative, those of a vertex adding up to one.
+    pub weights: Vec<f32>,
+}
+
+impl Influences {
+    /// The joints that move `vertex`, and how much each does.
+    pub fn of(&self, vertex: usize) -> impl Iterator<Item = (u16, f32)> + '_ {
+        let from = vertex.saturating_mul(self.each);
+        let own = from..from.saturating_add(self.each);
+        let joints = self.joints.get(own.clone()).unwrap_or(&[]);
+        let weights = self.weights.get(own).unwrap_or(&[]);
+        joints
+            .iter()
+            .copied()
+            .zip(weights.iter().copied())
+            .filter(|(_, weight)| *weight > 0.0)
+    }
 }
 
 /// What one morph target adds to each vertex at full weight. A list that

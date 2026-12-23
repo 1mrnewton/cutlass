@@ -158,7 +158,7 @@ fn check_joints(
             let parts = loaded[mesh].mesh.primitives.iter();
             parts
                 .filter_map(|part| part.influences.as_ref())
-                .flat_map(|influences| influences.joints.iter().flatten())
+                .flat_map(|influences| &influences.joints)
                 .max()
                 .map_or(0, |most| usize::from(*most))
         });

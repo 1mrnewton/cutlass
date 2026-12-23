@@ -599,10 +599,13 @@ fn what_nothing_uses_is_not_read() {
 fn joints_weights_and_binds_come_out_sorted_and_whole() {
     let model = read(&everything().unwrap()).unwrap();
     let influences = model.meshes[0].primitives[0].influences.as_ref().unwrap();
-    assert_eq!(influences.weights[1], [0.5, 0.5, 0.0, 0.0]);
-    assert_eq!(influences.joints[1], [0, 1, 0, 0]);
+    assert_eq!(influences.each, 4);
+    assert_eq!(influences.weights[4..8], [0.5, 0.5, 0.0, 0.0]);
+    assert_eq!(influences.joints[4..8], [0, 1, 0, 0]);
+    assert!(influences.of(1).eq([(0, 0.5), (1, 0.5)]));
+    assert_eq!(influences.of(99).count(), 0);
     // A joint with no weight is named 0.
-    assert_eq!(influences.joints[0], [0; 4]);
+    assert_eq!(influences.joints[..4], [0; 4]);
     // The file lists the tip first; here a parent comes before its child.
     assert_eq!(model.skins[0].joints, [0, 1]);
     assert_eq!(model.nodes[1].parent, Some(0));
@@ -610,13 +613,14 @@ fn joints_weights_and_binds_come_out_sorted_and_whole() {
     assert_eq!(model.nodes[2].skin, Some(0));
 }
 
-#[test]
-fn eight_joints_become_the_strongest_four() {
+/// A triangle in a skin of eight joints, each of its vertices pulled by all
+/// of them as `light` and `heavy` say.
+fn eight_joints(light: [f32; 4], heavy: [f32; 4]) -> Glb {
     let mut glb = triangle();
     let first = glb.accessor(UNSIGNED_BYTE, "VEC4", 3, &[0, 1, 2, 3].repeat(3));
     let second = glb.accessor(UNSIGNED_BYTE, "VEC4", 3, &[4, 5, 6, 7].repeat(3));
-    let light = glb.floats(&[[0.1, 0.2, 0.0, 0.05]; 3]);
-    let heavy = glb.floats(&[[0.3, 0.0, 0.2, 0.15]; 3]);
+    let light = glb.floats(&[light; 3]);
+    let heavy = glb.floats(&[heavy; 3]);
     let attributes = &mut glb.json["meshes"][0]["primitives"][0]["attributes"];
     attributes["JOINTS_0"] = json!(first);
     attributes["WEIGHTS_0"] = json!(light);
@@ -625,14 +629,33 @@ fn eight_joints_become_the_strongest_four() {
     let joints: Vec<usize> = (0..8).map(|_| glb.root(json!({}))).collect();
     let skin = glb.push("skins", json!({"joints": joints}));
     glb.json["nodes"][0]["skin"] = json!(skin);
-    let model = read(&glb).unwrap();
+    glb
+}
+
+#[test]
+fn both_sets_of_joints_are_kept_when_a_vertex_needs_them() {
+    let model = read(&eight_joints([0.1, 0.2, 0.0, 0.05], [0.3, 0.0, 0.2, 0.15])).unwrap();
     let influences = model.meshes[0].primitives[0].influences.as_ref().unwrap();
-    assert_eq!(influences.joints[0], [4, 1, 6, 7]);
-    let sum = 0.85;
+    assert_eq!(influences.each, 8);
+    assert_eq!(influences.joints.len(), 24);
+    let (joints, weights): (Vec<u16>, Vec<f32>) = influences.of(2).unzip();
+    assert_eq!(joints, [4, 1, 6, 7, 0, 3]);
     assert!(close(
-        influences.weights[0],
-        [0.3 / sum, 0.2 / sum, 0.2 / sum, 0.15 / sum]
+        weights.try_into().unwrap(),
+        [0.3, 0.2, 0.2, 0.15, 0.1, 0.05]
     ));
+
+    // Four are enough here, though they are spread over both.
+    let model = read(&eight_joints([0.5, 0.0, 0.0, 0.25], [0.0, 1.0, 0.25, 0.0])).unwrap();
+    let influences = model.meshes[0].primitives[0].influences.as_ref().unwrap();
+    assert_eq!((influences.each, influences.joints.len()), (4, 12));
+    assert_eq!(influences.joints[8..], [5, 0, 3, 6]);
+    assert_eq!(influences.weights[8..], [0.5, 0.25, 0.125, 0.125]);
+
+    // With no weight at all a vertex goes with the first joint it names.
+    let model = read(&eight_joints([0.0; 4], [0.0; 4])).unwrap();
+    let influences = model.meshes[0].primitives[0].influences.as_ref().unwrap();
+    assert!(influences.of(0).eq([(0, 1.0)]));
 }
 
 #[test]

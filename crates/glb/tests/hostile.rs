@@ -46,7 +46,9 @@ fn sound(model: &Model) -> bool {
             && part.uvs.iter().flatten().all(|list| list.len() == count)
             && part.colors.as_ref().is_none_or(|list| list.len() == count)
             && part.influences.as_ref().is_none_or(|influences| {
-                influences.joints.len() == count && influences.weights.len() == count
+                matches!(influences.each, 4 | 8)
+                    && influences.joints.len() == count * influences.each
+                    && influences.weights.len() == count * influences.each
             })
             && part.morphs.iter().all(|morph| {
                 [&morph.positions, &morph.normals, &morph.tangents]

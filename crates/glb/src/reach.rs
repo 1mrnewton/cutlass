@@ -88,15 +88,14 @@ impl Reach {
                 }
                 continue;
             };
-            let pulls = influences.joints.iter().zip(&influences.weights);
-            for (position, (joints, weights)) in primitive.positions.iter().zip(pulls) {
-                for (joint, _) in joints.iter().zip(weights).filter(|(_, by)| **by > 0.0) {
-                    let at = usize::from(*joint);
+            for (vertex, position) in primitive.positions.iter().enumerate() {
+                for (joint, _) in influences.of(vertex) {
+                    let at = usize::from(joint);
                     if places.len() <= at {
                         places.resize(at + 1, None);
                     }
                     let place = *places[at].get_or_insert_with(|| {
-                        out.joints.push((*joint, Bounds::EMPTY));
+                        out.joints.push((joint, Bounds::EMPTY));
                         out.joints.len() - 1
                     });
                     out.joints[place].1.add(*position);

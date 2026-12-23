@@ -302,7 +302,8 @@ impl<'a> Source<'a> {
         Ok(Some(accessor))
     }
 
-    /// The strongest four of up to eight joints a vertex.
+    /// Up to eight joints a vertex, the strongest first when there are more
+    /// than four.
     fn influences(
         &self,
         used: &[u32],
@@ -326,9 +327,11 @@ impl<'a> Source<'a> {
         if sets.is_empty() {
             return Ok(None);
         }
+        let each = sets.len() * 4;
         let mut out = Influences {
-            joints: Vec::with_capacity(used.len()),
-            weights: Vec::with_capacity(used.len()),
+            each,
+            joints: Vec::with_capacity(used.len() * each),
+            weights: Vec::with_capacity(used.len() * each),
         };
         for vertex in used {
             let mut pulls = [(0.0_f32, 0_u16); 8];
@@ -342,18 +345,26 @@ impl<'a> Source<'a> {
             if sets.len() > 1 {
                 pulls.sort_by(|left, right| right.0.total_cmp(&left.0));
             }
-            let [a, b, c, d, ..] = pulls;
-            let four = [a, b, c, d];
-            let sum: f64 = four.iter().map(|(weight, _)| f64::from(*weight)).sum();
-            if sum > 0.0 {
-                out.weights
-                    .push(four.map(|(weight, _)| (f64::from(weight) / sum) as f32));
-                out.joints
-                    .push(four.map(|(weight, joint)| if weight > 0.0 { joint } else { 0 }));
-            } else {
-                out.weights.push([1.0, 0.0, 0.0, 0.0]);
-                out.joints.push([a.1, 0, 0, 0]);
+            let sum: f64 = pulls.iter().map(|(weight, _)| f64::from(*weight)).sum();
+            if sum <= 0.0 {
+                // Nothing pulls at it: it goes with its first joint.
+                pulls[0].0 = 1.0;
             }
+            for (weight, joint) in pulls.into_iter().take(each) {
+                let weight = (f64::from(weight) / if sum > 0.0 { sum } else { 1.0 }) as f32;
+                out.weights.push(weight);
+                out.joints.push(if weight > 0.0 { joint } else { 0 });
+            }
+        }
+        let past_four = |weights: &[f32; 8]| weights[4..].iter().any(|weight| *weight > 0.0);
+        if each == 8 && !out.weights.as_chunks::<8>().0.iter().any(past_four) {
+            let mut at = 0..;
+            out.joints
+                .retain(|_| at.next().is_some_and(|at| at % 8 < 4));
+            let mut at = 0..;
+            out.weights
+                .retain(|_| at.next().is_some_and(|at| at % 8 < 4));
+            out.each = 4;
         }
         Ok(Some(out))
     }
@@ -477,8 +488,15 @@ fn split(primitive: &mut Primitive, used: &mut Vec<u32>, copies: &[u32]) {
         grow(colors, copies);
     }
     if let Some(influences) = &mut primitive.influences {
-        grow(&mut influences.joints, copies);
-        grow(&mut influences.weights, copies);
+        let each = influences.each;
+        let own = |vertex: &u32| {
+            let from = *vertex as usize * each;
+            from..from + each
+        };
+        for vertex in copies {
+            influences.joints.extend_from_within(own(vertex));
+            influences.weights.extend_from_within(own(vertex));
+        }
     }
 }
 

@@ -407,9 +407,8 @@ fn vertices(model: &Model, pose: &Pose) -> Vec<[f32; 3]> {
                 out.push(match &part.influences {
                     Some(influences) if !joints.is_empty() => {
                         let mut sum = [0.0; 3];
-                        for (joint, by) in influences.joints[at].iter().zip(influences.weights[at])
-                        {
-                            let moved = place(&joints[usize::from(*joint)], point);
+                        for (joint, by) in influences.of(at) {
+                            let moved = place(&joints[usize::from(joint)], point);
                             sum = [0, 1, 2].map(|side| sum[side] + moved[side] * by);
                         }
                         sum

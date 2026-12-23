@@ -8,7 +8,7 @@
 //!
 //! Read: triangles (lists, strips and fans), indexed or not; positions,
 //! normals, tangents, two sets of texture coordinates, vertex colours, up
-//! to eight joints a vertex (the strongest four are kept), morph targets;
+//! to eight joints a vertex, morph targets;
 //! numbers stored as floats, bytes or shorts, normalized or not; sparse
 //! accessors; the node tree; skins; animations (step, linear and cubic) as
 //! data; metallic-roughness materials with their five textures, alpha

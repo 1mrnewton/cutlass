@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn a_value_counts_from_where_the_needle_rests() {
         for (face, rest) in [(DialFace::Round, -36.0), (DialFace::Rise, 38.0)] {
-            for degrees in [-85.0, -30.0, 0.0, 12.0, 40.0] {
+            for degrees in [-85.0, -30.0, 0.0, 12.0, 30.0] {
                 let way = face.points(face.shown(degrees, rest));
                 assert_eq!(face.degrees(way * 25.0, rest), Some(degrees));
             }

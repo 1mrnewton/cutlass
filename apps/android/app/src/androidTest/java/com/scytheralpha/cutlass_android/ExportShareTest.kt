@@ -137,13 +137,35 @@ class ExportShareTest {
         assertEquals(links[0], links[1])
         val read = target.contentResolver.openInputStream(links[0])!!.use { it.readBytes() }
         assertArrayEquals(movie, read)
-        assertTrue("nothing else is kept", ExportFolders.writing(target.cacheDir).list().orEmpty().isEmpty())
+        assertTrue("one movie is kept", ExportFolders.writing(target.cacheDir).list().orEmpty().isEmpty())
         compose.runOnUiThread { model.close() }
     }
 
     @Test
     fun a_saved_movie_is_shared_from_movies() =
         sharedIsReadAfterTheSheet("Saved to Movies", ::saveExportToMovies)
+
+    /** Room for no second movie, as on a nearly full phone. */
+    @Test
+    fun a_movie_is_saved_with_no_room_for_a_second_one() =
+        sharedIsReadAfterTheSheet("Saved to Movies") { context, file, _ ->
+            saveExportToMediaStore(context, file, room = 0).also { assertEquals("moved, not copied", 0L, file.length()) }
+        }
+
+    @Test
+    fun a_movie_that_cannot_be_kept_is_not_offered() {
+        val model = project()
+        compose.setContent {
+            ExportSheet(model, "Lost film", NoSounds, { _, file, _ ->
+                file.delete()
+                ExportSheetSave.Failed
+            }) {}
+        }
+        compose.onNode(hasText("Export") and hasClickAction()).performScrollTo().performClick()
+        compose.waitUntil(120_000) { compose.onAllNodesWithText("Try again").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(compose.onAllNodesWithText("Share").fetchSemanticsNodes().isEmpty())
+        compose.runOnUiThread { model.close() }
+    }
 
     @Test
     fun a_movie_that_was_not_saved_is_kept_for_the_app_it_went_to() =

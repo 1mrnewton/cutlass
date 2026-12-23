@@ -16,6 +16,8 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,7 +42,8 @@ internal sealed interface ExportSheetSave {
 }
 
 /**
- * Add the movie to Movies/Cutlass. Android 10 and later take it through
+ * Add the movie to Movies/Cutlass. When that fails `file` is there to be
+ * shared, or gone if it could not be kept whole, as [putMovie] says. Android 10 and later take it through
  * MediaStore without asking; Android 9 asks for storage access first and
  * writes the folder itself.
  */
@@ -60,9 +63,13 @@ internal suspend fun saveExportToMovies(
     return withContext(Dispatchers.IO) { saveExportToMoviesFolder(context, file) }
 }
 
-/** Copy the movie into a pending MediaStore entry, then publish it. */
+/** Put the movie into a pending MediaStore entry, on storage with `room` bytes free, then publish it. */
 @RequiresApi(Build.VERSION_CODES.Q)
-private fun saveExportToMediaStore(context: Context, file: File): ExportSheetSave {
+internal fun saveExportToMediaStore(
+    context: Context,
+    file: File,
+    room: Long = Environment.getExternalStorageDirectory().usableSpace,
+): ExportSheetSave {
     val resolver = context.contentResolver
     val values = ContentValues().apply {
         put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
@@ -78,19 +85,21 @@ private fun saveExportToMediaStore(context: Context, file: File): ExportSheetSav
         null
     } ?: return ExportSheetSave.Failed
     return try {
-        val sink = resolver.openOutputStream(uri) ?: error("no stream for $uri")
-        sink.use { out -> file.inputStream().use { it.copyTo(out) } }
+        val sink = resolver.openFileDescriptor(uri, "rw") ?: error("no file for $uri")
+        sink.use { putMovie(file, FileSink(it.fileDescriptor), room) }
         val published = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
         resolver.update(uri, published, null, null)
         ExportSheetSave.Saved(uri)
     } catch (error: Exception) {
         Log.e("cutlass", "movies refused the movie: ${error.message}")
         runCatching { resolver.delete(uri, null, null) }
+        // Moved whole and then not published: nothing of it is left to share.
+        if (file.length() == 0L) file.delete()
         ExportSheetSave.Failed
     }
 }
 
-/** Copy the movie into the Movies/Cutlass folder under a free name and have it scanned. */
+/** Put the movie into the Movies/Cutlass folder under a free name and have it scanned. */
 private fun saveExportToMoviesFolder(context: Context, file: File): ExportSheetSave = try {
     @Suppress("DEPRECATION")
     val movies = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
@@ -101,7 +110,12 @@ private fun saveExportToMoviesFolder(context: Context, file: File): ExportSheetS
         target = File(folder, "${file.nameWithoutExtension} $count.${file.extension}")
         count += 1
     }
-    file.copyTo(target)
+    try {
+        RandomAccessFile(target, "rw").use { putMovie(file, FileSink(it.fd), folder.usableSpace) }
+    } catch (error: IOException) {
+        target.delete()
+        throw error
+    }
     MediaScannerConnection.scanFile(context, arrayOf(target.path), arrayOf("video/mp4"), null)
     ExportSheetSave.Saved(fileLink(context, target))
 } catch (error: Exception) {

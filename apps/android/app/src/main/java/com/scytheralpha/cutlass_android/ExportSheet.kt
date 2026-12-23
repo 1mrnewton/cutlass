@@ -86,8 +86,8 @@ import uniffi.cutlass_ffi_bindings.exportSides
  * Rust draws, encodes and writes the file; this sheet picks the size,
  * shows the frames done, stops it on request, and hands the finished file
  * to Movies or the share sheet. The file is written in the cache folder
- * and removed when the sheet closes; one Movies did not take is kept a day
- * once it is shared.
+ * and removed once Movies has it, or when the sheet closes; one Movies did
+ * not take is kept a day once it is shared.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -207,7 +207,13 @@ internal fun ExportSheet(
                 phase = if (error == null) {
                     phase = ExportSheetPhase.Saving
                     val saved = save(context, file) { askStorage() }
-                    ExportSheetPhase.Finished(file, saved)
+                    // Movies has it, so one here only takes room.
+                    if (saved is ExportSheetSave.Saved) removeExportFolder(folder)
+                    if (saved is ExportSheetSave.Saved || file.exists()) {
+                        ExportSheetPhase.Finished(file, saved)
+                    } else {
+                        ExportSheetPhase.Failed("The movie could not be saved. Free some space on the phone and export it again.")
+                    }
                 } else if (listener.stopped) {
                     ExportSheetPhase.Choosing
                 } else {

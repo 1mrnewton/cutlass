@@ -2,7 +2,8 @@
 //! 256 files to have open at once, so an export has to close the clips it has
 //! passed, or it runs out and loses the picture.
 
-#![cfg(all(test, unix))]
+#![cfg(test)]
+#![cfg(unix)]
 
 use std::fs::File;
 use std::path::Path;

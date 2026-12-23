@@ -3607,6 +3607,11 @@ struct Mod {
     arg: u32,
 }
 
+/// The most marking commands a slice may bring, as FFmpeg allows. Sixteen
+/// references leave no use for more, while a command can be four bits long
+/// and each is held at twelve bytes and walks the held pictures.
+const MARKS: usize = 66;
+
 #[derive(Clone)]
 struct Mark {
     op: u8,
@@ -3997,6 +4002,9 @@ fn read_header(
                 if op == 6 {
                     arg = arg2;
                     arg2 = 0;
+                }
+                if mmco.len() == MARKS {
+                    return Err(CodecError::Limit { what: "mmco" });
                 }
                 mmco.push(Mark {
                     op: u8::try_from(op).unwrap_or(0),
@@ -6461,6 +6469,39 @@ mod tests {
                     .all(|frame| frame.picture.y().iter().all(|&sample| sample == 128))
             );
         }
+    }
+
+    /// A marking command can be four bits long, so one slice of the
+    /// largest NAL unit held 16 million of them.
+    #[test]
+    fn a_slice_brings_no_more_marking_commands_than_references_can_use() {
+        let sets = TinySets::default();
+        let push = |commands: usize| {
+            let mut bits = Pack::new();
+            bits.ue(0);
+            bits.ue(5);
+            bits.ue(0);
+            bits.u(4, 1);
+            bits.bit(false);
+            bits.bit(false);
+            bits.bit(true);
+            for _ in 0..commands {
+                // No picture has a long-term index above this one's limit.
+                bits.ue(4);
+                bits.ue(1);
+            }
+            bits.ue(0);
+            bits.se(0);
+            bits.ue(1);
+            bits.ue(sets.mbs_wide * sets.mbs_high);
+            bits.bit(true);
+            tiny_decoder(&sets).push(&tiny_packet(1, 1, &bits.finish()))
+        };
+        assert!(push(super::MARKS).is_ok());
+        assert!(matches!(
+            push(super::MARKS + 1),
+            Err(CodecError::Limit { what: "mmco" })
+        ));
     }
 
     #[test]

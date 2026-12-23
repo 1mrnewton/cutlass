@@ -107,7 +107,7 @@ fn main() {
     let load = started.elapsed().as_secs_f32();
     let mut stages = WhisperStages::default();
     let started = Instant::now();
-    let heard = model.recognize_timed(&pcm, &mut stages).unwrap();
+    let heard = model.recognize_timed(&pcm, &mut stages, &|| false).unwrap();
     let total = started.elapsed().as_secs_f32();
     let words: Vec<_> = heard.iter().flat_map(|u| u.words.iter()).collect();
     println!(

@@ -39,6 +39,14 @@ impl MediaSource {
 
 impl PcmSource for MediaSource {
     fn read(&mut self, range: &TimeRange) -> Result<Pcm, PrepareError> {
+        self.read_until(range, &|| false)
+    }
+
+    fn read_until(
+        &mut self,
+        range: &TimeRange,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Pcm, PrepareError> {
         if range.duration.0 <= 0 || range.start.0 < 0 {
             return Err(PrepareError::Range);
         }
@@ -51,7 +59,7 @@ impl PcmSource for MediaSource {
             Some(media) => media,
             None => open(&self.readers, &self.path)?,
         };
-        let pcm = read_range(&mut media, range.start.0, end)?;
+        let pcm = read_range(&mut media, range.start.0, end, stop)?;
         // A file that failed is opened again by the next read.
         self.media = Some(media);
         Ok(pcm)
@@ -84,8 +92,13 @@ fn micros_of(sample: u64, rate: u32) -> Result<i64, PrepareError> {
 
 /// The sound of `media` from `start` to `end`, in microseconds, as one
 /// channel at the rate the file decodes to. Sound that ends before `end`
-/// comes back short.
-fn read_range(media: &mut Media, start: i64, end: i64) -> Result<Pcm, PrepareError> {
+/// comes back short. `stop` is asked before each window.
+fn read_range(
+    media: &mut Media,
+    start: i64,
+    end: i64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Pcm, PrepareError> {
     let has_sound = media
         .info()
         .streams
@@ -99,6 +112,9 @@ fn read_range(media: &mut Media, start: i64, end: i64) -> Result<Pcm, PrepareErr
     let mut read = 0_u64;
     let mut samples: Vec<f32> = Vec::new();
     while read < total {
+        if stop() {
+            return Err(PrepareError::Stopped);
+        }
         let frames = u32::try_from(total - read).unwrap_or(WINDOW).min(WINDOW);
         // Each read starts on the sample the last one ended on, which the
         // engine continues without a seek.

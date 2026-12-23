@@ -2,8 +2,10 @@
 //! timeline as a job and answer with its words on the timeline clock, one
 //! line each: start and end in microseconds, then the word.
 
+use std::path::{Path, PathBuf};
+
 use cutlass_model::TrackAttribute;
-use cutlass_transcription::HeardClip;
+use cutlass_transcription::{HeardClip, PcmSource, Recognizer};
 
 use super::{Shell, ShellError, heard_words_or_silence, load_speech};
 use cutlass_speech::MediaSource;
@@ -58,6 +60,51 @@ fn answer(mut words: Vec<Word>, unheard: &[Unheard]) -> Result<String, String> {
         .join("\n"))
 }
 
+/// The words of `clips` said between the two times of `stretch`, and the
+/// clips that could not be heard. It ends early once `stop`, asked before
+/// each clip and each window of one, answers true: nobody reads what a
+/// cancelled job heard.
+fn hear_clips<S: PcmSource>(
+    recognizer: &dyn Recognizer,
+    clips: &[(HeardClip, PathBuf)],
+    open: impl Fn(&Path) -> S,
+    stretch: (i64, i64),
+    stop: &dyn Fn() -> bool,
+) -> (Vec<Word>, Vec<Unheard>) {
+    let (start_us, end) = stretch;
+    let mut words: Vec<Word> = Vec::new();
+    let mut unheard = Vec::new();
+    for (clip, file) in clips {
+        if stop() {
+            break;
+        }
+        let base = clip.target.start.0;
+        match heard_words_or_silence(recognizer, &mut open(file), clip, stop) {
+            Ok(Some(heard)) => {
+                for ((start, end_ms), text) in
+                    heard.start_time.iter().zip(&heard.end_time).zip(heard.text)
+                {
+                    let from = base.saturating_add(start.saturating_mul(1000));
+                    let to = base.saturating_add(end_ms.saturating_mul(1000));
+                    if to > start_us && from < end {
+                        words.push((from, to, text));
+                    }
+                }
+            }
+            // The clip's file has no sound in it: it was heard, and says
+            // nothing.
+            Ok(None) => {}
+            Err(error) => unheard.push(Unheard {
+                clip: clip.source_id.as_str().to_owned(),
+                from: base.max(start_us),
+                to: base.saturating_add(clip.target.duration.0).min(end),
+                why: error.to_string(),
+            }),
+        }
+    }
+    (words, unheard)
+}
+
 impl Shell {
     /// Start hearing `[start_us, start_us + duration_us)`: every clip with
     /// sound that plays there, on a track that is not muted. Returns the
@@ -80,7 +127,7 @@ impl Shell {
         }
         let end = start_us.saturating_add(duration_us);
         let draft = self.session_draft()?;
-        let mut clips: Vec<(HeardClip, std::path::PathBuf)> = Vec::new();
+        let mut clips: Vec<(HeardClip, PathBuf)> = Vec::new();
         for track in &draft.tracks {
             if track.attribute.contains(TrackAttribute::MUTE) {
                 continue;
@@ -117,39 +164,17 @@ impl Shell {
         let readers = self.readers.clone();
         self.start_job("Transcribe", move |progress| {
             let recognizer = load_speech(loaded, model, language.as_deref(), progress);
-            let mut words: Vec<Word> = Vec::new();
+            let mut words = Vec::new();
             let mut unheard = Vec::new();
             if let Ok(recognizer) = &recognizer {
                 progress.stage("Listening");
-                for (clip, file) in &clips {
-                    let base = clip.target.start.0;
-                    match heard_words_or_silence(
-                        recognizer,
-                        &mut MediaSource::new(&readers, file),
-                        clip,
-                    ) {
-                        Ok(Some(heard)) => {
-                            for ((start, end_ms), text) in
-                                heard.start_time.iter().zip(&heard.end_time).zip(heard.text)
-                            {
-                                let from = base.saturating_add(start.saturating_mul(1000));
-                                let to = base.saturating_add(end_ms.saturating_mul(1000));
-                                if to > start_us && from < end {
-                                    words.push((from, to, text));
-                                }
-                            }
-                        }
-                        // The clip's file has no sound in it: it was
-                        // heard, and says nothing.
-                        Ok(None) => {}
-                        Err(error) => unheard.push(Unheard {
-                            clip: clip.source_id.as_str().to_owned(),
-                            from: base.max(start_us),
-                            to: base.saturating_add(clip.target.duration.0).min(end),
-                            why: error.to_string(),
-                        }),
-                    }
-                }
+                (words, unheard) = hear_clips(
+                    recognizer,
+                    &clips,
+                    |file| MediaSource::new(&readers, file),
+                    (start_us, end),
+                    &|| progress.cancelled(),
+                );
             }
             let heard = match &recognizer {
                 Err(error) => Err(error.to_string()),
@@ -280,6 +305,169 @@ mod tests {
         assert!(partial.contains("would read as silence"), "{partial}");
         // No words and nothing unheard is a stretch where no one speaks.
         assert_eq!(answer(Vec::new(), &[]).unwrap_err(), "nothing was heard");
+    }
+
+    /// Hears a sound in ten windows, asking whether to stop before each,
+    /// and counts the windows heard.
+    struct Windows(std::sync::atomic::AtomicUsize);
+
+    impl cutlass_transcription::Recognizer for Windows {
+        fn sample_rate(&self) -> u32 {
+            16_000
+        }
+
+        fn recognize(
+            &self,
+            pcm: &cutlass_transcription::Pcm,
+        ) -> Result<Vec<cutlass_transcription::Utterance>, cutlass_transcription::RecognizeError>
+        {
+            self.recognize_until(pcm, &|| false)
+        }
+
+        fn recognize_until(
+            &self,
+            _: &cutlass_transcription::Pcm,
+            stop: &dyn Fn() -> bool,
+        ) -> Result<Vec<cutlass_transcription::Utterance>, cutlass_transcription::RecognizeError>
+        {
+            for _ in 0..10 {
+                if stop() {
+                    return Err(cutlass_transcription::RecognizeError::Stopped);
+                }
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(vec![cutlass_transcription::Utterance {
+                words: vec![cutlass_transcription::RecognizedWord {
+                    text: "hello".to_owned(),
+                    start_ms: 0,
+                    end_ms: 400,
+                }],
+            }])
+        }
+    }
+
+    struct Hush;
+
+    impl cutlass_transcription::PcmSource for Hush {
+        fn read(
+            &mut self,
+            _: &TimeRange,
+        ) -> Result<cutlass_transcription::Pcm, cutlass_transcription::PrepareError> {
+            Ok(cutlass_transcription::Pcm {
+                sample_rate: 16_000,
+                samples: vec![0.0; 16_000],
+            })
+        }
+    }
+
+    #[test]
+    fn a_cancelled_hearing_stops_inside_a_clip_and_starts_no_other() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut draft = Draft::empty("draft");
+        let mut track = cutlass_model::Track::main("a");
+        track.kind = cutlass_model::TrackType::Audio;
+        for at in 0..3 {
+            let id = format!("sound{at}");
+            draft.materials.audios.push(MaterialAudio {
+                id: id.as_str().into(),
+                path: "song.wav".to_owned(),
+                duration: Micros(1_000_000),
+                ..MaterialAudio::default()
+            });
+            let target = TimeRange::new(at * 1_000_000, 1_000_000);
+            let mut segment = Segment::new(id.as_str(), id.as_str(), target);
+            segment.source_range = Some(TimeRange::new(0, 1_000_000));
+            track.segments.push(segment);
+        }
+        draft.tracks.push(track);
+        let clips: Vec<_> = (0..3)
+            .map(|at| {
+                let id = cutlass_model::SegmentId::new(format!("sound{at}"));
+                let clip = cutlass_transcription::heard_clip(&draft, &id).unwrap();
+                (clip, PathBuf::from("song.wav"))
+            })
+            .collect();
+        let hear = |stop: &dyn Fn(usize) -> bool| {
+            let model = Windows(AtomicUsize::new(0));
+            let opened = AtomicUsize::new(0);
+            let open = |_: &std::path::Path| {
+                opened.fetch_add(1, Ordering::SeqCst);
+                Hush
+            };
+            let (words, _) = super::hear_clips(&model, &clips, open, (0, 3_000_000), &|| {
+                stop(model.0.load(Ordering::SeqCst))
+            });
+            (
+                words.len(),
+                model.0.load(Ordering::SeqCst),
+                opened.load(Ordering::SeqCst),
+            )
+        };
+        assert_eq!(hear(&|_| false), (3, 30, 3), "every clip, to its end");
+        // Asked to stop while the second clip is heard: its first clip's
+        // word, two more windows, and the third clip never opened.
+        assert_eq!(hear(&|heard| heard >= 12), (1, 12, 2));
+        assert_eq!(hear(&|_| true), (0, 0, 0), "asked before it began");
+    }
+
+    /// Cancel ends the captions of twenty minutes of sound within a few
+    /// windows of it, with the real model, and another job may start then.
+    #[test]
+    fn cancel_ends_captions_of_a_long_recording() {
+        if !super::super::speech_model::speech_model_here(&cutlass_speech::model::PARAKEET) {
+            cutlass_transcription::weights_missing("the speech model");
+            eprintln!("skipped: the speech model is missing");
+            return;
+        }
+        let temp = Temp::new();
+        let sound = temp.path.join("long.wav");
+        let bytes: u32 = 20 * 60 * 16_000 * 2;
+        let mut wav = Vec::from(*b"RIFF");
+        wav.extend((36 + bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend(16_000_u32.to_le_bytes());
+        wav.extend(32_000_u32.to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend(bytes.to_le_bytes());
+        wav.resize(wav.len() + bytes as usize, 0);
+        std::fs::write(&sound, wav).unwrap();
+        let long = TimeRange::new(0, 20 * 60 * 1_000_000);
+        let mut draft = Draft::empty("draft");
+        draft.materials.audios.push(MaterialAudio {
+            id: "talk".into(),
+            path: sound.display().to_string(),
+            duration: long.duration,
+            ..MaterialAudio::default()
+        });
+        let mut track = cutlass_model::Track::main("sound");
+        track.kind = cutlass_model::TrackType::Audio;
+        let mut segment = Segment::new("talk", "talk", long.clone());
+        segment.source_range = Some(long);
+        track.segments.push(segment);
+        draft.tracks.push(track);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some("talk".into()));
+        desktop.transcribe().unwrap();
+        let pause = std::time::Duration::from_millis(5);
+        let began = std::time::Instant::now();
+        while desktop.poll_job() && desktop.job().is_some_and(|job| job.stage != "Listening") {
+            assert!(began.elapsed() < std::time::Duration::from_secs(600));
+            std::thread::sleep(pause);
+        }
+        std::thread::sleep(100 * pause);
+        assert!(desktop.job().is_some(), "{}", desktop.notice());
+        let began = std::time::Instant::now();
+        desktop.cancel_job();
+        while desktop.poll_job() {
+            std::thread::sleep(pause);
+        }
+        // All of it takes about a minute on a fast Mac.
+        let took = began.elapsed();
+        assert!(took < std::time::Duration::from_secs(20), "{took:.1?}");
+        assert!(desktop.job().is_none());
     }
 
     #[test]

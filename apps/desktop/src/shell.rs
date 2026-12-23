@@ -6539,6 +6539,7 @@ impl Shell {
                         &recognizer,
                         &mut cutlass_speech::MediaSource::new(&readers, &file),
                         &clip,
+                        &|| progress.cancelled(),
                     )
                     .map(|words| (words, recognizer.heard_by()));
                     (Some(recognizer), words)
@@ -6802,7 +6803,7 @@ impl Shell {
         heard: &HeardBy,
     ) -> Result<(), ShellError> {
         let clip = self.selected_speech()?;
-        let words = heard_words(recognizer, source, &clip)?;
+        let words = heard_words(recognizer, source, &clip, &|| false)?;
         self.write_caption(&clip, words, heard)
     }
 
@@ -6815,7 +6816,7 @@ impl Shell {
         source: &mut dyn PcmSource,
     ) -> Result<(), ShellError> {
         let (caption, clip) = self.rerun_target()?;
-        let words = heard_words(recognizer, source, &clip)?;
+        let words = heard_words(recognizer, source, &clip, &|| false)?;
         let Some(language) = self.translated_lane(&caption) else {
             return self.write_rerun(&caption, &clip, &words, &HeardBy::default());
         };
@@ -10627,13 +10628,15 @@ fn load_speech(
     Ok(speech)
 }
 
-/// The words of `clip`, heard through the shared speech crate.
+/// The words of `clip`, heard through the shared speech crate until `stop`
+/// answers true.
 fn heard_words(
     recognizer: &dyn Recognizer,
     source: &mut dyn PcmSource,
     clip: &HeardClip,
+    stop: &dyn Fn() -> bool,
 ) -> Result<WordColumns, ShellError> {
-    cutlass_speech::hear(recognizer, source, clip).map_err(hear_message)
+    cutlass_speech::hear_until(recognizer, source, clip, stop).map_err(hear_message)
 }
 
 /// [`heard_words`], with `None` for a clip whose file has no sound in it.
@@ -10641,8 +10644,9 @@ fn heard_words_or_silence(
     recognizer: &dyn Recognizer,
     source: &mut dyn PcmSource,
     clip: &HeardClip,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Option<WordColumns>, ShellError> {
-    cutlass_speech::hear_or_silence(recognizer, source, clip).map_err(hear_message)
+    cutlass_speech::hear_or_silence(recognizer, source, clip, stop).map_err(hear_message)
 }
 
 fn hear_message(error: cutlass_speech::HearError) -> ShellError {

@@ -18,6 +18,8 @@ pub enum HearError {
     Clip(HeardMiss),
     /// A word's clock is not one the draft can store.
     Clock,
+    /// It was asked to stop before the clip was heard.
+    Stopped,
 }
 
 impl std::fmt::Display for HearError {
@@ -34,11 +36,32 @@ impl std::fmt::Display for HearError {
             }
             Self::Clip(miss) => miss_message(*miss),
             Self::Clock => "a word clock does not fit the clip",
+            Self::Stopped | Self::Recognize(RecognizeError::Stopped) => {
+                "stopped before the clip was heard"
+            }
         })
     }
 }
 
 impl std::error::Error for HearError {}
+
+impl From<PrepareError> for HearError {
+    fn from(error: PrepareError) -> Self {
+        match error {
+            PrepareError::Stopped => Self::Stopped,
+            error => Self::Sound(error),
+        }
+    }
+}
+
+impl From<RecognizeError> for HearError {
+    fn from(error: RecognizeError) -> Self {
+        match error {
+            RecognizeError::Stopped => Self::Stopped,
+            error => Self::Recognize(error),
+        }
+    }
+}
 
 /// The words for a [`HeardMiss`].
 #[must_use]
@@ -65,41 +88,59 @@ pub fn hear(
     source: &mut dyn PcmSource,
     clip: &HeardClip,
 ) -> Result<WordColumns, HearError> {
-    hear_or_silence(recognizer, source, clip)?.ok_or(HearError::Sound(PrepareError::NoAudio))
+    hear_until(recognizer, source, clip, &|| false)
 }
 
-/// [`hear`], with `None` for a clip whose file has no sound in it: that
+/// [`hear`], given up once `stop` answers true. It is asked before each
+/// window of the sound is read, and before each is heard: 30 s of it at
+/// most.
+///
+/// # Errors
+///
+/// As [`hear`], and [`HearError::Stopped`].
+pub fn hear_until(
+    recognizer: &dyn Recognizer,
+    source: &mut dyn PcmSource,
+    clip: &HeardClip,
+    stop: &dyn Fn() -> bool,
+) -> Result<WordColumns, HearError> {
+    hear_or_silence(recognizer, source, clip, stop)?.ok_or(HearError::Sound(PrepareError::NoAudio))
+}
+
+/// [`hear_until`], with `None` for a clip whose file has no sound in it: that
 /// clip was heard, and says nothing. Any other miss is a clip that may
 /// have words and could not be heard.
 ///
 /// # Errors
 ///
-/// As [`hear`].
+/// As [`hear_until`].
 pub fn hear_or_silence(
     recognizer: &dyn Recognizer,
     source: &mut dyn PcmSource,
     clip: &HeardClip,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Option<WordColumns>, HearError> {
-    let pcm = match source.read(&clip.range) {
+    let pcm = match source.read_until(&clip.range, stop) {
         Ok(pcm) => pcm,
         Err(PrepareError::NoAudio) => return Ok(None),
-        Err(error) => return Err(HearError::Sound(error)),
+        Err(error) => return Err(error.into()),
     };
-    words_of(recognizer, pcm, clip).map(Some)
+    words_of(recognizer, pcm, clip, stop).map(Some)
 }
 
 /// The words in `pcm`, the sound of `clip`, on the timeline clock.
 ///
 /// # Errors
 ///
-/// As [`hear`].
+/// As [`hear_until`].
 pub fn words_of(
     recognizer: &dyn Recognizer,
     pcm: Pcm,
     clip: &HeardClip,
+    stop: &dyn Fn() -> bool,
 ) -> Result<WordColumns, HearError> {
     let pcm = fit(pcm, recognizer.sample_rate()).map_err(HearError::Sound)?;
-    let utterances = recognizer.recognize(&pcm).map_err(HearError::Recognize)?;
+    let utterances = recognizer.recognize_until(&pcm, stop)?;
     let words = columns(&utterances).map_err(|_| HearError::Clock)?;
     words_on_timeline(words, clip).map_err(HearError::Clip)
 }
@@ -112,4 +153,109 @@ pub fn same_sound(before: &HeardClip, now: &HeardClip) -> bool {
         && now.target.duration == before.target.duration
         && now.reverse == before.reverse
         && now.path == before.path
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use cutlass_model::{Draft, MaterialAudio, Segment, SegmentId, TimeRange, Track, TrackType};
+    use cutlass_transcription::{RecognizedWord, Utterance};
+
+    use super::*;
+
+    /// A sound read, and heard, in five windows each.
+    #[derive(Default)]
+    struct Windows(AtomicUsize);
+
+    impl PcmSource for Windows {
+        fn read(&mut self, range: &TimeRange) -> Result<Pcm, PrepareError> {
+            self.read_until(range, &|| false)
+        }
+
+        fn read_until(
+            &mut self,
+            _: &TimeRange,
+            stop: &dyn Fn() -> bool,
+        ) -> Result<Pcm, PrepareError> {
+            for _ in 0..5 {
+                if stop() {
+                    return Err(PrepareError::Stopped);
+                }
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(Pcm {
+                sample_rate: 16_000,
+                samples: vec![0.0; 16_000],
+            })
+        }
+    }
+
+    impl Recognizer for Windows {
+        fn sample_rate(&self) -> u32 {
+            16_000
+        }
+
+        fn recognize(&self, pcm: &Pcm) -> Result<Vec<Utterance>, RecognizeError> {
+            self.recognize_until(pcm, &|| false)
+        }
+
+        fn recognize_until(
+            &self,
+            _: &Pcm,
+            stop: &dyn Fn() -> bool,
+        ) -> Result<Vec<Utterance>, RecognizeError> {
+            for _ in 0..5 {
+                if stop() {
+                    return Err(RecognizeError::Stopped);
+                }
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(vec![Utterance {
+                words: vec![RecognizedWord {
+                    text: "hello".to_owned(),
+                    start_ms: 0,
+                    end_ms: 400,
+                }],
+            }])
+        }
+    }
+
+    fn clip() -> HeardClip {
+        let mut draft = Draft::empty("draft");
+        draft.materials.audios.push(MaterialAudio {
+            id: "talk".into(),
+            path: "talk.wav".to_owned(),
+            ..MaterialAudio::default()
+        });
+        let mut track = Track::main("sound");
+        track.kind = TrackType::Audio;
+        track
+            .segments
+            .push(Segment::new("talk", "talk", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(track);
+        cutlass_transcription::heard_clip(&draft, &SegmentId::new("talk")).unwrap()
+    }
+
+    #[test]
+    fn hearing_stops_while_the_sound_is_read_and_while_it_is_heard() {
+        let clip = clip();
+        // Windows read and heard before a stop asked for at the `at`th
+        // question.
+        let stopped = |at: usize| {
+            let (model, mut sound) = (Windows::default(), Windows::default());
+            let asked = Cell::new(0);
+            let heard = hear_until(&model, &mut sound, &clip, &|| {
+                asked.set(asked.get() + 1);
+                asked.get() > at
+            });
+            let count = |windows: &Windows| windows.0.load(Ordering::SeqCst);
+            (heard.map(|words| words.text), count(&sound), count(&model))
+        };
+        assert_eq!(stopped(0), (Err(HearError::Stopped), 0, 0));
+        assert_eq!(stopped(2), (Err(HearError::Stopped), 2, 0));
+        assert_eq!(stopped(8), (Err(HearError::Stopped), 5, 3));
+        assert_eq!(stopped(99), (Ok(vec!["hello".to_owned()]), 5, 5));
+    }
 }

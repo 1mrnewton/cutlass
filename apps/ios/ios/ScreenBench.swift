@@ -1,4 +1,5 @@
 #if DEBUG
+import AVFoundation
 import Darwin
 import Photos
 import SwiftUI
@@ -117,7 +118,7 @@ enum ScreenBench {
         try? renameProject(root: root, project: path, name: projectName)
         let made = listProjects(root: root).first { $0.name == projectName }
         if check == "broken" { spoil(path) }
-        if check == "words" {
+        if check == "words" || check == "music" {
             do { return try filled(from: path) } catch { say("no project from a template: \(error)") }
         }
         return made
@@ -130,7 +131,13 @@ enum ScreenBench {
         let editor = try Editor.open(root: root, bundle: Places.bundle, project: path)
         _ = try editor.append(materialId: editor.import(path: photo("photo 1", hue: 0.3).path(percentEncoded: false)))
         let title = try editor.typeText(clipId: nil, content: "Hello there", face: "", atUs: 0)
+        if check == "music" {
+            _ = try editor.append(materialId: editor.import(path: quiet().path(percentEncoded: false)))
+        }
         try editor.setAllReplaceable(on: true)
+        for lane in try editor.lanes() where lane.kind == .audio {
+            for clip in lane.clips { try editor.setTemplateMark(clipId: clip.id, mark: .music) }
+        }
         if let title { try editor.setTemplateMark(clipId: title, mark: .text) }
         try editor.save()
         let template = try editor.saveTemplate(name: "Bench words", coverUs: 0, sound: true, flexible: true)
@@ -170,6 +177,10 @@ enum ScreenBench {
         }
         if check == "words" {
             await words(model, hands)
+            return end()
+        }
+        if check == "music" {
+            await music(model, hands)
             return end()
         }
         await fill(model)
@@ -625,6 +636,48 @@ enum ScreenBench {
         hands.panel(nil)
         await nap(1)
         expect(await written(model) == "Hello there again!", "closing the panel keeps what was typed")
+    }
+
+    /// Two seconds of silence, as a sound file.
+    private static func quiet() throws -> URL {
+        let file = URL.temporaryDirectory.appending(path: "bench quiet.wav")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)
+        guard let format, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 88_200) else { return file }
+        buffer.frameLength = 88_200
+        try AVAudioFile(forWriting: file, settings: format.settings).write(from: buffer)
+        return file
+    }
+
+    // MARK: A template's music
+
+    /// The music goes as loud as its slider, and both sliders say so.
+    private static func music(_ model: EditorModel, _ hands: Hands) async {
+        await nap(2)
+        guard let clip = clips(model).first?.id else { return expect(false, "the template is a clip") }
+        let slider = { find { $0.accessibilityLabel == "Music volume" }?.accessibilityValue ?? "nothing" }
+        _ = find { $0.accessibilityLabel == "Audio" }?.accessibilityActivate()
+        await nap(1)
+        _ = find { $0.accessibilityLabel == "Volume" }?.accessibilityActivate()
+        await nap(1)
+        expect(slider() == "100%", "the result screen's slider says \(slider()) at first")
+        for volume in [4.0, 10.0] {
+            model.setTemplateMusicVolume(clip, volume)
+            await nap(1)
+            let kept = model.templateResult(clip)?.music?.volume
+            expect(kept == volume, "\(volume) is kept as \(kept ?? -1)")
+            expect(slider() == "\(Int(volume * 100))%", "the result screen's slider says \(slider())")
+        }
+        await picture("music-result")
+        _ = find { $0.accessibilityLabel == "Close" }?.accessibilityActivate()
+        await nap(1)
+        _ = find { $0.accessibilityLabel == "Edit" }?.accessibilityActivate()
+        await nap(1.5)
+        model.selectedClip = clips(model).first?.id
+        await nap(0.5)
+        hands.panel(.template)
+        await nap(1.5)
+        expect(slider() == "1000%", "the timeline panel's slider says \(slider())")
+        await picture("music-panel")
     }
 
     /// Type `text` where the keyboard is, leave the app and look at the

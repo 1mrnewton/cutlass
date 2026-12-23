@@ -511,7 +511,7 @@ private struct WordsField: View {
 
 /// Loudness from silence to 1000%, as in the clip's Volume panel: 100% is
 /// in the middle.
-private struct VolumeSlider: View {
+struct VolumeSlider: View {
     let label: String
     let volume: Double
     let set: (Double) -> Void

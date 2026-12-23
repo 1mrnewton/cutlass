@@ -74,7 +74,6 @@ struct TemplatePanel: View {
     /// The words typed, and those of them the project was given, by text.
     @State private var words: [String: String] = [:]
     @State private var given: [String: String] = [:]
-    @State private var volume = 1.0
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -96,9 +95,8 @@ struct TemplatePanel: View {
                         .submitLabel(.done)
                         .accessibilityLabel("Template words")
                     }
-                    if view.hasMusic { music }
+                    if view.hasMusic { music(view.musicVolume) }
                 }
-                .onAppear { volume = view.musicVolume }
             } else {
                 Text("Select a template clip").font(.footnote).foregroundStyle(Palette.muted)
             }
@@ -178,7 +176,7 @@ struct TemplatePanel: View {
         }
     }
 
-    private var music: some View {
+    private func music(_ volume: Double) -> some View {
         HStack(spacing: 12) {
             Button { choosingMusic = true } label: {
                 Text("Replace music")
@@ -188,14 +186,9 @@ struct TemplatePanel: View {
                     .background(Color(white: 0.2), in: RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain)
-            Slider(value: $volume, in: 0...2) { editing in
-                if !editing { model.setTemplateMusicVolume(clip, volume) }
+            VolumeSlider(label: "Music volume", volume: volume) {
+                model.setTemplateMusicVolume(clip, $0)
             }
-            .tint(Palette.accent)
-            .accessibilityLabel("Music volume")
-            Text("\(Int((volume * 100).rounded()))")
-                .font(.footnote.monospacedDigit())
-                .frame(minWidth: 36, alignment: .trailing)
         }
     }
 

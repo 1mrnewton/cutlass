@@ -88,6 +88,11 @@ pub(crate) fn carry_mattes(from: &Path, to: &Path) -> Result<Vec<PathBuf>, Store
 
 /// [`carry_mattes`] for the videos in `made`, a folder of the resources
 /// whose files are named as mattes are.
+///
+/// A video is found by its name alone, so one must never stand under its
+/// name half copied: each is copied under a `.part` name, which nothing
+/// reads and the next sweep removes, and renamed when it is whole. When
+/// one cannot be copied, the copies made so far are removed with it.
 pub(crate) fn carry_made(from: &Path, to: &Path, made: &str) -> Result<Vec<PathBuf>, StoreError> {
     let source = from.join(RESOURCES_DIR).join(made);
     let entries = match std::fs::read_dir(&source) {
@@ -108,12 +113,32 @@ pub(crate) fn carry_made(from: &Path, to: &Path, made: &str) -> Result<Vec<PathB
         if copy.exists() {
             continue;
         }
-        std::fs::create_dir_all(&folder).map_err(|error| io_error(&folder, error))?;
-        stay_inside(&to, &folder)?;
-        std::fs::copy(&path, &copy).map_err(|error| io_error(&copy, error))?;
+        if let Err(error) = copy_whole(&to, &folder, &path, &copy) {
+            for copy in copied {
+                let _ = std::fs::remove_file(copy);
+            }
+            return Err(error);
+        }
         copied.push(copy);
     }
     Ok(copied)
+}
+
+/// Copy `from` to `copy` in `folder` of the project at `project`, so that
+/// `copy` is there whole or not at all.
+fn copy_whole(project: &Path, folder: &Path, from: &Path, copy: &Path) -> Result<(), StoreError> {
+    std::fs::create_dir_all(folder).map_err(|error| io_error(folder, error))?;
+    stay_inside(project, folder)?;
+    let mut name = copy.as_os_str().to_owned();
+    name.push(".part");
+    let part = PathBuf::from(name);
+    let whole = std::fs::copy(from, &part)
+        .map_err(|error| io_error(&part, error))
+        .and_then(|_| std::fs::rename(&part, copy).map_err(|error| io_error(copy, error)));
+    if whole.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    whole
 }
 
 /// The most videos of one folder a template brings into a project.

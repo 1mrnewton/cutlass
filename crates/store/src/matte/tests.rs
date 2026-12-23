@@ -257,3 +257,65 @@ fn carrying_mattes_copies_only_finished_videos_and_follows_no_link() {
     );
     assert!(!empty.join("Resources").exists());
 }
+
+#[test]
+fn a_matte_left_half_copied_does_not_stand_in_for_the_whole_one() {
+    let temp = Temp::new();
+    let from = temp.0.join("from");
+    let to = temp.0.join("to");
+    let mattes = from.join("Resources").join("video_matte");
+    let folder = to.join("Resources").join("video_matte");
+    fs::create_dir_all(&mattes).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(mattes.join("0123-0-10.mp4"), b"the whole matte").unwrap();
+    // A copy that was cut short, as by a full disk or a kill, is under
+    // the name nothing reads.
+    fs::write(folder.join("0123-0-10.mp4.part"), b"the wh").unwrap();
+    let copied = carry_mattes(&from, &to).unwrap();
+    let copy = to
+        .canonicalize()
+        .unwrap()
+        .join("Resources/video_matte/0123-0-10.mp4");
+    assert_eq!(copied, std::slice::from_ref(&copy));
+    assert_eq!(fs::read(&copy).unwrap(), b"the whole matte");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "the part stayed");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_carry_that_fails_takes_back_the_mattes_it_copied() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = Temp::new();
+    let from = temp.0.join("from");
+    let to = temp.0.join("to");
+    let mattes = from.join("Resources").join("video_matte");
+    let folder = to.join("Resources").join("video_matte");
+    fs::create_dir_all(&mattes).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    // One was in the project before, and is not this carry's to remove.
+    fs::write(folder.join("before-0-10.mp4"), b"before").unwrap();
+    for n in 0..24 {
+        fs::write(mattes.join(format!("{n:04}-0-10.mp4")), b"matte").unwrap();
+    }
+    // One of them cannot be read, wherever the folder lists it.
+    let unread = mattes.join("0011-0-10.mp4");
+    fs::set_permissions(&unread, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&unread).is_ok() {
+        // Whoever runs this reads anything: nothing fails to copy.
+        return;
+    }
+    let error = carry_mattes(&from, &to).unwrap_err();
+    assert!(matches!(error, StoreError::Io { .. }), "{error}");
+    let left: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["before-0-10.mp4"], "copies of a failed carry stayed");
+
+    // Once it can be read, every matte comes, whole.
+    fs::set_permissions(&unread, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(carry_mattes(&from, &to).unwrap().len(), 24);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 25);
+}

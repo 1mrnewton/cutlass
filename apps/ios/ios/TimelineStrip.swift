@@ -65,6 +65,7 @@ struct TimelineStrip: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let _ = Built.strip()
             let middle = geometry.size.width / 2
             let shown = geometry.size.height - rulerHeight - mainTop
             ZStack(alignment: .topLeading) {

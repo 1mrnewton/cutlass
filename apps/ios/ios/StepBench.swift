@@ -1,0 +1,108 @@
+import SwiftUI
+
+/// How often the editor's big views were built, counted in Debug builds for
+/// `StepBench`. In Release each call is empty.
+@MainActor
+enum Built {
+    #if DEBUG
+    static var screens = 0
+    static var strips = 0
+    static var speechReads = 0
+    #endif
+
+    /// `EditorScreen.body` ran.
+    @inline(__always) static func screen() {
+        #if DEBUG
+        screens += 1
+        #endif
+    }
+
+    /// `TimelineStrip` built its rows.
+    @inline(__always) static func strip() {
+        #if DEBUG
+        strips += 1
+        #endif
+    }
+
+    /// The chosen speech model was read from Rust.
+    @inline(__always) static func speechRead() {
+        #if DEBUG
+        speechReads += 1
+        #endif
+    }
+}
+
+#if DEBUG
+import Darwin
+
+/// A check that a playhead step builds neither the editor screen nor the
+/// timeline again, for Debug builds only.
+///
+/// Launched with `-cutlassBenchSteps <project name>`, the app opens that
+/// project and moves the playhead a hundred steps, three times over. For
+/// each round it prints how often the screen and the timeline were built,
+/// how often the speech settings were read, and the main thread's CPU
+/// time; then `BENCH steps PASS` or `FAIL`, and quits. Only the clock, the
+/// ruler and the views that slide the rows may follow the playhead: a
+/// screen or a timeline built on each step fails.
+@MainActor
+enum StepBench {
+    nonisolated static let project: String? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassBenchSteps"), at + 1 < arguments.count
+        else { return nil }
+        return arguments[at + 1]
+    }()
+
+    /// The project to open at launch, when this bench was asked for.
+    static func summary() -> ProjectSummary? {
+        guard let name = project else { return nil }
+        return listProjects(root: Places.root).first { $0.name == name }
+    }
+
+    /// The most builds a hundred steps may cause: the strip is built again
+    /// when the tiles it shows change, never once a step.
+    private static let most = (screens: 2, strips: 10, speechReads: 6)
+
+    static func run(_ model: EditorModel) async {
+        while model.isOpening {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        try? await Task.sleep(for: .seconds(3))
+        print("BENCH steps: \(model.lanes.reduce(0) { $0 + $1.clips.count }) clips")
+        var time: Int64 = 0
+        var passed = true
+        for round in 1...3 {
+            Built.screens = 0
+            Built.strips = 0
+            Built.speechReads = 0
+            let before = mainCPU()
+            for _ in 0..<100 {
+                time += 33_333
+                model.seek(time)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            let ms = (mainCPU() - before) * 1000
+            print(
+                "BENCH steps round \(round): \(Built.screens) screen bodies, "
+                    + "\(Built.strips) strip bodies, \(Built.speechReads) speech reads, "
+                    + String(format: "%.0f ms main-thread CPU", ms))
+            if Built.screens > most.screens || Built.strips > most.strips
+                || Built.speechReads > most.speechReads
+            {
+                passed = false
+            }
+        }
+        print(passed ? "BENCH steps PASS" : "BENCH steps FAIL")
+        print("BENCH DONE")
+        exit(passed ? 0 : 1)
+    }
+
+    /// The CPU seconds this thread, the main one, has used.
+    private static func mainCPU() -> Double {
+        var spent = timespec()
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &spent)
+        return Double(spent.tv_sec) + Double(spent.tv_nsec) / 1e9
+    }
+}
+#endif

@@ -23,6 +23,7 @@ enum Bench {
 
     /// The project to open at launch, when a bench was asked for.
     static func summary() -> ProjectSummary? {
+        if StepBench.project != nil { return StepBench.summary() }
         if AIBench.steps != nil { return AIBench.summary() }
         if GapsBench.steps != nil { return GapsBench.summary() }
         guard let name = project else { return nil }

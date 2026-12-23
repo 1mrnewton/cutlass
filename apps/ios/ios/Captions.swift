@@ -63,6 +63,7 @@ extension EditorModel {
     /// The speech model the settings choose, and whether it is on the
     /// phone: Parakeet until another is picked.
     var chosenSpeechModel: SpeechModelCard {
+        Built.speechRead()
         let root = Places.root
         let models = speechModels(root: root)
         let choice = speechChoice(root: root)

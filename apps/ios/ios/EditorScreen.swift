@@ -96,6 +96,7 @@ struct EditorScreen: View {
     }
 
     var body: some View {
+        let _ = Built.screen()
         editor
             .onChange(of: model.isOpening, initial: true) { _, opening in
                 guard !opening else { return }
@@ -122,6 +123,7 @@ struct EditorScreen: View {
             .task { if PicksBench.steps != nil { await PicksBench.run(model) } }
         #if DEBUG
             .task {
+                if StepBench.project != nil { await StepBench.run(model) }
                 if Bench.project != nil { await Bench.run(model) }
                 if AIBench.steps != nil { await AIBench.run(model) }
                 if GapsBench.steps != nil { await GapsBench.run(model) }

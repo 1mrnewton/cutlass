@@ -22,7 +22,7 @@ struct Listed {
 
 /// Each id of `items` and its place; `None` when one comes twice or there
 /// are no items. Such a list is left to `diff`.
-fn places<'a, T>(items: &'a [T], id: fn(&T) -> &str) -> Option<HashMap<&'a str, usize>> {
+fn places<T>(items: &[T], id: fn(&T) -> &str) -> Option<HashMap<&str, usize>> {
     let places: HashMap<&str, usize> = items
         .iter()
         .enumerate()
@@ -193,6 +193,9 @@ mod tests {
     use crate::patch::{apply, diff};
     use crate::{Request, Session};
 
+    /// What a change to a draft is called, and the change.
+    type Change = (&'static str, fn(&mut Draft));
+
     /// Both ways between `a` and `b`, the patch is the one the whole
     /// values give, op for op, and it turns one into the other.
     fn same_patch(a: &Draft, b: &Draft) {
@@ -233,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_patch_between_drafts_is_the_one_their_whole_values_give() {
-        let changes: &[(&str, fn(&mut Draft))] = &[
+        let changes: &[Change] = &[
             ("nothing", |_| {}),
             ("a name", |d| d.name = "Trip".to_owned()),
             ("a clip", |d| d.tracks[0].segments[1].clip.alpha = 0.1 + 0.2),

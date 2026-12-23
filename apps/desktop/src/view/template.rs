@@ -80,7 +80,7 @@ pub(super) fn template_section(
             let mut next = None;
             if kind == MarkKind::Picture {
                 label_row(ui, "Takes", |ui| {
-                    egui::ComboBox::from_id_salt("template-takes")
+                    let pick = egui::ComboBox::from_id_salt("template-takes")
                         .selected_text(takes_label(takes))
                         .show_ui(ui, |ui| {
                             for choice in [SlotTakes::Either, SlotTakes::Video, SlotTakes::Photo] {
@@ -95,10 +95,11 @@ pub(super) fn template_section(
                                 }
                             }
                         });
+                    widgets::named_pick(&pick.response, "Takes", takes_label(takes));
                 });
             }
             label_row(ui, "Fill together", |ui| {
-                egui::ComboBox::from_id_salt("template-group")
+                let pick = egui::ComboBox::from_id_salt("template-group")
                     .selected_text(group_label(group))
                     .show_ui(ui, |ui| {
                         for choice in 0..=GROUPS {
@@ -110,6 +111,7 @@ pub(super) fn template_section(
                             }
                         }
                     });
+                widgets::named_pick(&pick.response, "Fill together", &group_label(group));
             });
             label_row(ui, "New media", |ui| {
                 ui::Segmented::show(ui, |ui| {
@@ -677,6 +679,7 @@ pub(super) fn slot_strip(shell: &mut Shell, ui: &Ui, template: &TemplateClip, cl
 /// One slot's tile; true when it was clicked.
 fn slot_tile(shell: &mut Shell, ui: &mut Ui, index: usize, slot: &SlotView) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(TILE), Sense::click());
+    widgets::named(&response, &format!("Replace clip {}", index + 1));
     let painter = ui.painter().with_clip_rect(rect);
     let round = CornerRadius::same(5);
     painter.rect_filled(rect, round, tokens::FIELD);

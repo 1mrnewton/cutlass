@@ -1144,7 +1144,7 @@ fn paint_menu<'a>(
     painter.rect_filled(rect, CornerRadius::same(RADIUS), tokens::MENU);
     // The panel takes the clicks between rows, so they do not reach the
     // timeline under it.
-    let _ = ui.interact(rect, id.with("panel"), Sense::click());
+    let _ = ui.interact(rect, id.with("panel"), Sense::CLICK);
     let mut items = Vec::new();
     let mut top = rect.top() + PAD - scroll;
     let view = rect.shrink2(Vec2::new(0.0, PAD));
@@ -1175,6 +1175,7 @@ fn paint_menu<'a>(
             id.with(item.id),
             if live { Sense::click() } else { Sense::hover() },
         );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, live, item.label));
         if live && (response.hovered() || open == Some(Id::unique(item.id))) {
             painter.rect_filled(bounds, CornerRadius::same(ROW_RADIUS), tokens::MENU_HOVER);
         }

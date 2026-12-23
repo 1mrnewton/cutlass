@@ -143,7 +143,7 @@ pub fn dialog_sized<R>(
                 ui.painter()
                     .circle_filled(close.center(), 6.0, tokens::CLOSE);
                 let close_response = ui.allocate_rect(close, Sense::click());
-                named_button(&close_response, "Close");
+                named(&close_response, "Close");
                 closed = close_response.clicked();
                 let body_height = if height.is_some() {
                     // The pages start close under the head, and stop the
@@ -283,7 +283,7 @@ pub fn sheet_with_foot<R>(
                 let close_response = ui
                     .allocate_rect(close, Sense::click())
                     .on_hover_text("Close");
-                named_button(&close_response, "Close");
+                named(&close_response, "Close");
                 ui.painter()
                     .circle_filled(close.center(), 7.0, tokens::CLOSE);
                 if close_response.hovered() {
@@ -387,14 +387,41 @@ pub fn sheet_with_foot<R>(
     (inner, end)
 }
 
-/// Name a button this file paints itself, so a screen reader reads it and
-/// a test finds it.
-fn named_button(response: &egui::Response, label: &str) {
-    named_button_when(response, label, true);
+/// Name a control the app paints itself, so a screen reader reads it and a
+/// test finds it. Every control that takes a click and the keyboard has a
+/// name; a place only the pointer works senses [`Sense::CLICK`] and needs
+/// none.
+pub fn named(response: &egui::Response, label: &str) {
+    named_when(response, label, true);
 }
 
-fn named_button_when(response: &egui::Response, label: &str, enabled: bool) {
+fn named_when(response: &egui::Response, label: &str, enabled: bool) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+}
+
+/// Name a menu that shows its picked choice by the row it sits in.
+pub fn named_pick(response: &egui::Response, label: &str, shown: &str) {
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, response.enabled(), label);
+        info.current_text_value = Some(shown.to_owned());
+        info
+    });
+}
+
+/// Name a text box that has no name of its own.
+pub fn named_text(response: &egui::Response, label: &str, text: &str) {
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::text_edit(response.enabled(), text, text, "");
+        info.label = Some(label.to_owned());
+        info
+    });
+}
+
+/// The same for one of several choices, told apart by which is `on`.
+pub fn named_choice(response: &egui::Response, label: &str, on: bool) {
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, response.enabled(), on, label)
+    });
 }
 
 /// The filled accent button, the sheet's confirm. Not `ready`, it is faint
@@ -406,7 +433,7 @@ fn accent_button(ui: &mut Ui, rect: Rect, label: &str, ready: bool) -> egui::Res
         Sense::hover()
     };
     let response = ui.allocate_rect(rect, sense);
-    named_button_when(&response, label, ready);
+    named_when(&response, label, ready);
     let (fill, ink) = if !ready {
         (tokens::RAISED, tokens::FAINT)
     } else if response.hovered() {
@@ -429,7 +456,7 @@ fn accent_button(ui: &mut Ui, rect: Rect, label: &str, ready: bool) -> egui::Res
 /// A text-only button.
 fn quiet_button(ui: &mut Ui, rect: Rect, label: &str) -> egui::Response {
     let response = ui.allocate_rect(rect, Sense::click());
-    named_button(&response, label);
+    named(&response, label);
     let color = if response.hovered() {
         tokens::TEXT
     } else {
@@ -519,11 +546,12 @@ pub fn text_box(ui: &mut Ui, name: &str, text: &mut String) -> egui::Response {
     response
 }
 
-/// A full-width picker showing `current`, opening `options` below it.
-/// Returns the index picked this frame.
-pub fn select(ui: &mut Ui, id: &str, current: &str, options: &[&str]) -> Option<usize> {
+/// A full-width picker showing `current`, opening `options` below it. The
+/// row it sits in names it. Returns the index picked this frame.
+pub fn select(ui: &mut Ui, id: &str, name: &str, current: &str, options: &[&str]) -> Option<usize> {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), FORM_FIELD), Sense::click());
+    named_pick(&response, name, current);
     let fill = if response.hovered() {
         tokens::MENU
     } else {
@@ -569,6 +597,7 @@ pub fn select(ui: &mut Ui, id: &str, current: &str, options: &[&str]) -> Option<
                         .rect_filled(row, CornerRadius::same(6), tokens::MENU_HOVER);
                 }
                 let chosen = *option == current;
+                named_choice(&row_response, option, chosen);
                 ui.painter().text(
                     row.left_center() + Vec2::new(10.0, 0.0),
                     Align2::LEFT_CENTER,
@@ -585,9 +614,9 @@ pub fn select(ui: &mut Ui, id: &str, current: &str, options: &[&str]) -> Option<
     picked
 }
 
-/// An on/off switch at the right of the row. Off and not `enabled`, it
-/// cannot be clicked.
-pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> egui::Response {
+/// An on/off switch at the right of the row that names it. Off and not
+/// `enabled`, it cannot be clicked.
+pub fn switch(ui: &mut Ui, name: &str, on: &mut bool, enabled: bool) -> egui::Response {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.set_min_height(FORM_FIELD);
         let sense = if enabled {
@@ -600,6 +629,8 @@ pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> egui::Response {
             *on = !*on;
             response.mark_changed();
         }
+        response
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *on, name));
         let shown = ui.ctx().animate_bool(response.id, *on);
         let track = if *on {
             tokens::ACCENT

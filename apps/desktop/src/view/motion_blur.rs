@@ -10,7 +10,7 @@ use egui::Ui;
 use cutlass_model::MotionBlur;
 
 use crate::shell::{KeyedSetting, Shell};
-use crate::ui;
+use crate::{ui, widgets};
 
 use super::inspector::{InspectorState, body, label_row, note, section, send, setting_row, slider};
 
@@ -120,7 +120,7 @@ pub(super) fn motion_blur(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
                 .map_or("", |(_, name)| *name);
             let mut picked = None;
             label_row(ui, label, |ui| {
-                egui::ComboBox::from_id_salt(salt)
+                let pick = egui::ComboBox::from_id_salt(salt)
                     .width(ui.available_width())
                     .selected_text(name)
                     .show_ui(ui, |ui| {
@@ -133,6 +133,7 @@ pub(super) fn motion_blur(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
                             }
                         }
                     });
+                widgets::named_pick(&pick.response, label, name);
             });
             if let Some(value) = picked.filter(|value| *value != current) {
                 let mut next = wanted.clone().unwrap_or_else(|| blur.clone());

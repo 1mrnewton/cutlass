@@ -8,7 +8,7 @@ use egui::{Color32, CornerRadius, Pos2, RichText, Sense, Shape, Stroke, Ui, Vec2
 use cutlass_effects::{CurveChannel, Grade, HSL_COLORS, Wheel, WheelSetting, curve_table};
 
 use crate::shell::{Inspection, KeyedSetting, Shell};
-use crate::{tokens, ui};
+use crate::{tokens, ui, widgets};
 
 use super::audio::{choice_row, later_value};
 use super::inspector::{InspectorState, LATER, later_badge, note, send, setting_row, slider};
@@ -41,6 +41,7 @@ pub(super) fn hsl_page(
                 ui.painter()
                     .circle_stroke(rect.center(), 11.0, Stroke::new(1.0, tokens::MUTED));
             }
+            widgets::named_choice(&response, name, state.hsl_color == index);
             if response.on_hover_text(*name).clicked() {
                 state.hsl_color = index;
             }
@@ -153,7 +154,7 @@ fn curve_graph(
     let width = ui.available_width().max(40.0);
     let height = (width * 0.66).max(40.0);
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
+        ui.allocate_exact_size(Vec2::new(width, height), Sense::CLICK | Sense::DRAG);
     let to_screen = |(x, y): (f32, f32)| pos2(rect.min.x + x * width, rect.max.y - y * height);
     let to_curve = |pos: Pos2| {
         (
@@ -298,7 +299,8 @@ pub(super) fn wheels_page(
             continue;
         }
         let side = 120.0;
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::splat(side), Sense::CLICK | Sense::DRAG);
         let centre = rect.center();
         let radius = side / 2.0 - 6.0;
         let painter = ui.painter_at(rect.expand(2.0));

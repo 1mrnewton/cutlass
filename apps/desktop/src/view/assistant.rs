@@ -258,6 +258,7 @@ fn command_box(shell: &Shell, ui: &mut Ui, assistant: &mut Assistant) {
                     .desired_width(f32::INFINITY)
                     .frame(Frame::NONE),
             );
+            crate::widgets::named_text(&response, "Message", &assistant.draft);
             // Enter sends; Shift+Enter starts a new line.
             let enter = response.has_focus()
                 && ui.input(|input| input.key_pressed(Key::Enter) && !input.modifiers.shift);

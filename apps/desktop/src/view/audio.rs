@@ -8,7 +8,7 @@
 use egui::{Align, Align2, CornerRadius, FontId, RichText, Sense, Stroke, Ui, Vec2};
 
 use crate::shell::{Inspection, Shell};
-use crate::{tokens, ui};
+use crate::{tokens, ui, widgets};
 
 use super::inspector::{
     BOX, CATALOG_TILE, InspectorState, LATER, ROW_GAP, ROW_HEIGHT, body, check_box, chevron,
@@ -60,8 +60,9 @@ pub(super) fn later_section(
                 .selectable(false)
                 .sense(Sense::click()),
         );
+        widgets::named(&name, label);
         let name = if controls.is_some() {
-            name.union(chevron(ui, open))
+            name.union(chevron(ui, open, label))
         } else {
             name
         };
@@ -92,13 +93,19 @@ pub(super) fn later_section(
 
 /// A dimmed slider row with a fixed value.
 pub(super) fn later_slider(ui: &mut Ui, label: &str, value: f64) {
+    later_track(ui, label, label, value);
+}
+
+/// The same with `shown` in the label column, which is empty where the
+/// words stand above it.
+fn later_track(ui: &mut Ui, shown: &str, name: &str, value: f64) {
     ui.horizontal(|ui| {
-        row_label(ui, label);
+        row_label(ui, shown);
         let track = (ui.available_width() - super::inspector::VALUE_WIDTH - 8.0).max(40.0);
         let mut value = value;
         ui.add(
             ui::Slider::new(&mut value, 0.0..=100.0)
-                .name(label)
+                .name(name)
                 .width(track),
         );
         value_box(ui, &format!("{value:.0}"));
@@ -114,7 +121,7 @@ pub(super) fn later_value(ui: &mut Ui, label: &str, value: f64) {
             ui.label(RichText::new(label).size(12.0));
             later_badge(ui);
         });
-        later_slider(ui, "", value);
+        later_track(ui, "", label, value);
     })
     .response
     .on_disabled_hover_text(LATER);

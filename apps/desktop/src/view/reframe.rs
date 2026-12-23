@@ -10,7 +10,7 @@ use egui::{Rect, Stroke, Ui, Vec2};
 use cutlass_model::Reframe;
 
 use crate::shell::Shell;
-use crate::{tokens, ui};
+use crate::{tokens, ui, widgets};
 
 use super::inspector::{InspectorState, body, label_row, note, section, send};
 
@@ -92,7 +92,7 @@ pub(super) fn auto_reframe(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
         }
         let mut picked_ratio = None;
         label_row(ui, "Aspect ratio", |ui| {
-            egui::ComboBox::from_id_salt("reframe-ratio")
+            let pick = egui::ComboBox::from_id_salt("reframe-ratio")
                 .width(ui.available_width())
                 .selected_text(ratio_name(&ratio))
                 .show_ui(ui, |ui| {
@@ -113,6 +113,7 @@ pub(super) fn auto_reframe(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, "Aspect ratio", ratio_name(&ratio));
         });
         if let Some(choice) = picked_ratio {
             state
@@ -134,7 +135,7 @@ pub(super) fn auto_reframe(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
                 .find(|(value, _)| *value == current)
                 .map_or("Default", |(_, name)| *name);
             label_row(ui, label, |ui| {
-                egui::ComboBox::from_id_salt(key)
+                let pick = egui::ComboBox::from_id_salt(key)
                     .width(ui.available_width())
                     .selected_text(name)
                     .show_ui(ui, |ui| {
@@ -147,6 +148,7 @@ pub(super) fn auto_reframe(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
                             }
                         }
                     });
+                widgets::named_pick(&pick.response, label, name);
             });
             if let Some(value) = picked {
                 state.fields.insert(key.into(), value.to_string());

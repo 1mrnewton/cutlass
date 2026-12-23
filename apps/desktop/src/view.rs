@@ -35,6 +35,8 @@ mod inspector;
 mod markdown;
 mod mask;
 mod motion_blur;
+#[cfg(test)]
+mod names;
 mod reframe;
 mod relight;
 mod remove_bg;
@@ -1040,6 +1042,7 @@ fn card(
     const WIDTH: f32 = 220.0;
     const PICTURE: f32 = 124.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(WIDTH, PICTURE + 60.0), Sense::click());
+    widgets::named(&response, name);
     let fill = if response.hovered() {
         tokens::ACTIVE
     } else {
@@ -1524,12 +1527,20 @@ fn window_buttons(shell: &mut Shell, ui: &mut Ui, bar: Rect) {
             tokens::TEXT
         };
         paint_caption_glyph(ui.painter(), rect.center(), caption, maximized, ink);
-        let response = response.on_hover_text(match caption {
+        let tip = match caption {
             Caption::Minimize => "Minimize",
             Caption::Maximize if maximized => "Restore Down",
             Caption::Maximize => "Maximize",
             Caption::Close => "Close",
-        });
+        };
+        // Apart from a dialog's own Close.
+        let name = if caption == Caption::Close {
+            "Close the window"
+        } else {
+            tip
+        };
+        widgets::named(&response, name);
+        let response = response.on_hover_text(tip);
         if !response.clicked() {
             continue;
         }
@@ -2729,7 +2740,12 @@ fn assistant_settings(
     }
     settings_heading(ui, "Turns");
     choice_row(ui, "Steps a turn", |ui| {
-        ui.add(egui::DragValue::new(&mut settings.step_cap).range(1..=1000));
+        let steps = ui.add(egui::DragValue::new(&mut settings.step_cap).range(1..=1000));
+        steps.widget_info(|| {
+            let mut info = egui::WidgetInfo::drag_value(true, f64::from(settings.step_cap));
+            info.label = Some("Steps a turn".to_owned());
+            info
+        });
     });
     settings_heading(ui, "MCP servers");
     let mut remove = None;
@@ -2739,7 +2755,7 @@ fn assistant_settings(
             row_with_trail(
                 ui,
                 |ui| {
-                    ui.add(ui::Check::new(&mut server.enabled, ""));
+                    ui.add(ui::Check::new(&mut server.enabled, "").name("Use this server"));
                     ui::Field::new(&mut server.name).hint("Name").show(ui);
                 },
                 |ui| {
@@ -2953,7 +2969,7 @@ fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
             .find(|(code, _)| *code == speech.language)
             .map_or("Tell from the speech", |(_, name)| name);
         choice_row(ui, "Language", |ui| {
-            egui::ComboBox::from_id_salt("speech-language")
+            let pick = egui::ComboBox::from_id_salt("speech-language")
                 .selected_text(named)
                 .height(320.0)
                 .show_ui(ui, |ui| {
@@ -2975,6 +2991,7 @@ fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, "Language", named);
         });
     }
     settings_note(
@@ -3109,6 +3126,7 @@ fn shelf_rail(ui: &mut Ui, view: &mut ViewState, rect: Rect) {
 fn shelf_button(ui: &mut Ui, shelf: Shelf, active: bool) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::click());
+    widgets::named_choice(&response, shelf.label(), active);
     if active {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(10), tokens::ACTIVE);
@@ -3690,6 +3708,7 @@ fn segmented(ui: &mut Ui, id: &str, labels: &[&str], current: usize) -> Option<u
         );
         let response = ui.interact(segment, ui.scope_id().with((id, index)), Sense::click());
         let on = index == current;
+        widgets::named_choice(&response, label, on);
         if on {
             ui.painter()
                 .rect_filled(segment, CornerRadius::same(8), tokens::ACTIVE);
@@ -3940,6 +3959,7 @@ fn path_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
                 )
                 .sense(Sense::click()),
             );
+            widgets::named(&response, name);
             drop_into_folder(shell, &response, id);
             if response.clicked() {
                 view.library_folder.clone_from(id);
@@ -4253,6 +4273,8 @@ fn card_grid(
             Sense::click_and_drag()
         };
         let response = ui.interact(rect, ui.scope_id().with(&card.id), sense);
+        response
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, lit, &card.name));
         if response.hovered() && plays_on_hover(&card.id) {
             hovered_effect = Some(card.id.as_str());
         }
@@ -4407,6 +4429,7 @@ fn card_plus(ui: &mut Ui, card: Rect, picture_height: f32, id: &str) -> bool {
     let response = ui
         .interact(rect, ui.scope_id().with(("card-plus", id)), Sense::click())
         .on_hover_text("Add to timeline");
+    widgets::named(&response, "Add to timeline");
     let (fill, ink) = if response.hovered() {
         (Color32::WHITE, tokens::PANEL)
     } else {
@@ -5464,6 +5487,7 @@ fn draw_layer(
             .on_hover_text(*color);
         painter.circle_filled(center, swatch / 2.0, swatch_color(color));
         let on = color.eq_ignore_ascii_case(&chosen);
+        widgets::named_choice(&response, &format!("Color {color}"), on);
         let ring = if on {
             tokens::ACCENT
         } else {
@@ -5490,6 +5514,7 @@ fn draw_layer(
             egui::Slider::new(&mut width, thinnest..=thickest).show_value(false),
         )
         .on_hover_text("Width");
+    slid.widget_info(|| egui::WidgetInfo::slider(true, width, "Width"));
     if slid.changed() {
         shell.set_brush_width(width);
     }
@@ -6473,7 +6498,9 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         glyph,
         Color32::from_rgb(0x12, 0x13, 0x0f),
     );
-    play_response.on_hover_text(if shell.playing() { "Pause" } else { "Play" });
+    let tip = if shell.playing() { "Pause" } else { "Play" };
+    widgets::named(&play_response, tip);
+    play_response.on_hover_text(tip);
     if room.zoom {
         zoom_buttons(
             ui,
@@ -6539,6 +6566,7 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         .circle_filled(still.center(), 16.0, tokens::ICON_BUTTON);
     let camera = Rect::from_center_size(still.center(), Vec2::splat(16.0));
     let _ = icons::paint(ui.painter(), camera, "camera", tokens::MUTED);
+    widgets::named(&still_response, "Export still frame");
     still_response.on_hover_text("Export still frame");
     shell.chrome.transport = true;
 }
@@ -6619,7 +6647,6 @@ fn quality_button(shell: &mut Shell, ui: &mut Ui, rect: Rect) {
     let id = egui::Id::unique("preview-quality-menu");
     let open = egui::Popup::is_id_open(ui.ctx(), id);
     let response = round_button(ui, rect, "preview-quality", "Preview quality", open);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Preview quality"));
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -6711,6 +6738,7 @@ fn round_button(ui: &Ui, rect: Rect, name: &str, tip: &str, on: bool) -> egui::R
         tokens::ICON_BUTTON
     };
     ui.painter().circle_filled(rect.center(), 16.0, fill);
+    widgets::named(&response, tip);
     response.on_hover_text(tip)
 }
 
@@ -6768,6 +6796,16 @@ fn zoom_buttons(ui: &Ui, view: &mut ViewState, left: Pos2) {
             FontId::proportional(if index == 1 { 12.0 } else { 16.0 }),
             ink,
         );
+        if index == 1 {
+            // The words on it are the size shown now.
+            response.widget_info(|| {
+                let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, tip);
+                info.current_text_value = Some(text.to_owned());
+                info
+            });
+        } else {
+            widgets::named(&response, tip);
+        }
         if response.on_hover_text(tip).clicked() {
             match index {
                 1 => view.preview_zoom = None,
@@ -6818,11 +6856,13 @@ fn background_toggle(shell: &mut Shell, ui: &Ui, button: Rect) {
             egui::StrokeKind::Inside,
         );
     }
-    response.on_hover_text(if shell.preview_black() {
+    let tip = if shell.preview_black() {
         "Show the canvas clear"
     } else {
         "Show the canvas on black"
-    });
+    };
+    widgets::named(&response, tip);
+    response.on_hover_text(tip);
 }
 
 fn duration_label(shell: &Shell) -> String {
@@ -7085,6 +7125,7 @@ fn fact_field(
                 .font(FontId::proportional(FACT_SIZE))
                 .desired_width(ui.available_width()),
         );
+        widgets::named_text(&response, label, text);
         if commits(ui, &response) {
             edited = Some(text.clone());
         }
@@ -8921,6 +8962,7 @@ fn lane_head(
             Sense::click(),
         )
         .on_hover_text(format!("{name} · double-click to rename"));
+    widgets::named(&response, &name);
     if response.double_clicked() {
         track_action(shell, view, &lane.track_id, "rename-track");
     }
@@ -9702,6 +9744,7 @@ fn lane_switches(
                 }
             }
         }
+        widgets::named(&response, tip);
         response.on_hover_text(tip);
     }
 }
@@ -10002,6 +10045,7 @@ fn paint_transitions(
                     bar.name,
                     bar.duration.0 as f64 / 1_000_000.0
                 ));
+            widgets::named(&response, &bar.name);
             if response.clicked() || response.drag_started() {
                 shell.select_transition(Some(id.clone()));
             }
@@ -10651,7 +10695,7 @@ fn paint_clip(
         let response = ui.interact(
             body,
             ui.scope_id().with(("clip", index, clip.id.as_str())),
-            Sense::click(),
+            Sense::CLICK,
         );
         response.clone().on_hover_text(span.clone());
         if response.hovered() {
@@ -10669,7 +10713,7 @@ fn paint_clip(
         let response = ui.interact(
             body,
             ui.scope_id().with(("clip", index, clip.id.as_str())),
-            Sense::click(),
+            Sense::CLICK,
         );
         response.clone().on_hover_text(span.clone());
         if response.hovered() {
@@ -10896,6 +10940,7 @@ fn paint_clip_effects(
         if response.hovered() {
             ui.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
+        widgets::named(&response, &effect.name);
         if response.clicked() {
             shell.select(Some(effect.segment_id.clone()));
         }
@@ -10937,6 +10982,10 @@ fn paint_clip_keys(
             ui.scope_id().with(("key", clip.id.as_str(), time.0)),
             Sense::click_and_drag(),
         );
+        response.widget_info(|| {
+            let name = format!("Keyframe at {}", shell.timecode_at(time));
+            egui::WidgetInfo::labeled(egui::Role::Button, true, name)
+        });
         ui.data_mut(|data| {
             data.get_temp_mut_or_default::<Vec<Rect>>(key_hits_id())
                 .push(hit);
@@ -11160,6 +11209,7 @@ fn paint_marker_flag(
             egui::StrokeKind::Inside,
         );
     }
+    widgets::named(&response, marker_tip(&mark.title));
     response.clone().on_hover_text(marker_tip(&mark.title));
     if response.clicked() {
         shell.select_marker(mark.segment_id.clone(), mark.stored_start);
@@ -11200,6 +11250,7 @@ fn paint_clip_beats(
             ui.painter()
                 .circle_stroke(center, 6.0, egui::Stroke::new(1.5, tokens::SELECTED));
         }
+        widgets::named(&response, "Beat");
         response.clone().on_hover_text("Beat");
         if response.clicked() {
             shell.select_beat(clip.id.clone(), beat.source);
@@ -12139,7 +12190,7 @@ fn project_performance(
 ) {
     let mut on = proxies.unwrap_or(now.0);
     widgets::form_row(ui, "Proxy", |ui| {
-        if widgets::switch(ui, &mut on, true).changed() {
+        if widgets::switch(ui, "Proxy", &mut on, true).changed() {
             *proxies = Some(on);
         }
     });
@@ -12150,7 +12201,9 @@ fn project_performance(
         .collect();
     let names: Vec<&str> = labels.iter().map(String::as_str).collect();
     widgets::form_row(ui, "Resolution", |ui| {
-        if let Some(index) = widgets::select(ui, "project-proxy-side", &current, &names) {
+        if let Some(index) =
+            widgets::select(ui, "project-proxy-side", "Resolution", &current, &names)
+        {
             *side = Some(cutlass_export::PROXY_SIDES[index]);
         }
     });
@@ -12207,12 +12260,14 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         let names: Vec<&str> = spaces.iter().map(|(_, name)| *name).collect();
         let current = cutlass_editor::color_space_name(settings.color_space);
         widgets::form_row(ui, "Color space", |ui| {
-            if let Some(index) = widgets::select(ui, "project-color-space", &current, &names) {
+            if let Some(index) =
+                widgets::select(ui, "project-color-space", "Color space", &current, &names)
+            {
                 settings.color_space = spaces[index].0;
             }
         });
         widgets::form_row(ui, "Free layer", |ui| {
-            widgets::switch(ui, &mut settings.free_layer, true);
+            widgets::switch(ui, "Free layer", &mut settings.free_layer, true);
         });
         widgets::form_hint(
             ui,
@@ -12231,7 +12286,7 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             .map(|(_, name)| *name)
             .collect();
         widgets::form_row(ui, "Ratio", |ui| {
-            if let Some(index) = widgets::select(ui, "project-ratio", &ratio, &names) {
+            if let Some(index) = widgets::select(ui, "project-ratio", "Ratio", &ratio, &names) {
                 settings.ratio = cutlass_editor::PROJECT_RATIOS[index].0.to_owned();
             }
         });
@@ -12244,7 +12299,9 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             .map(|(_, name)| *name)
             .collect();
         widgets::form_row(ui, "Resolution", |ui| {
-            if let Some(index) = widgets::select(ui, "project-resolution", size, &names) {
+            if let Some(index) =
+                widgets::select(ui, "project-resolution", "Resolution", size, &names)
+            {
                 settings.short_side = cutlass_editor::PROJECT_RESOLUTIONS[index].0;
             }
         });
@@ -12255,7 +12312,8 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         let names: Vec<&str> = labels.iter().map(String::as_str).collect();
         let current = cutlass_editor::rate_label(settings.rate);
         widgets::form_row(ui, "Frame rate", |ui| {
-            if let Some(index) = widgets::select(ui, "project-rate", &current, &names) {
+            if let Some(index) = widgets::select(ui, "project-rate", "Frame rate", &current, &names)
+            {
                 settings.rate = cutlass_editor::PROJECT_RATES[index];
                 settings.drop_frame = cutlass_editor::is_drop_rate(settings.rate);
             }
@@ -12263,7 +12321,7 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         let drop = cutlass_editor::is_drop_rate(settings.rate);
         widgets::form_row(ui, "Drop frame", |ui| {
             let mut on = settings.drop_frame && drop;
-            if widgets::switch(ui, &mut on, drop).changed() {
+            if widgets::switch(ui, "Drop frame", &mut on, drop).changed() {
                 settings.drop_frame = on;
             }
         });
@@ -23783,10 +23841,22 @@ mod tests {
             keep_picture(&mut harness, &format!("export-{}", format.label()));
             let left = (window.x - EXPORT_WIDTH) * 0.5 + 16.0;
             let right = (window.x + EXPORT_WIDTH) * 0.5 - 16.0;
+            let choices = |harness: &egui_kittest::Harness<'_, (Shell, ViewState)>| {
+                harness
+                    .query_all_by_role(egui::accesskit::Role::RadioButton)
+                    .map(|node| {
+                        let name = node.accesskit_node().label().unwrap_or_default();
+                        (name, node.rect())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let with_sheet = choices(&harness);
+            // The window under the sheet has choices of its own.
+            harness.state_mut().1.export_open = false;
+            harness.run_steps(2);
+            let under = choices(&harness);
             let mut seen = 0;
-            for node in harness.query_all_by_role(egui::accesskit::Role::RadioButton) {
-                let name = node.accesskit_node().label().unwrap_or_default();
-                let rect = node.rect();
+            for (name, rect) in with_sheet.iter().filter(|choice| !under.contains(choice)) {
                 seen += 1;
                 assert!(
                     rect.left() >= left && rect.right() <= right,

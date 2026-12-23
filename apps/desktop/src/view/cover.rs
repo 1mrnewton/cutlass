@@ -163,7 +163,7 @@ fn body(shell: &mut Shell, ui: &mut Ui, dialog: &mut CoverDialog, pick_image: &m
     });
     let (stage, stage_response) = ui.allocate_exact_size(
         Vec2::new(width, PREVIEW_HEIGHT.min(width * 9.0 / 16.0)),
-        Sense::click(),
+        Sense::CLICK,
     );
     ui.painter()
         .rect_filled(stage, CornerRadius::same(6), Color32::BLACK);
@@ -275,7 +275,7 @@ fn local_row(ui: &mut Ui, dialog: &CoverDialog, pick_image: &mut bool) {
 fn strip(shell: &mut Shell, ui: &mut Ui, dialog: &mut CoverDialog, aspect: f32) {
     let width = ui.available_width();
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, STRIP_HEIGHT), Sense::click_and_drag());
+        ui.allocate_exact_size(Vec2::new(width, STRIP_HEIGHT), Sense::CLICK | Sense::DRAG);
     let cell_width = (STRIP_HEIGHT * aspect).max(8.0);
     let cells = ((width / cell_width).ceil() as usize).clamp(1, STRIP_CELLS);
     let rows = (STRIP_HEIGHT * ui.ctx().pixels_per_point()).round() as u32;
@@ -391,6 +391,7 @@ pub(super) fn paint_box(shell: &Shell, ui: &Ui, column: Rect) {
     let side = SIDE.min(column.height() - 12.0).max(28.0);
     let card = Rect::from_center_size(column.center(), Vec2::splat(side));
     let response = ui.interact(card, ui.scope_id().with("cover"), Sense::click());
+    widgets::named(&response, "Cover");
     let painter = ui.painter();
     let radius = CornerRadius::same(6);
     let picture = shell

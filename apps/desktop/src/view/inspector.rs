@@ -16,7 +16,7 @@ use egui::{
 use crate::shell::{
     Inspection, KeyedSetting, LetterCase, Panel, SILENT_DB, Shell, ShellError, TextLook, volume_db,
 };
-use crate::{icons, tokens, ui};
+use crate::{icons, tokens, ui, widgets};
 use cutlass_model::{AnimType, Micros, SegmentId};
 
 use super::ViewState;
@@ -112,7 +112,7 @@ impl InspectorState {
 }
 
 /// The tabs each kind of clip has, across the inspector's header.
-fn tab_labels(panel: Panel) -> &'static [&'static str] {
+pub(super) fn tab_labels(panel: Panel) -> &'static [&'static str] {
     match panel {
         // AI stylize, a generative tab, waits for the next version.
         Panel::Main { .. } => &["Video", "Audio", "Speed", "Animation", "Adjust"],
@@ -510,7 +510,7 @@ fn speech_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, captio
     let mut picked = None;
     let mut preview = false;
     label_row(ui, "Voice", |ui| {
-        egui::ComboBox::from_id_salt("speech-voice")
+        let pick = egui::ComboBox::from_id_salt("speech-voice")
             .selected_text(shown(voice))
             .show_ui(ui, |ui| {
                 for entry in cutlass_voice::catalog::VOICES {
@@ -522,6 +522,7 @@ fn speech_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, captio
                     }
                 }
             });
+        widgets::named_pick(&pick.response, "Voice", &shown(voice));
         preview = ui
             .add(ui::Button::new("Preview").text_size(12.0))
             .on_hover_text("Hear a few words in this voice")
@@ -746,6 +747,7 @@ fn caption_row(
                     .text_color(if on { ACCENT } else { tokens::TEXT })
                     .desired_width(f32::INFINITY),
             );
+            widgets::named_text(&field, &format!("Caption {}", index + 1), text);
             focused = remove.has_focus() || add.has_focus() || field.has_focus();
             if super::commits(ui, &field) && *text != row.text {
                 asked = Some(RowAsk::Say);
@@ -1115,6 +1117,7 @@ fn effect_preset_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState)
                 .hint_text("Preset name")
                 .desired_width(140.0),
         );
+        widgets::named_text(&field, "Preset name", name);
         if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
             save = true;
         }
@@ -1390,7 +1393,7 @@ fn blend_rows(
         if mode {
             let mut picked = None;
             label_row(ui, "Mode", |ui| {
-                egui::ComboBox::from_id_salt("blend-mode")
+                let pick = egui::ComboBox::from_id_salt("blend-mode")
                     .selected_text(inspection.blend.label())
                     .show_ui(ui, |ui| {
                         for choice in cutlass_effects::BlendMode::ALL {
@@ -1405,6 +1408,7 @@ fn blend_rows(
                             }
                         }
                     });
+                widgets::named_pick(&pick.response, "Mode", inspection.blend.label());
             });
             if let Some(choice) = picked.filter(|choice| *choice != inspection.blend) {
                 send(shell, |shell| shell.set_blend(choice));
@@ -1455,7 +1459,7 @@ fn stabilize(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
             .map_or("Recommended", |(_, name)| name);
         let mut picked = None;
         label_row(ui, "Level", |ui| {
-            egui::ComboBox::from_id_salt("stable-level")
+            let pick = egui::ComboBox::from_id_salt("stable-level")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     for (value, name) in STABLE_LEVELS {
@@ -1467,6 +1471,7 @@ fn stabilize(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, "Level", shown);
         });
         if let Some(value) = picked.filter(|value| *value != level) {
             send(shell, move |shell| shell.set_stable(value));
@@ -1514,7 +1519,7 @@ fn enhance_quality(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
             .map_or("HD", |(_, name)| name);
         let mut picked = None;
         label_row(ui, "Level", |ui| {
-            egui::ComboBox::from_id_salt("enhance-level")
+            let pick = egui::ComboBox::from_id_salt("enhance-level")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     for (value, name) in ENHANCE_LEVELS {
@@ -1526,6 +1531,7 @@ fn enhance_quality(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, "Level", shown);
         });
         if let Some(value) = picked.filter(|value| *value != level) {
             send(shell, move |shell| shell.set_enhance(value));
@@ -1574,7 +1580,7 @@ fn reduce_noise(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
             .map_or("Weak", |(_, name)| name);
         let mut picked = None;
         label_row(ui, "Level", |ui| {
-            egui::ComboBox::from_id_salt("denoise-level")
+            let pick = egui::ComboBox::from_id_salt("denoise-level")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     for (value, name) in DENOISE_LEVELS {
@@ -1586,6 +1592,7 @@ fn reduce_noise(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, "Level", shown);
         });
         if let Some(value) = picked.filter(|value| *value != level) {
             send(shell, move |shell| shell.set_denoise(value));
@@ -1664,7 +1671,7 @@ fn optical_flow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         }
         let mut picked = None;
         label_row(ui, "Frame rate", |ui| {
-            egui::ComboBox::from_id_salt("interpolate-rate")
+            let pick = egui::ComboBox::from_id_salt("interpolate-rate")
                 .selected_text(format!("{fps} fps"))
                 .show_ui(ui, |ui| {
                     for value in cutlass_model::Algorithm::FRAME_RATES {
@@ -1676,6 +1683,7 @@ fn optical_flow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, "Frame rate", &format!("{fps} fps"));
         });
         if let Some(value) = picked.filter(|value| *value != fps) {
             send(shell, move |shell| shell.set_interpolate(value));
@@ -2025,6 +2033,7 @@ fn key_buttons(ui: &mut Ui, keys: &cutlass_editor::ClipKeys, playhead: Micros) -
     for (which, live, tip) in buttons {
         let sense = if live { Sense::click() } else { Sense::hover() };
         let (rect, response) = ui.allocate_exact_size(Vec2::new(KEY_BUTTON, 24.0), sense);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, live, tip));
         let color = if !live {
             tokens::FAINT
         } else if response.hovered() {
@@ -2169,6 +2178,7 @@ fn graph_row(ui: &mut Ui, keys: &cutlass_editor::ClipKeys) -> Option<Option<Stri
                 .collect();
             painter.add(egui::Shape::line(line, Stroke::new(1.5, tokens::TEXT)));
             let tip = name.as_deref().unwrap_or("None");
+            widgets::named_choice(&response, tip, on);
             if response.on_hover_text(tip).clicked() && !on {
                 picked = Some(name);
             }
@@ -2415,7 +2425,7 @@ fn color_match(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         ui.add_space(ROW_GAP);
         label_row(ui, "Clip", |ui| {
             ui.add_enabled_ui(!choices.is_empty(), |ui| {
-                egui::ComboBox::from_id_salt("color-match")
+                let pick = egui::ComboBox::from_id_salt("color-match")
                     .selected_text(RichText::new("Match to…").size(12.0))
                     .show_ui(ui, |ui| {
                         for (id, name) in &choices {
@@ -2423,8 +2433,9 @@ fn color_match(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                                 matched = Some(id.clone());
                             }
                         }
-                    })
-                    .response
+                    });
+                widgets::named_pick(&pick.response, "Clip", "Match to…");
+                pick.response
                     .on_disabled_hover_text("Add another picture clip to match");
             });
         });
@@ -3316,11 +3327,7 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
         if menu.inner.is_none() {
             query.clear();
         }
-        menu.response.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Font");
-            info.current_text_value = Some(shown.clone());
-            info
-        });
+        widgets::named_pick(&menu.response, "Font", &shown);
     });
     if add {
         state.wants_font = true;
@@ -3445,6 +3452,7 @@ fn preset_styles(shell: &mut Shell, ui: &mut Ui) {
                     [preset.color, preset.outline, preset.plate, preset.shadow],
                 );
             }
+            widgets::named(&response, preset.name);
             if response.on_hover_text(preset.name).clicked() {
                 picked = Some(Pick::Built(index));
             }
@@ -3462,6 +3470,7 @@ fn preset_styles(shell: &mut Shell, ui: &mut Ui) {
                     &look.shadow_color,
                 ],
             );
+            widgets::named(&response, &look.name);
             let response = response.on_hover_text(&look.name);
             if response.clicked() {
                 picked = Some(Pick::Saved(index));
@@ -4279,6 +4288,7 @@ pub(super) fn tabs(ui: &mut Ui, labels: &[&str], current: &mut usize) {
                             .selectable(false)
                             .sense(Sense::click()),
                     );
+                    widgets::named_choice(&response, label, index == *current);
                     if response.clicked() {
                         *current = index;
                     }
@@ -4326,6 +4336,7 @@ pub(super) fn pages(ui: &mut Ui, labels: &[&str], current: &mut usize) {
             *current = index;
         }
         let on = index == *current;
+        widgets::named_choice(&response, label, on);
         if on {
             ui.painter()
                 .rect_filled(cell, CornerRadius::same(8), PAGE_ON);
@@ -4375,9 +4386,9 @@ pub(super) fn section(
         ui.spacing_mut().item_spacing.x = 6.0;
         let name = if check.is_some() {
             let name = section_name(ui, label);
-            name.union(chevron(ui, header.open))
+            name.union(chevron(ui, header.open, label))
         } else {
-            let fold = chevron(ui, header.open);
+            let fold = chevron(ui, header.open, label);
             section_name(ui, label).union(fold)
         };
         if name.clicked() {
@@ -4403,16 +4414,23 @@ pub(super) fn section(
 }
 
 fn section_name(ui: &mut Ui, label: &str) -> egui::Response {
-    ui.add(
+    let response = ui.add(
         egui::Label::new(RichText::new(label).size(13.0).color(Color32::WHITE))
             .selectable(false)
             .sense(Sense::click()),
-    )
+    );
+    widgets::named(&response, label);
+    response
 }
 
-/// A painted fold mark: down when open, right when shut.
-pub(super) fn chevron(ui: &mut Ui, open: bool) -> egui::Response {
+/// A painted fold mark: down when open, right when shut. `section` is what
+/// it folds.
+pub(super) fn chevron(ui: &mut Ui, open: bool, section: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::click());
+    response.widget_info(|| {
+        let does = if open { "Hide" } else { "Show" };
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{does} {section}"))
+    });
     let c = rect.center();
     let points = if open {
         vec![
@@ -4448,7 +4466,7 @@ fn later_row(ui: &mut Ui, label: &str) {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_enabled_ui(false, |ui| check_box(ui, false, label));
         ui.label(RichText::new(label).size(13.0).color(tokens::FAINT));
-        chevron(ui, false);
+        chevron(ui, false, label);
         later_badge(ui);
     })
     .response
@@ -4966,7 +4984,11 @@ fn later_slider(ui: &mut Ui, label: &str, value: f64, shown: &str) {
             row_label(ui, label);
             let track = (ui.available_width() - VALUE_WIDTH - 8.0).max(40.0);
             let mut value = value;
-            ui.add(ui::Slider::new(&mut value, -1000.0..=1000.0).width(track));
+            ui.add(
+                ui::Slider::new(&mut value, -1000.0..=1000.0)
+                    .name(label)
+                    .width(track),
+            );
             value_box(ui, shown);
         });
     })
@@ -5107,6 +5129,7 @@ fn color_row_with(
                 &mut color,
                 egui::color_picker::Alpha::Opaque,
             );
+            widgets::named(&response, label);
             if response.changed() {
                 state.colors.insert(key.to_owned(), color);
             }

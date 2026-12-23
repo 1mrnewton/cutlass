@@ -631,11 +631,20 @@ fn lay_out(
 
 /// The angle heard when a request names none: one that is not turned all
 /// the way down before one that is, one known to have sound before one that
-/// may, a sound recorder before a camera, then the one
-/// placed most surely, then the first.
+/// may, a sound recorder that ran for most of what the longest did, then a
+/// camera, then a recorder that would leave more of the clip silent. Then
+/// the one placed most surely, then the first.
 fn best_sound(multicam: &Multicam, inside: &Draft, angles: &[NewAngle]) -> Option<String> {
-    // Turned up, known to sound, a recorder, and how surely placed.
-    type Rank = (bool, bool, bool, f64);
+    // Turned up, known to sound, a recorder that ran for most of it, a
+    // camera, and how surely placed.
+    type Rank = (bool, bool, bool, bool, f64);
+    let sounds = |angle: &&NewAngle| multicam.has_sound(inside, &angle.id);
+    let most = angles
+        .iter()
+        .filter(sounds)
+        .map(|angle| plays(multicam, inside, &angle.id))
+        .max()
+        .unwrap_or_default();
     let mut best: Option<(&NewAngle, Rank)> = None;
     let turned_up = |id: &str| {
         let row = multicam.angle(id).map(|angle| &angle.track);
@@ -647,7 +656,7 @@ fn best_sound(multicam: &Multicam, inside: &Draft, angles: &[NewAngle]) -> Optio
             .any(|clip| clip.volume > 0.0 || !volume_keys(clip).is_empty())
     };
     for angle in angles {
-        if !multicam.has_sound(inside, &angle.id) {
+        if !sounds(&angle) {
             continue;
         }
         let recorder = !multicam.has_picture(inside, &angle.id);
@@ -656,7 +665,8 @@ fn best_sound(multicam: &Multicam, inside: &Draft, angles: &[NewAngle]) -> Optio
         let rank = (
             turned_up(&angle.id),
             sure,
-            recorder,
+            recorder && plays(multicam, inside, &angle.id) >= most / 4 * 3,
+            !recorder,
             angle.confidence.unwrap_or(1.0),
         );
         if best.is_none_or(|(_, than)| rank > than) {
@@ -929,6 +939,17 @@ pub fn create_multicam(draft: &mut Draft, new: &NewMulticam<'_>) -> Result<(), E
     ensure_apart(&draft.tracks[row])
 }
 
+/// How long the clips of the angle `id` play, all together.
+fn plays(multicam: &Multicam, inside: &Draft, id: &str) -> i64 {
+    let row = multicam.angle(id).map(|angle| &angle.track);
+    inside
+        .tracks
+        .iter()
+        .filter(|track| Some(&track.id) == row)
+        .flat_map(|track| &track.segments)
+        .fold(0, |sum, clip| sum.saturating_add(clip.target.duration.0))
+}
+
 /// The angle whose pictures play longest, the first of those that tie.
 fn longest(multicam: &Multicam, inside: &Draft) -> Option<String> {
     let mut best: Option<(&str, i64)> = None;
@@ -936,13 +957,7 @@ fn longest(multicam: &Multicam, inside: &Draft) -> Option<String> {
         if !multicam.has_picture(inside, &angle.id) {
             continue;
         }
-        let plays = inside
-            .tracks
-            .iter()
-            .filter(|row| row.id == angle.track)
-            .flat_map(|row| &row.segments)
-            .map(|segment| segment.target.duration.0)
-            .sum();
+        let plays = plays(multicam, inside, &angle.id);
         if best.is_none_or(|(_, than)| plays > than) {
             best = Some((&angle.id, plays));
         }

@@ -297,7 +297,8 @@ fn picked_cameras_and_a_recorder_become_one_clip_lined_up_by_sound() {
         land_job(desktop);
         assert_eq!(
             desktop.notice(),
-            "Made a multi-camera clip with 3 angles; Camera 2 and Sound 3 lined up by sound"
+            "Made a multi-camera clip with 3 angles; Camera 2 and Sound 3 lined up by sound; \
+             Sound 3 is the one heard, and it is silent for the first 2.0 s and the last 2.0 s"
         );
         // The new clip is picked.
         assert!(desktop.multicam().is_some());

@@ -24,6 +24,7 @@ use crate::enums::{TrackAttribute, TrackType};
 use crate::id::TrackId;
 use crate::materials::{MaterialDraft, MaterialRef};
 use crate::segment::Segment;
+use crate::time::TimeRange;
 use crate::track::Track;
 
 /// `cutlass_multicam` on a compound clip's material.
@@ -271,6 +272,35 @@ impl Multicam {
     pub fn surely_sounds(&self, inside: &Draft, id: &str) -> bool {
         self.row(inside, id)
             .is_some_and(|row| sound_on(inside, row) == Sound::Known)
+    }
+
+    /// The stretches of `within`, a time inside the clip, that the angle `id`
+    /// plays nothing in: its recording had not begun, was stopped or was
+    /// over. All of it when the angle has no row.
+    #[must_use]
+    pub fn gaps(&self, inside: &Draft, id: &str, within: &TimeRange) -> Vec<TimeRange> {
+        let mut plays: Vec<(i64, i64)> = self
+            .row(inside, id)
+            .into_iter()
+            .flat_map(|row| &row.segments)
+            .filter(|clip| clip.visible)
+            .map(|clip| (clip.target.start.0, clip.target.end().0))
+            .collect();
+        plays.sort_unstable();
+        let to = within.end().0;
+        let mut at = within.start.0;
+        let mut gaps = Vec::new();
+        for (start, end) in plays {
+            let next = start.min(to);
+            if next > at {
+                gaps.push(TimeRange::new(at, next - at));
+            }
+            at = at.max(end);
+        }
+        if to > at {
+            gaps.push(TimeRange::new(at, to - at));
+        }
+        gaps
     }
 
     /// The angle a clip that names `angle` shows: that one, or the first

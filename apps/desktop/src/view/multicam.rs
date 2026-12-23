@@ -66,6 +66,16 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(ROW_GAP);
 }
 
+/// A line under a dropdown saying what its angle does not have in this cut.
+fn missing_line(ui: &mut Ui, text: &str) {
+    ui.add(
+        egui::Label::new(RichText::new(text).size(11.0).color(tokens::METER_LOUD))
+            .wrap()
+            .selectable(false),
+    );
+    ui.add_space(ROW_GAP);
+}
+
 /// A dropdown of `angles` with `current` in it; the id of another one
 /// picked.
 fn angle_box(
@@ -207,6 +217,12 @@ fn sound(shell: &mut Shell, ui: &mut Ui, view: &MulticamView) {
     });
     if let Some(angle) = picked {
         send(shell, |shell| shell.set_multicam_sound(Some(&angle), false));
+    }
+    let heard = sounding
+        .iter()
+        .find(|angle| Some(&angle.id) == view.sound.as_ref());
+    if let Some(missing) = heard.and_then(|angle| angle.missing.as_ref()) {
+        missing_line(ui, &format!("Silent {} of this cut", missing.when()));
     }
 }
 
@@ -537,6 +553,10 @@ mod tests {
         let mut harness = window(desktop, Vec2::new(1280.0, 1200.0));
         keep(&mut harness, "multicam-panel");
         assert_eq!(angles(&harness).shown, "angle-2");
+        // The cut runs on after the recorder stopped.
+        for line in ["Silent for the last 2.0 s of this cut"] {
+            assert!(text_pos(harness.output(), line).is_some(), "{line}");
+        }
 
         let field = |harness: &Window<'_>| {
             let node = harness.get_by_role_and_label(Role::TextInput, "Name of angle 2");
@@ -573,6 +593,10 @@ mod tests {
         harness.run_steps(3);
         assert!(!angles(&harness).follow);
 
+        harness
+            .get_by_role_and_label(Role::Button, "Flatten")
+            .scroll_to_me();
+        harness.run_steps(4);
         harness
             .get_by_role_and_label(Role::Button, "Flatten")
             .click();

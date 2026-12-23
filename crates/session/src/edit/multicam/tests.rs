@@ -1808,3 +1808,17 @@ fn the_picture_stays_where_it_was_when_there_is_room_before_it() {
     assert_eq!(bench.row("over"), [span("cam", 1.0, 13.0)]);
     assert_eq!(bench.inner("cams-c"), [span("three", 2.0, 8.0)]);
 }
+
+#[test]
+fn a_recorder_that_leaves_much_of_the_clip_silent_is_not_chosen_by_itself() {
+    let heard = |seconds: i64| {
+        let mut draft = footage(true);
+        draft.tracks[2].segments[0] = clip("tape", 0, seconds * S);
+        let mut bench = Bench::new(draft);
+        let angles = vec![angle("a", &[("one", 0)]), angle("t", &[("tape", 0)])];
+        bench.apply(create(angles));
+        bench.cams().sound.clone()
+    };
+    assert_eq!(heard(8).as_deref(), Some("t"));
+    assert_eq!(heard(7).as_deref(), Some("a"));
+}

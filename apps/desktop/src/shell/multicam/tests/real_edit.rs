@@ -393,5 +393,5 @@ fn view_of(desktop: &Shell, cut: &Segment) -> AngleView {
     let draft = desktop.draft().unwrap();
     let (_, multicam, inside) = inside_of(draft, cut).unwrap();
     let shown = multicam.shown(inside, cut.angle.as_deref()).unwrap();
-    crate::shell::multicam::angle_view(multicam, inside, shown)
+    crate::shell::multicam::angle_view(draft, cut, multicam, inside, shown)
 }

@@ -7,7 +7,7 @@
 use cutlass_editor::{AngleTake, PlacedTake};
 use cutlass_model::{
     Angle, Draft, MaterialDraft, MaterialId, MaterialRef, Micros, Multicam, Segment, SegmentId,
-    TrackId,
+    TimeRange, TrackId,
 };
 use cutlass_session::{EditError, FlattenError, MulticamError, Request, RollError};
 use cutlass_speech::{LineUp, LineUpMiss, LineUpStage, Method, Take};
@@ -18,8 +18,6 @@ use super::{Shell, ShellError, locate};
 const NAMED: usize = 3;
 /// A match this sure or less is called a guess.
 const UNSURE: f64 = 0.5;
-/// Shorter than this is what lining up is out by, not something to see.
-const LEAST_LATER: i64 = 100_000;
 /// Clocks that part by more than this from end to end are worth saying.
 const DRIFT_SAID: f64 = 10.0;
 
@@ -53,6 +51,113 @@ pub struct AngleView {
     pub guess: bool,
     /// How long after the clip's first moment it starts.
     pub starts: Micros,
+    /// What the picked cut plays while the angle was not recording. `None`
+    /// when it was all through.
+    pub missing: Option<Missing>,
+}
+
+/// The parts of a cut an angle was not recording in, as long as they are on
+/// the timeline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Missing {
+    /// It was not recording at any moment of the cut.
+    Whole,
+    /// The speed changes along the cut, so how long is not said.
+    Part,
+    /// At the start, at the end and in between.
+    Times {
+        first: Micros,
+        last: Micros,
+        between: Micros,
+    },
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn seconds(time: Micros) -> String {
+    format!("{:.1} s", time.0 as f64 / 1.0e6)
+}
+
+impl Missing {
+    /// Shorter than this is what lining up is out by, not something to see.
+    const LEAST: i64 = 100_000;
+
+    /// What of `segment` the angle `id` plays nothing in.
+    fn of(draft: &Draft, segment: &Segment, id: &str) -> Option<Self> {
+        let (_, multicam, inside) = cameras(draft, segment)?;
+        let plays = segment
+            .source_range
+            .clone()
+            .filter(|range| range.duration.0 > 0)
+            .unwrap_or_else(|| TimeRange::new(0, segment.target.duration.0));
+        let gaps = multicam.gaps(inside, id, &plays);
+        if let [gap] = gaps.as_slice()
+            && *gap == plays
+        {
+            return Some(Self::Whole);
+        }
+        let shown = |gap: &TimeRange| {
+            let long = i128::from(gap.duration.0) * i128::from(segment.target.duration.0)
+                / i128::from(plays.duration.0.max(1));
+            i64::try_from(long).unwrap_or(i64::MAX)
+        };
+        let (mut first, mut last, mut between) = (0_i64, 0_i64, 0_i64);
+        for gap in &gaps {
+            let long = shown(gap);
+            if long < Self::LEAST {
+                continue;
+            }
+            if gap.start == plays.start {
+                first = long;
+            } else if gap.end() == plays.end() {
+                last = long;
+            } else {
+                between = between.saturating_add(long);
+            }
+        }
+        if (first, last, between) == (0, 0, 0) {
+            return None;
+        }
+        if cutlass_model::segment_speed_curve(&draft.materials.speeds, segment).is_some() {
+            return Some(Self::Part);
+        }
+        if segment.reverse {
+            std::mem::swap(&mut first, &mut last);
+        }
+        Some(Self::Times {
+            first: Micros(first),
+            last: Micros(last),
+            between: Micros(between),
+        })
+    }
+
+    /// When it is, to follow "no picture": "for the first 2.0 s and the last
+    /// 1.5 s", "for part" or "for all".
+    #[must_use]
+    pub fn when(&self) -> String {
+        let Self::Times {
+            first,
+            last,
+            between,
+        } = self
+        else {
+            return match self {
+                Self::Whole => "for all".to_owned(),
+                _ => "for part".to_owned(),
+            };
+        };
+        let mut parts = Vec::new();
+        if first.0 > 0 {
+            parts.push(format!("the first {}", seconds(*first)));
+        }
+        if between.0 > 0 {
+            parts.push(format!("{} in between", seconds(*between)));
+        }
+        if last.0 > 0 {
+            parts.push(format!("the last {}", seconds(*last)));
+        }
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        format!("for {}", list(&parts))
+    }
 }
 
 impl MulticamView {
@@ -122,7 +227,13 @@ fn how_of(angle: &Angle, plays: i64) -> (String, bool) {
     (words, guess)
 }
 
-fn angle_view(multicam: &Multicam, inside: &Draft, angle: &Angle) -> AngleView {
+fn angle_view(
+    draft: &Draft,
+    cut: &Segment,
+    multicam: &Multicam,
+    inside: &Draft,
+    angle: &Angle,
+) -> AngleView {
     let row = inside.tracks.iter().find(|row| row.id == angle.track);
     let clips = row.map(|row| row.segments.as_slice()).unwrap_or_default();
     let first = clips.iter().min_by_key(|clip| clip.target.start);
@@ -143,6 +254,7 @@ fn angle_view(multicam: &Multicam, inside: &Draft, angle: &Angle) -> AngleView {
         how,
         guess,
         starts: first.map_or(Micros(0), |clip| clip.target.start),
+        missing: Missing::of(draft, cut, &angle.id),
     }
 }
 
@@ -462,15 +574,14 @@ impl Shell {
         let inner = row.segments.iter().find(|inner| inner.id == was.id)?;
         let later = clip.target.start.0 + inner.target.start.0 - was.target.start.0;
         let alone = draft.tracks.iter().flat_map(|row| &row.segments).count() < 2;
-        if later < LEAST_LATER || alone {
+        if later < Missing::LEAST || alone {
             return None;
         }
         let angle = multicam.angles.iter().find(|angle| angle.track == row.id)?;
-        #[allow(clippy::cast_precision_loss)]
-        let seconds = later as f64 / 1.0e6;
         Some(format!(
-            "; {} plays {:.1} s later than it did, so check titles and music that are not linked to it",
-            angle.name, seconds
+            "; {} plays {} later than it did, so check titles and music that are not linked to it",
+            angle.name,
+            seconds(Micros(later))
         ))
     }
 
@@ -482,10 +593,12 @@ impl Shell {
         up: &LineUp,
         left_out: usize,
     ) -> String {
-        let names: Vec<String> = self
-            .multicam()
-            .map(|view| view.angles.into_iter().map(|angle| angle.name).collect())
-            .unwrap_or_default();
+        let view = self.multicam();
+        let names: Vec<String> = view
+            .iter()
+            .flat_map(|view| &view.angles)
+            .map(|angle| angle.name.clone())
+            .collect();
         let named = |wanted: &dyn Fn(usize) -> bool| -> Vec<&str> {
             (0..names.len().min(made.angles.len()))
                 .filter(|&angle| wanted(angle))
@@ -535,6 +648,19 @@ impl Shell {
                 ));
             }
         }
+        let heard = view.as_ref().and_then(|view| {
+            let mut angles = view.angles.iter();
+            angles.find(|angle| Some(&angle.id) == view.sound.as_ref())
+        });
+        if let Some(angle) = heard
+            && let Some(missing) = &angle.missing
+        {
+            said.push_str(&format!(
+                "; {} is the one heard, and it is silent {}",
+                angle.name,
+                missing.when()
+            ));
+        }
         match left_out {
             0 => {}
             1 => said.push_str("; 1 clip that cannot be an angle stayed"),
@@ -562,7 +688,7 @@ impl Shell {
             angles: multicam
                 .angles
                 .iter()
-                .map(|angle| angle_view(multicam, inside, angle))
+                .map(|angle| angle_view(draft, segment, multicam, inside, angle))
                 .collect(),
             sound: multicam.kept_sound(inside).map(|angle| angle.id.clone()),
             follow: multicam.follow,

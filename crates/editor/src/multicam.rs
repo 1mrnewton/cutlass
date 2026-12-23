@@ -405,7 +405,7 @@ pub fn multicam_angles(plan: &MulticamPlan, placed: &[PlacedTake]) -> Option<Pla
             continue;
         };
         let rank = (
-            sounding[index] >= longest / 2,
+            sounding[index] >= longest / 4 * 3,
             !takes[group[0]].picture,
             group.iter().all(|&one| placed[one].sure),
             !group.iter().any(|&one| placed[one].clips),
@@ -665,6 +665,19 @@ mod tests {
         let plan = multicam_plan(&draft, &ids(&["a1", "c1", "r1"])).unwrap();
         let made = multicam_angles(&plan, &[at(0), at(0), at(0)]).unwrap();
         assert_eq!(made.sound.as_deref(), Some("angle-1"));
+        // Nor does one that ran for little more than half of it.
+        let longest = plan.takes.iter().map(|take| take.range.duration.0).max();
+        let long = longest.unwrap() / 1_000_000;
+        let heard = |seconds: i64| {
+            let mut draft = draft.clone();
+            draft.tracks[2].segments[0] = clip("r1", "r", 0, seconds);
+            let plan = multicam_plan(&draft, &ids(&["a1", "c1", "r1"])).unwrap();
+            multicam_angles(&plan, &[at(0), at(0), at(0)])
+                .unwrap()
+                .sound
+        };
+        assert_eq!(heard(long * 3 / 5).as_deref(), Some("angle-1"));
+        assert_eq!(heard(long).as_deref(), Some("angle-3"));
     }
 
     #[test]

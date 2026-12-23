@@ -3,7 +3,6 @@ use serde_json::json;
 use super::*;
 use crate::id::MaterialId;
 use crate::materials::{MaterialAudio, MaterialVideo};
-use crate::time::TimeRange;
 
 /// Two cameras on video rows, a recorder on an audio row and a title row,
 /// in an inside where only camera 2 is known to have sound.
@@ -328,4 +327,31 @@ fn thousands_of_hostile_angles_are_decided_quickly() {
     let (drawn, _) = played(&material, Some("a5"));
     assert_eq!(drawn.len(), 20_004 - 1, "all but the empty angle's row");
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+#[test]
+fn an_angles_gaps_are_where_its_recording_was_not_running() {
+    let mut inside = inside();
+    let row = inside
+        .tracks
+        .iter_mut()
+        .find(|row| row.id.as_str() == "row-2");
+    let clips = [("late", 60, 20), ("early", 10, 30), ("over", 20, 5)];
+    row.unwrap().segments = clips
+        .map(|(id, start, long)| Segment::new(id, "two", TimeRange::new(start, long)))
+        .into();
+    let material = material();
+    let multicam = material.multicam.as_ref().unwrap();
+    let gaps = |id: &str, start: i64, long: i64| -> Vec<(i64, i64)> {
+        let within = TimeRange::new(start, long);
+        let gaps = multicam.gaps(&inside, id, &within);
+        gaps.iter().map(|gap| (gap.start.0, gap.end().0)).collect()
+    };
+    assert_eq!(gaps("a2", 0, 100), [(0, 10), (40, 60), (80, 100)]);
+    assert_eq!(gaps("a2", 15, 20), []);
+    assert_eq!(gaps("a2", 30, 20), [(40, 50)]);
+    assert_eq!(gaps("a2", 45, 10), [(45, 55)]);
+    assert_eq!(gaps("a2", 90, 10), [(90, 100)]);
+    assert_eq!(gaps("a1", 0, 100), []);
+    assert_eq!(gaps("gone", 0, 5), [(0, 5)]);
 }

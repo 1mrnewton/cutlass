@@ -7,7 +7,7 @@ name: check
 # Two sizes of run. The full run, every job below, is for main: a push to
 # it, a pull request into it, or a run by hand. A push to development and a
 # pull request into development run only lint and test, which make the
-# `rust` check; the desktop, Android and bench jobs wait for the pull
+# `rust` check; the desktop, Android, iPhone and bench jobs wait for the pull
 # request into main. A push to development saves the lint and test caches
 # its pull requests then restore.
 #
@@ -398,6 +398,49 @@ jobs:
           disable-animations: true
           working-directory: apps/android
           script: ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.scytheralpha.cutlass_android.ExportServiceTest
+
+  ios:
+    # The iPhone app: the Rust library and its Swift bindings are built as
+    # apps/ios/build-rust.sh builds them (the committed bindings must match),
+    # and Xcode builds the app for the simulator, unsigned: Release, which
+    # must hold no test code and must name in its privacy manifest what it
+    # uses, and Debug, whose own checks are Swift too. Nothing is run in a
+    # simulator. The project needs Xcode 27, so this runs on GitHub's
+    # `xcode-27` machine, as the `ios` job of release.yml does.
+    # Full runs only.
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main') }}
+    timeout-minutes: 90
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode version
+        run: xcodebuild -version
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Rust library and bindings
+        run: |
+          apps/ios/build-rust.sh
+          git diff --exit-code -- apps/ios/ios/Generated apps/ios/Rust/include
+      - name: Build for the simulator
+        # Arm only, as the Rust library is.
+        run: |
+          for configuration in Release Debug; do
+            xcodebuild build -quiet -project apps/ios/ios.xcodeproj -scheme ios \
+              -configuration "$configuration" -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath "$RUNNER_TEMP/ios" CODE_SIGNING_ALLOWED=NO ARCHS=arm64
+          done
+      - name: What the Release build holds
+        run: |
+          app="$RUNNER_TEMP/ios/Build/Products/Release-iphonesimulator/ios.app"
+          apps/ios/check-bench.sh "$app"
+          apps/ios/check-privacy.sh "$app"
 
   changes:
     # What a pull request changes decides what runs: `code` is false when it

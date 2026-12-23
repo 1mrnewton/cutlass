@@ -310,7 +310,7 @@ mod tests {
         let mut draft = with_compound();
         let mut captions = crate::track::Track::main("captions");
         captions.kind = crate::TrackType::Text;
-        for at in 0..20_000 {
+        for at in 0..50_000 {
             let id = format!("text{at}");
             let text = crate::materials::MaterialText::new(id.as_str());
             draft.materials.texts.push(text);

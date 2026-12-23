@@ -5233,6 +5233,97 @@ mod tests {
         assert_eq!(host.preview.reads(), 1);
     }
 
+    /// Play steps sixty times a second, and each step was drawn and shown,
+    /// though a 30 fps movie changes on every other one and a photo never.
+    #[test]
+    fn steps_that_come_to_the_same_picture_are_drawn_once_and_the_rest_as_before() {
+        use crate::screen::kept::Kept;
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut maker = roots.create();
+        let (_, mirrored) = two_stills(&mut maker);
+        maker.toggle_mirror(&mirrored).unwrap();
+        let movie = temp.path.join("made.mp4");
+        maker.export(&movie, 720, &mut |_, _| true).unwrap();
+
+        let mut host = roots.create();
+        let id = host.import(&movie).unwrap();
+        let clip = host.append(&id).unwrap();
+        let (screen, shown) = Kept::new(64, 64);
+        let missed = std::sync::Arc::clone(&screen.missed);
+        host.attach_screen(Some(Box::new(screen)));
+        let count = || shown.lock().unwrap().len();
+        let step = |index: i64| Micros(index * 1_000_000 / 60);
+
+        // A second across the cut to the mirrored half, two steps a frame.
+        let mut seen = Vec::new();
+        for index in 90..150 {
+            host.present(step(index)).unwrap();
+            assert!(!host.frame_pending());
+            seen.push(shown.lock().unwrap().last().cloned().unwrap());
+        }
+        let drawn = count();
+        assert!((2..=31).contains(&drawn), "{drawn} of 60 steps were drawn");
+        assert_ne!(seen.first(), seen.last(), "the mirrored half came");
+        // The view showed at every step what drawing that step shows.
+        for (index, seen) in (90..150).zip(&seen) {
+            host.preview.forget_the_view();
+            host.present(step(index)).unwrap();
+            assert_eq!(shown.lock().unwrap().last(), Some(seen), "step {index}");
+        }
+        assert_eq!(count(), drawn + 60);
+
+        // A picture the view lost is drawn on it again, once.
+        host.present(step(150)).unwrap();
+        let before = count();
+        missed.store(true, Ordering::SeqCst);
+        host.present(step(150)).unwrap();
+        host.present(step(150)).unwrap();
+        assert_eq!(count(), before + 1);
+
+        // What moves between the project's frames still moves on each step.
+        let presets = animation_presets();
+        let zoom = presets
+            .iter()
+            .find(|preset| preset.enter && preset.name == "Zoom In")
+            .unwrap();
+        let zoom = zoom.resource_id.clone();
+        host.set_animation(&clip, true, Some(zoom), Micros(1_000_000))
+            .unwrap();
+        let before = count();
+        for index in 10..20 {
+            host.present(step(index)).unwrap();
+        }
+        assert_eq!(count(), before + 10);
+    }
+
+    #[test]
+    fn a_photo_that_plays_is_drawn_once_and_a_detached_view_is_drawn_on_again() {
+        use crate::screen::kept::Kept;
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        two_stills(&mut host);
+        let (screen, shown) = Kept::new(16, 16);
+        host.attach_screen(Some(Box::new(screen)));
+        host.present(Micros(0)).unwrap();
+        host.play().unwrap();
+        for index in 1..60 {
+            host.present(Micros(index * 16_667)).unwrap();
+        }
+        assert!(host.is_playing());
+        assert_eq!(shown.lock().unwrap().len(), 1);
+        // Another view has nothing on it yet, and neither has one laid out
+        // anew.
+        let (screen, other) = Kept::new(16, 16);
+        host.attach_screen(Some(Box::new(screen)));
+        host.present(Micros(1_100_000)).unwrap();
+        assert_eq!(other.lock().unwrap().len(), 1);
+        host.resize_screen(32, 32);
+        host.present(Micros(1_100_000)).unwrap();
+        assert_eq!(other.lock().unwrap().len(), 2);
+    }
+
     #[test]
     fn the_frame_shows_the_imported_picture_no_larger_than_its_box_and_a_negative_time_is_refused()
     {

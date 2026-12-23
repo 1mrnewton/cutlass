@@ -2,6 +2,7 @@
 //! `CAMetalLayer` on Apple, an `ANativeWindow` on Android.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cutlass_render::{Canvas, RenderError, Renderer, wgpu};
 
@@ -39,6 +40,8 @@ impl View for cutlass_platform_android::NativeWindow {
 pub struct ViewScreen<V: View> {
     size: (u32, u32),
     waiting: Arc<Latest<Job>>,
+    /// The last picture taken from `waiting` did not come onto the view.
+    missed: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     _view: std::marker::PhantomData<fn() -> V>,
 }
@@ -66,6 +69,8 @@ impl<V: View> ViewScreen<V> {
     pub fn new(view: V, width: u32, height: u32) -> Option<Self> {
         let waiting = Arc::new(Latest::new());
         let taken = Arc::clone(&waiting);
+        let missed = Arc::new(AtomicBool::new(false));
+        let misses = Arc::clone(&missed);
         let thread = std::thread::Builder::new()
             .name("cutlass-present".to_owned())
             .spawn(move || {
@@ -77,13 +82,15 @@ impl<V: View> ViewScreen<V> {
                     view,
                 };
                 while let Some(job) = taken.take() {
-                    shower.show_kept_alive(&job);
+                    let shown = shower.show_kept_alive(&job);
+                    misses.store(!shown, Ordering::Release);
                 }
             })
             .ok()?;
         Some(Self {
             size: (width, height),
             waiting,
+            missed,
             thread: Some(thread),
             _view: std::marker::PhantomData,
         })
@@ -143,12 +150,14 @@ impl<V: View> Shower<V> {
     /// Show `job`, and stay alive whatever happens: a panic here would end
     /// the thread, and the view would show nothing new until the shell
     /// made it again. The surface is made again for the next picture.
-    fn show_kept_alive(&mut self, job: &Job) {
+    /// Returns whether the view took the picture.
+    fn show_kept_alive(&mut self, job: &Job) -> bool {
         let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.show(job)));
         if shown.is_err() {
             self.surface = None;
             self.configured = None;
         }
+        shown.unwrap_or(false)
     }
 
     /// Show `job`, trying again when the view was being set up while
@@ -156,8 +165,8 @@ impl<V: View> Shower<V> {
     /// thread while this one sets the surface up for a new size, and
     /// wgpu refuses a set-up that does not find the GPU idle. A picture
     /// given up on is not shown, though the editor thinks it is, so the
-    /// view would keep the one before.
-    fn show(&mut self, job: &Job) {
+    /// view would keep the one before. Returns whether it was shown.
+    fn show(&mut self, job: &Job) -> bool {
         let mut tries = 0;
         let outcome = loop {
             tries += 1;
@@ -170,13 +179,17 @@ impl<V: View> Shower<V> {
             }
         };
         match outcome {
-            Ok(()) => self.failed = None,
+            Ok(()) => {
+                self.failed = None;
+                true
+            }
             Err(error) => {
                 let error = error.to_string();
                 if self.failed.as_deref() != Some(error.as_str()) {
                     cutlass_logger::warn!("the preview was not shown: {error}");
                     self.failed = Some(error);
                 }
+                false
             }
         }
     }
@@ -366,6 +379,10 @@ impl<V: View> Screen for ViewScreen<V> {
         });
         Ok(())
     }
+
+    fn missed(&self) -> bool {
+        self.missed.load(Ordering::Acquire)
+    }
 }
 
 #[cfg(test)]
@@ -413,8 +430,15 @@ mod tests {
         let mut screen = ViewScreen::new(Faulty(Arc::clone(&asked)), 4, 4).unwrap();
 
         // The first picture panics on the screen's thread.
+        assert!(!screen.missed());
         screen.show(&renderer, &canvas).unwrap();
         assert_eq!(asked_until(&asked, 1), 1);
+        // The preview hears that it did not come onto the view.
+        let started = Instant::now();
+        while !screen.missed() && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(screen.missed());
         // The thread is still there for the next picture, and makes the
         // surface again for it.
         screen.show(&renderer, &canvas).unwrap();

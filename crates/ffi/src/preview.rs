@@ -64,6 +64,9 @@ pub struct Preview {
     screen_canvas: Option<Arc<Canvas>>,
     /// What the view shows, and the size it was drawn at.
     on_screen: Option<(Drawn, (u32, u32))>,
+    /// The layers of the picture the view shows. A step of play that comes
+    /// to the same ones draws nothing: see [`Self::present`].
+    view_layers: Option<FrameLayers>,
     /// Canvases read back, so a test sees the view's path reads none.
     #[cfg(test)]
     reads: u32,
@@ -92,6 +95,7 @@ impl Preview {
             screen: None,
             screen_canvas: None,
             on_screen: None,
+            view_layers: None,
             #[cfg(test)]
             reads: 0,
         }
@@ -111,6 +115,7 @@ impl Preview {
         self.cache.clear();
         self.last = None;
         self.on_screen = None;
+        self.view_layers = None;
         self.canvas = None;
         self.screen_canvas = None;
     }
@@ -128,12 +133,20 @@ impl Preview {
     /// drawn opens the clips it needs again.
     pub(crate) fn close_clips(&mut self) {
         self.cache.clear();
+        self.view_layers = None;
     }
 
     /// How many clips are open for the pictures now.
     #[cfg(test)]
     pub(crate) fn open_clips(&self) -> usize {
         self.cache.open_clips()
+    }
+
+    /// Draw the next picture whatever the view shows.
+    #[cfg(test)]
+    pub(crate) fn forget_the_view(&mut self) {
+        self.on_screen = None;
+        self.view_layers = None;
     }
 
     /// The readers playback mixes sound with.
@@ -201,6 +214,7 @@ impl Preview {
     pub fn set_screen(&mut self, screen: Option<Box<dyn Screen>>) {
         self.screen = screen;
         self.on_screen = None;
+        self.view_layers = None;
     }
 
     /// The attached view was laid out at `width` by `height` pixels.
@@ -210,6 +224,7 @@ impl Preview {
         {
             screen.resize(width, height);
             self.on_screen = None;
+            self.view_layers = None;
         }
     }
 
@@ -224,7 +239,10 @@ impl Preview {
     /// every clip's picture, as [`Self::frame`] does; otherwise as
     /// [`Self::playing_frame`]. Returns the size the canvas was drawn at.
     /// The same ask on the same view is not drawn again: the view still
-    /// shows it.
+    /// shows it. Neither is another time whose layers are the same, as when
+    /// play steps sixty times a second over a 30 fps movie or a photo: what
+    /// moves between two frames of the project still moves. A view that
+    /// missed its last picture is drawn on again.
     pub fn present(
         &mut self,
         session: &Session,
@@ -233,7 +251,11 @@ impl Preview {
         time: Micros,
         patient: bool,
     ) -> Result<(u32, u32), FfiError> {
-        let Some(target) = self.screen.as_ref().map(|screen| screen.size()) else {
+        let Some((target, missed)) = self
+            .screen
+            .as_ref()
+            .map(|screen| (screen.size(), screen.missed()))
+        else {
             return Err(FfiError::Frame {
                 reason: "no view is attached to show the picture on".to_owned(),
             });
@@ -244,6 +266,10 @@ impl Preview {
                 height: target.1,
             }));
         }
+        if missed {
+            self.on_screen = None;
+            self.view_layers = None;
+        }
         let key = self.key(session, time, Some(target))?;
         if patient
             && let Some((shown, size)) = &self.on_screen
@@ -253,8 +279,15 @@ impl Preview {
             return Ok(*size);
         }
         let (layers, stale) = self.layers(session, root, fonts, time, patient)?;
-        let renderer = self.open()?;
         let size = fitted((layers.width, layers.height), Some(target));
+        // Pictures are compared by their buffers first, which a clip shares
+        // from one step to the next, so this costs next to nothing.
+        if self.view_layers.as_ref() == Some(&layers) {
+            self.pending = stale;
+            self.on_screen = (!stale).then_some((key, size));
+            return Ok(size);
+        }
+        let renderer = self.open()?;
         let draw_timer = crate::timing::Timer::start(("preview", "draw"));
         draw_into(&renderer, &mut self.screen_canvas, &layers, size)?;
         drop(draw_timer);
@@ -266,11 +299,13 @@ impl Preview {
             }));
         };
         self.on_screen = None;
+        self.view_layers = None;
         let show_timer = crate::timing::Timer::start(("preview", "show on screen"));
         screen.show(&renderer, canvas).map_err(drawing)?;
         drop(show_timer);
         self.pending = stale;
         self.on_screen = (!stale).then_some((key, size));
+        self.view_layers = Some(layers);
         Ok(size)
     }
 

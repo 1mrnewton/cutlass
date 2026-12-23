@@ -42,6 +42,9 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
             } => {
                 let planes = match samples {
                     YuvSamples::Bytes(bytes) => Planes::packed(*width, *height, bytes)?,
+                    YuvSamples::Planar { bytes, layout } => {
+                        Planes::planar(*width, *height, bytes, *layout)?
+                    }
                     YuvSamples::Surface(surface) => Planes::surface(surface, *width, *height),
                 }
                 .with_tone(*tone);

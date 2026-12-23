@@ -37,7 +37,7 @@ use cutlass_engine::{
     ClockKind, DecodedFrame, DisplayQuarter, EngineError, ReaderFactory, VideoSource,
     decoded_picture, open_plan, segment_plan_from, segment_plan_in,
 };
-use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvMatrix, YuvTone};
+use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvLayout, YuvMatrix, YuvTone};
 use cutlass_model::{
     CAMERA_FRAME_MM, CAMERA_LENS_MM, CameraAt, Clip, Crop, Draft, DraftId, GroupPose,
     MaterialCanvas, MaterialRef, Micros, Segment, SegmentId, TimeRange, TrackAttribute,
@@ -2275,22 +2275,49 @@ struct GpuSamples {
     samples: YuvSamples,
 }
 
-/// The samples of a picture the GPU converts as the CPU does: 8-bit 4:2:0
-/// or a platform surface standing for it, whose matrix is BT.709 (or
-/// unnamed), BT.601 or BT.2020, in either range. `None` for every other
-/// picture: the CPU conversion reads its depth, chroma layout and matrix.
+/// The planes of a Y′CbCr picture the shader reads as they were decoded,
+/// or `None` for a layout it does not: GBR, grey and RGBA.
+fn yuv_layout(pixel: PixelFormat) -> Option<YuvLayout> {
+    let (half_width, half_height, bits) = match pixel {
+        PixelFormat::Yuv420p => (true, true, 8),
+        PixelFormat::Yuv420p10 => (true, true, 10),
+        PixelFormat::Yuv420p12 => (true, true, 12),
+        PixelFormat::Yuv422p => (true, false, 8),
+        PixelFormat::Yuv422p10 => (true, false, 10),
+        PixelFormat::Yuv422p12 => (true, false, 12),
+        PixelFormat::Yuv440p => (false, true, 8),
+        PixelFormat::Yuv440p10 => (false, true, 10),
+        PixelFormat::Yuv440p12 => (false, true, 12),
+        PixelFormat::Yuv444p => (false, false, 8),
+        PixelFormat::Yuv444p10 => (false, false, 10),
+        PixelFormat::Yuv444p12 => (false, false, 12),
+        _ => return None,
+    };
+    Some(YuvLayout {
+        half_width,
+        half_height,
+        bits,
+    })
+}
+
+/// The samples of a picture the GPU converts as the CPU does: planar
+/// Y′CbCr of any chroma layout and depth decoded here, or a platform
+/// surface, whose matrix is BT.709 (or unnamed), BT.601 or BT.2020, in
+/// either range. `None` for every other picture, which the CPU converts:
+/// at 4K that takes most of a second, on the thread that draws.
 fn gpu_samples(frame: DecodedFrame) -> Option<GpuSamples> {
     match frame {
         DecodedFrame::Coded {
             width,
             height,
-            pixel: PixelFormat::Yuv420p,
+            pixel,
             primaries,
             transfer,
             matrix,
             range,
             bytes,
         } => {
+            let layout = yuv_layout(pixel)?;
             let matrix = match Matrix::from_matrix(matrix).ok()? {
                 Matrix::Identity => return None,
                 named => named,
@@ -2302,7 +2329,11 @@ fn gpu_samples(frame: DecodedFrame) -> Option<GpuSamples> {
                 transfer,
                 matrix,
                 full_range: range == ColorRange::Full,
-                samples: YuvSamples::Bytes(bytes),
+                samples: if layout == YuvLayout::YUV420 {
+                    YuvSamples::Bytes(bytes)
+                } else {
+                    YuvSamples::Planar { bytes, layout }
+                },
             })
         }
         DecodedFrame::Surface {
@@ -2328,7 +2359,7 @@ fn gpu_samples(frame: DecodedFrame) -> Option<GpuSamples> {
                 samples: YuvSamples::Surface(surface),
             })
         }
-        DecodedFrame::Coded { .. } | DecodedFrame::Platform { .. } | DecodedFrame::Still(_) => None,
+        DecodedFrame::Platform { .. } | DecodedFrame::Still(_) => None,
     }
 }
 
@@ -4137,8 +4168,30 @@ mod tests {
             };
             assert_eq!(tone.matrix, shader);
         }
-        // A matrix the shader has no weights for, another depth or chroma
-        // layout, and GBR planes: the CPU conversion draws those.
+        // Other depths and chroma layouts go up as they were decoded.
+        for (pixel, half_width, half_height, bits) in [
+            (PixelFormat::Yuv420p10, true, true, 10),
+            (PixelFormat::Yuv420p12, true, true, 12),
+            (PixelFormat::Yuv422p, true, false, 8),
+            (PixelFormat::Yuv422p10, true, false, 10),
+            (PixelFormat::Yuv440p, false, true, 8),
+            (PixelFormat::Yuv444p, false, false, 8),
+            (PixelFormat::Yuv444p12, false, false, 12),
+        ] {
+            let frame = coded(pixel, ColorMatrix::Bt2020, ColorRange::Limited);
+            let gpu = gpu_samples(frame).expect("taken");
+            let YuvSamples::Planar { layout, .. } = gpu.samples else {
+                panic!("{pixel:?} is not planar");
+            };
+            assert_eq!(
+                (layout.half_width, layout.half_height, layout.bits),
+                (half_width, half_height, bits),
+                "{pixel:?}"
+            );
+            assert_eq!(Some(layout.chroma(6, 4)), pixel.chroma_wh(6, 4));
+        }
+        // A matrix the shader has no weights for, and GBR planes: the CPU
+        // conversion draws those.
         for (pixel, matrix, range) in [
             (
                 PixelFormat::Yuv420p,
@@ -4151,13 +4204,8 @@ mod tests {
                 ColorRange::Full,
             ),
             (
-                PixelFormat::Yuv420p10,
-                ColorMatrix::Bt709,
-                ColorRange::Limited,
-            ),
-            (
-                PixelFormat::Yuv444p,
-                ColorMatrix::Bt709,
+                PixelFormat::Yuv444p10,
+                ColorMatrix::Ycgco,
                 ColorRange::Limited,
             ),
             (PixelFormat::Gbrp, ColorMatrix::Identity, ColorRange::Full),

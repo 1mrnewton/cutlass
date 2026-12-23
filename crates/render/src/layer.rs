@@ -9,14 +9,15 @@
 //! 2. picture to the oriented source (crop). Outside it is transparent.
 //! 3. oriented source to the stored texture (a quarter turn).
 //!
-//! Texels are fetched, not filtered. RGBA sources are premultiplied. A 4:2:0
-//! source is converted with limited-range BT.709 and then its [`YuvTone`],
+//! Texels are fetched, not filtered. RGBA sources are premultiplied. A
+//! Y′CbCr source, of any chroma layout at 8, 10 or 12 bits, is converted
+//! with the range and matrix of its [`YuvTone`] and then the rest of it,
 //! the conversion the CPU path applies, and has an alpha of one. Opacity
 //! scales the premultiplied color.
 
 use cutlass_decode::Surface;
 use cutlass_effects::Step;
-use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvMatrix, YuvTone};
+use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvLayout, YuvMatrix, YuvTone};
 
 use crate::pool::{Bind, Pool, TextureKey};
 use crate::{CANVAS_FORMAT, RenderError};
@@ -29,7 +30,7 @@ pub struct Rgba<'a> {
     pub bytes: &'a [u8],
 }
 
-/// One 8-bit plane, row by row with no padding.
+/// One plane, row by row with no padding.
 #[derive(Clone, Copy, Debug)]
 pub struct Plane<'a> {
     pub width: u32,
@@ -37,14 +38,15 @@ pub struct Plane<'a> {
     pub bytes: &'a [u8],
 }
 
-/// Where one 4:2:0 picture's samples are.
+/// Where one Y′CbCr picture's samples are.
 #[derive(Clone, Copy, Debug)]
 pub enum PlaneSource<'a> {
-    /// Y, U, and V planes. Chroma is half size, rounded down.
+    /// Y, U, and V planes stored as `layout` says.
     Packed {
         y: Plane<'a>,
         u: Plane<'a>,
         v: Plane<'a>,
+        layout: YuvLayout,
     },
     /// A platform GPU buffer of `width` by `height`. The renderer's
     /// [`SurfaceImport`](crate::SurfaceImport) samples it in place; without
@@ -56,7 +58,7 @@ pub enum PlaneSource<'a> {
     },
 }
 
-/// One 4:2:0 picture. `tone` names its range and matrix and what follows
+/// One Y′CbCr picture. `tone` names its range and matrix and what follows
 /// the matrix.
 #[derive(Clone, Copy, Debug)]
 pub struct Planes<'a> {
@@ -88,6 +90,44 @@ impl<'a> Planes<'a> {
                 y: plane(width, height, y),
                 u: plane(cw, ch, u),
                 v: plane(cw, ch, v),
+                layout: YuvLayout::YUV420,
+            },
+            tone: YuvTone::NONE,
+        })
+    }
+
+    /// Split packed Y, then U, then V stored as `layout` says, as the
+    /// decoders write every other chroma layout and depth.
+    pub fn planar(
+        width: u32,
+        height: u32,
+        bytes: &'a [u8],
+        layout: YuvLayout,
+    ) -> Result<Self, RenderError> {
+        let (cw, ch) = layout.chroma(width, height);
+        let size = |width: u32, height: u32| {
+            width as usize * height as usize * layout.sample_bytes() as usize
+        };
+        let (luma, chroma) = (size(width, height), size(cw, ch));
+        if bytes.len() != luma + 2 * chroma || chroma == 0 {
+            return Err(RenderError::Bytes {
+                expected: luma + 2 * chroma,
+                actual: bytes.len(),
+            });
+        }
+        let (y, rest) = bytes.split_at(luma);
+        let (u, v) = rest.split_at(chroma);
+        let plane = |width, height, bytes| Plane {
+            width,
+            height,
+            bytes,
+        };
+        Ok(Self {
+            source: PlaneSource::Packed {
+                y: plane(width, height, y),
+                u: plane(cw, ch, u),
+                v: plane(cw, ch, v),
+                layout,
             },
             tone: YuvTone::NONE,
         })
@@ -250,11 +290,14 @@ pub enum Layer<'a> {
 }
 
 /// A layer's textures once uploaded: three views (the same one three times
-/// for RGBA), the source size, and whether it is 4:2:0.
+/// for RGBA), the source size, and whether it is Y′CbCr.
 pub(crate) struct Uploaded {
     pub(crate) views: [wgpu::TextureView; 3],
     pub(crate) size: (u32, u32),
     pub(crate) yuv: bool,
+    /// How a Y′CbCr picture's textures are stored. Interleaved ones are
+    /// read as [`YuvLayout::YUV420`].
+    pub(crate) layout: YuvLayout,
     pub(crate) tone: YuvTone,
     /// Chroma is one two-channel texture, Cb in red and Cr in green.
     pub(crate) interleaved: bool,
@@ -263,7 +306,7 @@ pub(crate) struct Uploaded {
 const SHADER: &str = include_str!("../shaders/layer.wgsl");
 
 /// Bytes in [`SHADER`]'s `Params`.
-const PARAMS: u64 = 13 * 16;
+const PARAMS: u64 = 14 * 16;
 
 pub(crate) struct Pipelines {
     pipeline: wgpu::RenderPipeline,
@@ -376,6 +419,7 @@ impl Pipelines {
             views: [view.clone(), view.clone(), view],
             size: (rgba.width, rgba.height),
             yuv: false,
+            layout: YuvLayout::YUV420,
             tone: YuvTone::NONE,
             interleaved: false,
         })
@@ -398,13 +442,14 @@ impl Pipelines {
                 ],
                 size: picture.size(),
                 yuv: false,
+                layout: YuvLayout::YUV420,
                 tone: YuvTone::NONE,
                 interleaved: false,
             }),
         }
     }
 
-    /// Upload the three planes of a 4:2:0 picture, or import its surface
+    /// Upload the three planes of a Y′CbCr picture, or import its surface
     /// through `import`. A surface that does not import is copied out and
     /// uploaded.
     pub(crate) fn upload_planes(
@@ -414,8 +459,8 @@ impl Pipelines {
         planes: &Planes<'_>,
         import: Option<&crate::SurfaceImport>,
     ) -> Result<Uploaded, RenderError> {
-        let (y, u, v) = match planes.source {
-            PlaneSource::Packed { y, u, v } => (y, u, v),
+        let (y, u, v, layout) = match planes.source {
+            PlaneSource::Packed { y, u, v, layout } => (y, u, v, layout),
             PlaneSource::Surface {
                 surface,
                 width,
@@ -430,6 +475,7 @@ impl Pipelines {
                         views: [view(&luma), chroma.clone(), chroma],
                         size: (width, height),
                         yuv: true,
+                        layout: YuvLayout::YUV420,
                         tone: planes.tone,
                         interleaved: true,
                     });
@@ -442,13 +488,20 @@ impl Pipelines {
                 return Self::upload_planes(pool, device, queue, &packed, None);
             }
         };
-        let plane = |plane: &Plane<'_>| {
-            upload(pool, device, queue, *plane, wgpu::TextureFormat::R8Unorm, 1)
+        // A wide sample's low byte is in red and its high one in green: a
+        // 16-bit format would need a feature not every GPU has.
+        let texel = layout.sample_bytes();
+        let format = if texel == 2 {
+            wgpu::TextureFormat::Rg8Unorm
+        } else {
+            wgpu::TextureFormat::R8Unorm
         };
+        let plane = |plane: &Plane<'_>| upload(pool, device, queue, *plane, format, texel);
         Ok(Uploaded {
             views: [plane(&y)?, plane(&u)?, plane(&v)?],
             size: (y.width, y.height),
             yuv: true,
+            layout,
             tone: planes.tone,
             interleaved: false,
         })
@@ -499,7 +552,10 @@ impl Pipelines {
             let r = adapt[index];
             [r[0] as f32, r[1] as f32, r[2] as f32, flag]
         };
-        let values: [[f32; 4]; 13] = [
+        let layout = uploaded.layout;
+        let per_chroma = |halved: bool| if halved { 2.0 } else { 1.0 };
+        let codes = f32::from(1_u16 << layout.bits.clamp(8, 12));
+        let values: [[f32; 4]; 14] = [
             projective_row(placement.to_picture, 0),
             projective_row(placement.to_picture, 1),
             row(placement.to_oriented, 0),
@@ -539,6 +595,12 @@ impl Pipelines {
             ),
             adapt_row(2, if tone.full_range { 1.0 } else { 0.0 }),
             projective_row(placement.to_picture, 2),
+            [
+                per_chroma(layout.half_width),
+                per_chroma(layout.half_height),
+                codes / 256.0,
+                codes - 1.0,
+            ],
         ];
         let mut bytes = Vec::with_capacity(PARAMS as usize);
         for value in values.iter().flatten() {

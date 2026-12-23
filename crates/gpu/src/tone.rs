@@ -1,4 +1,4 @@
-//! How a shader turns a 4:2:0 sample into the working RGB the CPU path
+//! How a shader turns a Y′CbCr sample into the working RGB the CPU path
 //! makes from it.
 //!
 //! This is data only. The color crate decides the values. A shader
@@ -19,7 +19,7 @@ pub enum ToneCurve {
     Pq,
 }
 
-/// The Y′CbCr matrix a 4:2:0 sample goes through.
+/// The Y′CbCr matrix a sample goes through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum YuvMatrix {
     #[default]
@@ -40,13 +40,49 @@ impl YuvMatrix {
     }
 }
 
+/// How a planar Y′CbCr picture is stored: how many luma pixels one chroma
+/// sample covers each way, and the bits of a sample. Above eight a sample
+/// is two bytes, the low one first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct YuvLayout {
+    /// Chroma has half the columns.
+    pub half_width: bool,
+    /// Chroma has half the rows.
+    pub half_height: bool,
+    /// 8, 10 or 12.
+    pub bits: u8,
+}
+
+impl YuvLayout {
+    /// 8-bit 4:2:0.
+    pub const YUV420: Self = Self {
+        half_width: true,
+        half_height: true,
+        bits: 8,
+    };
+
+    /// The size of each chroma plane of a `width` by `height` picture. An
+    /// odd edge keeps a sample for its last column or row.
+    #[must_use]
+    pub fn chroma(self, width: u32, height: u32) -> (u32, u32) {
+        let half = |edge: u32, halved| if halved { edge.div_ceil(2) } else { edge };
+        (half(width, self.half_width), half(height, self.half_height))
+    }
+
+    /// The bytes of one sample.
+    #[must_use]
+    pub fn sample_bytes(self) -> u32 {
+        if self.bits > 8 { 2 } else { 1 }
+    }
+}
+
 /// The range and matrix of a Y′CbCr sample, and the per-sample transfer
 /// and gamut step after the matrix.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct YuvTone {
     /// The matrix the samples are coded with.
     pub matrix: YuvMatrix,
-    /// The samples use the whole range of a byte, not studio swing.
+    /// The samples use the whole range of their bits, not studio swing.
     pub full_range: bool,
     pub source: ToneCurve,
     pub dest: ToneCurve,

@@ -1,6 +1,6 @@
 //! A frame as layers a GPU compositor draws, instead of composed pixels.
 //!
-//! A video clip with no effect is a decoded 4:2:0 picture and the maps that
+//! A video clip with no effect is a decoded Y′CbCr picture and the maps that
 //! place it, so the GPU converts and places it. Every other layer, and a
 //! clip the GPU path does not cover, is premultiplied RGBA from the CPU
 //! path. A recipe effect is a layer of its own that the GPU runs over the
@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use cutlass_decode::Surface;
 use cutlass_effects::{BlendMode, CanvasMasks, Colour, Lighting, Step, TransitionKind};
-use cutlass_gpu::{Affine, Placement, YuvTone};
+use cutlass_gpu::{Affine, Placement, YuvLayout, YuvTone};
 use cutlass_picture::CpuBytes;
 
 /// The pixels one layer draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum GpuSource {
-    /// 8-bit 4:2:0 in the range and matrix `tone` names, then its
+    /// Y′CbCr in the range and matrix `tone` names, then its
     /// transfer step, as the CPU conversion does.
     Yuv {
         width: u32,
@@ -364,11 +364,17 @@ pub struct SelectionCut {
     pub frame: cutlass_effects::MaskFrame,
 }
 
-/// Where a 4:2:0 layer's samples are.
+/// Where a Y′CbCr layer's samples are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum YuvSamples {
-    /// Packed Y, then U, then V.
+    /// Packed Y, then U, then V, 8-bit 4:2:0.
     Bytes(Arc<Vec<u8>>),
+    /// Packed Y, then U, then V, as `layout` says: another chroma layout,
+    /// or wider samples.
+    Planar {
+        bytes: Arc<Vec<u8>>,
+        layout: YuvLayout,
+    },
     /// A platform GPU buffer. A renderer that cannot import it draws the
     /// bytes the surface copies out.
     Surface(Surface),

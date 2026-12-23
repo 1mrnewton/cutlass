@@ -186,6 +186,8 @@ pub enum SheetEnd {
 const SHEET_HEAD: f32 = 52.0;
 const SHEET_FOOT: f32 = 64.0;
 const SHEET_PAD: f32 = 32.0;
+/// The space over the question in a sheet's foot.
+const SHEET_QUESTION_TOP: f32 = 14.0;
 
 /// A settings sheet: a centered title with the close dot on its left, a
 /// scrolling body, and a foot with Cancel and `confirm`. Escape cancels.
@@ -196,6 +198,32 @@ pub fn sheet<R>(
     confirm: &str,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, SheetEnd) {
+    let foot = SheetFoot {
+        confirm,
+        ready: true,
+        question: None,
+    };
+    sheet_with_foot(ui, title, width, foot, add)
+}
+
+/// The foot of a sheet, which stays in view however long the body is.
+pub struct SheetFoot<'a> {
+    /// The confirm button's words.
+    pub confirm: &'a str,
+    /// Whether confirm can be pressed now.
+    pub ready: bool,
+    /// What confirm would do that needs saying first, over the buttons.
+    pub question: Option<&'a str>,
+}
+
+/// A [`sheet`] whose foot says more than its confirm button's words.
+pub fn sheet_with_foot<R>(
+    ui: &mut Ui,
+    title: &str,
+    width: f32,
+    foot: SheetFoot<'_>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, SheetEnd) {
     let screen = ui.max_rect();
     scrim(ui, title);
     // The height the sheet took last frame centers it; the first frame
@@ -203,7 +231,19 @@ pub fn sheet<R>(
     let id = egui::Id::unique(("sheet", title));
     let last: f32 = ui.data(|data| data.get_temp(id)).unwrap_or(480.0);
     let width = width.min(screen.width() - 32.0);
-    let room = (screen.height() - 32.0).max(SHEET_HEAD + SHEET_FOOT + 80.0);
+    let question = foot.question.map(|question| {
+        ui.painter().layout(
+            question.to_owned(),
+            FontId::proportional(tokens::TYPE_SIZE),
+            tokens::TEXT,
+            width - 2.0 * SHEET_PAD,
+        )
+    });
+    let asked = question
+        .as_ref()
+        .map_or(0.0, |question| question.size().y + SHEET_QUESTION_TOP);
+    let foot_height = SHEET_FOOT + asked;
+    let room = (screen.height() - 32.0).max(SHEET_HEAD + foot_height + 80.0);
     let height = last.min(room);
     let origin = egui::pos2(
         screen.center().x - width * 0.5,
@@ -256,7 +296,7 @@ pub fn sheet<R>(
                 if close_response.clicked() {
                     end = SheetEnd::Cancel;
                 }
-                let scroll_room = room - SHEET_HEAD - SHEET_FOOT;
+                let scroll_room = room - SHEET_HEAD - foot_height;
                 let body_top = head.bottom();
                 let mut inner = None;
                 ui.scope_builder(
@@ -287,12 +327,12 @@ pub fn sheet<R>(
                     },
                 );
                 let body_bottom = ui.min_rect().bottom().min(body_top + scroll_room);
-                let foot = Rect::from_min_size(
+                let under = Rect::from_min_size(
                     egui::pos2(rect.left(), body_bottom),
-                    Vec2::new(width, SHEET_FOOT),
+                    Vec2::new(width, foot_height),
                 );
                 ui.painter().rect_filled(
-                    foot,
+                    under,
                     CornerRadius {
                         nw: 0,
                         ne: 0,
@@ -301,11 +341,16 @@ pub fn sheet<R>(
                     },
                     tokens::DIALOG_HEAD,
                 );
+                if let Some(question) = question {
+                    let at = under.left_top() + Vec2::new(SHEET_PAD, SHEET_QUESTION_TOP);
+                    ui.painter().galley(at, question, tokens::TEXT);
+                }
+                let buttons = under.with_min_y(under.top() + asked);
                 let save = Rect::from_min_size(
-                    foot.right_center() + Vec2::new(-24.0 - 88.0, -17.0),
+                    buttons.right_center() + Vec2::new(-24.0 - 88.0, -17.0),
                     Vec2::new(88.0, 34.0),
                 );
-                if accent_button(ui, save, confirm).clicked() {
+                if accent_button(ui, save, foot.confirm, foot.ready).clicked() {
                     end = SheetEnd::Confirm;
                 }
                 let cancel = Rect::from_min_size(
@@ -315,7 +360,7 @@ pub fn sheet<R>(
                 if quiet_button(ui, cancel, "Cancel").clicked() {
                     end = SheetEnd::Cancel;
                 }
-                let used = foot.bottom() - rect.top();
+                let used = under.bottom() - rect.top();
                 ui.painter().set(
                     body,
                     egui::Shape::rect_filled(
@@ -344,17 +389,29 @@ pub fn sheet<R>(
 /// Name a button this file paints itself, so a screen reader reads it and
 /// a test finds it.
 fn named_button(response: &egui::Response, label: &str) {
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    named_button_when(response, label, true);
 }
 
-/// The filled accent button, the sheet's confirm.
-fn accent_button(ui: &mut Ui, rect: Rect, label: &str) -> egui::Response {
-    let response = ui.allocate_rect(rect, Sense::click());
-    named_button(&response, label);
-    let fill = if response.hovered() {
-        tokens::BUTTON.gamma_multiply(0.88)
+fn named_button_when(response: &egui::Response, label: &str, enabled: bool) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+}
+
+/// The filled accent button, the sheet's confirm. Not `ready`, it is faint
+/// and takes no click.
+fn accent_button(ui: &mut Ui, rect: Rect, label: &str, ready: bool) -> egui::Response {
+    let sense = if ready {
+        Sense::click()
     } else {
-        tokens::BUTTON
+        Sense::hover()
+    };
+    let response = ui.allocate_rect(rect, sense);
+    named_button_when(&response, label, ready);
+    let (fill, ink) = if !ready {
+        (tokens::RAISED, tokens::FAINT)
+    } else if response.hovered() {
+        (tokens::BUTTON.gamma_multiply(0.88), tokens::BUTTON_INK)
+    } else {
+        (tokens::BUTTON, tokens::BUTTON_INK)
     };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(tokens::EXPORT_RADIUS), fill);
@@ -363,7 +420,7 @@ fn accent_button(ui: &mut Ui, rect: Rect, label: &str) -> egui::Response {
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(14.0),
-        tokens::BUTTON_INK,
+        ink,
     );
     response
 }

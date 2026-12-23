@@ -11510,6 +11510,9 @@ fn lane_color(kind: &cutlass_model::TrackType) -> Color32 {
     }
 }
 
+/// How wide the Export sheet is.
+const EXPORT_WIDTH: f32 = 520.0;
+
 fn export_dialog(
     shell: &mut Shell,
     ui: &mut Ui,
@@ -11522,40 +11525,33 @@ fn export_dialog(
         view.export.audio.ceiling = draft.mastering.ceiling;
         view.export.audio.loudness = draft.mastering.loudness;
     }
-    let ((), closed) = widgets::dialog(ui, "Export", |ui| {
-        ui.horizontal(|ui| {
-            ui.add_space(16.0);
-            ui.vertical(|ui| {
-                export_choices(shell, ui, view);
-                let audio = view.export.audio;
-                if let Err(error) = shell.set_mastering(audio.ceiling, audio.loudness) {
-                    shell.notice_error(&error);
-                }
-                ui.add_space(8.0);
-                if let Some(taken) = replace_asked(view) {
-                    ui.label(format!("Replace {}?", taken.display()));
-                }
-                let busy = shell.job().is_some();
-                if ui
-                    .add_enabled(!busy, ui::Button::primary("Export"))
-                    .clicked()
-                {
-                    if view.export_path.is_empty() {
-                        let name = shell
-                            .draft()
-                            .map_or_else(String::new, |draft| draft.name.clone());
-                        view.dialogs
-                            .save_export(parent, &name, export_extension(view));
-                    } else {
-                        start_export(shell, view);
-                    }
-                }
-            });
-        });
+    let question = replace_asked(view).map(|taken| format!("Replace {}?", taken.display()));
+    let foot = widgets::SheetFoot {
+        confirm: "Export",
+        ready: shell.job().is_none(),
+        question: question.as_deref(),
+    };
+    let ((), end) = widgets::sheet_with_foot(ui, "Export", EXPORT_WIDTH, foot, |ui| {
+        export_choices(shell, ui, view);
+        let audio = view.export.audio;
+        if let Err(error) = shell.set_mastering(audio.ceiling, audio.loudness) {
+            shell.notice_error(&error);
+        }
     });
-    if closed {
-        view.export_open = false;
-        forget_export_place(view);
+    match end {
+        widgets::SheetEnd::Open => {}
+        widgets::SheetEnd::Cancel => {
+            view.export_open = false;
+            forget_export_place(view);
+        }
+        widgets::SheetEnd::Confirm if view.export_path.is_empty() => {
+            let name = shell
+                .draft()
+                .map_or_else(String::new, |draft| draft.name.clone());
+            view.dialogs
+                .save_export(parent, &name, export_extension(view));
+        }
+        widgets::SheetEnd::Confirm => start_export(shell, view),
     }
 }
 
@@ -23160,6 +23156,128 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    /// The Export sheet in a window of each size, drawn until it settles.
+    fn export_harness<'a>(
+        name: &str,
+        window: Vec2,
+        set: impl FnOnce(&mut ViewState),
+    ) -> (
+        egui_kittest::Harness<'a, (Shell, ViewState)>,
+        std::path::PathBuf,
+    ) {
+        let (shell, temp) = open_span(name, 1_000_000);
+        let mut view = ViewState::new();
+        view.export_open = true;
+        set(&mut view);
+        let builder = egui_kittest::Harness::builder().with_size(window);
+        let builder = if std::env::var_os("CUTLASS_RENDER_DIR").is_some() {
+            builder.wgpu()
+        } else {
+            builder
+        };
+        let mut harness = builder.build_ui_state(
+            |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+            (shell, view),
+        );
+        harness.run_steps(4);
+        (harness, temp)
+    }
+
+    /// Keep a picture of the window where `CUTLASS_RENDER_DIR` says.
+    fn keep_picture(harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str) {
+        let Some(dir) = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = window_image(harness);
+        image.save(dir.join(format!("{name}.png"))).unwrap();
+    }
+
+    /// Export's own button is in the window without a scroll, whatever the
+    /// window's size and however much the sheet holds.
+    #[test]
+    fn the_export_button_is_in_view_in_every_window() {
+        use egui_kittest::kittest::Queryable as _;
+        for window in [
+            Vec2::new(1100.0, 700.0),
+            Vec2::new(1280.0, 800.0),
+            Vec2::new(1440.0, 900.0),
+            Vec2::new(1920.0, 1080.0),
+        ] {
+            let (mut harness, temp) = export_harness("export-foot", window, |view| {
+                view.export.gif = Some(crate::shell::GifExport::default());
+                view.export.captions = Some(cutlass_export::SidecarKind::Srt);
+            });
+            keep_picture(&mut harness, &format!("export-{}", window.x));
+            // The one in the project bar comes first.
+            let button = harness
+                .query_all_by_label("Export")
+                .map(|node| node.rect())
+                .last()
+                .expect("an Export button");
+            assert!(
+                button.bottom() <= window.y - 16.0,
+                "{window:?}: the button is at {button:?}"
+            );
+            harness.hover_at(button.center());
+            harness.event(egui::Event::PointerButton {
+                pos: button.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.state_mut().1.export_path = temp.join("cut.mp4").display().to_string();
+            harness.event(egui::Event::PointerButton {
+                pos: button.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(2);
+            let (shell, view) = harness.state_mut();
+            assert!(!view.export_open, "{window:?}: {}", shell.notice());
+            shell.stop_job(std::time::Duration::from_secs(60));
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+    }
+
+    /// The question about a file in the way is over the button that says
+    /// yes to it, and while a job runs the button takes no click.
+    #[test]
+    fn the_export_foot_asks_before_it_replaces_a_file() {
+        use egui_kittest::kittest::Queryable as _;
+        let window = Vec2::new(1100.0, 700.0);
+        let (mut harness, temp) = export_harness("export-ask", window, |_| {});
+        let taken = temp.join("a cut with a long name, so its question takes two lines.mp4");
+        std::fs::write(&taken, b"an earlier export").unwrap();
+        {
+            let (shell, view) = harness.state_mut();
+            view.export_path = taken.display().to_string();
+            start_export(shell, view);
+        }
+        harness.run_steps(4);
+        keep_picture(&mut harness, "export-replace");
+        let button = harness
+            .query_all_by_label("Export")
+            .map(|node| node.rect())
+            .last()
+            .expect("an Export button");
+        let question = harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("Replace ") => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .expect("the question");
+        assert!(question.bottom() <= button.top(), "{question:?} {button:?}");
+        assert!(button.bottom() <= window.y - 16.0, "{button:?}");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     #[test]
     fn the_export_dialog_writes_a_movie_as_a_job_and_offers_its_folder() {
         let (mut shell, temp) = open_span("movie", 1_000_000);
@@ -23212,25 +23330,6 @@ mod tests {
         ] {
             assert!(text.contains(label), "the dialog has no {label}");
         }
-        // On a window this short the dialog's foot, with its Export
-        // button, is scrolled into view.
-        let middle = Pos2::new(640.0, 500.0);
-        frame(
-            &mut shell,
-            &mut view,
-            vec![egui::Event::PointerMoved(middle)],
-        );
-        frame(
-            &mut shell,
-            &mut view,
-            vec![egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -2000.0),
-                modifiers: egui::Modifiers::default(),
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-            }],
-        );
         let output = frame(&mut shell, &mut view, Vec::new());
         let export = last_text_pos(&output, "Export").expect("an Export button");
         for events in click(export) {

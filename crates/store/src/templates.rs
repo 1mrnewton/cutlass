@@ -1064,6 +1064,175 @@ mod tests {
         assert!(!holds(&files_under(&template), "inner-unused"));
     }
 
+    /// Put into the draft of the folder at `path` what editing leaves
+    /// behind without a clip: a compound clip deleted from the timeline,
+    /// whose record stays with the clip inside it, here over a file in
+    /// the project and one linked from `outside`; a compound that is
+    /// played, holding one that is not; and a video with the sound taken
+    /// from it, both clips deleted.
+    fn leave_dead_materials(path: &Path, outside: &Path) {
+        use cutlass_model::{MaterialAudio, MaterialDraft};
+
+        let resources = path.join("Resources");
+        fs::write(resources.join("private-b.mp4"), b"COMPOUND-BYTES").unwrap();
+        fs::write(resources.join("private-deep.mp4"), b"DEEP-BYTES").unwrap();
+        fs::write(resources.join("private-a.mp4"), b"SOUNDED-BYTES").unwrap();
+        fs::write(resources.join("played-inside.mp4"), b"inside").unwrap();
+        let compound = |id: &str, clips: &[(&str, String)]| {
+            let mut inner = Draft::empty(format!("{id}-inside"));
+            for (place, (material, file)) in clips.iter().enumerate() {
+                let mut video = MaterialVideo::new(*material);
+                video.path.clone_from(file);
+                inner.materials.videos.push(video);
+                inner.tracks[0].segments.push(Segment::new(
+                    format!("{id}-{place}"),
+                    *material,
+                    TimeRange::new(0, 1_000_000),
+                ));
+            }
+            MaterialDraft {
+                id: id.into(),
+                kind: "combination".to_owned(),
+                draft: Some(Box::new(inner)),
+                ..MaterialDraft::default()
+            }
+        };
+        let mut folder = Folder::read(path).unwrap();
+        let draft = &mut folder.draft;
+        // The deleted compound: its material stays at both depths.
+        let files = [
+            ("m-private-b", "Resources/private-b.mp4".to_owned()),
+            ("m-outside", outside.display().to_string()),
+        ];
+        for (id, file) in &files {
+            let mut video = MaterialVideo::new(*id);
+            video.path.clone_from(file);
+            draft.materials.videos.push(video);
+        }
+        draft.materials.drafts.push(compound("cmp-dead", &files));
+        // A played compound that holds a deleted one.
+        let mut played = compound(
+            "cmp-played",
+            &[("m-inside", "Resources/played-inside.mp4".to_owned())],
+        );
+        played
+            .draft
+            .as_mut()
+            .unwrap()
+            .materials
+            .drafts
+            .push(compound(
+                "cmp-deep",
+                &[("m-deep", "Resources/private-deep.mp4".to_owned())],
+            ));
+        draft.materials.drafts.push(played);
+        draft.tracks[0].segments.push(Segment::new(
+            "nested",
+            "cmp-played",
+            TimeRange::new(2_000_000, 1_000_000),
+        ));
+        // A video and the sound taken from it, which names it.
+        let mut sounded = MaterialVideo::new("m-private-a");
+        sounded.path = "Resources/private-a.mp4".to_owned();
+        draft.materials.videos.push(sounded);
+        draft.materials.audios.push(MaterialAudio {
+            id: "m-private-a-sound".into(),
+            path: "Resources/private-a.mp4".to_owned(),
+            kind: "video_original_sound".to_owned(),
+            video_id: "m-private-a".into(),
+            ..MaterialAudio::default()
+        });
+        folder.save(path).unwrap();
+    }
+
+    const DEAD: [&str; 12] = [
+        "COMPOUND-BYTES",
+        "DEEP-BYTES",
+        "SOUNDED-BYTES",
+        "OUTSIDE-BYTES",
+        "private-b",
+        "private-deep",
+        "private-a",
+        "elsewhere-private",
+        "cmp-dead",
+        "cmp-deep",
+        "m-outside",
+        "m-private-a-sound",
+    ];
+
+    #[test]
+    fn media_only_a_deleted_compound_clip_or_a_deleted_sound_names_is_left_out() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let outside = temp.path.join("elsewhere-private.mp4");
+        fs::write(&outside, b"OUTSIDE-BYTES").unwrap();
+        leave_dead_materials(&project, &outside);
+        let before = files_under(&project);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Beach day", "Travel").unwrap();
+
+        // Nothing of it is in the saved template: no file, no bytes and
+        // no name in a draft, a backup or the library.
+        let files = files_under(&template);
+        for needle in DEAD {
+            assert!(!holds(&files, needle), "{needle} is in the template");
+        }
+        // What is played is there, the compound on the timeline too.
+        let saved = Folder::read(&template).unwrap();
+        let compounds: Vec<&str> = saved
+            .draft
+            .materials
+            .drafts
+            .iter()
+            .map(|compound| compound.id.as_str())
+            .collect();
+        assert_eq!(compounds, ["cmp-played"]);
+        assert_eq!(
+            fs::read(template.join("Resources/played-inside.mp4")).unwrap(),
+            b"inside"
+        );
+        assert_eq!(
+            fs::read(template.join("Resources/beach.mp4")).unwrap(),
+            b"sample"
+        );
+        assert_eq!(template_slots(&saved.draft).len(), 1);
+        assert_eq!(files_under(&project), before, "the project is as it was");
+        assert!(outside.is_file());
+
+        // Nor is it in the file handed to other people.
+        let file = temp.path.join("Beach day.cutlassb");
+        crate::export_template(&template, &file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        let shared = [("bundle".to_owned(), bytes)];
+        for needle in DEAD {
+            assert!(!holds(&shared, needle), "{needle} is in the shared file");
+        }
+        assert!(holds(&shared, "played-inside"));
+    }
+
+    #[test]
+    fn a_template_saved_with_a_deleted_compound_clip_is_shared_without_it() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Beach day", "Travel").unwrap();
+        // As a build that kept such media left the template's folder. The
+        // linked file was copied in then.
+        let carried = template.join("Resources/elsewhere-private.mp4");
+        fs::write(&carried, b"OUTSIDE-BYTES").unwrap();
+        leave_dead_materials(&template, Path::new("Resources/elsewhere-private.mp4"));
+        let before = files_under(&template);
+        let file = temp.path.join("Beach day.cutlassb");
+        crate::export_template(&template, &file).unwrap();
+        let shared = [("bundle".to_owned(), fs::read(&file).unwrap())];
+        for needle in DEAD {
+            assert!(!holds(&shared, needle), "{needle} is in the shared file");
+        }
+        assert!(holds(&shared, "played-inside"));
+        assert_eq!(files_under(&template), before, "the template is as it was");
+        assert!(crate::install_bundle(&file, &temp.path.join("Elsewhere")).is_ok());
+    }
+
     #[test]
     fn a_project_without_slots_or_a_name_is_refused_and_leaves_nothing() {
         let temp = Temp::new();

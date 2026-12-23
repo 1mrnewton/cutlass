@@ -4,9 +4,13 @@
 //! imported and never placed, media taken off the timeline, and media
 //! whose card was deleted from the library, which only hides the card. A
 //! template is made to be handed to other people, so none of that goes
-//! into it: [`leave_out_unplayed`] takes the video and sound materials no
-//! clip names out of a template's drafts, with their library rows, and
-//! names their files for removal. [`unnamed_resources`] lists what else a
+//! into it: [`leave_out_unplayed`] takes the compound clips no clip
+//! plays, and then the video and sound materials no clip names, out of a
+//! template's drafts, with their library rows, and names their files for
+//! removal. Deleting a compound clip from the timeline leaves its record,
+//! with the clips inside it, in the draft; a sound taken from a video
+//! names that video. So it goes on until nothing more is taken out: what
+//! only something taken out named is itself named no longer. [`unnamed_resources`] lists what else a
 //! shared copy leaves behind: the files in `Resources` no draft names,
 //! such as the mattes and cleaned copies made from footage. Those are
 //! found by a name made from the footage's size and last change, which an
@@ -27,14 +31,15 @@ use crate::{StoreError, write_draft};
 /// not followed for ever.
 const MAX_DEPTH: usize = 64;
 
-/// Take the video and sound materials no clip names out of the drafts of
-/// the template `folder`, kept at `target`, with their library rows, and
+/// Take the compound clips, and the video and sound materials, no clip
+/// names out of the drafts of the template `folder`, kept at `target`, with their library rows, and
 /// return their files inside `target` that nothing kept still plays. The
 /// caller removes those once the folder is saved, so a failure before
 /// then leaves every file where it was.
 ///
 /// A material is kept when its id is written anywhere else in its draft:
-/// by a clip, or by anything this build does not know that names it.
+/// by a clip, or by anything this build does not know that names it, as
+/// long as that is not itself taken out.
 pub(crate) fn leave_out_unplayed(
     folder: &mut Folder,
     target: &Path,
@@ -88,20 +93,28 @@ pub(crate) fn leave_out_unplayed(
 struct Gone {
     ids: HashSet<String>,
     paths: HashSet<String>,
+    /// How many materials were taken out.
+    taken: usize,
 }
 
-/// Take the unnamed video and sound materials out of `draft` and of the
-/// compound clips inside it.
+/// Take the unnamed compound clips and the unnamed video and sound
+/// materials out of `draft` and of the compound clips inside it, until
+/// none is left: each pass ends at least one material, so it ends.
 fn prune_draft(draft: &mut Draft, gone: &mut Gone) -> Result<(), StoreError> {
-    let whole: Value =
-        serde_json::from_slice(&write_draft(draft)?).map_err(|error| StoreError::Json {
-            path: PathBuf::from("draft_info.json"),
-            message: error.to_string(),
-        })?;
-    let mut named = HashMap::new();
-    count_strings(&whole, &mut named);
-    prune_named(draft, &named, gone, 0);
-    Ok(())
+    loop {
+        let whole: Value =
+            serde_json::from_slice(&write_draft(draft)?).map_err(|error| StoreError::Json {
+                path: PathBuf::from("draft_info.json"),
+                message: error.to_string(),
+            })?;
+        let mut named = HashMap::new();
+        count_strings(&whole, &mut named);
+        let before = gone.taken;
+        prune_named(draft, &named, gone, 0);
+        if gone.taken == before {
+            return Ok(());
+        }
+    }
 }
 
 fn prune_named(draft: &mut Draft, named: &HashMap<String, usize>, gone: &mut Gone, depth: usize) {
@@ -109,9 +122,23 @@ fn prune_named(draft: &mut Draft, named: &HashMap<String, usize>, gone: &mut Gon
         return;
     }
     let materials = &mut draft.materials;
+    // First the compound clips no clip plays: the clips inside one name
+    // media as much as any, and play nothing.
+    materials.drafts.retain(|compound| {
+        let keep = is_named(compound.id.as_str(), compound, named);
+        if !keep {
+            gone.taken += 1;
+            gone.ids.insert(compound.id.as_str().to_owned());
+            if let Some(inner) = compound.draft.as_deref() {
+                kept_media(inner, depth + 1, &mut gone.ids, &mut gone.paths);
+            }
+        }
+        keep
+    });
     materials.videos.retain(|video| {
         let keep = is_named(video.id.as_str(), video, named);
         if !keep {
+            gone.taken += 1;
             gone.ids.insert(video.id.as_str().to_owned());
             gone.paths.insert(slashed(&video.path));
         }
@@ -120,6 +147,7 @@ fn prune_named(draft: &mut Draft, named: &HashMap<String, usize>, gone: &mut Gon
     materials.audios.retain(|audio| {
         let keep = is_named(audio.id.as_str(), audio, named);
         if !keep {
+            gone.taken += 1;
             gone.ids.insert(audio.id.as_str().to_owned());
             gone.paths.insert(slashed(&audio.path));
         }

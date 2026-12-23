@@ -524,3 +524,130 @@ fn a_used_template_keeps_its_matte_and_an_export_makes_the_one_new_media_needs()
     assert_eq!(due.needs, [PhonePickFeature::AutoRemovalPhoto]);
     assert!(host.sweeping_mattes(&bare, true).is_err());
 }
+
+/// AI remove of whatever is in the middle of the picture.
+fn middle_out() -> Removal {
+    Removal {
+        picks: vec![Pick {
+            frame: Micros(0),
+            clicks: vec![PickClick {
+                x: 0.5,
+                y: 0.5,
+                keep: true,
+            }],
+            brushes: Vec::new(),
+        }],
+        ..Removal::default()
+    }
+}
+
+/// Stand-ins for the models a fill needs: enough to be offered, not to run.
+fn put_fill_models(home: &Home) {
+    for (model, file) in [
+        (PickModel::Follow, cutlass_vision::FOLLOW_WEIGHTS),
+        (PickModel::Inpaint, cutlass_vision::INPAINT_WEIGHTS),
+    ] {
+        let dir = home.models().join(model.folder());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(file), b"x").unwrap();
+    }
+}
+
+#[test]
+fn an_export_never_writes_back_what_ai_remove_took_out() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = home(&temp);
+    put_fill_models(&home);
+    let id = host
+        .import_probed(&fixture("pattern.png"), still(200_000))
+        .unwrap();
+    let photo = host.append(&id).unwrap();
+    // The job is asked for and never run, as when it is stopped.
+    let job = host
+        .put_removal(&home, &photo, Some(middle_out()), Vec::new())
+        .unwrap()
+        .unwrap();
+    assert!(job.removes() && !job.made());
+    let out = temp.path.join("back.mp4");
+    let refused = host.export(&out, 720, &mut |_, _| true).unwrap_err();
+    assert_eq!(refused.to_string(), UNFILLED);
+    assert!(!out.exists());
+
+    // Inside a compound clip it is found too, and the export can make it.
+    host.create_compound(std::slice::from_ref(&photo)).unwrap();
+    let refused = host.export(&out, 720, &mut |_, _| true).unwrap_err();
+    assert_eq!(refused.to_string(), UNFILLED);
+    let due = host.mattes_due(&home, true).unwrap();
+    assert_eq!((due.count, due.needs.as_slice()), (1, [].as_slice()));
+    let jobs = host.sweeping_mattes(&home, true).unwrap();
+    assert!(jobs.len() == 1 && jobs[0].removes() && !jobs[0].made());
+    // A phone without the models is told which to download.
+    let bare = Home::at(temp.path.join("bare")).unwrap();
+    let due = host.mattes_due(&bare, true).unwrap();
+    assert_eq!(due.needs, [PhonePickFeature::AiRemove]);
+    assert!(host.sweeping_mattes(&bare, true).is_err());
+
+    // Once it is filled the export goes through.
+    let Making::Removed(ask) = &jobs[0].making else {
+        panic!("a fill job");
+    };
+    let file = cutlass_store::removed_file(host.root(), &ask.key(), &ask.range).unwrap();
+    std::fs::copy(fixture("pattern.png"), file).unwrap();
+    assert!(jobs[0].made());
+    assert_eq!(
+        host.mattes_due(&home, true).unwrap(),
+        PhoneMattesDue::default()
+    );
+    host.export(&out, 720, &mut |_, _| true).unwrap();
+    assert!(out.exists());
+}
+
+#[test]
+fn a_video_ai_remove_has_not_filled_is_refused_and_not_begun_on_a_phone() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = home(&temp);
+    put_fill_models(&home);
+    let id = host
+        .import_probed(&fixture("pattern.png"), still(200_000))
+        .unwrap();
+    let clip = host.append(&id).unwrap();
+    // As the desktop stores it on a video.
+    host.put_removal(&home, &clip, Some(middle_out()), Vec::new())
+        .unwrap();
+    let mut draft = host.draft().clone();
+    "video".clone_into(&mut draft.materials.videos[0].kind);
+    host.save().unwrap();
+    let mut project = cutlass_store::open(host.root()).unwrap().folder;
+    let root = host.root().to_path_buf();
+    drop(host);
+    project.draft = draft;
+    project.save(&root).unwrap();
+    let mut host = roots.open();
+    assert_eq!(
+        host.mattes_due(&home, true).unwrap(),
+        PhoneMattesDue::default()
+    );
+    let out = temp.path.join("video.mp4");
+    let refused = host.export(&out, 720, &mut |_, _| true).unwrap_err();
+    assert_eq!(refused.to_string(), UNFILLED_VIDEO);
+
+    // One hidden is not in the movie, so it does not hold it up; nor does
+    // a removal with nothing picked.
+    let main = host.draft().main_track().unwrap().id.clone();
+    let hide = |on| Request::SetTrackAttribute {
+        track_id: main.clone(),
+        bit: cutlass_model::TrackAttribute::HIDE,
+        on,
+    };
+    host.apply(host.revision(), &[hide(true)]).unwrap();
+    host.refuse_unfilled().unwrap();
+    host.apply(host.revision(), &[hide(false)]).unwrap();
+    assert!(host.refuse_unfilled().is_err());
+    host.put_removal(&home, &clip, Some(Removal::default()), Vec::new())
+        .unwrap();
+    host.refuse_unfilled().unwrap();
+}

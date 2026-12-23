@@ -169,9 +169,9 @@ pub use mastering::PhoneMastering;
 pub use move_blur::MAX_MOVE_BLUR;
 pub use picks::{
     FOLLOW_LIMIT_MS, PhoneMattesDue, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob,
-    PhonePickRow, PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, UNCUT, check_follow,
-    custom_on_video, download_pick_models, follow_ms, load_select_model, pick_models_question,
-    pick_models_ready, set_bench_auto_side,
+    PhonePickRow, PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, UNCUT, UNFILLED,
+    UNFILLED_VIDEO, check_follow, custom_on_video, download_pick_models, follow_ms,
+    load_select_model, pick_models_question, pick_models_ready, set_bench_auto_side,
 };
 pub use place::{LARGEST_SCALE, PhoneLayerCard, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;
@@ -1127,6 +1127,7 @@ impl PhoneHost {
         self.refuse_missing()?;
         self.refuse_uncleaned()?;
         self.refuse_uncut()?;
+        self.refuse_unfilled()?;
         // The export opens every clip again at full size, and no picture is
         // drawn until it is done, so the preview's own copies only add to
         // the most memory it takes.

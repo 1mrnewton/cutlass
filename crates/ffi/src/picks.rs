@@ -17,7 +17,7 @@ use cutlass_effects::{
     Matting, MattingMode, Pick, PickClick, Removal, Selection, segment_matting, segment_removal,
 };
 use cutlass_engine::ReaderFactory;
-use cutlass_eval::{MatteAsk, RemoveAsk};
+use cutlass_eval::{MatteAsk, Missing, RemoveAsk};
 use cutlass_model::{MaterialId, MaterialRef, Micros, TimeRange};
 use cutlass_picks::PickModel;
 use cutlass_picks::jobs::FollowAt;
@@ -43,6 +43,16 @@ fn from_picks(refused: cutlass_picks::Refused) -> FfiError {
 /// Said by an export while a clip's background is still to be removed.
 pub const UNCUT: &str = "a clip's background is still to be removed; finish it in the clip's \
      Remove BG, or turn Remove BG off (a clip in a compound clip is opened there first)";
+
+/// Said by an export while what AI remove takes out of a photo is still in
+/// it.
+pub const UNFILLED: &str = "a photo still shows what AI remove is to take out; finish it in the \
+     clip's AI remove, or turn AI remove off (a clip in a compound clip is opened there first)";
+
+/// Said by an export while what AI remove takes out of a video is still in
+/// it: a phone fills photos only, so there is no tool here to send to.
+pub const UNFILLED_VIDEO: &str = "a video still shows what AI remove is to take out, and a phone \
+     does that for photos only; finish it in Cutlass on a computer, or delete the clip";
 
 /// Which tool picks go to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -376,10 +386,17 @@ fn feature_of(ask: &MatteAsk) -> PhonePickFeature {
     }
 }
 
-/// What an export has to cut out before its frames.
+/// Whether AI remove can fill a photo from picks already made with the
+/// models in `folder`.
+fn fill_ready(folder: &Path) -> bool {
+    all_ready(&[PickModel::Follow, PickModel::Inpaint], folder)
+}
+
+/// What an export has to cut out and fill before its frames.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PhoneMattesDue {
-    /// The mattes the movie draws with that the project lacks.
+    /// The mattes and photo fills the movie draws with that the project
+    /// lacks.
     pub count: usize,
     /// The features whose models are not on this phone yet.
     pub needs: Vec<PhonePickFeature>,
@@ -402,13 +419,13 @@ impl PhonePickJob {
         matches!(self.making, Making::Removed(_))
     }
 
-    /// Whether its matte is in the project already, as when a job before
+    /// Whether its file is in the project already, as when a job before
     /// it in a sweep made the same one.
     #[must_use]
     pub fn made(&self) -> bool {
         match &self.making {
             Making::Matte(ask) => cutlass_eval::made_matte(&self.root, ask).is_some(),
-            Making::Removed(_) => false,
+            Making::Removed(ask) => find_removed(&self.root, &ask.key(), &ask.range).is_some(),
         }
     }
 
@@ -691,8 +708,41 @@ impl PhoneHost {
         asks
     }
 
-    /// How many mattes an export has to make first, and the features
-    /// whose models this phone lacks for them. With `for_export` a
+    /// Refuse an export while an object AI remove takes out, of a clip in a
+    /// compound clip or not, would go out in the picture: its fill was
+    /// stopped or failed, or its settings changed since.
+    pub(crate) fn refuse_unfilled(&self) -> Result<(), FfiError> {
+        let Some(missing) = self.unfilled().into_iter().next() else {
+            return Ok(());
+        };
+        cutlass_logger::warn!("export: {} is not filled", missing.segment_id);
+        Err(refused(if missing.ask.still {
+            UNFILLED
+        } else {
+            UNFILLED_VIDEO
+        }))
+    }
+
+    /// The fills AI remove draws the movie with that the project lacks.
+    fn unfilled(&self) -> Vec<Missing<RemoveAsk>> {
+        let shown = TimeRange::new(0, self.draft().duration.0.max(0));
+        cutlass_eval::missing_removed(self.draft(), self.root(), Some(&shown))
+    }
+
+    /// [`Self::unfilled`] for photos, each once: a video's is the
+    /// desktop's to make.
+    fn unfilled_photos(&self) -> Vec<RemoveAsk> {
+        let mut asks: Vec<RemoveAsk> = Vec::new();
+        for missing in self.unfilled() {
+            if missing.ask.still && !asks.contains(&missing.ask) {
+                asks.push(missing.ask);
+            }
+        }
+        asks
+    }
+
+    /// How many mattes and photo fills an export has to make first, and the
+    /// features whose models this phone lacks for them. With `for_export` a
     /// compound open for editing is closed, as the export does; without,
     /// as after a template's places are filled, it counts what is drawn
     /// where the editor is.
@@ -716,14 +766,18 @@ impl PhoneHost {
                 needs.push(feature);
             }
         }
+        let fills = self.unfilled_photos();
+        if !fills.is_empty() && !fill_ready(&home.models()) {
+            needs.push(PhonePickFeature::AiRemove);
+        }
         Ok(PhoneMattesDue {
-            count: asks.len(),
+            count: asks.len() + fills.len(),
             needs,
         })
     }
 
-    /// The jobs making every matte [`Self::mattes_due`] counts, for the
-    /// export to run before its frames; none when nothing is missing.
+    /// The jobs making every matte and fill [`Self::mattes_due`] counts, for
+    /// the export to run before its frames; none when nothing is missing.
     ///
     /// # Errors
     ///
@@ -744,10 +798,15 @@ impl PhoneHost {
         {
             return Err(refused("the Remove BG model is not on this phone"));
         }
-        Ok(asks
-            .into_iter()
-            .map(|ask| PhonePickJob {
-                making: Making::Matte(ask),
+        let fills = self.unfilled_photos();
+        if !fills.is_empty() && !fill_ready(&home.models()) {
+            return Err(refused("the AI remove models are not on this phone"));
+        }
+        let mattes = asks.into_iter().map(Making::Matte);
+        Ok(mattes
+            .chain(fills.into_iter().map(Making::Removed))
+            .map(|making| PhonePickJob {
+                making,
                 root: self.root().to_path_buf(),
                 models: home.models(),
                 checks: home.gpu_checks(),

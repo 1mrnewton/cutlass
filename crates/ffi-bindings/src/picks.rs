@@ -55,10 +55,11 @@ impl From<PhonePickFeature> for PickFeature {
     }
 }
 
-/// What an export has to cut out before its frames.
+/// What an export has to cut out and fill before its frames.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct MattesDue {
-    /// The mattes the movie draws with that the project lacks.
+    /// The mattes and AI remove photos the movie draws with that the
+    /// project lacks.
     pub count: u32,
     /// The features whose models are not on this phone yet.
     pub needs: Vec<PickFeature>,
@@ -615,12 +616,12 @@ impl Editor {
         run_job(&self.home, removed?, &progress)
     }
 
-    /// How many mattes an export has to make before its frames, and the
-    /// features whose models to download first: Remove BG on clips inside
-    /// a template or a compound clip, which have no panel to make them
-    /// from. Before an export ask with `for_export` true, which closes a
-    /// compound open for editing, as the export does; after a template's
-    /// places are filled, with it false.
+    /// How many mattes and AI remove photos an export has to make before
+    /// its frames, and the features whose models to download first: above
+    /// all for clips inside a template or a compound clip, which have no
+    /// panel to make them from. Before an export ask with `for_export`
+    /// true, which closes a compound open for editing, as the export does;
+    /// after a template's places are filled, with it false.
     pub fn mattes_due(&self, for_export: bool) -> Result<MattesDue, EditorError> {
         let home = self.home.clone();
         let due = self.run(move |host| host.mattes_due(&home, for_export))??;
@@ -630,10 +631,10 @@ impl Editor {
         })
     }
 
-    /// Make the mattes [`Self::mattes_due`] counts, one after another;
-    /// none due does nothing. Slow, and it needs their models: call it off
-    /// the main thread. Nothing in the draft changes: each clip is cut
-    /// once its matte is made. Stopped or failed, it keeps those it made.
+    /// Make what [`Self::mattes_due`] counts, one after another; none due
+    /// does nothing. Slow, and it needs their models: call it off the main
+    /// thread. Nothing in the draft changes: each clip is cut or filled
+    /// once its file is made. Stopped or failed, it keeps those it made.
     pub fn sweep_mattes(
         &self,
         for_export: bool,

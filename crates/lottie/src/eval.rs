@@ -355,6 +355,7 @@ fn shape_items<'a>(
         }
     };
     for item in list {
+        context.budget.item()?;
         match item {
             ShapeItem::Group { items, transform } => {
                 let inner = shape_items(
@@ -469,6 +470,8 @@ fn shape_items<'a>(
                     (0..copies).collect()
                 };
                 for copy in order {
+                    // A copy counts even when it holds nothing to walk.
+                    context.budget.item()?;
                     let along = if copies > 1 {
                         copy as f64 / (copies - 1) as f64
                     } else {

@@ -30,6 +30,11 @@ pub const MAX_FRAME_LAYERS: usize = 20_000;
 pub const MAX_FRAME_DRAWS: usize = 50_000;
 /// Line edges in one frame.
 pub const MAX_FRAME_EDGES: usize = 1 << 20;
+/// Shape items walked in one frame, every copy a repeater makes counted
+/// with the items it walks. Repeaters inside repeaters multiply, and a
+/// copy of nothing draws nothing, so the draw and edge limits alone never
+/// end such a walk.
+pub const MAX_FRAME_ITEMS: usize = 250_000;
 
 /// What a file has used so far.
 #[derive(Debug, Default)]
@@ -75,6 +80,7 @@ pub(crate) struct Budget {
     layers: usize,
     draws: usize,
     edges: usize,
+    items: usize,
 }
 
 impl Budget {
@@ -86,6 +92,11 @@ impl Budget {
     pub(crate) fn draw(&mut self) -> Result<(), LottieError> {
         self.draws += 1;
         check(self.draws <= MAX_FRAME_DRAWS, "draws in a frame")
+    }
+
+    pub(crate) fn item(&mut self) -> Result<(), LottieError> {
+        self.items += 1;
+        check(self.items <= MAX_FRAME_ITEMS, "shape items in a frame")
     }
 
     pub(crate) fn edges(&mut self, count: usize) -> Result<(), LottieError> {

@@ -1,7 +1,7 @@
 //! Hostile and broken files fail closed: an error, never a panic, and no
 //! frame past the limits.
 
-use cutlass_lottie::limits::{MAX_BYTES, MAX_DEPTH, MAX_LAYERS, MAX_PATH_POINTS};
+use cutlass_lottie::limits::{MAX_BYTES, MAX_COPIES, MAX_DEPTH, MAX_LAYERS, MAX_PATH_POINTS};
 use cutlass_lottie::{Animation, LottieError, rasterize};
 
 const STICKER: &str = include_str!("fixtures/sticker.json");
@@ -175,6 +175,58 @@ fn precompositions_that_fan_out_stop_at_the_frame_layer_limit() {
     assert_eq!(
         animation.scene(0.0, 64, 64),
         Err(LottieError::Limit("layers in a frame"))
+    );
+}
+
+/// One shape layer: an empty group, then a repeater of each count in
+/// `copies`, each repeating everything before it.
+fn repeaters_over_nothing(copies: &[u32]) -> String {
+    let mut shapes = r#"{"ty":"gr","it":[]}"#.to_owned();
+    for count in copies {
+        shapes.push_str(&format!(r#",{{"ty":"rp","c":{{"k":{count}}}}}"#));
+    }
+    header(&format!(
+        r#"[{{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{shapes}]}}]"#
+    ))
+}
+
+#[test]
+fn repeaters_that_draw_nothing_stop_at_the_frame_item_limit() {
+    // Nothing is drawn, so the draw and edge limits never count: the walk
+    // itself is what multiplies. A million copies is already refused, and
+    // a thousand million (under 700 bytes of file) costs no more to refuse.
+    for copies in [&[1000, 1000][..], &[1000, 1000, 1000], &[1000; 8]] {
+        let text = repeaters_over_nothing(copies);
+        assert!(text.len() < 1024);
+        let animation = Animation::parse(text.as_bytes()).unwrap();
+        assert_eq!(
+            animation.scene(0.0, 64, 64),
+            Err(LottieError::Limit("shape items in a frame")),
+            "{copies:?}"
+        );
+    }
+}
+
+#[test]
+fn a_full_repeater_of_a_drawn_group_is_within_the_frame_item_limit() {
+    // The most copies one repeater makes, of a group of twenty rectangles
+    // and a fill: a heavy sticker that is still a sticker.
+    let rectangles = vec![r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#; 20].join(",");
+    let text = header(&format!(
+        r#"[{{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[
+            {{"ty":"gr","it":[{rectangles},{{"ty":"fl","c":{{"k":[1,0,0,1]}}}}]}},
+            {{"ty":"rp","c":{{"k":{MAX_COPIES}}},"tr":{{"p":{{"k":[0.01,0]}}}}}}]}}]"#
+    ));
+    let animation = Animation::parse(text.as_bytes()).unwrap();
+    let scene = animation.scene(0.0, 64, 64).unwrap();
+    assert!(rasterize(&scene).iter().any(|value| *value != 0));
+    // Two repeaters over nothing that stay small are fine too.
+    let text = repeaters_over_nothing(&[100, 100]);
+    assert!(
+        Animation::parse(text.as_bytes())
+            .unwrap()
+            .scene(0.0, 64, 64)
+            .is_ok()
     );
 }
 

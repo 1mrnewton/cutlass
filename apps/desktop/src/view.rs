@@ -11716,7 +11716,7 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                     }
                 });
                 if let Some(text) = &mut view.export_mbps {
-                    ui::Field::new(text).width(48.0).show(ui);
+                    ui::Field::new(text).name("Mbps").width(48.0).show(ui);
                     ui.label("Mbps");
                 }
             });
@@ -12215,7 +12215,7 @@ fn short_folder(path: &std::path::Path) -> String {
 /// A choice row whose options sit in one well.
 fn choices_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     choice_row(ui, label, |ui| {
-        ui::Segmented::show(ui, add);
+        ui::Segmented::wrapped(ui, add);
     });
 }
 
@@ -23276,6 +23276,38 @@ mod tests {
         assert!(question.bottom() <= button.top(), "{question:?} {button:?}");
         assert!(button.bottom() <= window.y - 16.0, "{button:?}");
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Every choice of every format is inside the sheet: one past its edge
+    /// is drawn over the dimmed window, and still takes a click there.
+    #[test]
+    fn the_export_choices_stay_inside_the_sheet_in_every_format() {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let window = Vec2::new(1280.0, 1400.0);
+        for format in cutlass_export::MovieFormat::ALL {
+            let (mut harness, temp) = export_harness("export-rows", window, |view| {
+                view.export_format = format;
+                view.export_mbps = Some("16".to_owned());
+                view.export.gif = Some(crate::shell::GifExport::default());
+                view.export.captions = Some(cutlass_export::SidecarKind::Srt);
+            });
+            keep_picture(&mut harness, &format!("export-{}", format.label()));
+            let left = (window.x - EXPORT_WIDTH) * 0.5 + 16.0;
+            let right = (window.x + EXPORT_WIDTH) * 0.5 - 16.0;
+            let mut seen = 0;
+            for node in harness.query_all_by_role(egui::accesskit::Role::RadioButton) {
+                let name = node.accesskit_node().label().unwrap_or_default();
+                let rect = node.rect();
+                seen += 1;
+                assert!(
+                    rect.left() >= left && rect.right() <= right,
+                    "{}: {name} at {rect:?} is not within {left}..{right}",
+                    format.label()
+                );
+            }
+            assert!(seen >= 25, "{}: only {seen} choices found", format.label());
+            let _ = std::fs::remove_dir_all(&temp);
+        }
     }
 
     #[test]

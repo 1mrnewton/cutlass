@@ -1171,7 +1171,9 @@ impl<'a, 'p, P: Pixel> SliceDecoder<'a, 'p, P> {
                 let mut k = 0;
                 while self.cabac.bypass() {
                     k += 1;
-                    if k > 30 {
+                    // The largest value allowed, 38, takes 5; from 30 on
+                    // the sum below no longer fits.
+                    if k > 16 {
                         return Err(malformed("cu_qp_delta_abs"));
                     }
                 }

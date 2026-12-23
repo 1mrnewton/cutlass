@@ -22,9 +22,10 @@
 //! clip open at the last revision whose file and timing did not change is
 //! used again at the next one, with its decoded pictures and its thread.
 //! Within a revision at most [`MAX_OPEN`] clips stay open besides the ones
-//! the frame being drawn asks for: past that the clips asked for longest
-//! ago are closed, and open again if a later time shows them. A file that
-//! is there and will not open is named by [`OpenClips::take_failed`].
+//! on screen and the ones the next cut brings in: past that the clips asked
+//! for longest ago are closed, and open again if a later time shows them. A
+//! file that is there and will not open is named by
+//! [`OpenClips::take_failed`].
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -59,7 +60,7 @@ const READ_AHEAD: usize = 8;
 const LINGER: Micros = Micros(1_000_000);
 
 /// The clips, and the compounds, kept open within one revision when the
-/// frame being drawn asks for no more than this. Each open clip holds its
+/// frame being drawn and the cut after it ask for no more than this. Each open clip holds its
 /// file open twice, a decode thread and [`READ_AHEAD`] pictures, so a
 /// timeline of hundreds of cuts played or exported from end to end would
 /// otherwise pass the files a process may hold open (256 on macOS) and
@@ -258,6 +259,11 @@ pub struct OpenClips {
     frame: u64,
     /// The frame each open clip and compound was last asked for.
     used: HashMap<SegmentId, u64>,
+    /// The time last drawn or opened ahead of, and the frame that was. A
+    /// clip on screen then is not closed to make room.
+    now: Option<(u64, i64)>,
+    /// The clips kept open: [`MAX_OPEN`], or what a test sets.
+    most: usize,
     /// The clips whose file is there and did not open this revision.
     failed: HashMap<SegmentId, FailedOpen>,
 }
@@ -294,6 +300,8 @@ impl OpenClips {
             drawn_at: HashMap::new(),
             frame: 0,
             used: HashMap::new(),
+            now: None,
+            most: MAX_OPEN,
             failed: HashMap::new(),
         }
     }
@@ -321,15 +329,25 @@ impl OpenClips {
 
     /// Close the clips asked for longest ago until one more fits under
     /// [`MAX_OPEN`], with what each opened beside it. A clip the frame
-    /// being drawn asked for stays, whatever the count.
-    fn make_room(&mut self) {
-        self.close_idle(|_| true);
+    /// being drawn asked for stays, whatever the count, and so does every
+    /// clip on screen at the time being drawn: the frame asks for them one
+    /// at a time, and one closed before its turn would be opened and
+    /// decoded again on that frame, pushing out the next.
+    fn make_room(&mut self, draft: &Draft) {
+        if self.sources.len() < self.most {
+            return;
+        }
+        let shown = self
+            .now
+            .map(|(_, time)| shown_at(draft, time))
+            .unwrap_or_default();
+        self.close_idle(|id| !shown.contains(id));
     }
 
-    /// [`Self::make_room`] with the clips `may` allows, and whether one
-    /// more now fits.
+    /// Close the clips `may` allows, the ones asked for longest ago first,
+    /// until one more fits, and say whether it does.
     fn close_idle(&mut self, may: impl Fn(&SegmentId) -> bool) -> bool {
-        if self.sources.len() < MAX_OPEN {
+        if self.sources.len() < self.most {
             return true;
         }
         let mut idle: Vec<(u64, SegmentId)> = self
@@ -342,7 +360,7 @@ impl OpenClips {
             .collect();
         idle.sort();
         for (_, id) in idle {
-            if self.sources.len() < MAX_OPEN {
+            if self.sources.len() < self.most {
                 break;
             }
             self.sources.remove(&id);
@@ -355,35 +373,28 @@ impl OpenClips {
                 self.subjects.remove(&id);
             }
         }
-        self.sources.len() < MAX_OPEN
+        self.sources.len() < self.most
     }
 
-    /// Close the clips asked for longest ago that are drawn neither at
-    /// `time`, nor in the second before it, nor from there to `until`,
-    /// until one more fits. Whether it does.
-    fn close_passed(&mut self, draft: &Draft, time: i64, until: i64) -> bool {
-        if self.sources.len() < MAX_OPEN {
-            return true;
+    /// Note the time a frame is drawn at. A clip drawn by itself, as one
+    /// side of a transition is at a time of its own, leaves the time the
+    /// frame already gave.
+    fn draws_at(&mut self, time: Micros, whole: bool) {
+        if whole || self.now.is_none_or(|(frame, _)| frame != self.frame) {
+            self.now = Some((self.frame, time.0));
         }
-        let mut near = HashSet::new();
-        for (row, track) in draft.tracks.iter().enumerate() {
-            for (place, segment) in track.segments.iter().enumerate() {
-                let range = &segment.target;
-                let end = range.start.0.saturating_add(range.duration.0);
-                if end.saturating_add(LINGER.0) >= time
-                    && crate::transition::first_drawn(draft, row, place)
-                        .is_some_and(|first| first.0 <= until)
-                {
-                    near.insert(&segment.id);
-                }
-            }
-        }
-        self.close_idle(|id| !near.contains(id))
+    }
+
+    /// Keep at most `most` clips open in place of [`MAX_OPEN`], as a phone
+    /// does, for a test that runs on a desk.
+    #[cfg(test)]
+    fn keep_open(&mut self, most: usize) {
+        self.most = most;
     }
 
     /// The same for compounds, before one more is opened.
     fn make_nest_room(&mut self) {
-        if self.nests.len() < MAX_OPEN {
+        if self.nests.len() < self.most {
             return;
         }
         let mut idle: Vec<(u64, SegmentId)> = self
@@ -396,7 +407,7 @@ impl OpenClips {
             .collect();
         idle.sort();
         for (_, id) in idle {
-            if self.nests.len() < MAX_OPEN {
+            if self.nests.len() < self.most {
                 break;
             }
             self.nests.remove(&id);
@@ -768,6 +779,7 @@ impl OpenClips {
         let still_edge = self.still_edge;
         let worked = Arc::clone(&self.worked);
         let forward = self.forward;
+        let most = self.most;
         self.drawn(id);
         if !self.nests.contains_key(id) {
             self.make_nest_room();
@@ -785,6 +797,7 @@ impl OpenClips {
         }
         child.set_still_edge(still_edge);
         child.nested = true;
+        child.most = most;
         child.worked = worked;
         // A compound's clips are closed by the movie's time, not its own.
         child.forward = forward;
@@ -797,8 +810,17 @@ impl OpenClips {
     }
 
     /// Open the video clips that start after `time` and are first drawn
-    /// within `horizon`, by a transition or at their own start, and start decoding each one's first picture, so playback reaching a
-    /// cut finds it ready instead of opening and seeking on that frame.
+    /// within `horizon`, by a transition or at their own start, the
+    /// soonest first, and start decoding each one's first picture, so
+    /// playback reaching a cut finds it ready instead of opening and
+    /// seeking on that frame.
+    ///
+    /// With [`MAX_OPEN`] open, room is made by closing clips that are
+    /// neither on screen nor coming up within `horizon`, the ones asked
+    /// for longest ago first. When every open clip is one of those, the
+    /// clips of the next cut are opened all the same, and later ones wait
+    /// for the playhead to pass a clip: the count goes past [`MAX_OPEN`]
+    /// only by what is on screen and what the next cut brings in.
     pub fn preroll(
         &mut self,
         media: &ReaderFactory,
@@ -808,7 +830,9 @@ impl OpenClips {
         horizon: Micros,
     ) {
         self.prepare(draft, revision);
+        self.draws_at(time, true);
         let until = time.0.saturating_add(horizon.0);
+        let mut ahead: Vec<(i64, &Segment)> = Vec::new();
         for (row, track) in draft.tracks.iter().enumerate() {
             if track.attribute.contains(TrackAttribute::HIDE) {
                 continue;
@@ -817,28 +841,44 @@ impl OpenClips {
                 if !segment.visible
                     || segment.source_range.is_none()
                     || segment.target.start.0 <= time.0
-                    || crate::transition::first_drawn(draft, row, place)
-                        .is_none_or(|first| first.0 > until)
-                    || !matches!(
-                        draft.materials.get(segment.material_id.as_str()),
-                        Some(MaterialRef::Video(video)) if !cutlass_lottie::is_lottie_path(&video.path)
-                    )
                 {
                     continue;
                 }
-                // Opening ahead is only for speed: it closes no clip that
-                // is on screen or comes up as soon as this one.
-                if !self.sources.contains_key(&segment.id)
-                    && !self.close_passed(draft, time.0, until)
-                {
+                let Some(first) = crate::transition::first_drawn(draft, row, place)
+                    .filter(|first| first.0 <= until)
+                else {
+                    continue;
+                };
+                if matches!(
+                    draft.materials.get(segment.material_id.as_str()),
+                    Some(MaterialRef::Video(video)) if !cutlass_lottie::is_lottie_path(&video.path)
+                ) {
+                    ahead.push((first.0, segment));
+                }
+            }
+        }
+        // Rows keep their order within one cut.
+        ahead.sort_by_key(|(first, _)| *first);
+        let Some(next) = ahead.first().map(|(first, _)| *first) else {
+            return;
+        };
+        let mut wanted: Option<HashSet<SegmentId>> = None;
+        for (first, segment) in &ahead {
+            if !self.sources.contains_key(&segment.id) {
+                let wanted = wanted.get_or_insert_with(|| {
+                    let mut wanted = shown_at(draft, time.0);
+                    wanted.extend(ahead.iter().map(|(_, segment)| segment.id.clone()));
+                    wanted
+                });
+                if !self.close_idle(|id| !wanted.contains(id)) && *first > next {
                     continue;
                 }
-                if !self.ensure_clip(media, draft, &segment.id) {
-                    continue;
-                }
-                if let Some(source) = self.sources.get(&segment.id) {
-                    source.prefetch(segment.target.start);
-                }
+            }
+            if !self.open(media, draft, &segment.id) {
+                continue;
+            }
+            if let Some(source) = self.sources.get(&segment.id) {
+                source.prefetch(segment.target.start);
             }
         }
     }
@@ -847,12 +887,19 @@ impl OpenClips {
     /// when it reads the same file the same way. `false` when it will not
     /// open; [`Self::take_failed`] then names it if its file is there.
     fn ensure_clip(&mut self, media: &ReaderFactory, draft: &Draft, id: &SegmentId) -> bool {
+        if !self.sources.contains_key(id) {
+            self.make_room(draft);
+        }
+        self.open(media, draft, id)
+    }
+
+    /// [`Self::ensure_clip`] once room is made, or without it.
+    fn open(&mut self, media: &ReaderFactory, draft: &Draft, id: &SegmentId) -> bool {
         self.drawn(id);
         if self.sources.contains_key(id) {
             self.used.insert(id.clone(), self.frame);
             return true;
         }
-        self.make_room();
         let kept = self.kept.remove(id);
         let source = match open_clip(
             media,
@@ -921,6 +968,30 @@ impl Default for OpenClips {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The clips `draft` shows at `time`: each one whose place covers it, and
+/// both sides of a transition under way there.
+fn shown_at(draft: &Draft, time: i64) -> HashSet<SegmentId> {
+    let mut shown = HashSet::new();
+    for (row, track) in draft.tracks.iter().enumerate() {
+        if track.attribute.contains(TrackAttribute::HIDE) {
+            continue;
+        }
+        for (place, segment) in track.segments.iter().enumerate() {
+            if !segment.visible || !covers(segment.target.start.0, segment.target.duration.0, time)
+            {
+                continue;
+            }
+            shown.insert(segment.id.clone());
+            if let Some(other) = crate::transition::other_side(draft, row, place, time)
+                .and_then(|other| track.segments.get(other))
+            {
+                shown.insert(other.id.clone());
+            }
+        }
+    }
+    shown
 }
 
 pub(crate) struct VideoLayer<'a> {
@@ -1591,6 +1662,7 @@ pub(crate) fn video_layers<'a>(
     time: Micros,
     clips: &'a mut OpenClips,
 ) -> Vec<VideoLayer<'a>> {
+    clips.draws_at(time, true);
     let painted = painted(draft, time, (width, height));
     let mut chosen = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
@@ -1757,6 +1829,7 @@ fn placed_alone<'a>(
     if transform.omitted() {
         return None;
     }
+    clips.draws_at(time, false);
     if !clips.ensure_clip(media, draft, &segment.id) {
         return None;
     }
@@ -6219,6 +6292,151 @@ mod tests {
             assert_eq!(clips.open_count(), MAX_OPEN);
             assert!(clips.sources.contains_key(&first), "the clip on screen");
             opens();
+        }
+
+        /// A movie of photos in rows: each row is `count` clips of
+        /// `length` microseconds, one after another from the start.
+        fn montage(rows: &[(i64, i64)]) -> Draft {
+            let path =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+            let mut draft = Draft::empty("montage");
+            let mut video = MaterialVideo::new("still");
+            video.path = path.display().to_string();
+            draft.materials.videos.push(video);
+            for (row, (length, count)) in rows.iter().enumerate() {
+                if row > 0 {
+                    draft
+                        .tracks
+                        .push(cutlass_model::Track::main(format!("row{row}")));
+                }
+                for place in 0..*count {
+                    let mut segment = Segment::new(
+                        format!("r{row}c{place}"),
+                        "still",
+                        TimeRange::new(place * length, *length),
+                    );
+                    segment.source_range = Some(TimeRange::new(0, *length));
+                    draft.tracks[row].segments.push(segment);
+                }
+            }
+            draft
+        }
+
+        /// Play `draft` to `end` at 30 frames a second with `most` clips
+        /// kept open, as the preview does: each frame is drawn, then the
+        /// clips of the next second are opened ahead. Returns the files
+        /// that frames after the first had to open themselves, and the
+        /// most clips open at once.
+        fn played(draft: &Draft, end: i64, most: usize) -> (u32, usize) {
+            use cutlass_model::Micros;
+
+            use super::super::video_layers;
+
+            let media = counted_media();
+            let mut clips = OpenClips::new();
+            clips.keep_open(most);
+            opens();
+            let (mut late, mut held) = (0, 0);
+            for frame in 0.. {
+                let time = Micros(frame * 1_000_000 / 30);
+                if time.0 >= end {
+                    break;
+                }
+                clips.prepare(draft, 1);
+                video_layers(draft, &media, 16, 16, time, &mut clips);
+                let opened = opens();
+                if frame > 0 {
+                    late += opened;
+                }
+                clips.preroll(&media, draft, 1, time, Micros(1_000_000));
+                opens();
+                held = held.max(clips.open_count());
+            }
+            (late, held)
+        }
+
+        #[test]
+        fn rows_of_quick_cuts_are_opened_ahead_at_a_phones_count() {
+            // Rows as (clip length, clips), and the clips kept open.
+            let cases: [(&[(i64, i64)], usize); 10] = [
+                (&[(500_000, 18), (500_000, 18)], 8),
+                (&[(300_000, 38), (300_000, 38)], 8),
+                (&[(500_000, 12), (500_000, 12), (500_000, 12)], 8),
+                (
+                    &[
+                        (1_000_000, 6),
+                        (1_000_000, 6),
+                        (1_000_000, 6),
+                        (1_000_000, 6),
+                    ],
+                    8,
+                ),
+                (&[(100_000, 60)], 8),
+                (&[(133_333, 44)], 8),
+                (&[(250_000, 24), (500_000, 12)], 8),
+                (&[(1_000_000, 40)], 8),
+                (&[(200_000, 30), (200_000, 30)], 16),
+                (
+                    &[(500_000, 12), (500_000, 12), (500_000, 12), (500_000, 12)],
+                    16,
+                ),
+            ];
+            for (rows, most) in cases {
+                let draft = montage(rows);
+                let end = rows[0].0 * rows[0].1;
+                let (late, held) = played(&draft, end, most);
+                assert_eq!(late, 0, "{rows:?} with {most}: opened on their own frame");
+                // No more than the count, or what is on screen and the
+                // next cut brings in.
+                assert!(held <= most.max(rows.len() * 2), "{rows:?}: {held} open");
+            }
+        }
+
+        #[test]
+        fn layers_that_fill_the_count_stay_open_across_a_cut() {
+            for layers in [7_i64, 8, 10] {
+                // A main row of two-second photos under layers that stay.
+                let mut rows = vec![(2_000_000, 10)];
+                rows.extend((0..layers).map(|_| (20_000_000, 1)));
+                let draft = montage(&rows);
+                let (late, held) = played(&draft, 20_000_000, 8);
+                assert_eq!(late, 0, "{layers} layers: opened on their own frame");
+                let layers = usize::try_from(layers).expect("layers");
+                assert!(held <= 8.max(layers + 2), "{layers} layers: {held} open");
+            }
+        }
+
+        #[test]
+        fn a_clip_on_screen_is_not_closed_for_one_drawn_before_it() {
+            use cutlass_model::Micros;
+
+            use super::super::video_layers;
+
+            // Nine rows show a photo each, and the frame draws the first
+            // row's new clip before it has asked for the others again.
+            let mut rows = vec![(1_000_000, 2)];
+            rows.extend((0..8).map(|_| (2_000_000, 1)));
+            let draft = montage(&rows);
+            let media = counted_media();
+            let mut clips = OpenClips::new();
+            clips.keep_open(8);
+            clips.prepare(&draft, 1);
+            video_layers(&draft, &media, 16, 16, Micros(0), &mut clips);
+            assert_eq!(clips.open_count(), 9);
+            opens();
+            clips.prepare(&draft, 1);
+            video_layers(&draft, &media, 16, 16, Micros(1_000_000), &mut clips);
+            let opened = opens();
+            // The new clip alone opens; a still opens its file twice.
+            clips.prepare(&draft, 1);
+            let mut one = OpenClips::new();
+            one.prepare(&draft, 1);
+            assert!(one.ensure_clip(&media, &draft, &SegmentId::new("r0c1")));
+            assert_eq!(opened, opens(), "only the new clip opens");
+            for row in 1..9 {
+                let id = SegmentId::new(format!("r{row}c0"));
+                assert!(clips.sources.contains_key(&id), "{id:?}");
+            }
         }
 
         fn open_refused(_: &Path) -> Result<Box<dyn Demux>, OpenError> {

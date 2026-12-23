@@ -272,6 +272,18 @@ fn cut_for(draft: &Draft, track_index: usize, cover: usize, time: i64) -> Option
     None
 }
 
+/// The clip drawn with segment `cover` of track `track` at `time`, which
+/// `cover` covers, by a transition between the two: the one coming in
+/// before the cut, the one going out after it.
+pub(crate) fn other_side(draft: &Draft, track: usize, cover: usize, time: i64) -> Option<usize> {
+    let cut = cut_for(draft, track, cover, time)?;
+    Some(if cut.outgoing_segment == cover {
+        cut.incoming_segment
+    } else {
+        cut.outgoing_segment
+    })
+}
+
 /// When segment `place` of track `track` is first drawn: where the
 /// transition into it starts, or else its own start.
 pub(crate) fn first_drawn(draft: &Draft, track: usize, place: usize) -> Option<Micros> {

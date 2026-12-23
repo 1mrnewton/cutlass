@@ -1,6 +1,8 @@
 //! VideoToolbox, AudioToolbox, and ImageIO.
 
 mod audio;
+#[cfg(target_os = "macos")]
+mod awake;
 mod cf;
 mod coreml;
 mod image;
@@ -19,6 +21,8 @@ mod video;
 use cutlass_decode::{CodecId, DecodeFactory};
 use cutlass_encode::EncodeFactory;
 
+#[cfg(target_os = "macos")]
+pub use awake::Awake;
 pub use coreml::{ComputeUnits, CoreMlError, CoreMlModel, os_version};
 pub use image::{decode_file, encode_file};
 pub use layer::MetalLayer;

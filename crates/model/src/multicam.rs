@@ -194,6 +194,11 @@ fn sound_on(inside: &Draft, row: &Track) -> Sound {
         .unwrap_or(Sound::None)
 }
 
+/// Whether `row` is one an angle's pictures sit on, with some on it.
+fn pictured(row: &Track) -> bool {
+    matches!(row.kind, TrackType::Video | TrackType::Mixed) && !row.segments.is_empty()
+}
+
 impl Multicam {
     /// The angle `id` names.
     #[must_use]
@@ -215,14 +220,39 @@ impl Multicam {
             .filter_map(move |angle| Some((angle, *rows.get(angle.track.as_str())?)))
     }
 
+    /// The row of `inside` that holds the angle `id`.
+    fn row<'a>(&self, inside: &'a Draft, id: &str) -> Option<&'a Track> {
+        let angle = self.angle(id)?;
+        inside.tracks.iter().find(|row| row.id == angle.track)
+    }
+
+    /// Whether the angle `id` has a picture to show. A sound recorder's has
+    /// none.
+    #[must_use]
+    pub fn has_picture(&self, inside: &Draft, id: &str) -> bool {
+        self.row(inside, id).is_some_and(pictured)
+    }
+
+    /// Whether the angle `id` has sound, or a movie not known to have none.
+    #[must_use]
+    pub fn has_sound(&self, inside: &Draft, id: &str) -> bool {
+        self.row(inside, id)
+            .is_some_and(|row| sound_on(inside, row) != Sound::None)
+    }
+
+    /// Whether the angle `id` is known to have sound: a movie not said to
+    /// have any is not.
+    #[must_use]
+    pub fn surely_sounds(&self, inside: &Draft, id: &str) -> bool {
+        self.row(inside, id)
+            .is_some_and(|row| sound_on(inside, row) == Sound::Known)
+    }
+
     /// The angle a clip that names `angle` shows: that one, or the first
     /// with a picture when it names none, one that is gone, or one that is
     /// only sound. `None` when no angle has a picture.
     #[must_use]
     pub fn shown<'a>(&'a self, inside: &'a Draft, angle: Option<&str>) -> Option<&'a Angle> {
-        let pictured = |row: &Track| {
-            matches!(row.kind, TrackType::Video | TrackType::Mixed) && !row.segments.is_empty()
-        };
         let named = angle.and_then(|id| self.angle(id)).filter(|angle| {
             inside
                 .tracks

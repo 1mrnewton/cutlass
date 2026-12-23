@@ -49,6 +49,7 @@ use cutlass_transcription::{
 };
 
 mod agent_sync;
+pub(crate) mod angle_files;
 #[cfg(test)]
 mod angle_tests;
 pub(crate) mod angle_viewer;
@@ -1174,6 +1175,8 @@ pub struct Shell {
     preview_late: bool,
     /// The angle viewer.
     angles: angle_viewer::AngleViewer,
+    /// Whether the files of a multi-camera clip's angles can play.
+    angle_files: angle_files::AngleFiles,
     /// The revision of the open draft the picture on the canvas was drawn
     /// from. `None` while a render plays in its place.
     shown_revision: std::cell::Cell<Option<u64>>,
@@ -1325,6 +1328,7 @@ impl Shell {
             preview_stale: false,
             preview_late: false,
             angles: angle_viewer::AngleViewer::default(),
+            angle_files: angle_files::AngleFiles::default(),
             shown_revision: std::cell::Cell::new(None),
             scrubbing: false,
             preview_error: None,

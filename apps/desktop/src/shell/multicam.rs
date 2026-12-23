@@ -12,6 +12,7 @@ use cutlass_model::{
 use cutlass_session::{AngleCut, EditError, FlattenError, MulticamError, Request, RollError};
 use cutlass_speech::{LineUp, LineUpMiss, LineUpStage, Method, Take};
 
+use super::angle_files::FileTrouble;
 use super::{Shell, ShellError, locate};
 
 /// The angles a notice names before it counts the rest.
@@ -56,6 +57,8 @@ pub struct AngleView {
     /// What the picked cut plays while the angle was not recording. `None`
     /// when it was all through.
     pub missing: Option<Missing>,
+    /// What keeps the first of its files that does not play from playing.
+    pub trouble: Option<FileTrouble>,
 }
 
 /// The parts of a cut an angle was not recording in, as long as they are on
@@ -277,6 +280,7 @@ fn angle_view(
             .max()
             .unwrap_or_default(),
         missing: Missing::of(draft, cut, &angle.id),
+        trouble: None,
     }
 }
 
@@ -713,11 +717,23 @@ impl Shell {
             angles: multicam
                 .angles
                 .iter()
-                .map(|angle| angle_view(draft, segment, multicam, inside, angle))
+                .map(|angle| AngleView {
+                    trouble: self.row_trouble(inside, &angle.track),
+                    ..angle_view(draft, segment, multicam, inside, angle)
+                })
                 .collect(),
             sound: multicam.kept_sound(inside).map(|angle| angle.id.clone()),
             follow: multicam.follow,
         })
+    }
+
+    /// What keeps the first of the files on the row `track` of `inside` that
+    /// does not play from playing.
+    fn row_trouble(&self, inside: &Draft, track: &TrackId) -> Option<FileTrouble> {
+        let row = inside.tracks.iter().find(|row| &row.id == track)?;
+        row.segments
+            .iter()
+            .find_map(|clip| self.clip_trouble(inside, clip))
     }
 
     /// Refuse to hear the angle `angle` of the clip `segment_id` when none
@@ -777,6 +793,10 @@ impl Shell {
         })?;
         let shown = view.angles.iter().find(|known| known.id == angle);
         if let Some(shown) = shown
+            && let Some(trouble) = shown.trouble
+        {
+            self.set_notice(trouble.help(&shown.name));
+        } else if let Some(shown) = shown
             && let Some(missing) = &shown.missing
         {
             self.set_notice(format!(

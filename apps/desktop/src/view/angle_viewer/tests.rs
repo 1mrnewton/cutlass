@@ -290,3 +290,33 @@ fn off_the_clip_it_says_what_to_do_and_full_screen_has_it_too() {
     harness.run_steps(3);
     assert_eq!(angles(&harness)[1], (7_000_000, "cam-2".to_owned()));
 }
+
+#[test]
+fn a_camera_whose_file_is_gone_or_broken_says_so_in_its_cell_and_the_panel() {
+    let temp = Temp::new();
+    let mut desktop = viewing(&temp, 4);
+    std::fs::remove_file(temp.path.join("cam-1.png")).unwrap();
+    std::fs::write(temp.path.join("cam-2.png"), b"not a picture at all").unwrap();
+    desktop.select(Some("cut".into()));
+    desktop.set_notice("");
+    let mut harness = window(desktop, Vec2::new(1440.0, 1100.0));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while harness.state().0.angle_files_pending() {
+        assert!(std::time::Instant::now() < end, "never read");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+    cell(&harness, "Angle 1, Camera 1");
+    cell(&harness, "Angle 3, Camera 3, file unreadable");
+    let gone = cell(&harness, "Angle 2, Camera 2, file missing").center();
+    for words in ["File missing", "File unreadable"] {
+        assert!(text_pos(harness.output(), words).is_some(), "{words}");
+    }
+    let help = "The file of Camera 2 is missing. Open the multi-camera clip, right-click that camera's clip and choose Link to media";
+    assert!(text_pos(harness.output(), help).is_some(), "in the panel");
+    keep(&mut harness, "angle-viewer-files");
+    press(&mut harness, gone, false);
+    assert_eq!(angles(&harness), [(0, "cam-1".to_owned())]);
+    assert_eq!(harness.state().0.notice(), help);
+}

@@ -8,6 +8,7 @@ use cutlass_model::{
 use cutlass_store::Folder;
 
 use super::*;
+use crate::shell::sync::tests::{RATE, write_wav};
 use crate::shell::tests::{Temp, shell};
 
 const S: i64 = 1_000_000;
@@ -59,6 +60,8 @@ pub(crate) fn project(dir: &Path, count: usize) {
     }
     for mic in 0..2 {
         let id = format!("mic-{mic}");
+        let quiet = vec![0.0; RATE as usize / 4];
+        write_wav(&dir.join(format!("{id}.wav")), &quiet);
         inside.materials.audios.push(MaterialAudio {
             id: id.as_str().into(),
             path: format!("{id}.wav"),
@@ -101,6 +104,11 @@ pub(crate) fn viewing(temp: &Temp, count: usize) -> Shell {
     desktop.toggle_angle_viewer().unwrap();
     assert!(desktop.angle_viewer_showing());
     desktop
+}
+
+/// Which reading of the files the wall on show is drawn from.
+pub(crate) fn drawn_files(desktop: &Shell) -> u64 {
+    desktop.angles.page.as_ref().unwrap().scene.files
 }
 
 /// Where each cut starts and the angle it shows.

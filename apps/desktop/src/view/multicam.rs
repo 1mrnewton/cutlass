@@ -27,12 +27,15 @@ pub(super) fn menu_rows(view: Option<&MulticamView>) -> Vec<(String, String)> {
     view.pictures()
         .enumerate()
         .map(|(place, angle)| {
-            let label = match (angle.id == view.shown, &angle.missing) {
-                (true, _) => format!("{} (showing)", angle.name),
-                (false, Some(missing)) => {
+            let label = match (angle.id == view.shown, angle.trouble, &angle.missing) {
+                (true, _, _) => format!("{} (showing)", angle.name),
+                (false, Some(trouble), _) => {
+                    format!("{} ({})", angle.name, trouble.short().to_lowercase())
+                }
+                (false, None, Some(missing)) => {
                     format!("{} (no picture {})", angle.name, missing.short())
                 }
-                (false, None) => angle.name.clone(),
+                (false, None, None) => angle.name.clone(),
             };
             (format!("{ANGLE_ROW}{place}"), label)
         })
@@ -68,7 +71,7 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(ROW_GAP);
 }
 
-/// A line under a dropdown saying what its angle does not have in this cut.
+/// A line saying what an angle does not have.
 fn missing_line(ui: &mut Ui, text: &str) {
     ui.add(
         egui::Label::new(RichText::new(text).size(11.0).color(tokens::METER_LOUD))
@@ -101,8 +104,11 @@ fn angle_box(
         .show_ui(ui, |ui| {
             for angle in angles {
                 let on = Some(angle.id.as_str()) == current;
-                let name = match (lacks, &angle.missing) {
-                    (Some(lacks), Some(missing)) => {
+                let name = match (lacks, angle.trouble, &angle.missing) {
+                    (Some(_), Some(trouble), _) => {
+                        format!("{} ({})", angle.name, trouble.short().to_lowercase())
+                    }
+                    (Some(lacks), None, Some(missing)) => {
                         format!("{} (no {lacks} {})", angle.name, missing.short())
                     }
                     _ => angle.name.clone(),
@@ -128,6 +134,9 @@ pub(super) fn angles_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
         note(ui, "Pick one cut to see its angles.");
         return;
     };
+    if shell.angle_files_pending() {
+        ui.ctx().request_repaint();
+    }
     ui.add_space(ROW_GAP);
     let open = shell.angle_viewer_showing();
     if ui
@@ -326,6 +335,9 @@ fn angle_row(
             .truncate()
             .selectable(false),
     );
+    if let Some(trouble) = angle.trouble {
+        missing_line(ui, &trouble.help(&angle.name));
+    }
     if !angle.how.is_empty() {
         let color = if angle.guess {
             tokens::METER_LOUD

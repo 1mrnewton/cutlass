@@ -17,11 +17,12 @@ use std::time::Instant;
 
 use cutlass_editor::{AngleWall, FollowedCut};
 use cutlass_eval::FrameLayers;
-use cutlass_model::{Draft, MaterialRef, Micros, SegmentId};
+use cutlass_model::{Draft, MaterialRef, Micros, Multicam, SegmentId};
 use cutlass_playback::{AngleFrames, WallAsk, WallPace, WallPicture, WallScene, inside_at};
 use cutlass_renderer_software::SoftwareDevice;
 use cutlass_session::Request;
 
+use super::angle_files::FileTrouble;
 use super::multicam::cameras;
 use super::{PREROLL, Shell, ShellError, locate};
 
@@ -60,6 +61,8 @@ pub struct AngleCell {
     pub heard: bool,
     /// The camera was running at this moment.
     pub running: bool,
+    /// What keeps the file it plays at this moment from playing.
+    pub trouble: Option<FileTrouble>,
 }
 
 /// What the wall on show was made from.
@@ -370,6 +373,7 @@ impl Shell {
     pub fn angle_viewer_pending(&self) -> bool {
         self.angle_viewer_showing()
             && (self.angles.pending
+                || self.angle_files.pending()
                 || self
                     .angles
                     .frames
@@ -390,6 +394,9 @@ impl Shell {
         }
         self.angles.program_painted(self.playing, self.preview_late);
         self.angles.pending = false;
+        if self.angle_files.healed() {
+            self.angles.reload();
+        }
         let cut = self.followed()?;
         self.turn_to(&cut);
         let page = self.angles.page.as_ref()?;
@@ -414,6 +421,8 @@ impl Shell {
                 live: is(live, &cell.angle),
                 heard: is(heard, &cell.angle),
                 running: inside.is_some_and(|(time, _)| cell.shows_at(time)),
+                trouble: inside
+                    .and_then(|(time, _)| self.trouble_at(multicam, within, &cell.angle, time)),
             })
             .collect();
         let canvas = &page.wall.draft.canvas_config;
@@ -502,6 +511,40 @@ impl Shell {
         viewer.page = Some(Page { made, wall, scene });
         if new_clip {
             self.proxies_first(&first);
+        }
+    }
+
+    /// What keeps the clip the angle `id` plays at `time` inside from
+    /// playing. `None` when it was not running.
+    fn trouble_at(
+        &self,
+        multicam: &Multicam,
+        inside: &Draft,
+        id: &str,
+        time: Micros,
+    ) -> Option<FileTrouble> {
+        let track = &multicam.angle(id)?.track;
+        let row = inside.tracks.iter().find(|row| &row.id == track)?;
+        let clip = row
+            .segments
+            .iter()
+            .find(|clip| clip.target.start <= time && time < clip.target.end())?;
+        self.clip_trouble(inside, clip)
+    }
+
+    /// Say that the angle `id`, just shown in the cut `segment_id`, has a
+    /// file that does not play here.
+    fn warn_of_file(&mut self, segment_id: &SegmentId, id: &str) {
+        let time = self.sample_time();
+        let words = self.draft().and_then(|draft| {
+            let (clip, _) = locate(draft, segment_id)?;
+            let (_, multicam, inside) = cameras(draft, clip)?;
+            let (time, _) = inside_at(draft, clip, time)?;
+            let trouble = self.trouble_at(multicam, inside, id, time)?;
+            Some(trouble.help(&multicam.angle(id)?.name))
+        });
+        if let Some(words) = words {
+            self.set_notice(words);
         }
     }
 
@@ -602,6 +645,7 @@ impl Shell {
             .as_ref()
             .filter(|_| playing)
             .map(cutlass_session::Session::revision);
+        self.warn_of_file(if cuts { &right_id } else { &segment_id }, angle);
         // The picked cut goes on being the one under the playhead, so the
         // inspector says what is on screen.
         if cuts && self.selection() == [segment_id] {

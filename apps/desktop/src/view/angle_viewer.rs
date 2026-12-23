@@ -134,7 +134,9 @@ fn places(wall: &AngleWallView, room: Rect) -> Vec<Rect> {
 fn picture(ui: &Ui, wall: &AngleWallView, place: usize, cell: &AngleCell, rect: Rect) {
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     painter.rect_filled(rect, CORNER, Color32::BLACK);
-    let words = if cell.key.is_none() {
+    let words = if let Some(trouble) = cell.trouble {
+        Some(trouble.short())
+    } else if cell.key.is_none() {
         Some("Sound only")
     } else if !cell.running {
         Some("No picture")
@@ -144,10 +146,14 @@ fn picture(ui: &Ui, wall: &AngleWallView, place: usize, cell: &AngleCell, rect: 
     if let Some(words) = words {
         // Above the name. A cell too small for both has only the name.
         let room = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, label_top(rect)));
-        let words =
-            painter.layout_no_wrap(words.to_owned(), FontId::proportional(12.0), tokens::MUTED);
+        let ink = if cell.trouble.is_some() {
+            tokens::METER_LOUD
+        } else {
+            tokens::MUTED
+        };
+        let words = painter.layout_no_wrap(words.to_owned(), FontId::proportional(12.0), ink);
         if words.size().x <= room.width() && words.size().y <= room.height() {
-            painter.galley(room.center() - words.size() / 2.0, words, tokens::MUTED);
+            painter.galley(room.center() - words.size() / 2.0, words, ink);
         }
         return;
     }
@@ -227,10 +233,16 @@ fn said(cell: &AngleCell) -> String {
     if cell.heard {
         said.push_str(", heard");
     }
+    if let Some(trouble) = cell.trouble {
+        said.push_str(&format!(", {}", trouble.short().to_lowercase()));
+    }
     said
 }
 
 fn tip(shell: &Shell, cell: &AngleCell) -> String {
+    if let Some(trouble) = cell.trouble {
+        return trouble.help(&cell.name);
+    }
     let hold = if cfg!(target_os = "macos") {
         "Option"
     } else {

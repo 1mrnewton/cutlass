@@ -1142,11 +1142,23 @@ fn new_ids(
 }
 
 /// Point what named one of the clips `were` at one of `pieces`, the clips
-/// now in their place by when they start: links, effects and mattes follow
-/// the piece on screen when they begin. Cutting between angles moves
-/// nothing, so a linked title or song stays whole where it is.
+/// now in their place by when they start. See [`hand_all_on`].
 pub(super) fn hand_on(draft: &mut Draft, were: &HashSet<SegmentId>, pieces: &[(i64, SegmentId)]) {
-    let at = |time: i64| -> Option<&SegmentId> {
+    hand_all_on(draft, |id| were.contains(id).then_some(pieces));
+}
+
+/// Point what named a clip that is gone at one of the clips now in its
+/// place, which `pieces` gives by when they start, or `None` for a clip that
+/// is still there: links, effects and mattes follow the piece on screen when
+/// they begin. Cutting between angles moves nothing, so a linked title or
+/// song stays whole where it is.
+///
+/// It goes over the project once, however many clips are gone.
+pub(super) fn hand_all_on<'a>(
+    draft: &mut Draft,
+    pieces: impl Fn(&SegmentId) -> Option<&'a [(i64, SegmentId)]>,
+) {
+    let at = |pieces: &'a [(i64, SegmentId)], time: i64| -> Option<&'a SegmentId> {
         let after = pieces.partition_point(|(start, _)| *start <= time);
         pieces.get(after.saturating_sub(1)).map(|(_, id)| id)
     };
@@ -1155,29 +1167,27 @@ pub(super) fn hand_on(draft: &mut Draft, were: &HashSet<SegmentId>, pieces: &[(i
         .iter()
         .filter(|relationship| relationship.kind == "linkage")
         .flat_map(|relationship| &relationship.id_to_id)
-        .any(|pair| were.contains(&pair.owner) || were.contains(&pair.dependent));
+        .any(|pair| pieces(&pair.owner).is_some() || pieces(&pair.dependent).is_some());
     if linked {
-        let starts: HashMap<SegmentId, i64> = draft
+        let starts: HashMap<&SegmentId, i64> = draft
             .tracks
             .iter()
             .flat_map(|track| &track.segments)
-            .map(|segment| (segment.id.clone(), segment.target.start.0))
+            .map(|segment| (&segment.id, segment.target.start.0))
             .collect();
         for relationship in &mut draft.relationships {
             if relationship.kind != "linkage" {
                 continue;
             }
             for pair in &mut relationship.id_to_id {
-                if were.contains(&pair.owner) {
+                if let Some((_, first)) = pieces(&pair.dependent).and_then(<[_]>::first) {
+                    pair.dependent = first.clone();
+                }
+                if let Some(pieces) = pieces(&pair.owner) {
                     let start = starts.get(&pair.dependent).copied().unwrap_or_default();
-                    if let Some(piece) = at(start) {
+                    if let Some(piece) = at(pieces, start) {
                         pair.owner = piece.clone();
                     }
-                }
-                if were.contains(&pair.dependent)
-                    && let Some((_, first)) = pieces.first()
-                {
-                    pair.dependent = first.clone();
                 }
             }
             let mut seen = HashSet::new();
@@ -1187,17 +1197,16 @@ pub(super) fn hand_on(draft: &mut Draft, were: &HashSet<SegmentId>, pieces: &[(i
         }
     }
     for segment in draft.tracks.iter_mut().flat_map(|row| &mut row.segments) {
-        let Some(piece) = at(segment.target.start.0) else {
-            continue;
-        };
-        if segment
-            .bound_clip()
-            .is_some_and(|clip| were.contains(&clip))
+        let start = segment.target.start.0;
+        let bound = segment.bound_clip();
+        if let Some(piece) = bound
+            .and_then(|clip| pieces(&clip))
+            .and_then(|pieces| at(pieces, start))
         {
             segment.bind_to(Some(piece));
         }
         if let Some(matte) = segment.matte.as_mut()
-            && were.contains(&matte.source)
+            && let Some(piece) = pieces(&matte.source).and_then(|pieces| at(pieces, start))
         {
             matte.source = piece.clone();
         }

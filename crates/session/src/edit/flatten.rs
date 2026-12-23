@@ -13,7 +13,7 @@ use cutlass_model::{
     TrackType, VOLUME_KEY,
 };
 
-use super::multicam::{cameras, clip_copies, find_cut, hand_on};
+use super::multicam::{cameras, clip_copies, find_cut, hand_all_on};
 use super::nest::{end, ensure_apart};
 use super::speed::curve_points;
 use super::{EditError, ensure_unlocked, locate, seconds};
@@ -499,7 +499,7 @@ pub fn flatten_multicam(
     let mut blends = blends(&draft.materials, row);
     let mut maker = Maker::new(draft, segment_id, prefix)?;
     let mut pictures: Vec<Segment> = Vec::with_capacity(run.len());
-    let mut pieces_of: Vec<(SegmentId, Vec<(i64, SegmentId)>)> = Vec::new();
+    let mut pieces_of: HashMap<SegmentId, Vec<(i64, SegmentId)>> = HashMap::new();
     let mut sounds: Vec<Sound<'_>> = Vec::new();
     for clip in &run {
         let cut = Cut::of(draft, clip)?;
@@ -559,12 +559,12 @@ pub fn flatten_multicam(
         share_out(draft, clip, &mut pictures[made..])?;
         if used.named.contains(&clip.id) {
             let pieces = pictures[made..].iter();
-            pieces_of.push((
+            pieces_of.insert(
                 clip.id.clone(),
                 pieces
                     .map(|piece| (piece.target.start.0, piece.id.clone()))
                     .collect(),
-            ));
+            );
         }
         if !multicam.follow
             && let Some(row) = row_of(multicam.kept_sound(inside))
@@ -590,10 +590,12 @@ pub fn flatten_multicam(
         &blends,
         &self::blends(&draft.materials, &draft.tracks[host]),
     )?;
-    for (cut, pieces) in pieces_of {
-        let pieces = if pieces.is_empty() { &all } else { &pieces };
-        hand_on(draft, &HashSet::from([cut]), pieces);
-    }
+    // All at once: a project can have thousands of captions linked to
+    // hundreds of cuts.
+    hand_all_on(draft, |cut| {
+        let pieces = pieces_of.get(cut)?;
+        Some(if pieces.is_empty() { &all } else { pieces })
+    });
     let clips = sounds
         .iter()
         .map(|sound| maker.sound(draft, sound))

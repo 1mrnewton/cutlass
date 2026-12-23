@@ -964,3 +964,60 @@ fn flattening_many_takes_costs_no_more_for_each_one() {
     eprintln!("{short:?} for 150, {long:?} for 1500");
     assert!(long < short * 40, "{short:?} for 150, {long:?} for 1500");
 }
+
+/// How long it takes to flatten `count` cuts with three captions linked to
+/// each.
+fn time_to_hand_on(count: i64) -> std::time::Duration {
+    let mut made = captioned(true);
+    made.given(create(all()));
+    let mut draft = made.draft().clone();
+    // Both cameras film from 4 s to 11 s; before and after there are gaps,
+    // which a packed row cannot have.
+    draft.config.maintrack_adsorb = false;
+    let (from, length) = (4 * S, 7 * S);
+    let captions = 3 * count;
+    let mut words = made.segment("hello").clone();
+    let row = draft
+        .tracks
+        .iter_mut()
+        .find(|row| row.id.as_str() == "words");
+    let row = &mut row.unwrap().segments;
+    row.clear();
+    draft.relationships[0].id_to_id.clear();
+    for at in 0..captions {
+        words.id = format!("words-{at}").into();
+        words.target = TimeRange::new(from + at * length / captions, length / captions);
+        row.push(words.clone());
+        draft.relationships[0].id_to_id.push(LinkPair {
+            owner: "cam".into(),
+            dependent: words.id.clone(),
+        });
+    }
+    let mut cut = Bench::new(draft);
+    let list = (0..count).map(|at| {
+        let angle = if at % 2 == 0 { "a" } else { "b" };
+        self::cut(from + at * length / count, angle)
+    });
+    cut.given(cut_list("cam", list.collect(), false));
+    let tries = (0..3).map(|_| {
+        let mut bench = Bench::new(cut.draft().clone());
+        let started = std::time::Instant::now();
+        bench.given(flat("cam", "kept"));
+        let took = started.elapsed();
+        for (words, clip) in owners(&bench) {
+            let (words, clip) = (bench.segment(&words), bench.segment(&clip));
+            let (at, plays) = (words.target.start, &clip.target);
+            assert!(plays.start <= at && at < plays.end(), "{at:?} in {plays:?}");
+        }
+        took
+    });
+    tries.min().unwrap()
+}
+
+#[test]
+fn captions_linked_to_many_cuts_are_handed_on_in_one_go() {
+    // Going over every caption and clip for each cut made it a hundred times.
+    let (short, long) = (time_to_hand_on(60), time_to_hand_on(600));
+    eprintln!("{short:?} for 60, {long:?} for 600");
+    assert!(long < short * 40, "{short:?} for 60, {long:?} for 600");
+}

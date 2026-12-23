@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use cutlass_eval::Fonts;
@@ -205,6 +206,11 @@ impl Face {
     /// Whether the face has a glyph for `character`, by its character
     /// map alone.
     fn has(&self, character: char) -> bool {
+        self.map().is_some_and(|map| map.has(character))
+    }
+
+    /// The face's character map, read on the first ask.
+    fn map(&self) -> Option<&cutlass_font::CharacterMap> {
         let map = self.map.get_or_init(|| match &self.bytes {
             Bytes::Read(bytes) => character_map(bytes),
             Bytes::Fixed(bytes) | Bytes::Pinned(bytes, ..) => character_map(bytes),
@@ -225,8 +231,30 @@ impl Face {
                 .ok()
             }
         });
-        map.as_ref().is_some_and(|map| map.has(character))
+        map.as_ref()
     }
+}
+
+/// Do `work` for each of `all` on several threads at once, when there are
+/// enough of them to be worth it. It is all done when this returns.
+fn together<T: Sync>(all: &[T], work: impl Fn(&T) + Sync) {
+    /// The most threads, and how many of `all` one of them is worth.
+    const MOST: usize = 8;
+    const EACH: usize = 16;
+    let next = AtomicUsize::new(0);
+    let some = || {
+        while let Some(one) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
+            work(one);
+        }
+    };
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 1..(all.len() / EACH).min(cores).min(MOST) {
+            // One that does not start leaves its share to the others.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, some);
+        }
+        some();
+    });
 }
 
 /// The character map of a face held as bytes.
@@ -579,13 +607,20 @@ impl FaceTable {
             .iter()
             .enumerate()
             .filter(|(at, face)| {
-                !face.general
-                    && (emoji || !face.emoji)
-                    && !self.fallbacks.contains(at)
-                    && face.has(character)
+                !face.general && (emoji || !face.emoji) && !self.fallbacks.contains(at)
             })
             .map(|(at, _)| at)
             .collect();
+        // The first such character has the map of every one of them read,
+        // which are hundreds of files, while a window waits to draw it.
+        let unread: Vec<&Face> = (others.iter())
+            .filter_map(|at| self.faces.get(*at))
+            .filter(|face| face.map.get().is_none())
+            .collect();
+        together(&unread, |face| {
+            face.map();
+        });
+        others.retain(|at| self.faces.get(*at).is_some_and(|face| face.has(character)));
         others.sort_by_key(|at| {
             let face = &self.faces[*at];
             (!face.plain, face.shipped, *at)
@@ -1276,6 +1311,32 @@ mod tests {
     }
 
     const SHAPING: &[u8] = include_bytes!("../../font/fixtures/shaping.ttf");
+
+    #[test]
+    fn many_files_are_read_at_once_and_each_one_once() {
+        let done: Vec<AtomicUsize> = (0..200).map(|_| AtomicUsize::new(0)).collect();
+        let started = AtomicUsize::new(0);
+        together(&done, |one| {
+            one.fetch_add(1, Ordering::Relaxed);
+            if started.fetch_add(1, Ordering::SeqCst) == 0
+                && std::thread::available_parallelism().map_or(1, usize::from) > 1
+            {
+                // The first does not end before another has begun.
+                let from = std::time::Instant::now();
+                while started.load(Ordering::SeqCst) < 2 {
+                    assert!(from.elapsed().as_secs() < 30, "one after another");
+                    std::thread::yield_now();
+                }
+            }
+        });
+        assert!(done.iter().all(|one| one.load(Ordering::Relaxed) == 1));
+        // A few are not worth a thread, and none is no work.
+        let here = std::thread::current().id();
+        together(&[1, 2, 3], |_| {
+            assert_eq!(std::thread::current().id(), here)
+        });
+        together(&[(); 0], |()| panic!("nothing to do"));
+    }
 
     #[test]
     fn a_character_is_found_in_the_first_fallback_face_that_draws_it() {

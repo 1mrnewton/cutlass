@@ -285,11 +285,13 @@ fn resource_files(folder: &Path, files: &mut Vec<PathBuf>, depth: usize) -> Resu
 }
 
 /// Leave in the template copy at `target` only what is shared: its drafts
-/// without the media they do not play, and of `Resources` only the files
-/// they name.
+/// without the media they do not play or a place on the author's disk, and
+/// of `Resources` only the files they name.
 pub(crate) fn shared_only(target: &Path) -> Result<(), StoreError> {
     let mut folder = Folder::read(target)?;
     let unplayed = leave_out_unplayed(&mut folder, target)?;
+    // A template saved before these were left out still names them.
+    crate::author_paths::forget_author_paths(&mut folder, &[]);
     folder.save(target)?;
     for file in unplayed {
         fs::remove_file(&file).map_err(|error| io_error(&file, error))?;

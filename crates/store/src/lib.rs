@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod atomic;
+mod author_paths;
 mod backup;
 mod bundle;
 mod enhance;

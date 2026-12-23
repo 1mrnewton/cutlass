@@ -175,7 +175,8 @@ pub fn save_as_template(
 /// copied into the template's `Resources`, so the template carries every
 /// file it plays. It carries no media it does not play: a file that was
 /// imported and never placed, taken off the timeline, or deleted from the
-/// library is left out with its material and its library row, as a
+/// library is left out with its material and its library row, and nothing
+/// says where on the author's disk a file or the cover came from, as a
 /// template is made to be handed to other people. On any failure nothing
 /// is left under `root`.
 pub fn save_as_template_with(
@@ -199,7 +200,8 @@ pub fn save_as_template_with(
         let mut copied = Folder::read(&target)?;
         // First, so a linked file no clip plays is never copied in.
         let unplayed = crate::unplayed::leave_out_unplayed(&mut copied, &target)?;
-        carry_linked_media(&mut copied, &target)?;
+        let carried = carry_linked_media(&mut copied, &target)?;
+        crate::author_paths::forget_author_paths(&mut copied, &carried);
         if let Some(sound) = save.sound {
             set_slot_sound(&mut copied.draft, sound);
         }
@@ -504,8 +506,12 @@ fn write_info(path: &Path, info: &TemplateInfo) -> Result<(), StoreError> {
 }
 
 /// Copy every video or sound the draft plays from outside the folder into
-/// its `Resources`, and point the material at the copy.
-fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreError> {
+/// its `Resources`, and point the material at the copy. Each file's path
+/// before and now is returned.
+fn carry_linked_media(
+    folder: &mut Folder,
+    target: &Path,
+) -> Result<Vec<(String, String)>, StoreError> {
     let resources = target.join(crate::folder::RESOURCES_DIR);
     let mut carried: Vec<(String, String)> = Vec::new();
     for path in media_paths(&mut folder.draft) {
@@ -539,7 +545,7 @@ fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreErr
         carried.push((path.clone(), stored.clone()));
         *path = stored;
     }
-    Ok(())
+    Ok(carried)
 }
 
 /// Make the first free folder under `root` for `name`: the name made safe
@@ -760,6 +766,130 @@ mod tests {
         folder.virtual_store = Some(store);
         folder.save(&path).unwrap();
         path
+    }
+
+    /// A project with a linked clip and everything else that remembers
+    /// where a file came from: a cover picked from disk, at two depths, a
+    /// freeze, hidden library cards and hand-picked proxies.
+    fn project_with_paths(root: &Path) -> PathBuf {
+        use cutlass_model::{BinPath, COVER_FILE, Cover, FreezeInfo, MaterialDraft, VirtualStore};
+
+        let private = root.join("Family-private");
+        fs::create_dir_all(&private).unwrap();
+        let linked = private.join("dive.mp4");
+        fs::write(&linked, b"linked").unwrap();
+        let stored = linked.to_string_lossy().into_owned();
+        let picked = private.join("kids-2026.jpg").display().to_string();
+        let path = project(root, true, Some(&linked));
+        fs::write(path.join(COVER_FILE), b"cover").unwrap();
+        let mut folder = Folder::read(&path).unwrap();
+        folder.draft.cover = Some(Cover::Image {
+            path: picked.clone(),
+        });
+        folder.draft.materials.videos[0].freeze = Some(FreezeInfo {
+            source_material_id: "w".to_owned(),
+            source_material_path: stored.clone(),
+            reverse_material_path: "C:\\Family-private\\back.mp4".to_owned(),
+            ..FreezeInfo::default()
+        });
+        let mut inner = Draft::empty("inner");
+        inner.cover = Some(Cover::Image { path: picked });
+        folder.draft.materials.drafts.push(MaterialDraft {
+            id: "group".into(),
+            draft: Some(Box::new(inner)),
+            ..MaterialDraft::default()
+        });
+        folder.draft.tracks[0].segments.push(Segment::new(
+            "g",
+            "group",
+            TimeRange::new(4_000_000, 1_000_000),
+        ));
+        let mut store = VirtualStore::default();
+        store.paths.push(BinPath {
+            id: "w".to_owned(),
+            path: stored.clone(),
+            is_hidden: true,
+            ..BinPath::default()
+        });
+        folder.virtual_store = Some(store);
+        let mut proxies = folder.proxies();
+        proxies.side = Some(720);
+        proxies.files.insert(stored, true);
+        proxies
+            .files
+            .insert("Resources/beach.mp4".to_owned(), false);
+        proxies
+            .files
+            .insert("/Volumes/Family-private/old.mp4".to_owned(), true);
+        folder.set_proxies(&proxies);
+        folder.save(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_template_says_nothing_of_where_its_authors_files_were() {
+        use cutlass_model::{COVER_FILE, Cover};
+
+        let temp = Temp::new();
+        let project = project_with_paths(&temp.path);
+        let before = files_under(&project);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Dive", "Travel").unwrap();
+        for (file, bytes) in files_under(&template) {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("Family-private"), "{file:?}: {text}");
+            assert!(!text.contains("kids-2026"), "{file:?}");
+        }
+        // The cover is still a picture, and each choice follows its file.
+        let saved = Folder::read(&template).unwrap();
+        assert_eq!(
+            saved.draft.cover,
+            Some(Cover::Image {
+                path: COVER_FILE.to_owned()
+            })
+        );
+        assert_eq!(fs::read(template.join(COVER_FILE)).unwrap(), b"cover");
+        let freeze = saved.draft.materials.videos[0].freeze.as_ref().unwrap();
+        assert_eq!(freeze.source_material_id, "w");
+        assert_eq!(freeze.source_material_path, "Resources/dive.mp4");
+        assert_eq!(freeze.reverse_material_path, "");
+        let row = &saved.virtual_store.as_ref().unwrap().paths[0];
+        assert_eq!(
+            (row.path.as_str(), row.is_hidden),
+            ("Resources/dive.mp4", true)
+        );
+        let proxies = saved.proxies();
+        assert_eq!(proxies.side, Some(720));
+        assert_eq!(
+            proxies.files.into_iter().collect::<Vec<_>>(),
+            [
+                ("Resources/beach.mp4".to_owned(), false),
+                ("Resources/dive.mp4".to_owned(), true)
+            ]
+        );
+        // The project itself is as it was.
+        assert_eq!(files_under(&project), before);
+    }
+
+    #[test]
+    fn a_template_saved_with_its_authors_paths_is_shared_without_them() {
+        let temp = Temp::new();
+        let project = project_with_paths(&temp.path);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Dive", "Travel").unwrap();
+        // As an earlier build left it.
+        let old = Folder::read(&project).unwrap();
+        let mut folder = Folder::read(&template).unwrap();
+        folder.draft.cover.clone_from(&old.draft.cover);
+        folder.set_proxies(&old.proxies());
+        folder.save(&template).unwrap();
+        let file = temp.path.join("Dive.cutlassb");
+        crate::export_template(&template, &file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("Family-private"));
+        assert!(!text.contains("kids-2026"));
+        assert!(crate::install_bundle(&file, &temp.path.join("Elsewhere")).is_ok());
     }
 
     #[test]

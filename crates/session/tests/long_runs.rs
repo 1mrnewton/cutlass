@@ -238,3 +238,39 @@ fn reversing_a_shape_makes_no_video_of_the_shapes_id() {
     assert!(matches!(reversed, Err(EditError::NotVideo)), "{reversed:?}");
     assert_eq!(session.draft(), &before);
 }
+
+#[test]
+fn a_sound_taken_off_its_picture_stays_in_sync_when_the_picture_is_trimmed() {
+    for magnet in [false, true] {
+        let mut session = session();
+        let row = if magnet { "main" } else { "over" };
+        apply(
+            &mut session,
+            &[
+                Request::SetMagnet { on: magnet },
+                place(row, "a", "film", 0, 6_000_000),
+                Request::ExtractAudio {
+                    source_id: "a".into(),
+                    track_id: "music".into(),
+                    segment_id: "s".into(),
+                    material_id: "s-sound".into(),
+                },
+            ],
+        )
+        .unwrap();
+        let end = clip(session.draft(), "a").target.end().0;
+        for request in [
+            trim("a", TrimEdge::Start, 2_000_000),
+            trim("a", TrimEdge::End, end - 3_000_000),
+            trim("a", TrimEdge::End, end - 2_500_000),
+        ] {
+            apply(&mut session, std::slice::from_ref(&request)).unwrap();
+            let (picture, sound) = (clip(session.draft(), "a"), clip(session.draft(), "s"));
+            assert_eq!(sound.target, picture.target, "magnet {magnet}: {request:?}");
+            assert_eq!(
+                sound.source_range, picture.source_range,
+                "magnet {magnet}: {request:?}"
+            );
+        }
+    }
+}

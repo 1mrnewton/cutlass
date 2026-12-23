@@ -226,9 +226,11 @@ fn on_start_trim(
         let duration = segment(draft, dependent_id)
             .map(|item| item.target.duration.0)
             .ok_or(EditError::MissingSegment)?;
+        let in_sync = trimmed_sound(draft, old, new, dependent_id);
         shift_start(draft, dependent_id, offset)?;
         let scaled = scale_duration(duration, old.target.duration.0, new.target.duration.0)?;
         set_duration(draft, dependent_id, scaled)?;
+        set_source(draft, dependent_id, in_sync)?;
     }
     reap(draft, &old.id, settings)
 }
@@ -244,10 +246,63 @@ fn on_duration(
         let duration = segment(draft, dependent_id)
             .map(|item| item.target.duration.0)
             .ok_or(EditError::MissingSegment)?;
+        let in_sync = trimmed_sound(draft, old, new, dependent_id);
         let scaled = scale_duration(duration, old.target.duration.0, new.target.duration.0)?;
         set_duration(draft, dependent_id, scaled)?;
+        set_source(draft, dependent_id, in_sync)?;
     }
     reap(draft, &old.id, settings)
+}
+
+/// The part of its file the sound clip `sound_id` plays once the picture it
+/// was taken off is trimmed from `old` to `new`: its edges move in the file
+/// by as much as the picture's did, so the two stay in sync, as they do in
+/// a slip. `None` for any other follower, for a sound that no longer sits
+/// under the whole picture at its speed, and for one whose file does not
+/// reach that far; those keep the part they play.
+fn trimmed_sound(
+    draft: &Draft,
+    old: &Segment,
+    new: &Segment,
+    sound_id: &SegmentId,
+) -> Option<TimeRange> {
+    if !super::extract::sound_for(draft, sound_id, &new.material_id) {
+        return None;
+    }
+    let sound = segment(draft, sound_id)?;
+    let speed = |segment: &Segment| super::speed::timeline_speed(draft, segment);
+    if sound.target.start != old.target.start
+        || sound.target.duration != old.target.duration
+        || speed(sound) != speed(new)
+        || old.speed != new.speed
+    {
+        return None;
+    }
+    let (was, now) = (old.source_range.as_ref()?, new.source_range.as_ref()?);
+    let range = sound.source_range.as_ref()?;
+    let start = (range.start.0).checked_add(now.start.0.checked_sub(was.start.0)?)?;
+    let duration = (range.duration.0).checked_add(now.duration.0.checked_sub(was.duration.0)?)?;
+    let length = match draft.materials.get(sound.material_id.as_str()) {
+        Some(MaterialRef::Audio(audio)) => audio.duration.0,
+        _ => 0,
+    };
+    let fits = start >= 0
+        && duration > 0
+        && (length <= 0 || start.checked_add(duration).is_some_and(|end| end <= length));
+    fits.then(|| TimeRange::new(start, duration))
+}
+
+/// Play `source` in the clip `segment_id`, when there is one to play.
+fn set_source(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    source: Option<TimeRange>,
+) -> Result<(), EditError> {
+    if source.is_some() {
+        let (track_index, segment_index) = locate(draft, segment_id)?;
+        draft.tracks[track_index].segments[segment_index].source_range = source;
+    }
+    Ok(())
 }
 
 fn on_split(

@@ -26,6 +26,9 @@ pub const MAX_COPIES: usize = 1_000;
 pub const MAX_EDGE: f64 = 16_384.0;
 /// Layers drawn in one frame, every precomposition instance counted.
 pub const MAX_FRAME_LAYERS: usize = 20_000;
+/// Layers looked through in one frame, drawn or not, every
+/// precomposition instance counted.
+pub const MAX_FRAME_LISTED: usize = 1 << 20;
 /// Fills and strokes drawn in one frame.
 pub const MAX_FRAME_DRAWS: usize = 50_000;
 /// Shape items walked in one frame, a repeated item once for each copy.
@@ -80,6 +83,7 @@ impl Limits {
 #[derive(Debug, Default)]
 pub(crate) struct Budget {
     layers: usize,
+    listed: usize,
     draws: usize,
     edges: usize,
     shapes: usize,
@@ -90,6 +94,12 @@ impl Budget {
     pub(crate) fn layer(&mut self) -> Result<(), LottieError> {
         self.layers += 1;
         check(self.layers <= MAX_FRAME_LAYERS, "layers in a frame")
+    }
+
+    /// A list of `count` layers, whether or not any shows.
+    pub(crate) fn listed(&mut self, count: usize) -> Result<(), LottieError> {
+        self.listed = self.listed.saturating_add(count);
+        check(self.listed <= MAX_FRAME_LISTED, "layers listed in a frame")
     }
 
     pub(crate) fn draw(&mut self) -> Result<(), LottieError> {

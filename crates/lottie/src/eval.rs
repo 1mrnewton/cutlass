@@ -77,36 +77,39 @@ fn visible(layer: &Layer, time: f64) -> bool {
     time >= layer.in_point && time < layer.out_point
 }
 
-/// Each layer's transform to its composition, parents included.
-fn worlds(list: &[Layer], time: f64) -> Vec<Affine> {
-    let by_index: HashMap<i64, usize> = list
-        .iter()
+/// Where each index of `list` is, for the layers that have a parent.
+fn by_index(list: &[Layer]) -> HashMap<i64, usize> {
+    if list.iter().all(|layer| layer.parent.is_none()) {
+        return HashMap::new();
+    }
+    // The first layer of an index is the one a parent names.
+    list.iter()
         .enumerate()
         .rev()
         .filter_map(|(at, layer)| layer.index.map(|index| (index, at)))
-        .collect();
-    let local = |at: usize| list[at].transform.matrix(time - list[at].start);
-    (0..list.len())
-        .map(|at| {
-            let mut world = local(at);
-            let mut chain = vec![at];
-            while chain.len() <= MAX_PARENTS {
-                let Some(parent) = list[chain[chain.len() - 1]]
-                    .parent
-                    .and_then(|parent| by_index.get(&parent).copied())
-                else {
-                    break;
-                };
-                // A parent loop stops where it comes round again.
-                if chain.contains(&parent) {
-                    break;
-                }
-                world = local(parent).then(world);
-                chain.push(parent);
-            }
-            world
-        })
         .collect()
+}
+
+/// The transform of layer `at` to its composition, parents included.
+fn world(list: &[Layer], by_index: &HashMap<i64, usize>, at: usize, time: f64) -> Affine {
+    let local = |at: usize| list[at].transform.matrix(time - list[at].start);
+    let mut world = local(at);
+    let mut chain = vec![at];
+    while chain.len() <= MAX_PARENTS {
+        let Some(parent) = list[chain[chain.len() - 1]]
+            .parent
+            .and_then(|parent| by_index.get(&parent).copied())
+        else {
+            break;
+        };
+        // A parent loop stops where it comes round again.
+        if chain.contains(&parent) {
+            break;
+        }
+        world = local(parent).then(world);
+        chain.push(parent);
+    }
+    world
 }
 
 fn layers(
@@ -117,15 +120,18 @@ fn layers(
     depth: usize,
 ) -> Result<Vec<Item>, LottieError> {
     Limits::depth(depth)?;
-    let worlds = worlds(list, time);
+    context.budget.listed(list.len())?;
+    let by_index = by_index(list);
     let mut out = Vec::new();
     for at in (0..list.len()).rev() {
         let layer = &list[at];
         if layer.is_matte || layer.hidden || !visible(layer, time) {
             continue;
         }
-        let Some(mut drawn) = layer_items(context, layer, time, to_out.then(worlds[at]), depth)?
-        else {
+        // Worked out only for a layer that shows: a composition can be
+        // placed thousands of times and hold thousands that do not.
+        let placed = to_out.then(world(list, &by_index, at, time));
+        let Some(mut drawn) = layer_items(context, layer, time, placed, depth)? else {
             continue;
         };
         if let Some(kind) = layer.matte {
@@ -140,7 +146,7 @@ fn layers(
                         context,
                         matte_layer,
                         time,
-                        to_out.then(worlds[source]),
+                        to_out.then(world(list, &by_index, source, time)),
                         depth,
                     )?
                     .unwrap_or_default()

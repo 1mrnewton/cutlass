@@ -227,6 +227,40 @@ fn repeaters_that_paint_nothing_stop_too() {
 }
 
 #[test]
+fn layers_that_never_show_are_not_worked_out_for_each_instance() {
+    // 3,800 null layers past their out points, parented in chains of 64,
+    // in a composition another one places 100 times.
+    let hidden: Vec<String> = (0..3_800)
+        .map(|index| {
+            let parent = if index % 64 == 0 {
+                String::new()
+            } else {
+                format!(r#""parent":{},"#, index - 1)
+            };
+            format!(r#"{{"ty":3,"ind":{index},{parent}"ip":0,"op":0,"ks":{{}}}}"#)
+        })
+        .collect();
+    let place = |comp: &str| format!(r#"{{"ty":0,"refId":"{comp}","ip":0,"op":30,"ks":{{}}}}"#);
+    let file = |times: usize| {
+        format!(
+            r#"{{"w":64,"h":64,"fr":30,"ip":0,"op":30,"assets":[
+                {{"id":"in","layers":[{}]}},{{"id":"mid","layers":[{}]}}],"layers":[{}]}}"#,
+            hidden.join(","),
+            vec![place("in"); 100].join(","),
+            vec![place("mid"); times].join(",")
+        )
+    };
+    let started = std::time::Instant::now();
+    assert!(frame(&file(2)).expect("scene").items.is_empty());
+    assert_eq!(
+        frame(&file(3)),
+        Err(LottieError::Limit("layers listed in a frame"))
+    );
+    // Every parent chain of every instance took minutes in a test build.
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+#[test]
 fn a_parent_loop_draws_without_hanging() {
     let text = header(
         r#"[{"ty":4,"ind":1,"parent":2,"ip":0,"op":30,"ks":{"p":{"k":[1,0]}},

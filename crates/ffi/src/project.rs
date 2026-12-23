@@ -5,12 +5,13 @@
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use cutlass_session::{LinkageSettings, SavedHistory};
 use cutlass_store::{Draft, Folder, RepairNote, StoreError};
 
 use crate::FfiError;
-use crate::writer::Writer;
+use crate::writer::{Gate, Writer};
 
 /// An open project folder.
 #[derive(Debug)]
@@ -21,8 +22,10 @@ pub struct Project {
     writer: Writer,
     /// Only looked at: every save is refused.
     looked_at: bool,
-    /// When it was opened, among every open in this process. A save is
-    /// refused once a later open of the same folder has saved.
+    /// The folder's gate, and when this copy was opened, among every open
+    /// in this process. A save is refused once a later open of the same
+    /// folder has saved, or the project was deleted.
+    gate: Arc<Gate>,
     turn: u64,
 }
 
@@ -40,12 +43,14 @@ impl Project {
         let turn = crate::writer::next_turn();
         let opened = cutlass_store::open(root)?;
         let root = canonicalize(root)?;
+        let gate = crate::writer::gate(&root);
         Ok(Self {
-            writer: Writer::new(root.clone(), turn),
+            writer: Writer::new(root.clone(), Arc::clone(&gate), turn),
             root,
             folder: opened.folder,
             report: opened.report,
             looked_at: false,
+            gate,
             turn,
         })
     }
@@ -58,12 +63,14 @@ impl Project {
         folder.draft = cutlass_store::upgrade(&folder.draft)?;
         let root = canonicalize(root)?;
         let turn = crate::writer::next_turn();
+        let gate = crate::writer::gate(&root);
         Ok(Self {
-            writer: Writer::new(root.clone(), turn),
+            writer: Writer::new(root.clone(), Arc::clone(&gate), turn),
             root,
             folder,
             report: Vec::new(),
             looked_at: true,
+            gate,
             turn,
         })
     }
@@ -74,9 +81,10 @@ impl Project {
                 reason: "a template is only played here, not changed".to_owned(),
             });
         }
-        // The same project opened again later, and saved there: this copy
-        // is older than what is on the disk.
-        if crate::writer::superseded(&self.root, self.turn) {
+        // The same project opened again later, and saved there, or it was
+        // deleted: this copy is older than what is on the disk. One number
+        // is read; a write under way is not waited for.
+        if self.gate.superseded(self.turn) {
             return Err(crate::writer::superseded_error());
         }
         Ok(())
@@ -88,7 +96,8 @@ impl Project {
         self.may_save()?;
         // This write supersedes theirs; an earlier failure is moot.
         let _ = self.writer.settle();
-        crate::writer::write_newest(&self.folder, &self.root, history, self.turn)
+        self.gate
+            .write(&self.folder, &self.root, history, self.turn)
     }
 
     /// Hand the folder to its writing thread and go on: a save syncs about
@@ -195,6 +204,19 @@ impl Project {
             Err(path_escapes(relative))
         }
     }
+}
+
+/// Delete the project at `path` and everything in its folder, as
+/// [`cutlass_store::delete_project`] does, after any save of it under way.
+/// A copy of it still open, as a long job keeps one, can no longer save:
+/// it would write the deleted project back, into a folder that the next
+/// new project may take.
+pub fn delete_project(path: &Path) -> Result<(), StoreError> {
+    let Ok(root) = path.canonicalize() else {
+        // Nothing there to have been opened: the store names what is wrong.
+        return cutlass_store::delete_project(path);
+    };
+    crate::writer::gate(&root).retire(|| cutlass_store::delete_project(path))
 }
 
 /// `..`, an absolute path, and an empty path are refused before the filesystem is touched.
@@ -429,6 +451,47 @@ mod tests {
         // one may not.
         idle.save(&history()).unwrap();
         assert!(old.save(&history()).is_err());
+    }
+
+    #[test]
+    fn a_copy_of_a_deleted_project_cannot_write_it_into_the_new_project_there() {
+        let history = cutlass_session::SavedHistory::default;
+        let temp = Temp::new();
+        // A long job keeps this copy alive; its project is deleted at
+        // home, with a save of it still on its way.
+        let mut old = open_empty(&temp);
+        let root = old.root().to_path_buf();
+        renamed(&mut old, "deleted");
+        old.save_soon(history()).unwrap();
+        super::delete_project(&root).unwrap();
+        assert!(!root.exists(), "a save under way wrote the project back");
+        // The next new project takes the folder's name.
+        let mut new = Project::create(&root, "E").unwrap();
+        // The job ends and saves: refused both ways, before the new
+        // project has saved anything itself.
+        let error = old.save(&history()).unwrap_err();
+        assert!(
+            matches!(&error, FfiError::Refused { reason } if reason.contains("deleted")),
+            "{error}"
+        );
+        assert!(old.save_soon(history()).is_err());
+        drop(old);
+        assert_eq!(
+            cutlass_store::open(&root).unwrap().folder.draft.id.as_str(),
+            "E"
+        );
+        renamed(&mut new, "new project");
+        new.save(&history()).unwrap();
+        assert_eq!(name_on_disk(&root), "new project");
+        // A folder that holds no project is still refused, and named.
+        let empty = temp.path.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        assert!(matches!(
+            super::delete_project(&empty),
+            Err(StoreError::MissingDraft { .. })
+        ));
+        assert!(empty.exists());
+        assert!(super::delete_project(&temp.path.join("missing")).is_err());
     }
 
     #[test]

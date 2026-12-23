@@ -10,10 +10,14 @@
 //!
 //! One folder can be open twice in a process: a long job keeps the editor
 //! that started it alive after its screen is gone, and the project is
-//! opened again. Each open takes a turn, and every write goes through
-//! [`write_newest`]: once a later open has written the folder, an earlier
-//! one is refused, so a job that ends late cannot put its old copy of the
-//! project over edits saved since.
+//! opened again. Each open takes a turn, and every write goes through the
+//! folder's [`Gate`]: once a later open has written the folder, or the
+//! project was deleted, an earlier one is refused, so a job that ends late
+//! cannot put its old copy of the project over edits saved since.
+//!
+//! Asking the gate whether a copy may still save reads one number and
+//! never waits: only the threads that write a folder take its lock, one
+//! folder's writes at a time, and no lock is shared between folders.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,10 +30,11 @@ use cutlass_store::Folder;
 
 use crate::FfiError;
 
-/// The turn of the latest open that has written each folder. A folder
-/// stays listed after it closes, so a copy still open from before is
-/// refused for as long as it lives.
-static NEWEST: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+/// Every folder opened in this process, by its canonical path. Locked only
+/// to look a gate up, never while a file is written. A folder stays listed
+/// after it closes, so a copy still open from before is refused for as
+/// long as it lives.
+static GATES: Mutex<BTreeMap<PathBuf, Arc<Gate>>> = Mutex::new(BTreeMap::new());
 static TURNS: AtomicU64 = AtomicU64::new(1);
 
 /// The turn of a project opened now: later than every open before it.
@@ -37,35 +42,66 @@ pub(crate) fn next_turn() -> u64 {
     TURNS.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Whether an open of `root` later than `turn` has written it.
-pub(crate) fn superseded(root: &Path, turn: u64) -> bool {
-    lock(&NEWEST).get(root).is_some_and(|&newest| newest > turn)
+/// The gate of the folder at `root`, its canonical path.
+pub(crate) fn gate(root: &Path) -> Arc<Gate> {
+    Arc::clone(lock(&GATES).entry(root.to_path_buf()).or_default())
 }
 
-/// What a copy of a project is told once a later open has saved.
+/// One project folder's place among the opens of this process.
+#[derive(Debug, Default)]
+pub(crate) struct Gate {
+    /// The turn of the latest open that has written the folder, or the
+    /// turn at which its project was deleted.
+    newest: AtomicU64,
+    /// Held while the folder's files are written or removed.
+    writing: Mutex<()>,
+}
+
+impl Gate {
+    /// Whether an open later than `turn` has written the folder, or its
+    /// project was deleted since. Never waits for a write.
+    pub(crate) fn superseded(&self, turn: u64) -> bool {
+        self.newest.load(Ordering::Acquire) > turn
+    }
+
+    /// Write `folder` to `root` for the open with `turn`, unless a later
+    /// open has written it. One write of a folder at a time, so the check
+    /// holds while the files are written.
+    pub(crate) fn write(
+        &self,
+        folder: &Folder,
+        root: &Path,
+        history: &SavedHistory,
+        turn: u64,
+    ) -> Result<(), FfiError> {
+        let _writing = lock(&self.writing);
+        if self.superseded(turn) {
+            return Err(superseded_error());
+        }
+        cutlass_editor::write_with_history(folder, root, history)?;
+        self.newest.fetch_max(turn, Ordering::AcqRel);
+        Ok(())
+    }
+
+    /// Run `remove`, which deletes the folder's project, after any write
+    /// under way. Once it is gone every copy open now is older than the
+    /// folder: none may write its project back, into a folder that a new
+    /// project may have taken since.
+    pub(crate) fn retire<E>(&self, remove: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+        let _writing = lock(&self.writing);
+        remove()?;
+        self.newest.fetch_max(next_turn(), Ordering::AcqRel);
+        Ok(())
+    }
+}
+
+/// What a copy of a project is told once a later open has saved, or the
+/// project was deleted.
 pub(crate) fn superseded_error() -> FfiError {
     FfiError::Refused {
-        reason: "This project was opened again and changed there, so this older copy was not saved"
+        reason: "This project was opened again and changed, or deleted, so this older copy was not saved"
             .to_owned(),
     }
-}
-
-/// Write `folder` to `root` for the open with `turn`, unless a later open
-/// has written it. One write at a time, so the check holds while the
-/// files are written.
-pub(crate) fn write_newest(
-    folder: &Folder,
-    root: &Path,
-    history: &SavedHistory,
-    turn: u64,
-) -> Result<(), FfiError> {
-    let mut newest = lock(&NEWEST);
-    if newest.get(root).is_some_and(|&newest| newest > turn) {
-        return Err(superseded_error());
-    }
-    cutlass_editor::write_with_history(folder, root, history)?;
-    newest.insert(root.to_path_buf(), turn);
-    Ok(())
 }
 
 /// Saves still to write in this process, for [`settle_all`].
@@ -88,7 +124,8 @@ pub fn settle_all() {
 pub struct Writer {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
-    /// The turn of the open this writes for.
+    /// The folder's gate, and the turn of the open this writes for.
+    gate: Arc<Gate>,
     turn: u64,
 }
 
@@ -109,21 +146,23 @@ struct State {
 }
 
 impl Writer {
-    /// A writer for the folder at `root`, opened at `turn`, with its
-    /// thread started.
-    pub fn new(root: PathBuf, turn: u64) -> Self {
+    /// A writer for the folder at `root`, behind `gate` and opened at
+    /// `turn`, with its thread started.
+    pub(crate) fn new(root: PathBuf, gate: Arc<Gate>, turn: u64) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
         });
         let worker = Arc::clone(&shared);
+        let through = Arc::clone(&gate);
         let thread = std::thread::Builder::new()
             .name("cutlass-save".to_owned())
-            .spawn(move || write_loop(&worker, &root, turn))
+            .spawn(move || write_loop(&worker, &root, &through, turn))
             .ok();
         Self {
             shared,
             thread,
+            gate,
             turn,
         }
     }
@@ -135,7 +174,7 @@ impl Writer {
     /// thread, it writes here.
     pub fn save(&self, folder: Folder, history: SavedHistory, root: &Path) -> Result<(), FfiError> {
         if self.thread.is_none() {
-            return write_newest(&folder, root, &history, self.turn);
+            return self.gate.write(&folder, root, &history, self.turn);
         }
         let mut state = lock(&self.shared.state);
         let earlier = state.failed.take();
@@ -172,13 +211,13 @@ impl Drop for Writer {
     }
 }
 
-fn write_loop(shared: &Shared, root: &Path, turn: u64) {
+fn write_loop(shared: &Shared, root: &Path, gate: &Gate, turn: u64) {
     let mut state = lock(&shared.state);
     loop {
         if let Some((folder, history)) = state.next.take() {
             state.busy = true;
             drop(state);
-            let written = write_newest(&folder, root, &history, turn);
+            let written = gate.write(&folder, root, &history, turn);
             state = lock(&shared.state);
             state.busy = false;
             if let Err(error) = written {
@@ -217,7 +256,7 @@ mod tests {
     fn a_handed_over_folder_is_on_the_disk_once_settled_and_after_drop() {
         let temp = tempfile_dir("writer");
         let root = temp.join("project");
-        let writer = Writer::new(root.clone(), next_turn());
+        let writer = Writer::new(root.clone(), gate(&root), next_turn());
         let mut folder = Folder::new(Draft::empty("draft-a"));
         writer
             .save(folder.clone(), SavedHistory::default(), &root)
@@ -246,7 +285,7 @@ mod tests {
         // A file where the folder should be cannot be written into.
         let root = temp.join("taken");
         std::fs::write(&root, b"a file").unwrap();
-        let writer = Writer::new(root.clone(), next_turn());
+        let writer = Writer::new(root.clone(), gate(&root), next_turn());
         let folder = Folder::new(Draft::empty("draft-a"));
         writer
             .save(folder.clone(), SavedHistory::default(), &root)
@@ -269,9 +308,11 @@ mod tests {
         let (old, new) = (next_turn(), next_turn());
         let mut folder = Folder::new(Draft::empty("draft-a"));
         folder.draft.name = "new".to_owned();
-        write_newest(&folder, &root, &SavedHistory::default(), new).unwrap();
+        let gate = gate(&root);
+        gate.write(&folder, &root, &SavedHistory::default(), new)
+            .unwrap();
         // The older open's writing thread finds the folder taken.
-        let writer = Writer::new(root.clone(), old);
+        let writer = Writer::new(root.clone(), Arc::clone(&gate), old);
         folder.draft.name = "old".to_owned();
         writer
             .save(folder.clone(), SavedHistory::default(), &root)
@@ -279,15 +320,107 @@ mod tests {
         let error = writer.settle().unwrap_err();
         assert!(error.to_string().contains("opened again"), "{error}");
         drop(writer);
-        assert!(superseded(&root, old));
-        assert!(!superseded(&root, new));
+        assert!(gate.superseded(old));
+        assert!(!gate.superseded(new));
         let reopened = cutlass_store::open(&root).unwrap();
         assert_eq!(reopened.folder.draft.name, "new");
         // The later open goes on saving.
         folder.draft.name = "newer".to_owned();
-        write_newest(&folder, &root, &SavedHistory::default(), new).unwrap();
+        gate.write(&folder, &root, &SavedHistory::default(), new)
+            .unwrap();
         let reopened = cutlass_store::open(&root).unwrap();
         assert_eq!(reopened.folder.draft.name, "newer");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Run `work` on its own thread and say whether it ended within ten
+    /// seconds; one that waits on a lock held here never does.
+    fn ends(work: impl FnOnce() + Send + 'static) -> bool {
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            work();
+            let _ = done.send(());
+        });
+        ended
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .is_ok()
+    }
+
+    #[test]
+    fn asking_and_handing_over_do_not_wait_for_a_write_under_way() {
+        let temp = tempfile_dir("writer-held");
+        let root = temp.join("project");
+        let gate = gate(&root);
+        let turn = next_turn();
+        let writer = Arc::new(Writer::new(root.clone(), Arc::clone(&gate), turn));
+        let folder = Folder::new(Draft::empty("draft-a"));
+        // A write of this folder is held up on the disk.
+        let held = lock(&gate.writing);
+        let (asked, handed) = (Arc::clone(&gate), Arc::clone(&writer));
+        let (at, taken) = (root.clone(), folder.clone());
+        assert!(
+            ends(move || {
+                // What every edit does: ask, then hand the folder over.
+                for _ in 0..3 {
+                    assert!(!asked.superseded(turn));
+                    handed
+                        .save(taken.clone(), SavedHistory::default(), &at)
+                        .unwrap();
+                }
+            }),
+            "an edit waited for the write before it"
+        );
+        assert!(!root.join("draft_info.json").exists(), "the write is held");
+        drop(held);
+        writer.settle().unwrap();
+        assert!(root.join("draft_info.json").exists());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn one_folder_being_written_does_not_hold_up_another() {
+        let temp = tempfile_dir("writer-two");
+        let (slow, quick) = (temp.join("slow"), temp.join("quick"));
+        let slow_gate = gate(&slow);
+        let held = lock(&slow_gate.writing);
+        let at = quick.clone();
+        assert!(
+            ends(move || {
+                let folder = Folder::new(Draft::empty("draft-b"));
+                gate(&at)
+                    .write(&folder, &at, &SavedHistory::default(), next_turn())
+                    .unwrap();
+            }),
+            "another project's write was waited for"
+        );
+        assert!(quick.join("draft_info.json").exists());
+        drop(held);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_retired_folder_refuses_every_copy_open_before_and_takes_one_opened_after() {
+        let temp = tempfile_dir("writer-retired");
+        let root = temp.join("project");
+        let gate = gate(&root);
+        let before = next_turn();
+        let folder = Folder::new(Draft::empty("draft-a"));
+        gate.write(&folder, &root, &SavedHistory::default(), before)
+            .unwrap();
+        // A removal that fails retires nothing.
+        assert!(gate.retire(|| Err::<(), ()>(())).is_err());
+        assert!(!gate.superseded(before));
+        gate.retire(|| std::fs::remove_dir_all(&root)).unwrap();
+        assert!(gate.superseded(before));
+        assert!(
+            gate.write(&folder, &root, &SavedHistory::default(), before)
+                .is_err()
+        );
+        assert!(!root.exists(), "the deleted project was written back");
+        let after = next_turn();
+        gate.write(&folder, &root, &SavedHistory::default(), after)
+            .unwrap();
+        assert!(root.join("draft_info.json").exists());
         let _ = std::fs::remove_dir_all(&temp);
     }
 

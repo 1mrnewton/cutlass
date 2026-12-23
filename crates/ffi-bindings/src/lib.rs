@@ -4865,19 +4865,56 @@ mod tests {
             new.add_text(word.to_owned(), String::new(), 0).unwrap();
             new.save().unwrap();
         }
+        // Those edits are on the disk before the job ends: without that
+        // the two copies' writing threads race, and the later one's can
+        // land last by luck.
+        cutlass_ffi::settle_saves();
         // The job ends, adds its result to its old copy and saves it.
         old.add_text("the job's result".to_owned(), String::new(), 0)
             .unwrap();
-        let saved = old.save();
+        let error = old.save().unwrap_err();
+        assert!(error.to_string().contains("opened again"), "{error}");
         drop(old);
         drop(new);
-        // Whichever write went first, the later open's edits are on the
-        // disk, and the old copy's save said why it was not.
+        // The later open's edits are on the disk.
         let again = temp.open();
         assert_eq!(texts(&again), 4);
-        if let Err(error) = saved {
-            assert!(error.to_string().contains("opened again"), "{error}");
+    }
+
+    #[test]
+    fn a_job_left_running_cannot_save_a_deleted_project_into_the_next_new_one() {
+        let temp = Temp::new();
+        let root = temp.root();
+        let texts = |editor: &Editor| -> usize {
+            let lanes = editor.lanes().unwrap();
+            lanes.iter().map(|lane| lane.clips.len()).sum()
+        };
+        // The editor a long job keeps alive after its screen is gone.
+        let made = create_project(root.clone()).unwrap();
+        let old = Editor::open(root.clone(), temp.bundle(), made.clone()).unwrap();
+        for word in ["one", "two"] {
+            old.add_text(word.to_owned(), String::new(), 0).unwrap();
+            old.save().unwrap();
         }
+        // Its project is deleted at home, and the next new project takes
+        // the folder the deleted one had.
+        delete_project(root.clone(), made.clone()).unwrap();
+        let next = create_project(root.clone()).unwrap();
+        assert_eq!(next, made, "the freed folder is the first free name");
+        // The job ends and saves its copy of the deleted project.
+        old.add_text("the job's result".to_owned(), String::new(), 0)
+            .unwrap();
+        let error = old.save().unwrap_err();
+        assert!(error.to_string().contains("deleted"), "{error}");
+        drop(old);
+        // The new project is still empty, and saves.
+        let new = Editor::open(root.clone(), temp.bundle(), next.clone()).unwrap();
+        assert_eq!(texts(&new), 0);
+        new.add_text("first".to_owned(), String::new(), 0).unwrap();
+        new.save().unwrap();
+        drop(new);
+        let again = Editor::open(root, temp.bundle(), next).unwrap();
+        assert_eq!(texts(&again), 1);
     }
 
     #[test]

@@ -136,7 +136,7 @@ pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
 pub use cutlass_speech::model::Speech;
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
-    ListedProject, ListedTemplate, TemplateSave, create_project, delete_project, delete_template,
+    ListedProject, ListedTemplate, TemplateSave, create_project, delete_template,
     duplicate_project, list_templates, listed_template, rename_project, save_as_template,
     use_template,
 };
@@ -179,7 +179,7 @@ pub use place::{LARGEST_SCALE, PhoneLayerCard, PhonePlace, PlaceChange, SMALLEST
 pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
 pub use preview_bench::bench_live_previews;
-pub use project::Project;
+pub use project::{Project, delete_project};
 pub use project_list::list_projects;
 pub use retouch::{NO_FACE, PhoneFaces, PhoneFacesJob, PhoneRetouch, face_detector_ready};
 #[cfg(target_vendor = "apple")]

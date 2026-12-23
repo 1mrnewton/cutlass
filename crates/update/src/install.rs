@@ -122,13 +122,12 @@ impl Relaunch {
     /// start `folder\cutlass.exe`, through PowerShell.
     #[must_use]
     pub fn windows_installer(pid: u32, installer: &Path, folder: &Path) -> Self {
-        let quote = |path: &Path| path.display().to_string().replace('\'', "''");
-        let folder_text = quote(folder);
+        let folder_text = single_quoted(folder);
         let script = format!(
             "Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue; \
              Start-Process -Wait -FilePath '{}' -ArgumentList '/S','/D={folder_text}'; \
              Start-Process -FilePath '{folder_text}\\cutlass.exe'",
-            quote(installer),
+            single_quoted(installer),
         );
         Self {
             program: "powershell.exe".into(),
@@ -169,6 +168,23 @@ impl Relaunch {
         }
         command.spawn().map(drop)
     }
+}
+
+/// `path` as it is written between single quotes in a PowerShell script.
+/// PowerShell takes the curly single quotes for straight ones, so each of
+/// them ends the text too unless it is doubled.
+fn single_quoted(path: &Path) -> String {
+    let mut text = String::new();
+    for letter in path.display().to_string().chars() {
+        if matches!(
+            letter,
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}'
+        ) {
+            text.push(letter);
+        }
+        text.push(letter);
+    }
+    text
 }
 
 /// Install `package` (checked already) over `installed`, as `version`, and
@@ -530,6 +546,19 @@ mod tests {
             script[starts..].contains(r"Cutlass\cutlass.exe'"),
             "{script}"
         );
+    }
+
+    #[test]
+    fn a_curly_quote_in_a_folder_name_does_not_end_the_text_in_the_script() {
+        let relaunch = Relaunch::windows_installer(
+            1,
+            Path::new("C:\\setup.exe"),
+            Path::new("C:\\Ama\u{2019}s; calc \u{2018}\u{201a}\u{201b}"),
+        );
+        let script = relaunch.args.last().unwrap().to_str().unwrap();
+        let written =
+            "Ama\u{2019}\u{2019}s; calc \u{2018}\u{2018}\u{201a}\u{201a}\u{201b}\u{201b}'";
+        assert!(script.contains(written), "{script}");
     }
 
     #[cfg(unix)]

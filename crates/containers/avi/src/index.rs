@@ -18,11 +18,12 @@
 //!    header the scan looks [`MAX_RESYNC`] bytes ahead for the next one,
 //!    then gives up on that list.
 //!
-//! An index that is malformed, or that names a chunk outside every `movi`
+//! An index that is malformed, names one standard index twice, or that names a chunk outside every `movi`
 //! list, is dropped and the next source is tried; [`IndexSource`] says which
 //! one was used and [`Fallback`] why. Running out of the entry budget
 //! ([`cutlass_container::Limits::max_index_entries`]) is an open error.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Seek};
 
 use cutlass_container::{Limits, OpenError};
@@ -328,6 +329,23 @@ fn first_chunk<R: Read + Seek>(source: &mut Source<R>, movi: Movi, id: [u8; 4]) 
     None
 }
 
+/// The standard index chunks read so far: start and end of each. No two may
+/// share a byte, so together they hold no more rows than the file has room
+/// for, however often the super indexes name them.
+#[derive(Default)]
+struct ReadChunks(BTreeMap<u64, u64>);
+
+impl ReadChunks {
+    fn add(&mut self, start: u64, end: u64) -> Result<(), Fail> {
+        let before = self.0.range(..end).next_back();
+        if before.is_some_and(|(_, last)| *last > start) {
+            return Err(broken("two super index entries name the same bytes"));
+        }
+        self.0.insert(start, end);
+        Ok(())
+    }
+}
+
 fn read_odml<R: Read + Seek>(
     source: &mut Source<R>,
     tracks: &mut [Track],
@@ -335,6 +353,7 @@ fn read_odml<R: Read + Seek>(
     limits: &Limits,
     budget: &mut u64,
 ) -> Result<(), Fail> {
+    let mut chunks = ReadChunks::default();
     for track in tracks.iter_mut() {
         let Some(indx) = track.super_index.clone() else {
             return Err(broken(format!("stream {} has no indx", track.number)));
@@ -360,7 +379,12 @@ fn read_odml<R: Read + Seek>(
                     let at = 24 + row * 16;
                     let offset = u64_at(&indx, at).map_err(|_| broken("super index row"))?;
                     let size = u32_at(&indx, at + 8).map_err(|_| broken("super index row"))?;
-                    read_standard(source, track, layout, limits, offset, size, budget)?;
+                    let bytes = read_standard(source, track, limits, offset, size, &mut chunks)?;
+                    let header = IndexHeader::parse(&bytes)?;
+                    if header.kind != 1 || header.stream != Some(track.number) {
+                        return Err(broken("ix chunk is not a standard index of this stream"));
+                    }
+                    standard_entries(&bytes, &header, track, layout, budget)?;
                 }
             }
             1 => standard_entries(&indx, &header, track, layout, budget)?,
@@ -395,15 +419,15 @@ impl IndexHeader {
     }
 }
 
+/// The payload of the `ix##` chunk a super index entry of `track` names.
 fn read_standard<R: Read + Seek>(
     source: &mut Source<R>,
-    track: &mut Track,
-    layout: &Layout,
+    track: &Track,
     limits: &Limits,
     offset: u64,
     size: u32,
-    budget: &mut u64,
-) -> Result<(), Fail> {
+    chunks: &mut ReadChunks,
+) -> Result<Vec<u8>, Fail> {
     source
         .seek(offset)
         .map_err(|error| broken(format!("ix chunk: {error}")))?;
@@ -422,19 +446,15 @@ fn read_standard<R: Read + Seek>(
     let limit = u64::from(limits.max_index_entries)
         .saturating_mul(12)
         .saturating_add(24);
-    let bytes = source
+    chunks.add(offset, offset.saturating_add(8).saturating_add(declared))?;
+    source
         .read_vec(declared, limit)
         .map_err(|error| match error {
             cutlass_container::SourceError::HostileSize { declared, limit } => {
                 Fail::Fatal(OpenError::HostileSize { declared, limit })
             }
             other => broken(format!("ix chunk: {other}")),
-        })?;
-    let header = IndexHeader::parse(&bytes)?;
-    if header.kind != 1 || header.stream != Some(track.number) {
-        return Err(broken("ix chunk is not a standard index of this stream"));
-    }
-    standard_entries(&bytes, &header, track, layout, budget)
+        })
 }
 
 fn standard_entries(

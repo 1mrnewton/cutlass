@@ -866,6 +866,34 @@ fn a_long_movie_spans_riff_segments_and_every_index_agrees() {
 }
 
 #[test]
+fn a_super_index_that_names_one_index_chunk_twice_is_dropped() {
+    let (bytes, _) = write_movie(300, 64 * 1024);
+    let plain = drain(&mut open(&bytes).expect("open"));
+    let indx = bytes
+        .windows(4)
+        .position(|window| window == b"indx")
+        .unwrap();
+    let rows = indx + 8 + 24;
+    // The second entry becomes the first; then one that points into the
+    // middle of the first chunk, at a made-up header there.
+    let mut twice = bytes.clone();
+    twice.copy_within(rows..rows + 16, rows + 16);
+    let mut inside = bytes.clone();
+    let first = u64::from_le_bytes(bytes[rows..rows + 8].try_into().unwrap());
+    let at = usize::try_from(first).unwrap() + 8 + 24;
+    inside[at..at + 4].copy_from_slice(b"ix00");
+    inside[at + 4..at + 8].copy_from_slice(&le32(24));
+    inside[rows + 16..rows + 24].copy_from_slice(&(first + 32).to_le_bytes());
+    inside[rows + 24..rows + 28].copy_from_slice(&le32(32));
+    assert_eq!(open(&bytes).unwrap().index_source(), IndexSource::OpenDml);
+    let mut demux = open(&twice).expect("open");
+    assert_ne!(demux.index_source(), IndexSource::OpenDml);
+    assert!(demux.fallbacks()[0].reason.contains("same bytes"));
+    assert_eq!(drain(&mut demux), plain);
+    assert_ne!(open(&inside).unwrap().index_source(), IndexSource::OpenDml);
+}
+
+#[test]
 fn durations_of_several_frames_write_dropped_frames() {
     let mut mux = AviMux::new(Cursor::new(Vec::new()));
     mux.add_stream(video_stream(CodecId::Mjpeg, Vec::new()))

@@ -83,14 +83,6 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
-/// Where a held clip would land: on row `row` (top is 0), or, when `opens`
-/// is set, in a new row opened in the gap above row `row`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct MoveLanding {
-    pub row: u32,
-    pub opens: bool,
-}
-
 fn spot(between: bool) -> Spot {
     if between { Spot::Between } else { Spot::On }
 }
@@ -3086,34 +3078,6 @@ impl Editor {
         };
         self.run(move |host| host.move_clip(&SegmentId::new(clip_id), drag, spot(between)))?
             .map(|start| start.0)
-            .map_err(EditorError::from)
-    }
-
-    /// Where a clip held at `row` (or the gap above it, with `between`) and
-    /// `start_us` would land if let go, as `move_clip` reads it. `None` when
-    /// it would miss the rows. Nothing changes.
-    pub fn move_landing(
-        &self,
-        clip_id: String,
-        row: u32,
-        between: bool,
-        start_us: i64,
-        snap_us: i64,
-        playhead_us: i64,
-    ) -> Result<Option<MoveLanding>, EditorError> {
-        let drag = Drag {
-            row,
-            time: Micros(start_us),
-            snap: Micros(snap_us),
-            playhead: Micros(playhead_us),
-        };
-        self.run(move |host| host.move_landing(&SegmentId::new(clip_id), drag, spot(between)))?
-            .map(|landing| {
-                landing.map(|landing| MoveLanding {
-                    row: landing.row,
-                    opens: landing.opens,
-                })
-            })
             .map_err(EditorError::from)
     }
 

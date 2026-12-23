@@ -209,23 +209,6 @@ impl StripTouch {
     pub fn landed(&self, drag: u64) -> bool {
         self.strip().landed(drag)
     }
-
-    /// Where `clip_id`, taken from drawn row `from_row` and dragged down by
-    /// `dy`, goes when it is let go.
-    ///
-    /// For the phones' own drag code, until holding a clip moves here too.
-    pub fn drop_spot(&self, clip_id: String, from_row: u32, dy: f64) -> DropSpot {
-        let clip = SegmentId::new(clip_id);
-        self.strip().drop_spot(&clip, place(from_row), dy).into()
-    }
-
-    /// The middle of the gap where a new lane at `lane` for `clip_id` opens,
-    /// with the rows scrolled as they are.
-    ///
-    /// For the phones' own drag code, until holding a clip moves here too.
-    pub fn gap_y(&self, clip_id: String, lane: u32) -> f64 {
-        self.strip().gap_y(&SegmentId::new(clip_id), place(lane))
-    }
 }
 
 impl From<cutlass_ffi::DropSpot> for DropSpot {
@@ -235,10 +218,6 @@ impl From<cutlass_ffi::DropSpot> for DropSpot {
             between: spot.between,
         }
     }
-}
-
-fn place(row: u32) -> usize {
-    usize::try_from(row).unwrap_or(usize::MAX)
 }
 
 fn count(row: usize) -> u32 {
@@ -495,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_scrolls_and_reads_drops() {
+    fn the_strip_scrolls_and_gives_the_focus() {
         let strip = StripTouch::new();
         let focus = Some(RowGroup::TextAndStickers);
         strip.set_lanes(lanes(), focus);
@@ -507,31 +486,24 @@ mod tests {
         assert_eq!(strip.focus_after(None), None);
         assert_eq!(strip.set_view(390.0, 150.0, 0.001), 0.0);
         assert_eq!(strip.scroll_to(-900.0), -10.0);
+    }
+
+    #[test]
+    fn a_drop_says_whether_it_is_on_a_row_or_between_two() {
+        let strip = StripTouch::new();
+        strip.set_lanes(lanes(), Some(RowGroup::TextAndStickers));
+        strip.set_view(390.0, 300.0, 0.001);
         // From the row of "title" to the middle of the one after it, then to
         // the gap between them.
-        let to = |dy| strip.drop_spot("title".to_owned(), 1, dy);
-        assert_eq!(
-            to(48.0),
-            DropSpot {
-                row: 1,
-                between: false
-            }
-        );
-        assert_eq!(
-            to(24.0),
-            DropSpot {
-                row: 1,
-                between: true
-            }
-        );
-        assert_eq!(strip.gap_y("title".to_owned(), 1), 98.0);
-        assert_eq!(
-            strip.drop_spot("title".to_owned(), u32::MAX, 0.0),
-            DropSpot {
-                row: 4,
-                between: false
-            }
-        );
+        for (dy, row, between) in [(48.0, 1, false), (24.0, 1, true)] {
+            let begun = strip.begin("title".to_owned(), StripGrab::Move, 0).unwrap();
+            strip.drag(0.0, dy, 200.0, 0).unwrap();
+            let Dropped::Move { spot, .. } = strip.drop_held(0.0, dy, 0) else {
+                panic!("nothing dropped at {dy}")
+            };
+            assert_eq!(spot, DropSpot { row, between });
+            assert!(strip.landed(begun.look.drag));
+        }
     }
 
     #[test]

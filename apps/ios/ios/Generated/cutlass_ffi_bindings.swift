@@ -1396,13 +1396,6 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func moveClip(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> Int64
     
     /**
-     * Where a clip held at `row` (or the gap above it, with `between`) and
-     * `start_us` would land if let go, as `move_clip` reads it. `None` when
-     * it would miss the rows. Nothing changes.
-     */
-    func moveLanding(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> MoveLanding?
-    
-    /**
      * Move the mask at `from` to `to` in the list. One undo step.
      */
     func moveMask(clipId: String, color: Bool, from: UInt32, to: UInt32) throws 
@@ -3607,26 +3600,6 @@ nonisolated open func moveClip(clipId: String, row: UInt32, between: Bool, start
     return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(clipId),
-        FfiConverterUInt32.lower(row),
-        FfiConverterBool.lower(between),
-        FfiConverterInt64.lower(startUs),
-        FfiConverterInt64.lower(snapUs),
-        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Where a clip held at `row` (or the gap above it, with `between`) and
-     * `start_us` would land if let go, as `move_clip` reads it. `None` when
-     * it would miss the rows. Nothing changes.
-     */
-nonisolated open func moveLanding(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> MoveLanding?  {
-    return try  FfiConverterOptionTypeMoveLanding.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
-        uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_method_editor_move_landing(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterUInt32.lower(row),
@@ -7797,28 +7770,12 @@ nonisolated public protocol StripTouchProtocol: AnyObject, Sendable {
     func dropHeld(dx: Double, dy: Double, playheadUs: Int64)  -> Dropped
     
     /**
-     * Where `clip_id`, taken from drawn row `from_row` and dragged down by
-     * `dy`, goes when it is let go.
-     *
-     * For the phones' own drag code, until holding a clip moves here too.
-     */
-    func dropSpot(clipId: String, fromRow: UInt32, dy: Double)  -> DropSpot
-    
-    /**
      * The focus once `clip_id` is selected: nil with no clip or one no lane
      * holds, kept for a main clip, and the clip's own group otherwise. The
      * rows follow once `set_focus` is given it. While a clip is held to
      * move, and until it has landed, it is the focus there is.
      */
     func focusAfter(clipId: String?)  -> RowGroup?
-    
-    /**
-     * The middle of the gap where a new lane at `lane` for `clip_id` opens,
-     * with the rows scrolled as they are.
-     *
-     * For the phones' own drag code, until holding a clip moves here too.
-     */
-    func gapY(clipId: String, lane: UInt32)  -> Double
     
     /**
      * The snapping asked for when drag `drag` began. Nil, and it is not
@@ -8010,24 +7967,6 @@ nonisolated open func dropHeld(dx: Double, dy: Double, playheadUs: Int64) -> Dro
 }
     
     /**
-     * Where `clip_id`, taken from drawn row `from_row` and dragged down by
-     * `dy`, goes when it is let go.
-     *
-     * For the phones' own drag code, until holding a clip moves here too.
-     */
-nonisolated open func dropSpot(clipId: String, fromRow: UInt32, dy: Double) -> DropSpot  {
-    return try!  FfiConverterTypeDropSpot_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_method_striptouch_drop_spot(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(clipId),
-        FfiConverterUInt32.lower(fromRow),
-        FfiConverterDouble.lower(dy),uniffiCallStatus
-    )
-})
-}
-    
-    /**
      * The focus once `clip_id` is selected: nil with no clip or one no lane
      * holds, kept for a main clip, and the clip's own group otherwise. The
      * rows follow once `set_focus` is given it. While a clip is held to
@@ -8039,23 +7978,6 @@ nonisolated open func focusAfter(clipId: String?) -> RowGroup?  {
     uniffi_cutlass_ffi_bindings_fn_method_striptouch_focus_after(
             self.uniffiCloneHandle(),
         FfiConverterOptionString.lower(clipId),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * The middle of the gap where a new lane at `lane` for `clip_id` opens,
-     * with the rows scrolled as they are.
-     *
-     * For the phones' own drag code, until holding a clip moves here too.
-     */
-nonisolated open func gapY(clipId: String, lane: UInt32) -> Double  {
-    return try!  FfiConverterDouble.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_method_striptouch_gap_y(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(clipId),
-        FfiConverterUInt32.lower(lane),uniffiCallStatus
     )
 })
 }
@@ -13365,64 +13287,6 @@ nonisolated public func FfiConverterTypeMixLevels_lift(_ buf: RustBuffer) throws
 #endif
 nonisolated public func FfiConverterTypeMixLevels_lower(_ value: MixLevels) -> RustBuffer {
     return FfiConverterTypeMixLevels.lower(value)
-}
-
-
-/**
- * Where a held clip would land: on row `row` (top is 0), or, when `opens`
- * is set, in a new row opened in the gap above row `row`.
- */
-nonisolated public struct MoveLanding: Equatable, Hashable {
-    public var row: UInt32
-    public var opens: Bool
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(row: UInt32, opens: Bool) {
-        self.row = row
-        self.opens = opens
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-nonisolated extension MoveLanding: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public struct FfiConverterTypeMoveLanding: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MoveLanding {
-        return
-            try MoveLanding(
-                row: FfiConverterUInt32.read(from: &buf), 
-                opens: FfiConverterBool.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: MoveLanding, into buf: inout [UInt8]) {
-        FfiConverterUInt32.write(value.row, into: &buf)
-        FfiConverterBool.write(value.opens, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeMoveLanding_lift(_ buf: RustBuffer) throws -> MoveLanding {
-    return try FfiConverterTypeMoveLanding.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeMoveLanding_lower(_ value: MoveLanding) -> RustBuffer {
-    return FfiConverterTypeMoveLanding.lower(value)
 }
 
 
@@ -22576,30 +22440,6 @@ nonisolated fileprivate struct FfiConverterOptionTypeMaskHandles: FfiConverterRu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-nonisolated fileprivate struct FfiConverterOptionTypeMoveLanding: FfiConverterRustBuffer {
-    typealias SwiftType = MoveLanding?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypeMoveLanding.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypeMoveLanding.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 nonisolated fileprivate struct FfiConverterOptionTypeRemoveBgState: FfiConverterRustBuffer {
     typealias SwiftType = RemoveBgState?
 
@@ -26814,9 +26654,6 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip() != 46451) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_landing() != 28958) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_mask() != 57008) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -27537,13 +27374,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_drop_held() != 35509) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_drop_spot() != 20401) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_focus_after() != 6218) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_gap_y() != 13410) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_give_snap() != 53448) {

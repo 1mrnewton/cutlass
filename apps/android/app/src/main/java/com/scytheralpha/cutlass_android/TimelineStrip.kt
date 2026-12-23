@@ -530,13 +530,13 @@ private fun LaneRow(
     ) {
         FreeRow(Modifier.fillMaxSize().alpha(shown)) {
             for (clip in lane.clips) {
-                key(clip.id) { ClipView(model, state, clip, row, pushed(clip.startUs), origin, stripWidth) }
+                key(clip.id) { ClipView(model, state, clip, row, pushAt(clip.startUs), origin, stripWidth) }
             }
             if (lane.main) {
                 for (cut in model.cuts) {
                     if (onSelectedEdge(model, cut, lane)) continue
                     key(cut.outgoingId) {
-                        val x = origin + model.stripX(cut.atUs) - 11 + pushed(cut.atUs)
+                        val x = origin + model.stripX(cut.atUs) - 11 + pushAt(cut.atUs)
                         Junction(model, cut, openCut, Modifier.offset(x = (x - 6).dp, y = ((height - 22) / 2 - 6).dp))
                     }
                 }

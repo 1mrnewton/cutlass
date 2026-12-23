@@ -40,6 +40,13 @@ const MAX_SAMPLES_PER_FRAME: u32 = 480_000;
 /// correct its gain.
 const LOUDNESS_PASSES: usize = 8;
 
+/// The part of a movie's progress, in percent, that measuring the mix for a
+/// loudness target takes. The passes are not known ahead, so each takes
+/// half of what is left of the part.
+const MEASURED_OF_MOVIE: u64 = 20;
+/// The same for sound alone, where a pass costs about what writing does.
+const MEASURED_OF_SOUND: u64 = 60;
+
 /// One evaluated picture: its time and the canvas size it was drawn at.
 /// The pixels go to the encoder and are not kept, so a long export holds
 /// one picture at a time.
@@ -83,7 +90,10 @@ pub struct ExportRun<'a, D, M> {
     /// Draws each frame on the GPU, as the preview does, so recipe effects
     /// are in the file. `None` composes on the CPU, without them.
     pub renderer: Option<&'a Renderer>,
-    /// Told the frames encoded and the frames in all after each picture.
+    /// Told the frames encoded and the frames in all after each picture. With
+    /// a loudness target the mix is measured first: that is told too, as the
+    /// first [`MEASURED_OF_MOVIE`] percent of the frames, and the pictures
+    /// take the rest. The last picture is always told as all of them.
     /// Returning false stops the export with [`ExportError::Cancelled`],
     /// and the mux is cancelled, so no part file is finished.
     pub progress: Option<&'a mut dyn FnMut(u64, u64) -> bool>,
@@ -193,7 +203,19 @@ where
     let mut audio_encoder = match open_audio(run.factory, run.request)? {
         Some(encoder) => {
             let settings = run.request.audio.as_ref().ok_or(ExportError::AudioLayout)?;
-            let gain = loudness_gain(run.draft, run.request, settings, &mut audio)?;
+            let gain = loudness_gain(
+                run.draft,
+                run.request,
+                settings,
+                &mut audio,
+                &mut |pass, done, total| {
+                    let told = measured_share(MEASURED_OF_MOVIE, pass, done, total);
+                    run.progress
+                        .as_mut()
+                        .is_none_or(|progress| progress(told, total))
+                },
+            )
+            .map_err(|error| stop(run.mux, error))?;
             Some(AudioOut {
                 encoder,
                 master: Master::new(settings, gain)?,
@@ -242,7 +264,8 @@ where
 /// The mix is the one a movie carries, taken one frame window at a time at
 /// `request.frame_rate`. The short side and the picture codec are not read.
 /// `progress` hears the windows done and the windows in all, and stops the
-/// export by returning false.
+/// export by returning false. With a loudness target the first
+/// [`MEASURED_OF_SOUND`] percent is the measuring.
 pub fn export_sound<M, F>(
     draft: &Draft,
     request: &ExportRequest,
@@ -263,12 +286,23 @@ where
     }
     let indexes = frame_indexes(request.frame_rate, &request.range)?;
     let mut encoder = open_audio(factory, request)?.ok_or(ExportError::AudioLayout)?;
-    let gain = loudness_gain(draft, request, settings, &mut audio)?;
+    let mut progress = progress;
+    let gain = loudness_gain(
+        draft,
+        request,
+        settings,
+        &mut audio,
+        &mut |pass, done, total| {
+            let told = measured_share(MEASURED_OF_SOUND, pass, done, total);
+            progress.as_mut().is_none_or(|report| report(told, total))
+        },
+    )
+    .map_err(|error| stop(mux, error))?;
+    let measured = measured_part(settings, MEASURED_OF_SOUND);
     let mut master = Master::new(settings, gain)?;
     let stream = add_audio(mux, settings)?;
     let mut ticks = 0;
     let total = u64::try_from(indexes.len()).map_err(|_| ExportError::Limit)?;
-    let mut progress = progress;
     let written = (|| {
         for (done, index) in indexes.iter().enumerate() {
             let time = request
@@ -287,7 +321,7 @@ where
             )?;
             if let Some(report) = progress.as_mut() {
                 let done = u64::try_from(done + 1).map_err(|_| ExportError::Limit)?;
-                if !report(done, total) {
+                if !report(written_share(measured, done, total), total) {
                     return Err(ExportError::Cancelled);
                 }
             }
@@ -324,7 +358,9 @@ pub struct SoundMeasure {
 /// clips it at full scale. A request with no ceiling and no loudness target
 /// reads the mix as it sums. Nothing is encoded, and the codec and
 /// container are not read. `progress` hears the windows done and the
-/// windows in all, and stops the measuring by returning false.
+/// windows in all, and stops the measuring by returning false. With a
+/// loudness target the first [`MEASURED_OF_SOUND`] percent is finding the
+/// gain.
 pub fn measure_sound<F>(
     draft: &Draft,
     request: &ExportRequest,
@@ -337,20 +373,42 @@ where
     let settings = request.audio.as_ref().ok_or(ExportError::AudioLayout)?;
     validate_rate(request.frame_rate)?;
     check_audio(settings)?;
-    let gain_db = loudness_gain(draft, request, settings, &mut audio)?;
-    let levels = measure_mastered(draft, request, settings, gain_db, &mut audio, progress)?;
+    let mut progress = progress;
+    let gain_db = loudness_gain(
+        draft,
+        request,
+        settings,
+        &mut audio,
+        &mut |pass, done, total| {
+            let told = measured_share(MEASURED_OF_SOUND, pass, done, total);
+            progress.as_mut().is_none_or(|report| report(told, total))
+        },
+    )?;
+    let measured = measured_part(settings, MEASURED_OF_SOUND);
+    let levels = measure_mastered(
+        draft,
+        request,
+        settings,
+        gain_db,
+        &mut audio,
+        &mut |done, total| {
+            let told = written_share(measured, done, total);
+            progress.as_mut().is_none_or(|report| report(told, total))
+        },
+    )?;
     Ok(SoundMeasure { levels, gain_db })
 }
 
 /// The levels of the mix of `request` after a gain of `gain_db` and the
-/// limiter `settings` name.
+/// limiter `settings` name. `progress` hears the windows done and the
+/// windows in all, and stops the measuring by returning false.
 fn measure_mastered<F>(
     draft: &Draft,
     request: &ExportRequest,
     settings: &AudioExport,
     gain_db: f64,
     audio: &mut F,
-    progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
+    progress: &mut dyn FnMut(u64, u64) -> bool,
 ) -> Result<cutlass_audio::Levels, ExportError>
 where
     F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, ExportError>,
@@ -365,7 +423,6 @@ where
     let mut master = Master::new(settings, gain_db)?;
     let indexes = frame_indexes(request.frame_rate, &request.range)?;
     let total = u64::try_from(indexes.len()).map_err(|_| ExportError::Limit)?;
-    let mut progress = progress;
     let measure = |meter: &mut cutlass_audio::Meter, pcm: Pcm| {
         meter
             .push(&floats(&pcm)?)
@@ -378,15 +435,35 @@ where
             .ok_or(ExportError::FrameRate)?;
         let mixed = mix_window(draft, settings, request, time, audio)?;
         measure(&mut meter, master.run(mixed)?)?;
-        if let Some(report) = progress.as_mut() {
-            let done = u64::try_from(done + 1).map_err(|_| ExportError::Limit)?;
-            if !report(done, total) {
-                return Err(ExportError::Cancelled);
-            }
+        let done = u64::try_from(done + 1).map_err(|_| ExportError::Limit)?;
+        if !progress(done, total) {
+            return Err(ExportError::Cancelled);
         }
     }
     measure(&mut meter, master.finish()?)?;
     Ok(meter.levels())
+}
+
+/// The percent of the progress that measuring takes for `settings`: `part`
+/// with a loudness target, none without.
+fn measured_part(settings: &AudioExport, part: u64) -> u64 {
+    if settings.loudness.is_some() { part } else { 0 }
+}
+
+/// How many of `total` steps to tell once measuring pass `pass`, from 0, has
+/// done `done` of its windows. Each pass takes half of what is left of the
+/// first `part` percent, so it always moves on and never reaches the end.
+fn measured_share(part: u64, pass: usize, done: u64, total: u64) -> u64 {
+    let part = total * part / 100;
+    let left = part >> pass;
+    part - left + (left - (left >> 1)) * done / total.max(1)
+}
+
+/// How many of `total` steps to tell once `done` of them are written after
+/// measuring took the first `part` percent.
+fn written_share(part: u64, done: u64, total: u64) -> u64 {
+    let part = total * part / 100;
+    part + (total - part) * done / total.max(1)
 }
 
 /// The gain, in dB, that brings the mix of `request` to the loudness
@@ -397,11 +474,14 @@ where
 /// times, until it lands within 0.1 LU; the gain that landed nearest is
 /// the one taken. A mix too short or too quiet to read (no integrated
 /// loudness) is left at 0 dB, and no gain is past [`MAX_LOUDNESS_GAIN`].
+/// `progress` hears the pass, from 0, its windows done and its windows in
+/// all, and stops the measuring by returning false.
 fn loudness_gain<F>(
     draft: &Draft,
     request: &ExportRequest,
     settings: &AudioExport,
     audio: &mut F,
+    progress: &mut dyn FnMut(usize, u64, u64) -> bool,
 ) -> Result<f64, ExportError>
 where
     F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, ExportError>,
@@ -414,7 +494,10 @@ where
         ..settings.clone()
     };
     let read = |levels: cutlass_audio::Levels| levels.integrated.filter(|value| value.is_finite());
-    let Some(loudness) = read(measure_mastered(draft, request, &raw, 0.0, audio, None)?) else {
+    let summed = measure_mastered(draft, request, &raw, 0.0, audio, &mut |done, total| {
+        progress(0, done, total)
+    })?;
+    let Some(loudness) = read(summed) else {
         return Ok(0.0);
     };
     let mut gain = (target - loudness).min(MAX_LOUDNESS_GAIN);
@@ -427,10 +510,12 @@ where
     let mut last = (0.0, loudness);
     // The gain that measured nearest the target, and how far off it was.
     let mut best: Option<(f64, f64)> = None;
-    for _ in 0..LOUDNESS_PASSES {
-        let Some(limited) = read(measure_mastered(
-            draft, request, settings, gain, audio, None,
-        )?) else {
+    for pass in 1..=LOUDNESS_PASSES {
+        let limited =
+            measure_mastered(draft, request, settings, gain, audio, &mut |done, total| {
+                progress(pass, done, total)
+            })?;
+        let Some(limited) = read(limited) else {
             break;
         };
         let short = target - limited;
@@ -779,6 +864,11 @@ where
     let mut frames = Vec::with_capacity(indexes.len());
     let mut clips = OpenClips::new();
     let total = u64::try_from(indexes.len()).map_err(|_| ExportError::Limit)?;
+    let measured = run
+        .request
+        .audio
+        .as_ref()
+        .map_or(0, |settings| measured_part(settings, MEASURED_OF_MOVIE));
     for index in indexes {
         frames.push(encode_picture(
             run, video, tracks, *index, output, &mut clips,
@@ -786,7 +876,7 @@ where
         encode_audio_window(run, audio_encoder, tracks, *index, audio)?;
         if let Some(progress) = run.progress.as_mut() {
             let done = u64::try_from(frames.len()).map_err(|_| ExportError::Limit)?;
-            if !progress(done, total) {
+            if !progress(written_share(measured, done, total), total) {
                 return Err(ExportError::Cancelled);
             }
         }
@@ -2760,6 +2850,104 @@ mod tests {
             assert_eq!(read.true_peak, levels.true_peak);
             assert!(gain_db > 0.0, "{gain_db}");
         }
+    }
+
+    /// Measuring for a target read the whole mix, up to nine times over,
+    /// before the first progress call: 278 s at 0%, deaf to Stop.
+    #[test]
+    fn measuring_for_a_target_tells_its_progress_and_stops_when_asked() {
+        let draft = sound_draft(&["peaky"], 1.0, 4);
+        let request = mastered_request(4, Some(-1.0), Some(-14.0));
+        let mut mux = || {
+            MuxDraft::new(
+                ContainerId::Isobmff,
+                MuxMode::Progressive,
+                IndexPlace::End,
+                Limits::standard(),
+            )
+        };
+        let windows = std::cell::Cell::new(0_usize);
+        let clips = |id: &cutlass_model::SegmentId, when, frames, rate| {
+            windows.set(windows.get() + 1);
+            sine_clips(id, when, frames, rate)
+        };
+        // Told after every window, always forward, and whole at the end.
+        let mut told = Vec::new();
+        let mut late = 0;
+        let mut last = 0;
+        let finished = export_sound(
+            &draft,
+            &request,
+            &factory(),
+            &mut mux(),
+            clips,
+            Some(&mut |done, total| {
+                told.push((done, total));
+                late = late.max(windows.get() - last);
+                last = windows.get();
+                true
+            }),
+        )
+        .expect("exported");
+        assert_eq!(late, 1, "windows mixed with nothing told");
+        assert!(told.is_sorted(), "{told:?}");
+        let total = told.last().expect("told").1;
+        assert_eq!(told.last(), Some(&(total, total)));
+        assert_eq!(told.iter().filter(|(done, _)| *done == total).count(), 1);
+        // Being heard changes no sample.
+        let heard: Vec<f32> = finished.packets().iter().flat_map(samples_of).collect();
+        assert_eq!(heard, exported_sound(&draft, &request));
+
+        // A stop in the first pass is taken at once, and so is one in a
+        // later pass, and the file is cancelled.
+        let pass = usize::try_from(total).expect("windows");
+        for at in [1, pass + 3] {
+            windows.set(0);
+            let mut mux = mux();
+            let mut calls = 0;
+            let stopped = export_sound(
+                &draft,
+                &request,
+                &factory(),
+                &mut mux,
+                clips,
+                Some(&mut |_, _| {
+                    calls += 1;
+                    calls < at
+                }),
+            );
+            assert_eq!(stopped.err(), Some(ExportError::Cancelled));
+            assert_eq!(windows.get(), at, "mixed on after the stop");
+            assert_eq!(mux.status(), MuxStatus::Failed);
+        }
+
+        // A movie tells it too, before its first picture.
+        windows.set(0);
+        let mut movie = mux();
+        let mut first = None;
+        let stopped = export(
+            ExportRun {
+                draft: &draft,
+                device: &mut SoftwareDevice::new(),
+                request: &request,
+                factory: &factory(),
+                readers: readers(),
+                mux: &mut movie,
+                destination: None,
+                root: None,
+                fonts: &cutlass_eval::NoFonts,
+                renderer: None,
+                progress: Some(&mut |done, total| {
+                    first.get_or_insert((done, total));
+                    false
+                }),
+            },
+            clips,
+        );
+        assert_eq!(stopped.err(), Some(ExportError::Cancelled));
+        assert_eq!(windows.get(), 1);
+        assert_eq!(first, Some((0, total)));
+        assert_eq!(movie.status(), MuxStatus::Failed);
     }
 
     #[test]

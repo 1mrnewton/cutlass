@@ -7762,6 +7762,285 @@ nonisolated public func FfiConverterTypeSpeechProgress_lower(_ value: SpeechProg
 
 
 /**
+ * One open timeline strip. It never waits on the editor, so the main thread
+ * asks it on every finger move. Only that thread should use it.
+ */
+nonisolated public protocol StripTouchProtocol: AnyObject, Sendable {
+    
+    /**
+     * Where `clip_id`, taken from drawn row `from_row` and dragged down by
+     * `dy`, goes when it is let go.
+     *
+     * For the phones' own drag code, until holding a clip moves here too.
+     */
+    func dropSpot(clipId: String, fromRow: UInt32, dy: Double)  -> DropSpot
+    
+    /**
+     * The focus once `clip_id` is selected: nil with no clip or one no lane
+     * holds, kept for a main clip, and the clip's own group otherwise. The
+     * rows follow once `set_focus` is given it.
+     */
+    func focusAfter(clipId: String?)  -> RowGroup?
+    
+    /**
+     * The middle of the gap where a new lane at `lane` for `clip_id` opens,
+     * with the rows scrolled as they are.
+     *
+     * For the phones' own drag code, until holding a clip moves here too.
+     */
+    func gapY(clipId: String, lane: UInt32)  -> Double
+    
+    /**
+     * Scroll the rows after main to `y`. Answers the scroll, kept in its
+     * limits.
+     */
+    func scrollTo(y: Double)  -> Double
+    
+    /**
+     * The rows for the same lanes with `focus` in focus.
+     */
+    func setFocus(focus: RowGroup?)  -> StripRows
+    
+    /**
+     * The rows for `lanes` with `focus` in focus, after an edit. A focus no
+     * lane holds draws as none.
+     */
+    func setLanes(lanes: [Lane], focus: RowGroup?)  -> StripRows
+    
+    /**
+     * Take the strip's width, the height its rows show in and the points a
+     * microsecond takes. Answers the scroll, kept in its limits.
+     */
+    func setView(width: Double, shown: Double, pixelSize: Double)  -> Double
+    
+}
+/**
+ * One open timeline strip. It never waits on the editor, so the main thread
+ * asks it on every finger move. Only that thread should use it.
+ */
+nonisolated open class StripTouch: StripTouchProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_cutlass_ffi_bindings_fn_clone_striptouch(self.handle, $0) }
+    }
+    /**
+     * A strip with no lanes, not yet measured.
+     */
+public convenience init() {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_constructor_striptouch_new(uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_cutlass_ffi_bindings_fn_free_striptouch(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Where `clip_id`, taken from drawn row `from_row` and dragged down by
+     * `dy`, goes when it is let go.
+     *
+     * For the phones' own drag code, until holding a clip moves here too.
+     */
+nonisolated open func dropSpot(clipId: String, fromRow: UInt32, dy: Double) -> DropSpot  {
+    return try!  FfiConverterTypeDropSpot_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_drop_spot(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterUInt32.lower(fromRow),
+        FfiConverterDouble.lower(dy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The focus once `clip_id` is selected: nil with no clip or one no lane
+     * holds, kept for a main clip, and the clip's own group otherwise. The
+     * rows follow once `set_focus` is given it.
+     */
+nonisolated open func focusAfter(clipId: String?) -> RowGroup?  {
+    return try!  FfiConverterOptionTypeRowGroup.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_focus_after(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The middle of the gap where a new lane at `lane` for `clip_id` opens,
+     * with the rows scrolled as they are.
+     *
+     * For the phones' own drag code, until holding a clip moves here too.
+     */
+nonisolated open func gapY(clipId: String, lane: UInt32) -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_gap_y(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterUInt32.lower(lane),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Scroll the rows after main to `y`. Answers the scroll, kept in its
+     * limits.
+     */
+nonisolated open func scrollTo(y: Double) -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_scroll_to(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(y),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The rows for the same lanes with `focus` in focus.
+     */
+nonisolated open func setFocus(focus: RowGroup?) -> StripRows  {
+    return try!  FfiConverterTypeStripRows_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_set_focus(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeRowGroup.lower(focus),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The rows for `lanes` with `focus` in focus, after an edit. A focus no
+     * lane holds draws as none.
+     */
+nonisolated open func setLanes(lanes: [Lane], focus: RowGroup?) -> StripRows  {
+    return try!  FfiConverterTypeStripRows_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_set_lanes(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeLane.lower(lanes),
+        FfiConverterOptionTypeRowGroup.lower(focus),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take the strip's width, the height its rows show in and the points a
+     * microsecond takes. Answers the scroll, kept in its limits.
+     */
+nonisolated open func setView(width: Double, shown: Double, pixelSize: Double) -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_set_view(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(width),
+        FfiConverterDouble.lower(shown),
+        FfiConverterDouble.lower(pixelSize),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStripTouch: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = StripTouch
+
+    public static func lift(_ handle: UInt64) throws -> StripTouch {
+        return StripTouch(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: StripTouch) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StripTouch {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: StripTouch, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripTouch_lift(_ handle: UInt64) throws -> StripTouch {
+    return try FfiConverterTypeStripTouch.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripTouch_lower(_ value: StripTouch) -> UInt64 {
+    return FfiConverterTypeStripTouch.lower(value)
+}
+
+
+
+
+
+
+/**
  * A template's places with the picks made so far.
  */
 nonisolated public protocol TemplatePickProtocol: AnyObject, Sendable {
@@ -10733,6 +11012,64 @@ nonisolated public func FfiConverterTypeCut_lift(_ buf: RustBuffer) throws -> Cu
 #endif
 nonisolated public func FfiConverterTypeCut_lower(_ value: Cut) -> RustBuffer {
     return FfiConverterTypeCut.lower(value)
+}
+
+
+/**
+ * Where a dropped clip goes: a lane, or the gap above it. The lane count is
+ * a new lane under the last.
+ */
+nonisolated public struct DropSpot: Equatable, Hashable {
+    public var row: UInt32
+    public var between: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(row: UInt32, between: Bool) {
+        self.row = row
+        self.between = between
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension DropSpot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeDropSpot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DropSpot {
+        return
+            try DropSpot(
+                row: FfiConverterUInt32.read(from: &buf), 
+                between: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DropSpot, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.row, into: &buf)
+        FfiConverterBool.write(value.between, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeDropSpot_lift(_ buf: RustBuffer) throws -> DropSpot {
+    return try FfiConverterTypeDropSpot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeDropSpot_lower(_ value: DropSpot) -> RustBuffer {
+    return FfiConverterTypeDropSpot.lower(value)
 }
 
 
@@ -15309,6 +15646,237 @@ nonisolated public func FfiConverterTypeStickerSetCard_lift(_ buf: RustBuffer) t
 #endif
 nonisolated public func FfiConverterTypeStickerSetCard_lower(_ value: StickerSetCard) -> RustBuffer {
     return FfiConverterTypeStickerSetCard.lower(value)
+}
+
+
+/**
+ * A row the strip draws: one lane, or every lane of a group on one line.
+ * Heights are points, or dp, down from the top of main.
+ */
+nonisolated public struct StripRow: Equatable, Hashable {
+    /**
+     * The lanes it draws, by their index in the lane list, top first.
+     */
+    public var lanes: [UInt32]
+    /**
+     * The group it stands for; nil for main and a row no group takes.
+     */
+    public var group: RowGroup?
+    /**
+     * More than one lane on one line: a clip on it moves in time only.
+     */
+    public var summary: Bool
+    /**
+     * Its top before any scroll. Main does not scroll.
+     */
+    public var top: Double
+    public var height: Double
+    /**
+     * On a summary row, the lane to draw: every clip of its lanes in the
+     * order to draw them, bottom first, and locked, muted or off when all
+     * its lanes are. Nil on a row of one lane: draw that lane.
+     */
+    public var merged: Lane?
+    /**
+     * On a summary row, the clips drawn over another of the same start
+     * and end: each shows the edge of a card behind it.
+     */
+    public var stacked: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The lanes it draws, by their index in the lane list, top first.
+         */lanes: [UInt32], 
+        /**
+         * The group it stands for; nil for main and a row no group takes.
+         */group: RowGroup?, 
+        /**
+         * More than one lane on one line: a clip on it moves in time only.
+         */summary: Bool, 
+        /**
+         * Its top before any scroll. Main does not scroll.
+         */top: Double, height: Double, 
+        /**
+         * On a summary row, the lane to draw: every clip of its lanes in the
+         * order to draw them, bottom first, and locked, muted or off when all
+         * its lanes are. Nil on a row of one lane: draw that lane.
+         */merged: Lane?, 
+        /**
+         * On a summary row, the clips drawn over another of the same start
+         * and end: each shows the edge of a card behind it.
+         */stacked: [String]) {
+        self.lanes = lanes
+        self.group = group
+        self.summary = summary
+        self.top = top
+        self.height = height
+        self.merged = merged
+        self.stacked = stacked
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension StripRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStripRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StripRow {
+        return
+            try StripRow(
+                lanes: FfiConverterSequenceUInt32.read(from: &buf), 
+                group: FfiConverterOptionTypeRowGroup.read(from: &buf), 
+                summary: FfiConverterBool.read(from: &buf), 
+                top: FfiConverterDouble.read(from: &buf), 
+                height: FfiConverterDouble.read(from: &buf), 
+                merged: FfiConverterOptionTypeLane.read(from: &buf), 
+                stacked: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StripRow, into buf: inout [UInt8]) {
+        FfiConverterSequenceUInt32.write(value.lanes, into: &buf)
+        FfiConverterOptionTypeRowGroup.write(value.group, into: &buf)
+        FfiConverterBool.write(value.summary, into: &buf)
+        FfiConverterDouble.write(value.top, into: &buf)
+        FfiConverterDouble.write(value.height, into: &buf)
+        FfiConverterOptionTypeLane.write(value.merged, into: &buf)
+        FfiConverterSequenceString.write(value.stacked, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripRow_lift(_ buf: RustBuffer) throws -> StripRow {
+    return try FfiConverterTypeStripRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripRow_lower(_ value: StripRow) -> RustBuffer {
+    return FfiConverterTypeStripRow.lower(value)
+}
+
+
+/**
+ * What the strip draws again when its rows change.
+ */
+nonisolated public struct StripRows: Equatable, Hashable {
+    /**
+     * Top first.
+     */
+    public var rows: [StripRow]
+    /**
+     * The kinds drawn as lines by main while another is in focus. Those
+     * above main come first, top first, then audio's below it.
+     */
+    public var lines: [TimelineLine]
+    /**
+     * Whether an "+ Add audio" row shows under the others.
+     */
+    public var addAudio: Bool
+    /**
+     * Whether an "+ Add text" row shows, under the one for audio.
+     */
+    public var addText: Bool
+    /**
+     * The whole height, "+ Add" rows and the gap under the last included.
+     */
+    public var height: Double
+    /**
+     * The scroll, kept in the limits these rows set: zero or less.
+     */
+    public var scroll: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Top first.
+         */rows: [StripRow], 
+        /**
+         * The kinds drawn as lines by main while another is in focus. Those
+         * above main come first, top first, then audio's below it.
+         */lines: [TimelineLine], 
+        /**
+         * Whether an "+ Add audio" row shows under the others.
+         */addAudio: Bool, 
+        /**
+         * Whether an "+ Add text" row shows, under the one for audio.
+         */addText: Bool, 
+        /**
+         * The whole height, "+ Add" rows and the gap under the last included.
+         */height: Double, 
+        /**
+         * The scroll, kept in the limits these rows set: zero or less.
+         */scroll: Double) {
+        self.rows = rows
+        self.lines = lines
+        self.addAudio = addAudio
+        self.addText = addText
+        self.height = height
+        self.scroll = scroll
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension StripRows: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStripRows: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StripRows {
+        return
+            try StripRows(
+                rows: FfiConverterSequenceTypeStripRow.read(from: &buf), 
+                lines: FfiConverterSequenceTypeTimelineLine.read(from: &buf), 
+                addAudio: FfiConverterBool.read(from: &buf), 
+                addText: FfiConverterBool.read(from: &buf), 
+                height: FfiConverterDouble.read(from: &buf), 
+                scroll: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StripRows, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeStripRow.write(value.rows, into: &buf)
+        FfiConverterSequenceTypeTimelineLine.write(value.lines, into: &buf)
+        FfiConverterBool.write(value.addAudio, into: &buf)
+        FfiConverterBool.write(value.addText, into: &buf)
+        FfiConverterDouble.write(value.height, into: &buf)
+        FfiConverterDouble.write(value.scroll, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripRows_lift(_ buf: RustBuffer) throws -> StripRows {
+    return try FfiConverterTypeStripRows.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripRows_lower(_ value: StripRows) -> RustBuffer {
+    return FfiConverterTypeStripRows.lower(value)
 }
 
 
@@ -21266,6 +21834,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeKeyframes: FfiConverterRust
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeLane: FfiConverterRustBuffer {
+    typealias SwiftType = Lane?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLane.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLane.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeMaskHandles: FfiConverterRustBuffer {
     typealias SwiftType = MaskHandles?
 
@@ -23114,6 +23706,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeStickerSetCard: FfiConver
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeStickerSetCard.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeStripRow: FfiConverterRustBuffer {
+    typealias SwiftType = [StripRow]
+
+    public static func write(_ value: [StripRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStripRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StripRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StripRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStripRow.read(from: &buf))
         }
         return seq
     }
@@ -26267,6 +26884,27 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() != 50612) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_drop_spot() != 20401) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_focus_after() != 36313) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_gap_y() != 13410) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_scroll_to() != 16740) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_set_focus() != 21634) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_set_lanes() != 65100) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_set_view() != 62267) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_choose() != 45017) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -26310,6 +26948,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_constructor_librarypick_new() != 59632) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_constructor_striptouch_new() != 2288) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_constructor_templatepick_new() != 44247) {

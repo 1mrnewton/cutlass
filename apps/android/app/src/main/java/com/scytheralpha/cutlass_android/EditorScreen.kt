@@ -1070,9 +1070,10 @@ private fun NoticeBanner(model: EditorModel, modifier: Modifier) {
 }
 
 /**
- * Copy each picked item out of the photo picker into a fresh scratch folder
- * that keeps its own name, hand it to Rust, then remove the copy. Rust reads
- * the file: what it is, its upright size, and its length.
+ * Write each picked item out of the photo picker into a fresh scratch folder
+ * that keeps its own name, and hand it to Rust, which reads the file (what
+ * it is, its upright size, and its length) and takes it into the project
+ * by a move, so the item is written to the phone once.
  */
 private fun importPicked(
     context: Context,
@@ -1087,8 +1088,10 @@ private fun importPicked(
         for (uri in uris) {
             val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
             copy.onSuccess { file ->
-                if (overlay) model.importOverlay(file.path) else model.importFile(file.path)
-                // The import runs on the Rust queue: the copy goes once it was read.
+                model.importScratch(file, overlay)
+                // The import runs on the Rust queue and moves the copy into
+                // the project: its folder, and the copy where it could not
+                // be moved, go once that has run.
                 model.afterSent { file.parentFile?.deleteRecursively() }
             }.onFailure { model.show(it) }
         }
@@ -1108,7 +1111,7 @@ internal fun copyOut(context: Context, uri: Uri): File {
     val file = File(folder, name)
     val input = context.contentResolver.openInputStream(uri)
         ?: throw IllegalStateException("The item could not be read")
-    input.use { source -> file.outputStream().use { source.copyTo(it) } }
+    input.use { source -> file.outputStream().use { pour(source, it) } }
     return file
 }
 

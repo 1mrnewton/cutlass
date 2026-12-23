@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import java.io.File
 import java.nio.ByteBuffer
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -631,6 +632,21 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     fun importFile(path: String) {
         edit(then = { clip -> selectedClip = clip }) { it.append(it.import(path)) }
+    }
+
+    /**
+     * Bring in `scratch`, a copy made only for this import (a picked item
+     * written to the cache folder), at the end of the main row, or over it
+     * at the playhead. The file is moved into the project, not copied a
+     * second time ([importMoved]); what is left of it is the caller's to
+     * remove once this edit has run.
+     */
+    fun importScratch(scratch: File, overlay: Boolean = false) {
+        val at = playheadUs
+        edit(then = { clip -> selectedClip = clip }) {
+            val material = it.importMoved(scratch)
+            if (overlay) it.addOverlay(material, at) else it.append(material)
+        }
     }
 
     fun beginImport() {

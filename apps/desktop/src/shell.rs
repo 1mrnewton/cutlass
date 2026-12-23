@@ -21021,6 +21021,33 @@ mod tests {
         }
     }
 
+    /// A 16:9 canvas is 853 wide at 480 and a 9:16 one 853 high. The file is
+    /// written 852, so the check before the export must ask for 852 too.
+    #[test]
+    fn a_480p_export_of_a_16_to_9_canvas_lands_either_way_up() {
+        for (width, height, coded) in [(64, 36, (852, 480)), (36, 64, (480, 852))] {
+            let temp = Temp::new();
+            movie_project_sized(&temp.path, width, height);
+            let mut desktop = shell();
+            desktop.open_folder(&temp.path).unwrap();
+            let path = temp.path.join("cut.mp4");
+            desktop
+                .export(ExportRequest {
+                    path: path.clone(),
+                    short_side: 480,
+                    sound: false,
+                    ..ExportRequest::default()
+                })
+                .unwrap();
+            land_job(&mut desktop);
+            assert_eq!(desktop.notice(), "Exported cut.mp4");
+            let bytes = std::fs::read(&path).unwrap();
+            let file = cutlass_isobmff::IsoBmffFile::open(std::io::Cursor::new(bytes)).unwrap();
+            let size = file.streams()[0].params().size().unwrap();
+            assert_eq!((size.width(), size.height()), coded);
+        }
+    }
+
     /// With the platform encoder off, ProRes export runs the Rust encoder,
     /// and the movie it writes reads back through the Rust decoder.
     #[test]

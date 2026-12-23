@@ -290,7 +290,23 @@ impl Shell {
 mod tests {
     use cutlass_model::{Micros, SegmentId};
 
-    use crate::shell::tests::{Temp, land_job, movie_project, shell};
+    use crate::shell::tests::{Temp, land_job, movie_project, movie_project_sized, shell};
+
+    /// A preview render of a 16:9 canvas is 853 wide before the codec's
+    /// even edges, which the encoder check refused.
+    #[test]
+    fn a_preview_render_of_a_16_to_9_canvas_lands() {
+        let temp = Temp::new();
+        movie_project_sized(&temp.path, 64, 36);
+        let mut desktop = shell();
+        desktop.set_renders_folder(temp.path.join("renders"));
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some(SegmentId::new("two")));
+        desktop.render_selected(false).unwrap();
+        land_job(&mut desktop);
+        assert_eq!(desktop.notice(), "Rendered");
+        assert_eq!(desktop.rendered_spans().len(), 1);
+    }
 
     #[test]
     fn a_render_plays_in_the_preview_until_an_edit_and_comes_back_on_undo() {

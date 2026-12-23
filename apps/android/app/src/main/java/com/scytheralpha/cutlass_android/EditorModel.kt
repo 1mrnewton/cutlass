@@ -1,6 +1,7 @@
 package com.scytheralpha.cutlass_android
 
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -303,6 +304,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     private var waiting: Long? = null
     private var playback: Player? = null
 
+    /** Held while play runs; another app taking it pauses play. */
+    private val sound = PlaySound(Places.app, AudioManager.AUDIOFOCUS_GAIN) { pause() }
+
     /** The inline preview's surface and the full screen's, with their size in pixels. Rust shows on the full screen's while it is open. */
     private var inlineView: PreviewView? = null
     private var fullView: PreviewView? = null
@@ -517,6 +521,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     fun play() {
         val editor = offMain ?: return
         if (durationUs <= 0) return
+        if (!sound.take()) {
+            say(PlaySound.REFUSED)
+            return
+        }
         stopCoast()
         isPlaying = true
         playback?.stop()
@@ -534,6 +542,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         playback?.stop()
         playback = null
         isPlaying = false
+        sound.giveBack()
         // Read where play left the selection, which play read only now and then.
         if (selectedClip != null) refreshAtPlayhead()
     }

@@ -1,6 +1,7 @@
 package com.scytheralpha.cutlass_android
 
 import android.app.ActivityManager
+import android.app.Application
 import android.content.Context
 import android.os.Bundle
 import android.util.Log
@@ -44,6 +45,10 @@ object Places {
     lateinit var bundle: String
         private set
 
+    /** The app itself, for what the system hands out through a context, such as the phone's sound. */
+    lateinit var app: Application
+        private set
+
     /** Where the system keeps the faces text can be set in. */
     val fontFolders = listOf("/system/fonts")
 
@@ -55,6 +60,7 @@ object Places {
         private set
 
     fun set(context: Context) {
+        app = context.applicationContext as Application
         val info = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info)
         memory = info.totalMem.coerceAtLeast(0L).toULong()

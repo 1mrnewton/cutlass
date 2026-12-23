@@ -686,3 +686,67 @@ fn a_long_row_of_cuts_is_looked_over_quickly() {
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     assert_eq!(opened(), [1]);
 }
+
+/// The clips open in `clips` and every compound inside it.
+fn open_in(clips: &OpenClips) -> usize {
+    let nests = clips.nests.values().chain(clips.kept_nests.values());
+    clips.sources.len() + clips.kept.len() + nests.map(open_in).sum::<usize>()
+}
+
+#[test]
+fn takes_that_have_played_close_and_the_last_of_them_stay_open() {
+    let shoot = Shoot::new();
+    // As the viewer plays them: nine cameras side by side, each a compound
+    // clip of its own, that stop and start every half second.
+    let mut wall = Draft::empty("wall");
+    wall.canvas_config.width = 2;
+    wall.canvas_config.height = 2;
+    wall.tracks.clear();
+    for camera in 0..9 {
+        let mut inside = shoot.rows(&format!("inside-{camera}"), &[(camera % 4) as u8]);
+        let file = inside.tracks[0].segments[0].material_id.clone();
+        inside.tracks[0].segments = (0..20)
+            .map(|take| {
+                let at = take * SECOND / 2;
+                let id = format!("take-{take}");
+                clip(&id, file.as_str(), (at, SECOND / 2, at))
+            })
+            .collect();
+        let id = format!("cell-{camera}");
+        wall.materials
+            .drafts
+            .push(MaterialDraft::compound(id.as_str().into(), "Cell", inside));
+        let mut row = Track::main(format!("row-{camera}"));
+        row.segments.push(clip(&id, &id, (0, 10 * SECOND, 0)));
+        wall.tracks.push(row);
+    }
+    // And one row of plain clips.
+    let mut plain = shoot.rows("plain", &[0]);
+    plain.tracks[0].segments = (0..100)
+        .map(|take| {
+            let at = take * PICTURE;
+            clip(&format!("take-{take}"), "file-0", (at, PICTURE, at))
+        })
+        .collect();
+
+    // What is on, coming within the second and gone for under eight frames
+    // is at most five takes a camera, or nineteen of the plain ones.
+    for (draft, wanted) in [(&wall, 5 * 9), (&plain, 20)] {
+        let mut clips = OpenClips::new();
+        let mut most = 0;
+        for time in (0..10 * SECOND).step_by(PICTURE as usize) {
+            clips.preroll(&shoot.media, draft, 1, Micros(time), Micros(SECOND));
+            let drawn = shoot.frame(&mut clips, draft, time, 1);
+            let mut own = OpenClips::new();
+            assert_eq!(drawn, shoot.frame(&mut own, draft, time, 1), "at {time}");
+            most = most.max(open_in(&clips));
+        }
+        let limit = wanted + 16;
+        assert!(most <= limit, "{most} open at once, of at most {limit}");
+
+        // Going back a second opens nothing.
+        OPENS.take();
+        shoot.frame(&mut clips, draft, 9 * SECOND, 1);
+        assert!(opened().is_empty(), "it was only just played");
+    }
+}

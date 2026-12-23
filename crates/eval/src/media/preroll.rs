@@ -21,6 +21,12 @@ use crate::transition::{drawn_until, first_drawn, has_transition};
 /// Frames a camera goes undrawn before its decoded pictures are dropped.
 /// Its file stays open.
 const REST_AFTER: u64 = 8;
+/// Files left open that nothing has wanted for that long, over all of a
+/// project's clips and compounds. A file holds two handles and a thread, and
+/// a Mac gives a process 256 handles: without a limit, a long row of short
+/// takes, times nine cameras side by side, runs out of them. The ones wanted
+/// last stay, so going back over a cut or to a camera opens nothing.
+const IDLE_OPEN: usize = 16;
 /// Cuts whose inside times are this close play on from one to the next.
 const RUNS_ON: u64 = 50_000;
 
@@ -120,14 +126,22 @@ fn inside_time(draft: &Draft, segment: &Segment, time: Micros) -> Option<Micros>
     map_timeline(&placement_of(draft, segment).ok()?, time).ok()
 }
 
-/// When a camera's clip was last wanted, counted in frames drawn.
+/// When an open clip was last wanted, counted in frames drawn.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Wanted {
     /// Drawn, or `None` when only looked ahead at.
     drawn: Option<u64>,
     /// Drawn or looked ahead at.
-    last: u64,
+    pub(super) last: u64,
+    /// Its decoded pictures were dropped. Only cameras rest.
     resting: bool,
+}
+
+impl Wanted {
+    /// Nothing has wanted it for a while at frame `now`.
+    fn idle(&self, now: u64) -> bool {
+        self.last.saturating_add(REST_AFTER) < now
+    }
 }
 
 /// The stretch of a draft that is about to play, from where it is now to
@@ -278,11 +292,9 @@ impl OpenClips {
     fn look_at(&mut self, look: &Look<'_>, draft: &Draft, clip: &Reached<'_>, sweep: Sweep) {
         let id = &clip.segment.id;
         let first = self.claimed.1.insert(id.clone());
-        if self.cameras {
-            let wanted = self.wanted.entry(id.clone()).or_default();
-            wanted.last = self.drawn;
-            wanted.resting = false;
-        }
+        let wanted = self.wanted.entry(id.clone()).or_default();
+        wanted.last = self.drawn;
+        wanted.resting = false;
         // Drawn now, not only held at its first frame by a transition.
         if clip.now && sweep.seen && clip.segment.target.start.0 <= sweep.from {
             return;
@@ -339,12 +351,9 @@ impl OpenClips {
             .look_ahead(look, inside, &rows, &chain, inner);
     }
 
-    /// A camera's clip `id` is drawn at `time`. One that was not on the
-    /// frame before has just come on.
+    /// The clip `id` is drawn at `time`. A camera that was not on the frame
+    /// before has just come on.
     pub(super) fn note_drawn(&mut self, id: &SegmentId, time: Micros) {
-        if !self.cameras {
-            return;
-        }
         let wanted = self.wanted.entry(id.clone()).or_default();
         let came_on = wanted
             .drawn
@@ -354,6 +363,9 @@ impl OpenClips {
             last: self.drawn,
             resting: false,
         };
+        if !self.cameras {
+            return;
+        }
         let Some(source) = self.sources.get(id) else {
             return;
         };
@@ -365,15 +377,70 @@ impl OpenClips {
     }
 
     /// A frame of the project starts. Cameras nothing has wanted for a
-    /// while drop their decoded pictures.
+    /// while drop their decoded pictures, and of all the clips nothing has
+    /// wanted, only the last [`IDLE_OPEN`] stay open.
     pub(crate) fn begin_frame(&mut self) {
         self.drawn = self.drawn.wrapping_add(1);
         self.rest_idle(self.drawn);
+        self.close_idle(self.drawn);
+    }
+
+    fn close_idle(&mut self, now: u64) {
+        let mut idle = Vec::new();
+        self.idle(now, &mut idle);
+        if idle.len() <= IDLE_OPEN {
+            return;
+        }
+        idle.sort_unstable_by(|a, b| b.cmp(a));
+        // Those last wanted on the same frame go together.
+        if let Some(oldest) = idle.get(IDLE_OPEN) {
+            self.close_before(*oldest);
+        }
+    }
+
+    /// When each open clip that is idle at frame `now` was last wanted.
+    fn idle(&self, now: u64, found: &mut Vec<u64>) {
+        found.extend(
+            self.wanted
+                .iter()
+                .filter(|(id, wanted)| wanted.idle(now) && self.is_open(id))
+                .map(|(_, wanted)| wanted.last),
+        );
+        for nest in self.nests.values().chain(self.kept_nests.values()) {
+            nest.idle(now, found);
+        }
+    }
+
+    fn is_open(&self, id: &SegmentId) -> bool {
+        self.sources.contains_key(id) || self.kept.contains_key(id)
+    }
+
+    /// Close every clip last wanted at frame `oldest` or before, with the
+    /// videos that light and cut it.
+    fn close_before(&mut self, oldest: u64) {
+        let gone: Vec<SegmentId> = self
+            .wanted
+            .iter()
+            .filter(|(_, wanted)| wanted.last <= oldest)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &gone {
+            self.wanted.remove(id);
+            self.sources.remove(id);
+            self.kept.remove(id);
+            self.relights.remove(id);
+            self.mattes.remove(id);
+            self.subjects.remove(id);
+        }
+        for nest in self.nests.values_mut().chain(self.kept_nests.values_mut()) {
+            nest.close_before(oldest);
+        }
     }
 
     fn rest_idle(&mut self, now: u64) {
+        let cameras = self.cameras;
         for (id, wanted) in &mut self.wanted {
-            if wanted.resting || wanted.last.saturating_add(REST_AFTER) >= now {
+            if !cameras || wanted.resting || !wanted.idle(now) {
                 continue;
             }
             wanted.resting = true;

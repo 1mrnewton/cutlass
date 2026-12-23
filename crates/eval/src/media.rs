@@ -220,8 +220,7 @@ pub struct OpenClips {
     cameras: bool,
     /// The frames drawn so far, counted by the project's clips.
     drawn: u64,
-    /// When each camera's clip was last wanted. Only [`Self::cameras`]
-    /// keep it.
+    /// When each clip was last wanted. See [`preroll`].
     wanted: HashMap<SegmentId, preroll::Wanted>,
     /// The clips an earlier part of this look ahead has settled, which a
     /// later cut must not send elsewhere, and which look ahead that was.
@@ -645,6 +644,7 @@ impl OpenClips {
         ) else {
             return false;
         };
+        self.wanted.entry(id.clone()).or_default().last = self.drawn;
         self.sources.insert(id.clone(), source);
         true
     }
@@ -668,6 +668,7 @@ impl OpenClips {
         } else {
             self.kept = sources;
             self.kept_nests = nests;
+            self.wanted.retain(|id, _| self.kept.contains_key(id));
         }
         self.relights.clear();
         self.mattes.clear();

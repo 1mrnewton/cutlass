@@ -526,7 +526,7 @@ fn long_row(count: i64) -> Draft {
 }
 
 /// The window asks at every repaint. Looking up each clip's transitions
-/// made this take seconds here; it is a few milliseconds at most.
+/// made one ask take over half a second here, in a debug build.
 #[test]
 fn asking_which_models_show_stays_quick_in_a_long_project() {
     const CLIPS: i64 = 4_000;

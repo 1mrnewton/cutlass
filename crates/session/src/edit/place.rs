@@ -156,6 +156,11 @@ fn all_finite(segment: &Segment) -> Result<(), EditError> {
 
 pub fn place(draft: &mut Draft, track_id: &TrackId, segment: Segment) -> Result<(), EditError> {
     all_finite(&segment)?;
+    if let Some(source) = &segment.source_range
+        && (source.start.0 < 0 || source.duration.0 < 0)
+    {
+        return Err(EditError::SourceBounds);
+    }
     if segment.target.duration.0 <= 0 {
         return Err(EditError::Range(
             cutlass_model::RangeError::NonPositiveDuration,

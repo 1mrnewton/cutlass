@@ -551,3 +551,27 @@ fn a_compound_cropped_to_its_whole_picture_is_not_cropped() {
         cutlass_model::Crop::default()
     );
 }
+
+#[test]
+fn a_clip_placed_from_before_its_media_starts_is_refused() {
+    let mut session = session();
+    for source in [
+        TimeRange::new(-1, 1_000_000),
+        TimeRange::new(i64::MIN, 1_000_000),
+        TimeRange::new(0, -1),
+    ] {
+        let mut segment = Segment::new("a", "film", TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(source.clone());
+        let placed = apply(
+            &mut session,
+            &[Request::Place {
+                track_id: "over".into(),
+                segment: Box::new(segment),
+            }],
+        );
+        assert!(
+            matches!(placed, Err(EditError::SourceBounds)),
+            "{source:?}: {placed:?}"
+        );
+    }
+}

@@ -632,6 +632,12 @@ fn a_loop_given_in_3d_can_be_taken_off_the_flat_clip() {
         let shown = labels(&harness);
         assert!(has(&shown, "Loop") && has(&shown, name) && !has(&shown, "Combo"));
         assert!(has(&shown, "Speed"), "{shown:?}");
+        if let Some(folder) = std::env::var_os("CUTLASS_RENDER_DIR") {
+            let picture = harness.render().unwrap();
+            picture
+                .save(std::path::Path::new(&folder).join(format!("flat-loop-{name}.png")))
+                .unwrap();
+        }
         click(&mut harness, "None");
         assert!(harness.state().0.animations().unwrap().looped.is_none());
         harness.run_steps(2);

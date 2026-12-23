@@ -402,3 +402,25 @@ fn a_host_reads_a_reframed_clips_frame_as_it_is_drawn() {
     );
     assert_eq!(cut.at(&draft, 0, None, &clip, at), &draft);
 }
+
+#[test]
+fn a_reframed_clip_with_no_track_is_missing_its_subject() {
+    let (temp, draft) = project(Some("9:16"));
+    let on = TimeRange::new(2_000_000, 1);
+    let ranges = [None, Some(&on)];
+    for range in ranges {
+        let missing = missing_subjects(&draft, &temp.0, range);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].segment_id, SegmentId::new("v"));
+    }
+    let off = TimeRange::new(0, 1);
+    assert!(missing_subjects(&draft, &temp.0, Some(&off)).is_empty());
+    let mut photo = draft.clone();
+    photo.materials.videos[0].kind = "photo".into();
+    assert!(missing_subjects(&photo, &temp.0, None).is_empty());
+    assert!(missing_subjects(&project(None).1, &temp.0, None).is_empty());
+    keep_track(&temp, &draft, 0.5);
+    for range in ranges {
+        assert!(missing_subjects(&draft, &temp.0, range).is_empty());
+    }
+}

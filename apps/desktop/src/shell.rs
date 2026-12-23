@@ -6820,8 +6820,10 @@ impl Shell {
         let lands_here = running.anywhere || running.project == self.path;
         let (stopping, anywhere) = (running.stopping, running.anywhere);
         self.job = None;
-        // Another clip may still lack its matte.
-        self.matte_swept = None;
+        // Another clip may still lack its matte. Steadying or reframing that
+        // was stopped by hand waits for the next edit, or for an export.
+        let held = stopping && [stable::STABILIZE_JOB, reframe::REFRAME_JOB].contains(&&*label);
+        self.matte_swept = self.revision().filter(|_| held);
         let result = match landing {
             _ if stopping => Ok(()),
             Some(_) if !lands_here => Err(ShellError::Unavailable(format!(

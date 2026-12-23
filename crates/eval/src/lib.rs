@@ -89,7 +89,9 @@ pub use matte::{
 pub use media::{FailedOpen, OpenClips};
 pub use media_files::{MediaFile, media_files};
 pub use nested::{Missing, NestedClip, nested_clips};
-pub use reframe::{CutDraft, REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
+pub use reframe::{
+    CutDraft, REFRAME_MODEL, REFRAME_RATE, ReframeAsk, missing_subjects, reframe_ask,
+};
 pub use relight::{RELIGHT_MODEL, RelightAsk, missing_depths, relight_ask};
 pub use removal::{
     REMOVE_METHOD, REMOVE_STILL_METHOD, RemoveAsk, missing_removed, removal_ask, removal_ask_with,
@@ -100,7 +102,8 @@ pub use retouch::{
 };
 pub use scenes::{blend_blocks, kept_cuts, scene_split_times};
 pub use stable::{
-    StableAsk, StableError, camera_measured, measure_camera, stable_ask, stable_key, steady_clip,
+    StableAsk, StableError, camera_measured, measure_camera, missing_cameras, stable_ask,
+    stable_key, steady_clip,
 };
 pub use subject::{SUBJECT_READ_SIDE, SubjectFinder, set_subject_finder};
 pub use text::{text_ink_at, text_size, text_size_at};

@@ -121,6 +121,17 @@ pub fn save_subject_path(
     write_bytes(&project, &file, &bytes)
 }
 
+/// Whether the project at `project` keeps a file for `key`, unread: enough
+/// for a look after every edit, where reading a long clip's path is not.
+#[must_use]
+pub fn has_subject_path(project: &Path, key: &ReframeKey) -> bool {
+    project
+        .canonicalize()
+        .ok()
+        .and_then(|project| key.files(&project).ok())
+        .is_some_and(|files| files.iter().any(|file| file.is_file()))
+}
+
 /// The path kept for `key` in the project at `project`, or `None` when
 /// there is none, the source changed since, or the file is not one this
 /// build reads.

@@ -7,7 +7,7 @@ use cutlass_settings::Settings;
 use super::*;
 
 /// A project with a movie clip `v`, a photo clip `p` and a sound `a`.
-fn open(name: &str, movie: Option<&[u8]>) -> (Shell, std::path::PathBuf) {
+fn open(name: &str, movie: Option<&[u8]>) -> (Shell, PathBuf) {
     let temp = std::env::temp_dir().join(format!("cutlass-stable-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);
     let mut draft = Draft::empty("draft");
@@ -65,7 +65,7 @@ fn land(shell: &mut Shell) {
 }
 
 /// Keep a measured path for the movie, as a finished job would.
-fn measured(shell: &Shell, temp: &std::path::Path) {
+fn measured(shell: &Shell, temp: &Path) {
     let ask = stable_ask(shell.draft().unwrap(), Some(temp), &"v".into()).unwrap();
     let path = CameraPath {
         width: 320,
@@ -80,7 +80,7 @@ fn measured(shell: &Shell, temp: &std::path::Path) {
             19
         ],
     };
-    cutlass_store::save_camera_path(temp, &cutlass_eval::stable_key(&ask), &path).unwrap();
+    cutlass_store::save_camera_path(temp, &stable_key(&ask), &path).unwrap();
 }
 
 #[test]
@@ -141,4 +141,61 @@ fn a_photo_a_sound_nothing_selected_or_a_missing_file_is_refused() {
     assert_eq!(shell.revision(), revision);
     assert!(shell.job().is_none());
     let _ = std::fs::remove_dir_all(&temp);
+}
+
+/// Steady clip `v` as the assistant does: the request alone.
+fn asked(shell: &mut Shell) {
+    shell
+        .apply(Request::SetStable {
+            segment_id: "v".into(),
+            level: VideoStable::RECOMMENDED,
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_clip_steadied_by_a_request_or_at_a_new_frame_rate_is_measured() {
+    let (mut shell, temp) = open("asked", Some(b"a movie"));
+    measured(&shell, &temp);
+    asked(&mut shell);
+    assert!(!shell.poll_job(), "measured already");
+    shell
+        .apply(Request::SetFrameRate {
+            fps: 25.0,
+            drop_frame: false,
+        })
+        .unwrap();
+    assert!(shell.poll_job(), "its path is for 10 frames a second");
+    assert_eq!(shell.job().unwrap().label, STABILIZE_JOB);
+    // It is no movie, so the job fails, is told once and not tried again.
+    land(&mut shell);
+    assert!(shell.notice().contains("could not be steadied"));
+    assert!(!shell.poll_job());
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn a_stopped_measure_waits_for_the_next_edit() {
+    let (mut shell, temp) = open("stopped", Some(b"a movie"));
+    asked(&mut shell);
+    assert!(shell.poll_job());
+    shell.cancel_job();
+    land(&mut shell);
+    assert!(!shell.poll_job(), "it was stopped by hand");
+    let whole = TimeRange::new(0, 2_000_000);
+    let (wanted, _) = shell.wanted(shell.draft().unwrap(), &[&whole], &[]);
+    assert_eq!(wanted.len(), 1, "an export still makes it");
+    asked_again(&mut shell);
+    assert!(shell.poll_job());
+    land(&mut shell);
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+fn asked_again(shell: &mut Shell) {
+    shell
+        .apply(Request::SetStable {
+            segment_id: "v".into(),
+            level: VideoStable::MOST_STABLE,
+        })
+        .unwrap();
 }

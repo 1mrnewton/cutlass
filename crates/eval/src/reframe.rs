@@ -17,10 +17,11 @@ use std::sync::Arc;
 use cutlass_engine::{map_timeline, placement_of};
 use cutlass_model::{Crop, Draft, MaterialRef, Micros, Reframe, Segment, SegmentId, TimeRange};
 use cutlass_motion::{Follow, plan_reframe, window_size};
-use cutlass_store::{ReframeKey, load_subject_path};
+use cutlass_store::{ReframeKey, has_subject_path, load_subject_path};
 
 use crate::enhance::{EnhanceAsk, EnhanceError};
 use crate::media::OpenClips;
+use crate::nested::{Missing, drawn_clips, missing};
 use crate::stable::{StableError, stable_ask};
 
 /// The model and reading the subject is found with. A track found another
@@ -89,6 +90,35 @@ pub fn reframe_ask(
         source: file.source,
         range: file.range,
         rate: REFRAME_RATE,
+    })
+}
+
+/// The subjects the reframed clips of `draft` and of its compound clips
+/// follow that the project at `root` has no track of. With `range` only
+/// those a frame there draws, each kept track read to be sure of it;
+/// without, a file that is there will do. A clip whose file cannot be read
+/// is passed over.
+#[must_use]
+pub fn missing_subjects(
+    draft: &Draft,
+    root: &Path,
+    range: Option<&TimeRange>,
+) -> Vec<Missing<ReframeAsk>> {
+    missing(drawn_clips(draft, range), |draft, segment| {
+        let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
+        else {
+            return None;
+        };
+        if video.is_still() || video.reframe().is_none() {
+            return None;
+        }
+        let ask = reframe_ask(draft, Some(root), &segment.id).ok()?;
+        let found = if range.is_some() {
+            load_subject_path(root, &ask.key()).is_some()
+        } else {
+            has_subject_path(root, &ask.key())
+        };
+        (ask.source.is_file() && !found).then_some(ask)
     })
 }
 

@@ -1,10 +1,11 @@
 //! The clips of a draft and of the compound clips in it, all the way down,
 //! and what those clips draw or sound with that a project still lacks.
 //!
-//! Remove BG, AI remove, the enhanced copies, Relight, Retouch and the
-//! voice tools each play a clip from something a job made, and until it is
-//! made the clip plays its own file. A clip inside a compound clip asks for
-//! it as any other does, so every finder walks the draft here.
+//! Remove BG, AI remove, the enhanced copies, Relight, Retouch, Stabilize,
+//! Auto reframe and the voice tools each play a clip from something a job
+//! made, and until it is made the clip plays its own file. A clip inside a
+//! compound clip asks for it as any other does, so every finder walks the
+//! draft here.
 
 use cutlass_engine::{contributes_sound, track_is_muted};
 use cutlass_model::{

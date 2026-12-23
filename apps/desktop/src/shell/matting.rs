@@ -444,8 +444,9 @@ impl Shell {
     /// assistant, or a project opened on another machine. Looked for once a
     /// revision; a matte whose job failed is not tried again. Once no matte
     /// is missing, AI remove's filled videos, the clips' enhanced, filled or
-    /// blurred copies, relit clips' depth, retouched clips' faces and
-    /// cleaned sounds are looked for the same way, in that order. A held
+    /// blurred copies, relit clips' depth, retouched clips' faces, cleaned
+    /// sounds, steadied clips' camera paths and reframed clips' subjects are
+    /// looked for the same way, in that order. A held
     /// slider makes a revision every frame, so it all waits until the
     /// pointer is let go.
     pub(super) fn sweep_mattes(&mut self) {
@@ -472,6 +473,12 @@ impl Shell {
             }
             if self.job.is_none() {
                 self.sweep_voices(&root);
+            }
+            if self.job.is_none() {
+                self.sweep_cameras(&root);
+            }
+            if self.job.is_none() {
+                self.sweep_subjects(&root);
             }
             return;
         };

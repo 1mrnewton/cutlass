@@ -1,6 +1,7 @@
 //! What the clips play from that a job makes and the project still lacks:
 //! Remove BG's mattes, AI remove's filled videos, the enhanced copies,
-//! Relight's depth, Retouch's faces and the voice tools' sounds.
+//! Relight's depth, Retouch's faces, Stabilize's camera paths, Auto
+//! reframe's subjects and the voice tools' sounds.
 //!
 //! Each is made in the background once an edit asks for it. An export does
 //! not wait for that: it makes what its range lacks on its own job, before
@@ -12,16 +13,19 @@ use std::path::{Path, PathBuf};
 use cutlass_ai::clean_voice::fits;
 use cutlass_encode::EncodeFactory;
 use cutlass_eval::{
-    EnhanceAsk, FacesAsk, MediaFile, MissingMatte, ReaderFactory, RelightAsk, RemoveAsk, VoiceAsk,
-    kept_faces, made_matte, media_files, missing_copies, missing_depths, missing_faces,
-    missing_mattes, missing_removed, missing_voices,
+    EnhanceAsk, FacesAsk, MediaFile, MissingMatte, ReaderFactory, ReframeAsk, RelightAsk,
+    RemoveAsk, StableAsk, VoiceAsk, camera_measured, kept_faces, made_matte, media_files,
+    missing_cameras, missing_copies, missing_depths, missing_faces, missing_mattes,
+    missing_removed, missing_subjects, missing_voices,
 };
 use cutlass_model::{Draft, SegmentId, TimeRange};
-use cutlass_store::{find_enhanced, find_relight, find_removed};
+use cutlass_store::{find_enhanced, find_relight, find_removed, load_subject_path};
 use cutlass_vision::Part;
 
 use super::matting::NotMade;
-use super::{Shell, clean_voice, enhance, matting, relight, removal, retouch, select};
+use super::{
+    Shell, clean_voice, enhance, matting, reframe, relight, removal, retouch, select, stable,
+};
 use crate::jobs::Progress;
 
 /// Why a clip lacks something nothing says more about.
@@ -78,6 +82,8 @@ pub(super) enum Ask {
     Copy(EnhanceAsk),
     Depth(RelightAsk),
     Faces(FacesAsk),
+    Camera(StableAsk),
+    Subject(ReframeAsk),
     Voice(VoiceAsk),
 }
 
@@ -91,6 +97,8 @@ impl Ask {
             Self::Copy(ask) => enhance::copy_job(ask),
             Self::Depth(_) => relight::RELIGHT_JOB,
             Self::Faces(_) => "Retouch",
+            Self::Camera(_) => stable::STABILIZE_JOB,
+            Self::Subject(_) => reframe::REFRAME_JOB,
             Self::Voice(_) => clean_voice::VOICE_JOB,
         }
     }
@@ -114,6 +122,8 @@ impl Ask {
             Self::Copy(ask) => enhance::failure_key(ask),
             Self::Depth(ask) => relight::failure_key(ask),
             Self::Faces(ask) => retouch::failure_key(ask),
+            Self::Camera(ask) => stable::failure_key(ask),
+            Self::Subject(ask) => reframe::failure_key(ask),
             Self::Voice(ask) => cutlass_ai::clean_voice::failure_key(ask),
         }
     }
@@ -126,6 +136,8 @@ impl Ask {
             Self::Copy(ask) => find_enhanced(root, &ask.key(), &ask.range).is_some(),
             Self::Depth(ask) => find_relight(root, &ask.key(), &ask.range).is_some(),
             Self::Faces(ask) => kept_faces(root, ask).is_some(),
+            Self::Camera(ask) => camera_measured(root, ask),
+            Self::Subject(ask) => load_subject_path(root, &ask.key()).is_some(),
             Self::Voice(ask) => ask.made(root),
         }
     }
@@ -175,6 +187,12 @@ fn lacked(
         }
         for missing in missing_faces(draft, root, range) {
             add(missing.segment_id, Ask::Faces(missing.ask));
+        }
+        for missing in missing_cameras(draft, root, range) {
+            add(missing.segment_id, Ask::Camera(missing.ask));
+        }
+        for missing in missing_subjects(draft, root, range) {
+            add(missing.segment_id, Ask::Subject(missing.ask));
         }
     }
     for range in sounds {
@@ -233,6 +251,8 @@ impl Shell {
             Ask::Copy(ask) => enhance::copies_refused(std::slice::from_ref(ask)),
             Ask::Depth(_) => no_model(relight::depth_model_here(), "the Relight model is"),
             Ask::Faces(_) => no_model(retouch::face_detector_here(), "the face detector is"),
+            Ask::Camera(_) => None,
+            Ask::Subject(_) => no_model(relight::depth_model_here(), "the Auto reframe model is"),
             Ask::Voice(ask) => no_model(clean_voice::voice_model_here(), "the voice model is")
                 .or_else(|| fits(ask).err().map(str::to_owned)),
         };
@@ -309,6 +329,8 @@ impl Maker {
                     select::load_detector(Part::Face).map_err(|error| Some(error.to_string()))?;
                 self.faces(&detector, ask, progress)
             }
+            Ask::Camera(ask) => self.camera(ask, progress),
+            Ask::Subject(ask) => self.subject(ask, progress),
             Ask::Voice(ask) => self.voices(
                 std::slice::from_ref(ask),
                 &clean_voice::voice_models_root(),

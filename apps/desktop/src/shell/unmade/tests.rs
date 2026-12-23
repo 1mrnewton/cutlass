@@ -70,7 +70,7 @@ type Edit = fn(&mut Draft);
 
 /// Each tool, how a clip inside a compound asks for it, and what a file
 /// written without it is said to lack.
-const TOOLS: [(&str, Edit, &str); 6] = [
+const TOOLS: [(&str, Edit, &str); 8] = [
     (
         "matte",
         |inner| mask(inner, MATTING, Matting::auto().to_fields()),
@@ -125,6 +125,33 @@ const TOOLS: [(&str, Edit, &str); 6] = [
                 .push("skin".into());
         },
         "Retouch is missing from p (",
+    ),
+    (
+        "camera",
+        |inner| {
+            let video = &mut inner.materials.videos[0];
+            video.kind = "video".into();
+            video.stable = Some(cutlass_model::VideoStable {
+                level: 2,
+                ..Default::default()
+            });
+        },
+        "Stabilize is missing from p (",
+    ),
+    (
+        "subject",
+        |inner| {
+            movie(
+                inner,
+                Algorithm {
+                    kind: Algorithm::AUTO_REFRAME.into(),
+                    level: 1,
+                    ratio: "9:16".into(),
+                    ..Algorithm::default()
+                },
+            );
+        },
+        "Auto reframe is missing from p (",
     ),
     ("voice", voice, "the voice is not cleaned in p ("),
 ];

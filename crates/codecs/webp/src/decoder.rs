@@ -6,7 +6,7 @@ use cutlass_decode::{
 };
 
 use crate::animation::{Canvas, Decoded};
-use crate::limits::{MAX_OUTPUT_PIXELS, picture_ok};
+use crate::limits::{MAX_OUTPUT_ICC_BYTES, MAX_OUTPUT_PIXELS, picture_ok};
 use crate::picture::{self, Picture};
 use crate::riff::{self, AnimationHeader, Frame, Layout, Still};
 
@@ -102,7 +102,13 @@ impl WebpDecoder {
                 what: "webp frame before the packet that starts the file",
             })?,
         };
-        let decoded = decode_frames(&animation.canvas, frames);
+        let decoded = if animation.icc.len().saturating_mul(frames.len()) > MAX_OUTPUT_ICC_BYTES {
+            Err(CodecError::Limit {
+                what: "webp icc profiles in one packet",
+            })
+        } else {
+            decode_frames(&animation.canvas, frames)
+        };
         let decoded = match decoded {
             Ok(decoded) => decoded,
             Err(error) => {
@@ -152,7 +158,7 @@ impl WebpDecoder {
                     timescale: ANIMATION_TIMESCALE,
                 }
             });
-            clock += duration;
+            clock = clock.saturating_add(duration);
         }
         self.animation = Some(animation);
         Ok(outputs)

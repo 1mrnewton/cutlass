@@ -130,7 +130,7 @@ To run it again: `cargo build --release -p media-bench`, then `python3 scripts/b
 | Canvas pixels returned by one call, all frames together | 67 108 864 |
 | Frames in one packet, and frames one encoder holds | 4096 |
 | Chunks in one packet | 16 384 |
-| ICC profile | 4 MiB |
+| ICC profile | 4 MiB, and 64 MiB for the copies on one packet's pictures |
 | VP8L decoding-table entries for one picture | 33 554 432 |
 
 A size past these is refused before a buffer of that size is allocated.

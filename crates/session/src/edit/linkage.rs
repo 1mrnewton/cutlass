@@ -167,28 +167,26 @@ pub(super) fn follow_pack_shifts(
 ) -> Result<(), EditError> {
     let mut groups: BTreeSet<&str> = BTreeSet::new();
     let mut moves: BTreeMap<SegmentId, i64> = BTreeMap::new();
-    for (owner, group, delta) in shifts {
-        if *delta == 0 {
-            continue;
-        }
-        let mut ids = BTreeSet::new();
+    let mut followed: BTreeMap<SegmentId, i64> = BTreeMap::new();
+    for (owner, group, delta) in shifts.iter().filter(|(_, _, delta)| *delta != 0) {
         if !group.is_empty()
             && groups.insert(group)
             && let Some(packed) = segment(draft, owner)
         {
-            ids = group_mates(draft, packed);
+            moves.extend(
+                group_mates(draft, packed)
+                    .into_iter()
+                    .map(|id| (id, *delta)),
+            );
         }
-        ids.extend(following(draft, owner, settings));
-        for id in ids {
-            if track_of(draft, &id).is_some_and(|index| draft.tracks[index].is_main()) {
-                continue;
-            }
-            let sum = moves.entry(id).or_default();
-            *sum = sum
-                .checked_add(*delta)
-                .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
+        for id in following(draft, owner, settings) {
+            followed.entry(id).or_insert(*delta);
         }
     }
+    // A clip that follows one main clip and is grouped with another moves
+    // once, with the one it follows.
+    moves.extend(followed);
+    moves.retain(|id, _| !track_of(draft, id).is_some_and(|index| draft.tracks[index].is_main()));
     shift_starts(draft, &moves)?;
     for (owner, _, delta) in shifts {
         if *delta != 0 {
@@ -871,6 +869,30 @@ mod tests {
                 at("b1", 4_000_000, 1_000_000),
                 at("b2", 5_000_000, 1_000_000),
             ]
+        );
+    }
+
+    #[test]
+    fn a_caption_grouped_with_another_main_clip_is_pushed_along_once() {
+        let (mut session, main, over) = open();
+        session
+            .apply(
+                0,
+                &[
+                    place(&main, "a", 0, 1_000_000),
+                    placed(&main, "b", 1_000_000, 2_000_000, "g"),
+                    placed(&over, "a1", 0, 500_000, "g"),
+                    link("a", "a1"),
+                    Request::SetMagnet { on: true },
+                ],
+            )
+            .unwrap();
+        session
+            .apply(1, &[place(&main, "c", 0, 1_000_000)])
+            .unwrap();
+        assert_eq!(
+            row(&session, &over),
+            [("a1".to_owned(), 1_000_000, 500_000)]
         );
     }
 

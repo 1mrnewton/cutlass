@@ -25103,8 +25103,13 @@ mod tests {
             .find(|(text, _)| text == t!("action-settings"))
             .map(|(_, rect)| rect.center().y)
             .unwrap();
-        let clear = ui_button_left(&words, row);
-        harness.hover_at(egui::pos2(clear - 40.0, row));
+        // On the side of the button the row is on.
+        let beside = if cutlass_i18n::current().rtl() {
+            clear_button(&words, row).right() + 40.0
+        } else {
+            clear_button(&words, row).left() - 40.0
+        };
+        harness.hover_at(egui::pos2(beside, row));
         harness.run_steps(8);
         let (words, _) = drawn_in_dialog(&harness, t!("settings-title"));
         assert!(
@@ -25117,14 +25122,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
-    /// Where the words of the Clear button on the row at `y` start.
-    fn ui_button_left(words: &[(String, Rect)], y: f32) -> f32 {
+    /// Where the words of the Clear button on the row at `y` are.
+    fn clear_button(words: &[(String, Rect)], y: f32) -> Rect {
         words
             .iter()
             .find(|(text, rect)| {
                 text == t!("settings-shortcut-clear") && (rect.center().y - y).abs() < 8.0
             })
-            .map(|(_, rect)| rect.left())
+            .map(|(_, rect)| *rect)
             .unwrap()
     }
 

@@ -188,6 +188,7 @@ struct Slot {
     t35: Arc<[ItuT35]>,
 }
 
+mod budget;
 mod parse;
 mod tiles;
 
@@ -926,6 +927,11 @@ pub struct Av1Core {
     ended: Arc<Ended>,
     /// The weight of the frame being started.
     weight: usize,
+    /// Frames queued before the current call.
+    unit_start: usize,
+    /// What the frames the current call has shown count for (see
+    /// [`budget::shown_cost`]).
+    unit_shown: u64,
     /// Frames started by the current call.
     unit_jobs: Vec<Arc<FrameJob>>,
     /// Largest picture (upscaled width x height) accepted; larger is `Limit`.
@@ -990,6 +996,8 @@ impl Av1Core {
             in_flight: Vec::new(),
             ended: Arc::default(),
             weight: 0,
+            unit_start: 0,
+            unit_shown: 0,
             unit_jobs: Vec::new(),
             max_pixels: 35_651_584,
             threads: std::thread::available_parallelism().map_or(1, usize::from),
@@ -1114,6 +1122,8 @@ impl Av1Core {
         let saved = (self.seq.clone(), self.ref_hdr.clone(), self.slots.clone());
         let saved_hdr = self.hdr;
         let q0 = self.queue.len();
+        self.unit_start = q0;
+        self.unit_shown = 0;
         self.unit_jobs.clear();
         self.unit_t35.clear();
         let mut r = self.decode_unit(data, tag);
@@ -1149,6 +1159,35 @@ impl Av1Core {
             self.queue.truncate(q0);
         }
         r
+    }
+
+    /// Makes room in the current unit for a shown frame of `picture` bytes
+    /// with the messages `t35`: a unit that shows more than
+    /// [`budget::UNIT_BYTES`] in more than one frame is refused, as each is
+    /// handed out in memory of its own before the call returns.
+    fn admit_shown<'a>(
+        &mut self,
+        seq: &SequenceHeader,
+        picture: u64,
+        t35: impl Iterator<Item = &'a ItuT35>,
+    ) -> R<()> {
+        if seq.operating_point_idc >> 8 > 1 {
+            // Of a unit with spatial layers only the last frame goes out
+            // (see `decode_checked`).
+            self.queue.truncate(self.unit_start);
+            self.unit_shown = 0;
+        }
+        let first = self.unit_shown == 0;
+        self.unit_shown = self.unit_shown.saturating_add(budget::shown_cost(
+            picture,
+            t35.map(|m| m.payload.len()).sum(),
+        ));
+        if !first && self.unit_shown > budget::UNIT_BYTES {
+            return Err(CodecError::Limit {
+                what: "frames shown by one packet",
+            });
+        }
+        Ok(())
     }
 
     /// Returns the queued frames in order: all that are done, waiting for
@@ -1376,6 +1415,15 @@ impl Av1Core {
             return Err(malformed("show_existing_frame of empty slot"));
         };
         let rh = self.ref_hdr[idx].clone();
+        let bytes = budget::picture_bytes(
+            rh.upscaled_width,
+            rh.frame_height,
+            rh.bit_depth,
+            rh.subsampling_x,
+            rh.subsampling_y,
+        );
+        let waiting = std::mem::take(&mut self.unit_t35);
+        self.admit_shown(seq, bytes, slot.t35.iter().chain(&waiting))?;
         let mut grain = rh.grain.clone();
         grain.grain_seed = hdr.grain.grain_seed;
         if seq.film_grain_params_present {
@@ -1384,7 +1432,7 @@ impl Av1Core {
         // The messages that came with the frame, then those before this
         // header.
         let mut t35 = slot.t35.to_vec();
-        t35.append(&mut self.unit_t35);
+        t35.extend(waiting);
         self.queue.push_back(Queued {
             job: slot.pic.clone(),
             seq: Arc::new(seq.clone()),
@@ -1485,6 +1533,12 @@ impl Av1Core {
                     return Err(malformed("reference frame format"));
                 }
             }
+        }
+        if hdr.show_frame {
+            let t35 = std::mem::take(&mut self.unit_t35);
+            let admitted = self.admit_shown(seq, shown_bytes(seq, &hdr), t35.iter());
+            self.unit_t35 = t35;
+            admitted?;
         }
         self.limit_in_flight(if banded(seq, &hdr) { 4 } else { 3 });
         self.reclaim_pictures();
@@ -1730,6 +1784,17 @@ impl Av1Core {
         }
         self.weight = w;
     }
+}
+
+/// The bytes of the samples of the picture the frame of `hdr` shows.
+fn shown_bytes(seq: &SequenceHeader, hdr: &FrameHeader) -> u64 {
+    budget::picture_bytes(
+        hdr.upscaled_width,
+        hdr.frame_height,
+        seq.bit_depth,
+        seq.subsampling_x,
+        seq.subsampling_y,
+    )
 }
 
 /// Whether CDEF filters the frame of `hdr`.

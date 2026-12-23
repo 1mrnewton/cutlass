@@ -434,7 +434,8 @@ Decoder:
   decide (`src/dec/decoder/budget.rs`): about 2.5 GB of frames decoding and
   512 MB of finished ones kept back.
 - A packet that shows more than one frame may show 256 MB of samples; past
-  that it is refused with `CodecError::Limit`.
+  that it is refused with `CodecError::Limit`. So is one with more than 1 MB
+  of ITU-T T.35 messages.
 - The decoder model info is published but no decoder model is run.
 - Scalability and timecode metadata OBUs are not read.
 - `Av1Decoder` copies every shown picture into packed bytes, a row at a time,

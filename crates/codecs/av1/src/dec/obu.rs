@@ -1809,50 +1809,61 @@ pub fn parse_metadata(data: &[u8]) -> R<Metadata> {
 pub fn split_obus(mut data: &[u8]) -> R<Vec<Obu<'_>>> {
     let mut out = Vec::new();
     while !data.is_empty() {
-        let h = data[0];
-        if h & 0x80 != 0 {
-            return Err(malformed("obu_forbidden_bit"));
-        }
-        let obu_type = (h >> 3) & 15;
-        let has_extension = h & 4 != 0;
-        let has_size = h & 2 != 0;
-        let mut pos = 1;
-        let (mut temporal_id, mut spatial_id) = (0, 0);
-        if has_extension {
-            let e = *data.get(1).ok_or(CodecError::Truncated {
-                at_bit: 8,
-                what: "obu extension",
-            })?;
-            temporal_id = e >> 5;
-            spatial_id = (e >> 3) & 3;
-            pos = 2;
-        }
-        let size = if has_size {
-            let (v, n) = super::bits::leb128(&data[pos..])?;
-            pos += n;
-            usize::try_from(v).map_err(|_| CodecError::Limit { what: "obu size" })?
-        } else {
-            data.len() - pos
-        };
-        let end = pos
-            .checked_add(size)
-            .ok_or(CodecError::Limit { what: "obu size" })?;
-        if end > data.len() {
-            return Err(CodecError::Truncated {
-                at_bit: (data.len() * 8) as u64,
-                what: "obu payload",
-            });
-        }
-        out.push(Obu {
-            obu_type,
-            temporal_id,
-            spatial_id,
-            has_extension,
-            payload: &data[pos..end],
-        });
-        data = &data[end..];
+        out.push(next_obu(&mut data)?);
     }
     Ok(out)
+}
+
+/// Takes the first OBU off `data`, which is not empty. Reading them one at
+/// a time keeps no list, which for a unit of empty OBUs is many times the
+/// size of the unit.
+pub(crate) fn next_obu<'a>(data: &mut &'a [u8]) -> R<Obu<'a>> {
+    let unit = *data;
+    let h = *unit.first().ok_or(CodecError::Truncated {
+        at_bit: 0,
+        what: "obu header",
+    })?;
+    if h & 0x80 != 0 {
+        return Err(malformed("obu_forbidden_bit"));
+    }
+    let obu_type = (h >> 3) & 15;
+    let has_extension = h & 4 != 0;
+    let has_size = h & 2 != 0;
+    let mut pos = 1;
+    let (mut temporal_id, mut spatial_id) = (0, 0);
+    if has_extension {
+        let e = *unit.get(1).ok_or(CodecError::Truncated {
+            at_bit: 8,
+            what: "obu extension",
+        })?;
+        temporal_id = e >> 5;
+        spatial_id = (e >> 3) & 3;
+        pos = 2;
+    }
+    let size = if has_size {
+        let (v, n) = super::bits::leb128(&unit[pos..])?;
+        pos += n;
+        usize::try_from(v).map_err(|_| CodecError::Limit { what: "obu size" })?
+    } else {
+        unit.len() - pos
+    };
+    let end = pos
+        .checked_add(size)
+        .ok_or(CodecError::Limit { what: "obu size" })?;
+    if end > unit.len() {
+        return Err(CodecError::Truncated {
+            at_bit: (unit.len() * 8) as u64,
+            what: "obu payload",
+        });
+    }
+    *data = &unit[end..];
+    Ok(Obu {
+        obu_type,
+        temporal_id,
+        spatial_id,
+        has_extension,
+        payload: &unit[pos..end],
+    })
 }
 
 #[cfg(test)]

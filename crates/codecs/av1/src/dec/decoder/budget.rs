@@ -5,6 +5,8 @@
 //! So past the counts that keep the threads busy, frames are held back by
 //! their bytes. The limits hold back no frame of a film in 4K.
 
+use cutlass_decode::ItuT35;
+
 /// The most the frames decoding at once may take (see [`frame_cost`]),
 /// unless one alone takes more: seven 8K frames of an 8-bit film or five
 /// of a 10-bit one. On 18 threads fewer make such films slower, and more
@@ -27,6 +29,16 @@ pub(super) const UNIT_BYTES: u64 = 256 << 20;
 /// What a shown frame counts for at least: its headers and its records
 /// take memory whatever its size.
 const SHOWN_LEAST: u64 = 64 << 10;
+
+/// The most the T.35 messages of one unit may take (see
+/// [`message_bytes`]). A film has one of under a kilobyte for each frame.
+pub(super) const MESSAGE_BYTES: u64 = 1 << 20;
+
+/// What a T.35 message takes: its record too, as one of three bytes in the
+/// stream may have no payload.
+pub(super) fn message_bytes(message: &ItuT35) -> u64 {
+    (size_of::<ItuT35>() + message.payload.len()) as u64
+}
 
 /// The bytes of the samples of a `w` x `h` picture.
 pub(super) fn picture_bytes(w: u32, h: u32, bit_depth: u32, sub_x: bool, sub_y: bool) -> u64 {
@@ -61,24 +73,26 @@ pub(super) fn has_room(others: impl Iterator<Item = u64>, cost: u64) -> bool {
     others == 0 || others + cost <= IN_FLIGHT_BYTES
 }
 
-/// What a shown frame with `t35` bytes of messages counts for in its unit.
-pub(super) fn shown_cost(picture: u64, t35: usize) -> u64 {
-    picture.saturating_add(t35 as u64).max(SHOWN_LEAST)
+/// What a shown frame with `t35` bytes of messages (see
+/// [`message_bytes`]) counts for in its unit.
+pub(super) fn shown_cost(picture: u64, t35: u64) -> u64 {
+    picture.saturating_add(t35).max(SHOWN_LEAST)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::super::obu::{
-        FrameHeader, HeaderContext, OBU_FRAME, RefHeaderState, SequenceHeader, parse_frame_header,
-        parse_sequence_header, split_obus,
+        FrameHeader, HeaderContext, OBU_FRAME, OBU_METADATA, RefHeaderState, SequenceHeader,
+        parse_frame_header, parse_sequence_header, split_obus,
     };
     use super::super::{Av1Core, FrameJob, lock, malformed};
     use super::{
-        DELAYED_BYTES, IN_FLIGHT_BYTES, SHOWN_LEAST, frame_cost, has_room, picture_bytes, shells,
-        shown_cost,
+        DELAYED_BYTES, IN_FLIGHT_BYTES, MESSAGE_BYTES, SHOWN_LEAST, frame_cost, has_room,
+        picture_bytes, shells, shown_cost,
     };
     use crate::enc::bitwriter::write_obu;
-    use crate::enc::obu_write::write_frame_header;
+    use crate::enc::obu_write::{write_frame_header, write_sequence_header};
+    use cutlass_decode::{CodecError, ItuT35};
 
     /// A shown 64x64 key frame of the fixtures: its unit, its sequence
     /// header, its frame header and its tile group.
@@ -195,6 +209,70 @@ mod tests {
         // holds.
         let held = core.outstanding.len();
         assert!(held <= 1, "{held} pictures held");
+    }
+
+    /// The unit of [`key_frame`] with `messages` T.35 messages of no
+    /// payload before its frame and `shows` more shows of slot 0, all of
+    /// the operating point `idc`.
+    fn shows_with_messages(idc: u16, messages: usize, shows: usize) -> Vec<u8> {
+        let (_, mut seq, hdr, tiles) = key_frame();
+        seq.operating_points[0].idc = idc;
+        seq.operating_point_idc = idc;
+        let refs: [RefHeaderState; 8] = Default::default();
+        let ctx = HeaderContext {
+            seq: &seq,
+            refs: &refs,
+            temporal_id: 0,
+            spatial_id: 0,
+        };
+        let mut frame = write_frame_header(&hdr, &ctx, &Default::default());
+        frame.extend(&tiles);
+        let mut unit = Vec::new();
+        write_obu(&mut unit, 1, 0, 0, false, &write_sequence_header(&seq));
+        for _ in 0..messages {
+            write_obu(&mut unit, OBU_METADATA, 0, 0, false, &[4, 0xb5, 0x80]);
+        }
+        write_obu(&mut unit, OBU_FRAME, 0, 0, false, &frame);
+        for _ in 0..shows {
+            unit.extend([0x1a, 1, 0x88]);
+        }
+        unit
+    }
+
+    #[test]
+    fn messages_without_a_payload_count_each_time_they_are_shown() {
+        let mut core = Av1Core::new();
+        core.threads = 1;
+        let few = core.decode(&shows_with_messages(0, 10_000, 9));
+        assert_eq!(few.expect("a few").len(), 10);
+        let many = core.decode(&shows_with_messages(0, 10_000, 1000));
+        assert!(matches!(many, Err(CodecError::Limit { .. })));
+        // Without the messages as many shows are no trouble.
+        let plain = core.decode(&shows_with_messages(0, 0, 1000));
+        assert_eq!(plain.expect("no messages").len(), 1001);
+    }
+
+    #[test]
+    fn a_unit_with_too_many_messages_is_refused() {
+        let mut core = Av1Core::new();
+        core.threads = 1;
+        let most = usize::try_from(MESSAGE_BYTES).expect("size") / size_of::<ItuT35>();
+        let shown = core.decode(&shows_with_messages(0, most, 0));
+        assert_eq!(shown.expect("the most")[0].t35.len(), most);
+        let past = core.decode(&shows_with_messages(0, most + 1, 0));
+        assert!(matches!(past, Err(CodecError::Limit { .. })));
+        assert_eq!(core.decode(&key_frame().0).expect("the next").len(), 1);
+    }
+
+    #[test]
+    fn a_unit_with_spatial_layers_does_not_show_without_end() {
+        let mut core = Av1Core::new();
+        core.threads = 1;
+        // Layers 0 and 1: only the last frame of the unit goes out.
+        let few = core.decode(&shows_with_messages(0x301, 0, 9));
+        assert_eq!(few.expect("a few").len(), 1);
+        let many = core.decode(&shows_with_messages(0x301, 0, 5000));
+        assert!(matches!(many, Err(CodecError::Limit { .. })));
     }
 
     #[test]

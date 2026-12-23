@@ -20,7 +20,7 @@ use super::obu::{
     FrameHeader, GrainParams, HeaderContext, KEY_FRAME, Metadata, OBU_FRAME, OBU_FRAME_HEADER,
     OBU_METADATA, OBU_REDUNDANT_FRAME_HEADER, OBU_SEQUENCE_HEADER, OBU_TEMPORAL_DELIMITER,
     OBU_TILE_GROUP, OBU_TILE_LIST, PRIMARY_REF_NONE, RESTORE_NONE, RefHeaderState, SequenceHeader,
-    parse_frame_header, parse_metadata, parse_sequence_header, relative_dist, split_obus,
+    next_obu, parse_frame_header, parse_metadata, parse_sequence_header, relative_dist,
 };
 use super::postfilter;
 use super::recon::Scratch;
@@ -962,6 +962,9 @@ pub struct Av1Core {
     hdr: HdrMetadata,
     /// ITU-T T.35 messages of the unit being decoded, waiting for a frame.
     unit_t35: Vec<ItuT35>,
+    /// What the T.35 messages of the current unit take (see
+    /// [`budget::message_bytes`]).
+    unit_messages: u64,
     workers: Arc<Workers>,
 }
 
@@ -1006,6 +1009,7 @@ impl Av1Core {
             operating_point: 0,
             hdr: HdrMetadata::default(),
             unit_t35: Vec::new(),
+            unit_messages: 0,
             workers: Arc::default(),
         }
     }
@@ -1126,6 +1130,7 @@ impl Av1Core {
         self.unit_shown = 0;
         self.unit_jobs.clear();
         self.unit_t35.clear();
+        self.unit_messages = 0;
         let mut r = self.decode_unit(data, tag);
         // A message with no frame after it in its unit belongs to none.
         self.unit_t35.clear();
@@ -1168,19 +1173,21 @@ impl Av1Core {
     fn admit_shown<'a>(
         &mut self,
         seq: &SequenceHeader,
-        picture: u64,
+        mut picture: u64,
         t35: impl Iterator<Item = &'a ItuT35>,
     ) -> R<()> {
         if seq.operating_point_idc >> 8 > 1 {
             // Of a unit with spatial layers only the last frame goes out
             // (see `decode_checked`).
+            // Each still counts for the least a frame does and for its
+            // messages, which are copied.
             self.queue.truncate(self.unit_start);
-            self.unit_shown = 0;
+            picture = 0;
         }
         let first = self.unit_shown == 0;
         self.unit_shown = self.unit_shown.saturating_add(budget::shown_cost(
             picture,
-            t35.map(|m| m.payload.len()).sum(),
+            t35.map(budget::message_bytes).sum(),
         ));
         if !first && self.unit_shown > budget::UNIT_BYTES {
             return Err(CodecError::Limit {
@@ -1228,7 +1235,14 @@ impl Av1Core {
         // did not all come is dropped, and the next frame header is not
         // taken for its copy.
         self.pending = None;
-        for obu in split_obus(data)? {
+        // An OBU that does not read fails the unit before it starts a frame.
+        let mut rest = data;
+        while !rest.is_empty() {
+            next_obu(&mut rest)?;
+        }
+        rest = data;
+        while !rest.is_empty() {
+            let obu = next_obu(&mut rest)?;
             // 7.5: an OBU of a layer outside the operating point is dropped.
             if obu.obu_type != OBU_SEQUENCE_HEADER
                 && obu.obu_type != OBU_TEMPORAL_DELIMITER
@@ -1273,7 +1287,15 @@ impl Av1Core {
                     Metadata::MasteringDisplay(display) => {
                         self.hdr.mastering_display = Some(display);
                     }
-                    Metadata::ItuT35(message) => self.unit_t35.push(message),
+                    Metadata::ItuT35(message) => {
+                        self.unit_messages += budget::message_bytes(&message);
+                        if self.unit_messages > budget::MESSAGE_BYTES {
+                            return Err(CodecError::Limit {
+                                what: "metadata of one packet",
+                            });
+                        }
+                        self.unit_t35.push(message);
+                    }
                     Metadata::Other(_) => {}
                 },
                 OBU_FRAME_HEADER | OBU_REDUNDANT_FRAME_HEADER | OBU_FRAME => {

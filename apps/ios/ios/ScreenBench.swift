@@ -20,8 +20,12 @@ import UIKit
 ///   The heights upright are printed, to compare builds.
 /// - `access`: what VoiceOver is given for the strip: every clip, selected
 ///   by its action, moved, and trimmed by its grips, and the playhead.
+/// - `notice`: what the editor says is handed to VoiceOver too.
+/// - `importing`: Export waits while clips come in, and an edit made while
+///   an export has the project says that it was not done.
+/// - `broken`: a project listed but not opening keeps its reason on screen.
 ///
-/// The last three read the accessibility tree, which the system builds only
+/// All but `replace` and `notice` read the accessibility tree, which the system builds only
 /// when asked. In the simulator, before the launch:
 /// `simctl spawn <device> defaults write com.apple.Accessibility
 /// ApplicationAccessibilityEnabled -bool true`.
@@ -55,7 +59,19 @@ enum ScreenBench {
         }
         guard let path = try? createProject(root: root) else { return nil }
         try? renameProject(root: root, project: path, name: projectName)
-        return listProjects(root: root).first { $0.name == projectName }
+        let made = listProjects(root: root).first { $0.name == projectName }
+        if check == "broken" { spoil(path) }
+        return made
+    }
+
+    /// Make the project at `path` one that does not open.
+    private static func spoil(_ path: String) {
+        let folder = URL(filePath: path)
+        let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        for file in files ?? [] where file.pathExtension.hasPrefix("json") {
+            try? Data("not a project".utf8).write(to: file)
+        }
+        say("files \((files ?? []).map(\.lastPathComponent))")
     }
 
     private static var failures: [String] = []
@@ -72,6 +88,10 @@ enum ScreenBench {
     static func run(_ model: EditorModel, _ hands: Hands) async {
         setvbuf(stdout, nil, _IOLBF, 0)
         while model.isOpening { await nap(0.05) }
+        if check == "broken" {
+            await broken(model)
+            return end()
+        }
         await fill(model)
         let main = clips(model)
         expect(main.count == 3, "the project has three clips")
@@ -81,9 +101,15 @@ enum ScreenBench {
             case "export": await export(hands)
             case "panels": await panels(model, hands)
             case "access": await access(model)
+            case "notice": await notice(model)
+            case "importing": await importing(model)
             default: expect(false, "a check named \(check ?? "")")
             }
         }
+        end()
+    }
+
+    private static func end() {
         say(failures.isEmpty ? "PASS" : "FAIL")
         print("BENCH DONE")
         exit(failures.isEmpty ? 0 : 1)
@@ -141,6 +167,56 @@ enum ScreenBench {
         model.selectedClip = nil
         await nap(2)
         expect(clips(model)[2].name != before[2].name, "a pick lands with nothing selected")
+    }
+
+    // MARK: Telling the person
+
+    private static func notice(_ model: EditorModel) async {
+        Spoken.last = nil
+        // Past the last clip, where there is nothing to split.
+        model.seek(model.durationUs)
+        model.split()
+        await nap(0.5)
+        say("shown \(model.notice?.text ?? "nothing"), spoken \(Spoken.last ?? "nothing")")
+        expect(model.notice != nil, "a refused split shows why")
+        expect(Spoken.last == model.notice?.text, "and says it to VoiceOver")
+        await picture("notice")
+    }
+
+    private static func importing(_ model: EditorModel) async {
+        expect(enabled("Export") == true, "Export can be tapped")
+        model.beginImport()
+        await nap(0.5)
+        expect(enabled("Export") == false, "Export waits while clips come in")
+        await picture("importing")
+        model.endImport()
+        await nap(0.5)
+        expect(enabled("Export") == true, "Export can be tapped once they are in")
+
+        model.clearNotice()
+        expect(model.beginExport() != nil, "an export takes the project")
+        model.importFile(at: photo("late", hue: 0.5))
+        await nap(0.5)
+        expect(model.notice != nil, "a clip that comes in now says it is left out: \(model.notice?.text ?? "nothing")")
+        model.endExport()
+        await nap(1)
+        expect(clips(model).count == 3, "and the project is as it was")
+    }
+
+    private static func broken(_ model: EditorModel) async {
+        await nap(4)
+        dump()
+        expect(!model.takesEdits, "the project did not open")
+        expect(find { $0.accessibilityLabel == "This project did not open" } != nil, "the screen still says so")
+        expect(enabled("Back to Home") == true, "and offers the way back")
+        expect(find { $0.accessibilityLabel == "Add media" } == nil, "there is no timeline to add to")
+        await picture("broken")
+    }
+
+    /// Whether the button with this label can be tapped; nil without one.
+    private static func enabled(_ label: String) -> Bool? {
+        find { $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button) }
+            .map { !$0.accessibilityTraits.contains(.notEnabled) }
     }
 
     // MARK: On its side

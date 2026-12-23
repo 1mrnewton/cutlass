@@ -210,16 +210,6 @@ pub fn plan_move_between_with(
     let (track_id, _, duration) = clip(draft, dragged).ok_or(GestureError::UnknownSegment)?;
     let rows = lanes_for(draft, gesture.scale.empty_lanes);
     let group = selection.contains(dragged) && selection.len() > 1;
-    let nearest = boundary
-        .min(rows.len())
-        .saturating_sub(usize::from(boundary >= rows.len()));
-    let on_row = MoveGesture {
-        pointer: Pointer {
-            x: gesture.pointer.x,
-            y: row_middle(gesture.scale.lane_height, nearest),
-        },
-        ..gesture.clone()
-    };
     let index = slot_index(draft, &rows, boundary);
     let kind = draft
         .tracks
@@ -235,6 +225,19 @@ pub fn plan_move_between_with(
             && (at == index || at.saturating_add(1) == index)
     });
     if group || rows.is_empty() || alone_beside || !lane_fits(&draft.tracks, &kind, index) {
+        // Beside its own lane it stays there, and not on the row under the
+        // gap: under the lowest overlay that is main, which would take it.
+        let own = rows
+            .iter()
+            .position(|row| alone_beside && row.track_id == track_id);
+        let nearest = boundary.min(rows.len().saturating_sub(1));
+        let on_row = MoveGesture {
+            pointer: Pointer {
+                x: gesture.pointer.x,
+                y: row_middle(gesture.scale.lane_height, own.unwrap_or(nearest)),
+            },
+            ..gesture.clone()
+        };
         return plan_move_with(draft, &on_row, selection, snapping);
     }
     let raw = time_at(gesture.scale.pixel_size, gesture.pointer.x).ok_or(GestureError::BadScale)?;
@@ -606,6 +609,29 @@ mod tests {
                 snap_line: Some(Micros(0)),
             }
         );
+    }
+
+    /// The row under the gap is one of its kind too, and main packs whatever
+    /// lands on it.
+    #[test]
+    fn a_clip_alone_on_its_lane_stays_there_when_dropped_just_above_main() {
+        let mut session = session(&[("a", 0, 1_000_000), ("b", 2_000_000, 1_000_000)]);
+        let plan =
+            plan_move_between(session.draft(), &gesture("b", 4_000_000.0, 0), 0, &[]).unwrap();
+        let moves_up = plan.into_moves(&SegmentId::new("b"), TrackId::new("over"));
+        let revision = session.revision();
+        session
+            .apply(revision, &move_requests(session.draft(), &moves_up))
+            .unwrap();
+        for boundary in [0, 1] {
+            let gesture = gesture("b", 5_000_000.0, 0);
+            let plan = plan_move_between(session.draft(), &gesture, boundary, &[]).unwrap();
+            let landed = moves(plan);
+            assert_eq!(landed.len(), 1);
+            assert_eq!(landed[0].track_id, TrackId::new("over"), "{boundary}");
+            assert_eq!(landed[0].start, Micros(5_000_000));
+            assert_eq!(landed[0].new_lane, None);
+        }
     }
 
     #[test]

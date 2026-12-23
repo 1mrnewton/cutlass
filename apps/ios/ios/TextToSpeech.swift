@@ -153,7 +153,7 @@ extension EditorModel {
                 case .success: self.run(ask.job)
                 case let .failure(error):
                     if listener.wasStopped {
-                        self.say("Download stopped. It goes on from here next time.")
+                        self.say(LongDownload.stopped)
                     } else {
                         self.show(error)
                     }
@@ -368,10 +368,10 @@ struct TextToSpeechPanel: View {
             get: { model.voiceAsk != nil },
             set: { if !$0 { model.declineVoiceModel() } }
         )) {
-            Button("Download") { model.acceptVoiceModel() }
+            Button(Connection.now.download) { model.acceptVoiceModel() }
             Button("Not now", role: .cancel) { model.declineVoiceModel() }
         } message: {
-            Text(model.voiceAsk?.question ?? "")
+            Text(Connection.now.asking(model.voiceAsk?.question ?? ""))
         }
     }
 

@@ -135,7 +135,7 @@ extension EditorModel {
                 case .success: then?()
                 case let .failure(error):
                     if listener.stopped {
-                        self.say("Download stopped. It goes on from here next time.")
+                        self.say(LongDownload.stopped)
                     } else {
                         self.show(error)
                     }
@@ -270,10 +270,10 @@ struct AIModelAlert: ViewModifier {
             get: { model.aiAsk != nil },
             set: { if !$0 { model.declineAIModel() } }
         )) {
-            Button("Download") { model.acceptAIModel() }
+            Button(Connection.now.download) { model.acceptAIModel() }
             Button("Not now", role: .cancel) { model.declineAIModel() }
         } message: {
-            Text(model.aiAsk?.question ?? "")
+            Text(Connection.now.asking(model.aiAsk?.question ?? ""))
         }
     }
 }

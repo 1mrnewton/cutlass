@@ -135,7 +135,7 @@ extension EditorModel {
                 case .success: ask.then()
                 case let .failure(error):
                     if listener.stopped {
-                        self.say("Download stopped. It goes on from here next time.")
+                        self.say(LongDownload.stopped)
                     } else {
                         self.show(error)
                     }
@@ -484,10 +484,10 @@ struct PicksModelAlert: ViewModifier {
             get: { model.picks.ask != nil },
             set: { if !$0 { model.declinePickModels() } }
         )) {
-            Button("Download") { model.acceptPickModels() }
+            Button(Connection.now.download) { model.acceptPickModels() }
             Button("Not now", role: .cancel) { model.declinePickModels() }
         } message: {
-            Text(model.picks.ask?.question ?? "")
+            Text(Connection.now.asking(model.picks.ask?.question ?? ""))
         }
     }
 }

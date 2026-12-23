@@ -5,6 +5,7 @@ import SwiftUI
 @main struct MyApp: App {
     init() {
         Scratch.sweep()
+        Connection.now.watch()
         // An editor's preview is heard with the ring switch off, like a video.
         // The session is made active when play starts, off the main thread.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)

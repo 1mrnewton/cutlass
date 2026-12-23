@@ -11,9 +11,16 @@ import UIKit
 /// the app asks for the half minute or so every app may have, which ends
 /// most small downloads. What came in is kept either way.
 ///
+/// A download agreed to on Wi-Fi does not go on over mobile data, or in Low
+/// Data Mode, without another yes: it stops there and says why.
+///
 /// Each download goes by a name of its own, as in `StayAwake`.
 enum LongDownload {
     private static var running: [String: Running] = [:]
+    /// Why the last download was stopped, when its connection was why.
+    private(set) static var held: String?
+    /// What to say of a download that was stopped.
+    static var stopped: String { held ?? "Download stopped. It goes on from here next time." }
 
     /// `job` starts. `title` says what is downloading, for the system's
     /// progress; `stop` pauses it, when the person stops it there or the
@@ -21,6 +28,7 @@ enum LongDownload {
     static func begin(_ job: String, _ title: String, stop: @escaping () -> Void) {
         end(job, done: false)
         StayAwake.keep(job, true)
+        held = nil
         let now = Running(title: title, stop: stop)
         running[job] = now
         now.ask()
@@ -38,6 +46,16 @@ enum LongDownload {
         was.end(done: done)
     }
 
+    /// The phone went over to a connection that costs `cost`: stop what was
+    /// agreed to on a cheaper one.
+    static func connectionChanged(to cost: Connection.Cost) {
+        for download in running.values where cost.isDearer(than: download.agreed) {
+            held = (cost.low ? "Low Data Mode is on" : cost.cellular ? "You are on mobile data" : "You are on a hotspot")
+                + " now, so the download stopped. It goes on from here when you start it again."
+            download.stop()
+        }
+    }
+
     /// Returns once the app is on screen. What waited for a model runs on
     /// the GPU, which iOS refuses an app in the background.
     static func onScreen() async {
@@ -51,7 +69,9 @@ enum LongDownload {
         /// `Info.plist` permits every name that starts like this.
         private let id = (Bundle.main.bundleIdentifier ?? "") + ".download." + UUID().uuidString
         private let title: String
-        private let stop: () -> Void
+        let stop: () -> Void
+        /// The connection the person said yes to it on.
+        let agreed = Connection.now.cost
         private var brief = UIBackgroundTaskIdentifier.invalid
         /// The `BGContinuedProcessingTask` once the system starts it.
         private var continued: BGTask?

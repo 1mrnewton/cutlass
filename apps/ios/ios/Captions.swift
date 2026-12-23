@@ -133,7 +133,7 @@ extension EditorModel {
                 case let .failure(error):
                     self.speech = nil
                     if listener.stopped {
-                        self.say("Download stopped. It goes on from here next time.")
+                        self.say(LongDownload.stopped)
                     } else {
                         self.show(error)
                     }

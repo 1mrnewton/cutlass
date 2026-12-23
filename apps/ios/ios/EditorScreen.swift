@@ -252,10 +252,10 @@ struct EditorScreen: View {
             get: { model.askSpeechModel },
             set: { if !$0 { model.askSpeechModel = false } }
         )) {
-            Button("Download") { model.acceptSpeechModel() }
+            Button(Connection.now.download) { model.acceptSpeechModel() }
             Button("Not now", role: .cancel) { model.declineSpeechModel() }
         } message: {
-            Text(model.speechQuestion)
+            Text(Connection.now.asking(model.speechQuestion))
         }
         .mediaBrowser(isPresented: $pickingMain, inProject: model.libraryIdsInUse, trims: true) {
             importEach($0, inPlace: .main) { model.importFile(at: $0, libraryId: $1) }

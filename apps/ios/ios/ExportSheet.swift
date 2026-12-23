@@ -132,12 +132,12 @@ struct ExportSheet: View {
             get: { question != nil },
             set: { if !$0 { declineModel() } }
         )) {
-            Button("Download") {
+            Button(Connection.now.download) {
                 if needs.isEmpty { clean(download: true) } else { cutOut(download: needs) }
             }
             Button("Not now", role: .cancel) { declineModel() }
         } message: {
-            Text(question ?? "")
+            Text(Connection.now.asking(question ?? ""))
         }
     }
 
@@ -388,7 +388,7 @@ struct ExportSheet: View {
             case let .failure(error):
                 giveBack()
                 if listener.stopped {
-                    phase = .choosing
+                    phase = (download ? LongDownload.held : nil).map { .failed($0) } ?? .choosing
                 } else if case let EditorError.Failed(message) = error {
                     phase = .failed(message)
                 } else {
@@ -463,7 +463,7 @@ struct ExportSheet: View {
             case let .failure(error):
                 giveBack()
                 if listener.stopped {
-                    phase = .choosing
+                    phase = (downloading ? LongDownload.held : nil).map { .failed($0) } ?? .choosing
                 } else if case let EditorError.Failed(message) = error {
                     phase = .failed(message)
                 } else {

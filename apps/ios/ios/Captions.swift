@@ -128,10 +128,11 @@ extension EditorModel {
             await LongDownload.end(self.job("speech model"), done: result.isSuccess)
             await LongDownload.onScreen()
             await MainActor.run {
+                self.speech = nil
+                self.speechListener = nil
                 switch result {
-                case .success: self.transcribe(clip)
+                case .success: self.onceFree { self.transcribe(clip) }
                 case let .failure(error):
-                    self.speech = nil
                     if listener.stopped {
                         self.say(LongDownload.stopped)
                     } else {

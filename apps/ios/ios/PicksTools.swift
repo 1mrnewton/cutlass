@@ -132,7 +132,7 @@ extension EditorModel {
                 self.ai = nil
                 self.aiListener = nil
                 switch result {
-                case .success: ask.then()
+                case .success: self.onceFree(ask.then)
                 case let .failure(error):
                     if listener.stopped {
                         self.say(LongDownload.stopped)

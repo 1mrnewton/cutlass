@@ -230,6 +230,8 @@ final class EditorModel {
     private var readingStage = false
     private var stageAgain: (now: Bool, draw: Bool)?
     private(set) var exporting = false
+    /// What waits for the export under way to give the project back.
+    @ObservationIgnored private var afterExport: [() -> Void] = []
     private var drawing = false
     private var waiting: Int64?
     /// When the draw running was sent, and whether its stall was logged.
@@ -620,6 +622,15 @@ final class EditorModel {
     func endExport() {
         exporting = false
         reload()
+        let due = afterExport
+        afterExport = []
+        due.forEach { $0() }
+    }
+
+    /// Run `job`, which needs the project: now, or once the export that has
+    /// it ends. A model can finish downloading during one.
+    func onceFree(_ job: @escaping () -> Void) {
+        if exporting { afterExport.append(job) } else { job() }
     }
 
     // MARK: Edits

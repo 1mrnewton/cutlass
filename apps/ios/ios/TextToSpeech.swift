@@ -148,9 +148,12 @@ extension EditorModel {
                 self.voiceWork = nil
                 self.voiceListener = nil
                 switch result {
-                // The panel closed meanwhile: nobody waits to hear a sample.
-                case .success where ask.job == .sample && self.voicePanels == 0: break
-                case .success: self.run(ask.job)
+                case .success:
+                    self.onceFree {
+                        // The panel closed meanwhile: nobody waits to hear a sample.
+                        if ask.job == .sample, self.voicePanels == 0 { return }
+                        self.run(ask.job)
+                    }
                 case let .failure(error):
                     if listener.wasStopped {
                         self.say(LongDownload.stopped)

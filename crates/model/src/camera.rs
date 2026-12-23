@@ -120,6 +120,12 @@ pub fn blades_at(draft: &Draft, time: Micros) -> u8 {
     }
 }
 
+/// The camera clip seeing the canvas at `time` (see [`camera_at`]).
+#[must_use]
+pub fn camera_clip_at(draft: &Draft, time: Micros) -> Option<&crate::SegmentId> {
+    seeing(draft, time).map(|(segment, _)| &segment.id)
+}
+
 /// The id of the camera row [`lend_camera`] puts on a child draft.
 pub const LENT_CAMERA_ROW: &str = "cutlass-lent-camera";
 

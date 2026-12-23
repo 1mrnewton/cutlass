@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId};
+use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId, TrackType};
 use cutlass_session::{EditError, Request, SavedHistory, Session};
 
 use super::{Shell, ShellError, locate};
@@ -32,18 +32,23 @@ pub(crate) struct Outer {
 /// camera: a copy seeing through it, and the frames drawn from that copy.
 #[derive(Default)]
 pub(crate) struct Lent {
-    /// What the copy was made from (the drawn draft's id and revision and
-    /// each level's time) and the copy.
+    /// What the copy was made from and the copy.
     made: RefCell<Option<(LentKey, Rc<Session>)>>,
     /// Pictures of the copy, apart from the timeline's.
     pub(crate) cache: RefCell<cutlass_playback::FrameCache>,
 }
 
+/// What makes one copy differ from another. Not the time: while the camera
+/// and the inside run at one pace, one copy shows them all the way.
 #[derive(PartialEq, Eq)]
 struct LentKey {
     draft: String,
     revision: u64,
-    times: Vec<Micros>,
+    /// The level the camera clip is on, outermost 0, and the clip.
+    camera: (usize, SegmentId),
+    /// How far the inside's time is from that level's, in microseconds:
+    /// where the camera clip lies on the copy.
+    shift: i64,
 }
 
 impl Shell {
@@ -270,6 +275,25 @@ impl Shell {
         seen
     }
 
+    /// The camera clip [`Self::lent_inside`] lends `inside` when the levels
+    /// are at `times`, and the level it is on: the nearest with a camera
+    /// row, whose camera is the one lent down from there. `None` where
+    /// that lends nothing.
+    fn lent_camera(&self, inside: &Draft, times: &[Micros]) -> Option<(usize, SegmentId)> {
+        let has_row = |draft: &Draft| {
+            let mut kinds = draft.tracks.iter().map(|track| &track.kind);
+            kinds.any(|kind| *kind == TrackType::Camera)
+        };
+        if has_row(inside) {
+            return None;
+        }
+        let mut levels = self.outer.iter().zip(times).enumerate().rev();
+        let (level, (outer, &time)) =
+            levels.find(|(_, (outer, _))| has_row(outer.session.draft()))?;
+        let clip = cutlass_model::camera_clip_at(outer.session.draft(), time)?;
+        Some((level, clip.clone()))
+    }
+
     /// The open draft as clips are seen on the preview at the playhead:
     /// inside a compound clip, through the project's camera.
     pub(super) fn seen_draft(&self) -> Option<Cow<'_, Draft>> {
@@ -282,14 +306,17 @@ impl Shell {
 
     /// The session the preview draws `base` from at `time` inside a
     /// compound clip a camera above reaches, and its frames: a copy made
-    /// again only when `base` or a level's time moves. `None` on the
-    /// project or where no camera reaches.
+    /// again only when `base` changes, another camera clip takes over, or
+    /// the inside runs at another pace than the camera, as in a compound
+    /// clip sped up. `None` on the project or where no camera reaches.
     pub(super) fn lent_session(&self, base: &Session, time: Micros) -> Option<Rc<Session>> {
         let times = self.outer_times(time)?;
+        let camera = self.lent_camera(base.draft(), &times)?;
         let key = LentKey {
             draft: base.draft().id.to_string(),
             revision: base.revision(),
-            times,
+            shift: time.0.checked_sub(times.get(camera.0)?.0)?,
+            camera,
         };
         if let Some((made, session)) = self.lent.made.borrow().as_ref()
             && *made == key
@@ -299,10 +326,18 @@ impl Shell {
         let mut copy = self.lent_inside(base.draft(), time)?;
         // Its own id per copy, so a picture drawn from one is never taken
         // for another's.
-        let shifts: Vec<String> = key.times.iter().map(|at| at.0.to_string()).collect();
-        copy.id = format!("{}-lent-{}-{}", key.draft, key.revision, shifts.join("-")).into();
+        let (level, clip) = &key.camera;
+        copy.id = format!(
+            "{}-lent-{}-{}-{level}-{}",
+            key.draft,
+            key.revision,
+            key.shift,
+            clip.as_str()
+        )
+        .into();
+        // The frames' open files stay: those the new copy reads the same
+        // way are used again.
         let session = Rc::new(Session::open(copy));
-        self.lent.cache.borrow_mut().clear();
         *self.lent.made.borrow_mut() = Some((key, Rc::clone(&session)));
         Some(session)
     }
@@ -569,6 +604,36 @@ mod tests {
                 .iter()
                 .all(|track| { track.id.as_str() != cutlass_model::LENT_CAMERA_ROW })
         );
+    }
+
+    /// The copy was made again for every time drawn, and each one opened
+    /// every media file inside again.
+    #[test]
+    fn playing_inside_under_the_projects_camera_keeps_one_copy() {
+        let temp = Temp::new();
+        let mut desktop = project(&temp);
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        desktop.select(Some(SegmentId::new("a")));
+        desktop.toggle_selected(SegmentId::new("b"));
+        desktop.create_compound().unwrap();
+        desktop.open_compound().unwrap();
+        let copy_at = |desktop: &crate::shell::Shell, time: i64| {
+            let session = desktop.session.as_ref().unwrap();
+            desktop.lent_session(session, Micros(time))
+        };
+        let first = copy_at(&desktop, 100_000).expect("a camera reaches the inside");
+        for frame in 1..10 {
+            let next = copy_at(&desktop, 100_000 + frame * 33_333).unwrap();
+            assert!(std::rc::Rc::ptr_eq(&first, &next), "frame {frame}");
+            // One copy shows what a copy made for that time would.
+            let time = Micros(100_000 + frame * 33_333);
+            let inside = desktop.draft().unwrap();
+            let fresh = desktop.lent_inside(inside, time).unwrap();
+            assert_eq!(
+                cutlass_model::camera_at(first.draft(), time),
+                cutlass_model::camera_at(&fresh, time)
+            );
+        }
     }
 
     /// An inside emptied to be built again, or cut shorter than where its

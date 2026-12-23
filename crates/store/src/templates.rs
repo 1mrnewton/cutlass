@@ -302,7 +302,8 @@ pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside
             let Some(file_name) = source.file_name().filter(|_| source.is_file()) else {
                 return Err(StoreError::MissingMedia { path: source });
             };
-            fs::create_dir_all(&resources).map_err(|error| io(&resources, &error))?;
+            cutlass_files::folder_inside(project, crate::folder::RESOURCES_DIR)
+                .map_err(|error| io(&resources, &error))?;
             let copy = free_file(&resources, &file_name.to_string_lossy());
             fs::copy(&source, &copy).map_err(|error| io(&copy, &error))?;
             let stored = copy.file_name().map_or_else(String::new, |name| {
@@ -511,7 +512,7 @@ fn free_file(folder: &Path, name: &str) -> PathBuf {
         .unwrap_or_default();
     let mut candidate = folder.join(name);
     let mut index = 2;
-    while candidate.exists() {
+    while cutlass_files::is_taken(&candidate) {
         candidate = folder.join(format!("{stem} {index}{extension}"));
         index += 1;
     }
@@ -596,6 +597,28 @@ mod tests {
         }
         Folder::new(draft).save(&path).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_templates_media_is_not_copied_through_a_link_in_the_project() {
+        use std::os::unix::fs::symlink;
+        let temp = Temp::new();
+        let saved = project(&temp.path, true, None);
+        let template =
+            save_as_template(&saved, &temp.path.join("templates"), "Trip", "Travel").unwrap();
+        let (target, home) = (temp.path.join("target"), temp.path.join("home"));
+        fs::create_dir_all(target.join("Resources")).unwrap();
+        fs::create_dir(&home).unwrap();
+        // A link at nothing yet, at the name the copy would take.
+        symlink(home.join("startup"), target.join("Resources/beach.mp4")).unwrap();
+        template_inside(&template, &target).unwrap();
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+        // The whole folder a link out of the project.
+        fs::remove_dir_all(target.join("Resources")).unwrap();
+        symlink(&home, target.join("Resources")).unwrap();
+        assert!(template_inside(&template, &target).is_err());
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
     }
 
     #[test]

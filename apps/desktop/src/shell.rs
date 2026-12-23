@@ -5930,11 +5930,12 @@ impl Shell {
         let image =
             cutlass_eval::freeze_image(&self.readers, &self.encoders, &source, freeze.timestamp)
                 .ok_or_else(unreadable)?;
-        let resources = project.join("Resources");
-        std::fs::create_dir_all(&resources).map_err(|error| ShellError::Io(error.to_string()))?;
+        let resources = cutlass_files::folder_inside(&project, "Resources")
+            .map_err(|error| ShellError::Io(error.to_string()))?;
         let name = freeze_file_name(segment_id, freeze.timestamp);
         let destination = unique_file(&resources, std::ffi::OsStr::new(&name))?;
-        std::fs::write(&destination, &image.png)
+        cutlass_files::create_new(&destination)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &image.png))
             .map_err(|error| ShellError::Io(error.to_string()))?;
         let stored = destination
             .file_name()
@@ -10299,7 +10300,7 @@ fn write_replaced(path: &Path, bytes: &[u8]) -> Result<(), ShellError> {
     temp_name.push(file_name);
     temp_name.push(".part");
     let temp = parent.join(temp_name);
-    if let Err(error) = std::fs::write(&temp, bytes) {
+    if let Err(error) = cutlass_files::write_fresh(&temp, bytes) {
         return Err(ShellError::Io(error.to_string()));
     }
     if let Err(error) = std::fs::rename(&temp, path) {
@@ -10962,7 +10963,7 @@ fn copy_reporting(
     let copied = (|| {
         let mut from = std::fs::File::open(source).map_err(io)?;
         let total = from.metadata().map_err(io)?.len().max(1);
-        let mut to = std::fs::File::create(destination).map_err(io)?;
+        let mut to = cutlass_files::create_new(destination).map_err(io)?;
         let mut piece = vec![0; PIECE];
         let mut done = 0_u64;
         loop {
@@ -11010,8 +11011,8 @@ fn place_in_project(
     if link {
         return Ok((source_path.to_string_lossy().into_owned(), None));
     }
-    let resources = project.join("Resources");
-    std::fs::create_dir_all(&resources).map_err(|error| ShellError::Io(error.to_string()))?;
+    let resources = cutlass_files::folder_inside(&project, "Resources")
+        .map_err(|error| ShellError::Io(error.to_string()))?;
     let name = source
         .file_name()
         .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
@@ -11062,7 +11063,7 @@ fn freeze_file_name(segment_id: &SegmentId, at: Micros) -> String {
 
 fn unique_file(directory: &Path, name: &std::ffi::OsStr) -> Result<PathBuf, ShellError> {
     let candidate = directory.join(name);
-    if !candidate.exists() {
+    if !cutlass_files::is_taken(&candidate) {
         return Ok(candidate);
     }
     let parsed = Path::new(name);
@@ -11079,7 +11080,7 @@ fn unique_file(directory: &Path, name: &std::ffi::OsStr) -> Result<PathBuf, Shel
             None => format!("{stem}-{index}"),
         };
         let path = directory.join(file_name);
-        if !path.exists() {
+        if !cutlass_files::is_taken(&path) {
             return Ok(path);
         }
     }
@@ -13438,6 +13439,27 @@ mod tests {
         assert!(!desktop.preview_black());
         desktop.toggle_preview_background();
         assert!(desktop.preview_black());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_import_is_not_written_through_a_link_in_the_project() {
+        use std::os::unix::fs::symlink;
+        let temp = Temp::new();
+        let (project, home) = (temp.path.join("project"), temp.path.join("home"));
+        std::fs::create_dir_all(project.join("Resources")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let photo = temp.path.join("photo.png");
+        std::fs::write(&photo, b"photo").unwrap();
+        // A link at nothing yet, at the name the copy would take.
+        symlink(home.join("startup"), project.join("Resources/photo.png")).unwrap();
+        let (_, copied) = super::place_in_project(&project, &photo, None, false).unwrap();
+        assert_eq!(std::fs::read(copied.unwrap()).unwrap(), b"photo");
+        // The whole folder a link out of the project.
+        std::fs::remove_dir_all(project.join("Resources")).unwrap();
+        symlink(&home, project.join("Resources")).unwrap();
+        assert!(super::place_in_project(&project, &photo, None, false).is_err());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
     }
 
     #[test]

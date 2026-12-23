@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+mod angle_frames;
 mod apple;
 mod faces;
 mod film;
@@ -29,6 +30,9 @@ mod preview;
 mod transport;
 mod wave;
 
+pub use angle_frames::{
+    AngleFrames, WALL_READ_AHEAD, WallAsk, WallPace, WallPicture, WallScene, inside_at,
+};
 pub use apple::{
     AudioGap, AudioHost, AudioOutput, AudioSink, CopyOutcome, RATE as PREVIEW_RATE, StreamClock,
 };

@@ -19,7 +19,7 @@ struct TemplateMakeCover: View {
         name = project.name
         self.close = close
         self.saved = saved
-        _model = State(initialValue: EditorModel(project: project.path))
+        _model = State(initialValue: EditorModel.of(project: project.path))
     }
 
     var body: some View {

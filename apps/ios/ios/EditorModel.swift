@@ -264,6 +264,33 @@ final class EditorModel {
     private var stripRetry: Task<Void, Never>?
     private var fetching: Set<String> = []
 
+    /// The models still alive, by project folder.
+    private static var alive: [String: Alive] = [:]
+
+    private struct Alive {
+        weak var model: EditorModel?
+    }
+
+    /// The model of the project folder at `project`: the one still alive
+    /// for it, or a new one.
+    ///
+    /// Captions, an AI tool, Stabilize and a voice hold their model until
+    /// they end, after Home has closed its screen. Opening the project
+    /// again meanwhile shows that same model, with the job still running
+    /// and its result landing in what is on screen. A second model would
+    /// hold a second copy of the project, and whichever saved last would
+    /// undo the other's work. A model whose project did not open is not
+    /// used again.
+    static func of(project: String) -> EditorModel {
+        if let model = alive[project]?.model, model.isOpening || model.opened != nil {
+            return model
+        }
+        let model = EditorModel(project: project)
+        alive = alive.filter { $0.value.model != nil }
+        alive[project] = Alive(model: model)
+        return model
+    }
+
     /// Open the project folder at `project`. Rust reads it off the main
     /// thread; the screen shows a spinner until it is open.
     /// With `asTemplate`, `project` is a template's folder, opened only to

@@ -92,7 +92,7 @@ struct EditorScreen: View {
         _places = State(initialValue: places)
         _showsResult = State(initialValue: project.asTemplate || !places.isEmpty)
         self.home = home
-        _model = State(initialValue: EditorModel(project: project.path))
+        _model = State(initialValue: EditorModel.of(project: project.path))
     }
 
     var body: some View {

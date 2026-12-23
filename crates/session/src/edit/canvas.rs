@@ -152,8 +152,9 @@ fn picture_size(draft: &Draft, material_id: &str) -> Option<(i32, i32)> {
 /// Store the color in the bars around a fitted picture.
 ///
 /// An empty string lets the project color show. A video or a composition
-/// can hold the color. An existing blur or image keeps its kind. The crop,
-/// the scale, and the project canvas stay.
+/// can hold the color. A drawn background gives way to it, as it would
+/// cover the color; an existing blur or image keeps its kind. The crop, the
+/// scale, and the project canvas stay.
 pub fn set_letterbox(
     draft: &mut Draft,
     segment_id: &SegmentId,
@@ -198,6 +199,10 @@ pub fn set_letterbox(
             return Err(EditError::MissingMaterial);
         };
         canvas.color = color.to_owned();
+        if canvas.kind == "canvas_pattern" {
+            canvas.kind = "canvas_color".to_owned();
+            canvas.pattern = None;
+        }
         return Ok(());
     }
     if color.is_empty() {
@@ -695,6 +700,71 @@ mod tests {
             );
         }
         assert_eq!(session.draft(), &before);
+    }
+
+    #[test]
+    fn a_letterbox_color_takes_the_place_of_a_drawn_background() {
+        let mut draft = Draft::empty("D");
+        draft.config.maintrack_adsorb = false;
+        draft.materials.videos.push(MaterialVideo::new("picture"));
+        for (id, start) in [("a", 0), ("b", 1_000_000)] {
+            draft.tracks[0].segments.push(Segment::new(
+                id,
+                "picture",
+                TimeRange::new(start, 1_000_000),
+            ));
+        }
+        let mut session = Session::open(draft);
+        let drawn = cutlass_model::CanvasPattern {
+            colors: vec!["#123456".to_owned()],
+            ..cutlass_model::CanvasPattern::default()
+        };
+        session
+            .apply(
+                0,
+                &[Request::SetLetterboxPattern {
+                    segment_id: "a".into(),
+                    pattern: Some(drawn.clone()),
+                    canvas_id: MaterialId::new("back"),
+                }],
+            )
+            .unwrap();
+        // Another clip that shares the canvas keeps the drawn one.
+        let mut shared = session.draft().clone();
+        shared.tracks[0].segments[1]
+            .extra_material_refs
+            .push(MaterialId::new("back"));
+
+        for color in ["#FF0000", ""] {
+            let mut session = Session::open(shared.clone());
+            let letterbox = Request::SetLetterbox {
+                segment_id: "a".into(),
+                color: color.to_owned(),
+                canvas_id: MaterialId::new("unused"),
+            };
+            session.apply(0, &[letterbox]).unwrap();
+            let canvas = |session: &Session, index: usize| {
+                let draft = session.draft();
+                let id = &draft.tracks[0].segments[index].extra_material_refs[0];
+                draft
+                    .materials
+                    .canvases
+                    .iter()
+                    .find(|canvas| canvas.id == *id)
+                    .cloned()
+                    .unwrap()
+            };
+            let now = canvas(&session, 0);
+            assert_eq!(
+                (now.kind.as_str(), now.color.as_str(), now.pattern),
+                ("canvas_color", color, None)
+            );
+            let other = canvas(&session, 1);
+            assert_eq!(other.kind, "canvas_pattern");
+            assert_eq!(other.pattern.as_ref(), Some(&drawn));
+            session.undo().unwrap();
+            assert_eq!(session.draft(), &shared);
+        }
     }
 
     #[test]

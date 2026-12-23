@@ -2146,6 +2146,22 @@ fn a_recorder_that_leaves_much_of_the_clip_silent_is_not_chosen_by_itself() {
     assert_eq!(heard(7).as_deref(), Some("a"));
 }
 
+/// That ten times `count` takes less than forty times as long, where going
+/// over all of them for each takes nearer a hundred. Other work on the
+/// machine only ever adds time, so the quickest try of each is compared, and
+/// a few more are made before it is called slow.
+fn grows_with_the_count(time: impl Fn(i64) -> std::time::Duration, count: i64) {
+    let (mut short, mut long) = (time(count), time(10 * count));
+    for _ in 0..6 {
+        if long < short * 40 {
+            return;
+        }
+        short = short.min(time(count));
+        long = long.min(time(10 * count));
+    }
+    panic!("{short:?} for {count}, {long:?} for ten times as many");
+}
+
 /// How long it takes to make a clip of two cameras with `count` captions
 /// that move with the first.
 fn time_to_bring(count: i64) -> std::time::Duration {
@@ -2153,8 +2169,8 @@ fn time_to_bring(count: i64) -> std::time::Duration {
     made.given(caption("hello", "one", S));
     let mut draft = made.draft().clone();
     let mut words = made.segment("hello").clone();
-    let row = draft.tracks.iter_mut();
-    let row = row.filter(|row| row.id.as_str() == "words").next().unwrap();
+    let mut rows = draft.tracks.iter_mut();
+    let row = rows.find(|row| row.id.as_str() == "words").unwrap();
     row.segments.clear();
     draft.relationships[0].id_to_id.clear();
     for at in 0..count {
@@ -2183,7 +2199,5 @@ fn time_to_bring(count: i64) -> std::time::Duration {
 
 #[test]
 fn many_captions_are_brought_along_without_copying_their_row_for_each() {
-    let (short, long) = (time_to_bring(200), time_to_bring(2_000));
-    eprintln!("{short:?} for 200, {long:?} for 2000");
-    assert!(long < short * 40, "{short:?} for 200, {long:?} for 2000");
+    grows_with_the_count(time_to_bring, 200);
 }

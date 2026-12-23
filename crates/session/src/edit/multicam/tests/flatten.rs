@@ -960,9 +960,7 @@ fn time_to_flatten(count: i64) -> std::time::Duration {
 #[test]
 fn flattening_many_takes_costs_no_more_for_each_one() {
     // Copying every file's material for each take made it a hundred times.
-    let (short, long) = (time_to_flatten(150), time_to_flatten(1_500));
-    eprintln!("{short:?} for 150, {long:?} for 1500");
-    assert!(long < short * 40, "{short:?} for 150, {long:?} for 1500");
+    grows_with_the_count(time_to_flatten, 150);
 }
 
 /// How long it takes to flatten `count` cuts with three captions linked to
@@ -1017,7 +1015,5 @@ fn time_to_hand_on(count: i64) -> std::time::Duration {
 #[test]
 fn captions_linked_to_many_cuts_are_handed_on_in_one_go() {
     // Going over every caption and clip for each cut made it a hundred times.
-    let (short, long) = (time_to_hand_on(60), time_to_hand_on(600));
-    eprintln!("{short:?} for 60, {long:?} for 600");
-    assert!(long < short * 40, "{short:?} for 60, {long:?} for 600");
+    grows_with_the_count(time_to_hand_on, 60);
 }

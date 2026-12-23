@@ -650,6 +650,82 @@ fn a_video_ai_remove_has_not_filled_is_refused_and_not_begun_on_a_phone() {
     host.put_removal(&home, &clip, Some(Removal::default()), Vec::new())
         .unwrap();
     host.refuse_unfilled().unwrap();
+
+    // A phone can take it off the video, though it shows no AI remove for
+    // one, and the movie is then written.
+    host.put_removal(&home, &clip, Some(middle_out()), Vec::new())
+        .unwrap();
+    assert!(host.removal_of(&clip).is_none());
+    assert!(host.refuse_unfilled().is_err());
+    let before = host.revision();
+    host.clear_removal(&home, &clip).unwrap();
+    assert!(host.draft().materials.common_mask.is_empty());
+    host.export(&out, 720, &mut |_, _| true).unwrap();
+    assert!(out.exists());
+    // Off already, it is not a step.
+    let cleared = host.revision();
+    assert!(cleared > before);
+    host.clear_removal(&home, &clip).unwrap();
+    assert_eq!(host.revision(), cleared);
+}
+
+/// AI remove's picks name a spot of the picture they were made on. With
+/// another photo in the clip they would take that spot out of it unasked,
+/// and with a video, which a phone does not fill, the export was refused
+/// for good with no AI remove on screen to turn off.
+#[test]
+fn other_media_put_in_a_clips_place_takes_its_ai_remove_off() {
+    // A one second movie, made by another project.
+    let elsewhere = Temp::new();
+    let movie = elsewhere.path.join("movie.mp4");
+    {
+        let roots = Roots::new(&elsewhere);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(1_000_000))
+            .unwrap();
+        host.append(&id).unwrap();
+        host.export(&movie, 720, &mut |_, _| true).unwrap();
+    }
+
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = home(&temp);
+    put_fill_models(&home);
+    let id = host
+        .import_probed(&fixture("pattern.png"), still(400_000))
+        .unwrap();
+    let clip = host.append(&id).unwrap();
+    for (other, photo) in [(fixture("pattern.jpg"), true), (movie, false)] {
+        host.put_removal(&home, &clip, Some(middle_out()), Vec::new())
+            .unwrap();
+        assert!(host.removal_of(&clip).unwrap().on);
+        assert_eq!(host.mattes_due(&home, true).unwrap().count, 1);
+        let before = host.draft().clone();
+
+        host.replace_file(&clip, &other).unwrap();
+        let draft = host.draft();
+        let (segment, _) = cutlass_picks::placed(draft, &clip).unwrap();
+        assert_eq!(clip::shows_photo(draft, segment), photo);
+        assert!(segment_removal(draft, segment).is_none());
+        assert!(draft.materials.common_mask.is_empty());
+        // Nothing is filled at the old spot before an export, and nothing
+        // holds the export up.
+        assert_eq!(
+            host.mattes_due(&home, true).unwrap(),
+            PhoneMattesDue::default()
+        );
+        assert!(host.sweeping_mattes(&home, true).unwrap().is_empty());
+        let out = temp.path.join("replaced.mp4");
+        host.export(&out, 720, &mut |_, _| true).unwrap();
+        assert!(out.exists());
+        std::fs::remove_file(&out).unwrap();
+
+        // One step: an undo gives back the photo with what was picked on it.
+        host.undo().unwrap();
+        assert_eq!(host.draft(), &before);
+    }
 }
 
 #[test]

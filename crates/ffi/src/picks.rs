@@ -1077,7 +1077,13 @@ impl PhoneHost {
     /// [`FfiError::Refused`] for a locked clip.
     pub fn clear_removal(&mut self, home: &Home, segment_id: &SegmentId) -> Result<(), FfiError> {
         self.cuttable_clip(segment_id)?;
-        if self.removal_of(segment_id).is_some_and(|r| r.on) {
+        // Asked of the clip itself, not of [`Self::removal_of`], which
+        // answers for photos only: a video can carry one from a computer,
+        // and it has to come off here too.
+        let draft = self.draft();
+        let on = cutlass_picks::placed(draft, segment_id)
+            .is_some_and(|(segment, _)| segment_removal(draft, segment).is_some());
+        if on {
             self.put_removal(home, segment_id, None, Vec::new())?;
         }
         Ok(())

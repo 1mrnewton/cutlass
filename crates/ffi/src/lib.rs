@@ -721,7 +721,7 @@ impl PhoneHost {
         }
         let id = media::fresh(&media::ids(self.draft()), "mat");
         let (stored, copy) = media::copy_in(self.root(), source, &self.taken_names())?;
-        let requests = [
+        let mut requests = vec![
             Request::Import {
                 medium: self.library_medium(media::imported(&id, stored, probed), library_id),
             },
@@ -730,6 +730,13 @@ impl PhoneHost {
                 material_id: cutlass_model::MaterialId::new(id),
             },
         ];
+        // AI remove's picks were made on the old picture: left on, they
+        // would take the same spot out of the new one, and a video put in
+        // a photo's place could never be exported from a phone.
+        requests.extend(cutlass_editor::replaced_media_requests(
+            self.draft(),
+            segment_id,
+        ));
         if let Err(error) = self.apply(self.revision(), &requests) {
             let _ = std::fs::remove_file(copy);
             return Err(error);

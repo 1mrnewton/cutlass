@@ -20,6 +20,8 @@ mod readers;
 pub mod sandbox;
 
 #[cfg(test)]
+mod hevc_export;
+#[cfg(test)]
 mod open_movie;
 pub mod shell;
 pub mod tokens;

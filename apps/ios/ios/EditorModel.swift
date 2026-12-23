@@ -506,12 +506,11 @@ final class EditorModel {
         soundWatch = SoundWatch { [weak self] in self?.pause() }
         playback = Task.detached(priority: .userInitiated) { [weak self] in
             try? AVAudioSession.sharedInstance().setActive(true)
-            // Paused while the session woke.
-            if Task.isCancelled { return }
             do {
-                try editor.play()
+                guard try await self?.startSound() == true else { return }
             } catch {
                 await MainActor.run {
+                    guard !Task.isCancelled else { return }
                     self?.show(error)
                     self?.stopped()
                 }
@@ -526,6 +525,7 @@ final class EditorModel {
             while !Task.isCancelled {
                 next = max(next + beat, ContinuousClock.now)
                 try? await Task.sleep(until: next, clock: .continuous)
+                if Task.isCancelled { return }
                 let now = ContinuousClock.now
                 let elapsed = (now - last).components
                 last = now
@@ -533,12 +533,14 @@ final class EditorModel {
                 let resize = await MainActor.run { self?.boxToTell() } ?? nil
                 if let resize { try? editor.showPreviewAt(width: resize.width, height: resize.height) }
                 guard let step = try? editor.presentStep(elapsedUs: micros) else {
-                    await MainActor.run { self?.stopped() }
+                    await MainActor.run { if !Task.isCancelled { self?.stopped() } }
                     return
                 }
                 let aspect = step.shown.map { CGFloat($0.width) / CGFloat(max($0.height, 1)) }
                 let going = await MainActor.run { () -> Bool in
-                    guard let self, self.isPlaying else { return false }
+                    // Paused while this step was made. Play may have been
+                    // tapped again since, and is another task's by now.
+                    guard let self, !Task.isCancelled else { return false }
                     self.playheadUs = step.timeUs
                     if let aspect, !self.drawing {
                         if self.canvasAspect != aspect { self.canvasAspect = aspect }
@@ -555,6 +557,15 @@ final class EditorModel {
                 if !going { return }
             }
         }
+    }
+
+    /// Start Rust playing, unless paused meanwhile. It waits its turn after
+    /// the calls sent before, so a pause just tapped does not land on the
+    /// play tapped after it, nor a play on the pause.
+    private func startSound() async throws -> Bool {
+        guard !Task.isCancelled else { return false }
+        try await answer { try $0.play() }
+        return !Task.isCancelled
     }
 
     /// The preview box not yet told to Rust, marked told.

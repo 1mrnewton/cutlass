@@ -113,7 +113,7 @@ Each file type takes the codecs it is made for: WebM holds VP8, VP9 or AV1 with 
 You need the stable [Rust](https://rustup.rs) toolchain and a C compiler. On Linux, also the GTK and ALSA headers:
 
 ```sh
-sudo apt-get install libgtk-3-dev libasound2-dev
+sudo apt-get install libgtk-3-dev libasound2-dev libxkbcommon-x11-0
 ```
 
 Then:

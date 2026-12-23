@@ -46,6 +46,7 @@ use cutlass_storage::Home;
 use cutlass_store::{Folder, Hold, StoreError};
 use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption_requests};
 
+mod agent_sync;
 #[cfg(test)]
 mod angle_tests;
 pub(crate) mod angle_viewer;
@@ -1096,6 +1097,9 @@ pub struct Shell {
     agent_speech_jobs: std::collections::BTreeMap<String, cutlass_agent::SpeechJob>,
     /// The assistant's tracking jobs, carried from one tool call to the next.
     agent_track_jobs: std::collections::BTreeMap<String, cutlass_agent::TrackJob>,
+    /// The assistant's sync jobs, carried from one tool call to the next.
+    agent_sync_jobs: std::collections::BTreeMap<String, cutlass_agent::SyncJob>,
+    agent_syncs: agent_sync::AgentSyncs,
     /// Each assistant tracking job's path by id: `None` while it runs.
     agent_tracks: follow::AgentTracks,
     /// The request ids the assistant's combos carried, with their answers.
@@ -1279,6 +1283,8 @@ impl Shell {
             mcp_servers: crate::mcp_servers::McpServers::default(),
             agent_speech_jobs: std::collections::BTreeMap::new(),
             agent_track_jobs: std::collections::BTreeMap::new(),
+            agent_sync_jobs: std::collections::BTreeMap::new(),
+            agent_syncs: agent_sync::AgentSyncs::default(),
             agent_tracks: follow::AgentTracks::default(),
             agent_request_ids: cutlass_agent::Remembered::default(),
             agent_exports: 0,

@@ -254,7 +254,7 @@ struct Picked {
 }
 
 /// What the line-up found of each clip, in the words a draft keeps.
-fn placed(up: &LineUp) -> Vec<PlacedTake> {
+pub(super) fn placed(up: &LineUp) -> Vec<PlacedTake> {
     let word = |method: Method| match method {
         Method::Sound => Angle::BY_SOUND,
         Method::Timecode => Angle::BY_TIMECODE,

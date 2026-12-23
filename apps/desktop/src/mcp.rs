@@ -912,6 +912,19 @@ impl Speech for Headless {
             .clip_loudness_now(segment_id)
             .map_err(|error| error.to_string())
     }
+
+    fn line_up(&mut self, ask: &cutlass_agent::SyncAsk) -> Result<String, String> {
+        self.0
+            .borrow_mut()
+            .start_lining_up(ask)
+            .map_err(|error| error.to_string())
+    }
+
+    fn lined_up(&mut self, job_id: &str) -> Result<Option<cutlass_agent::Synced>, String> {
+        let mut shell = self.0.borrow_mut();
+        shell.poll_job();
+        shell.lined_up(job_id).map_err(|error| error.to_string())
+    }
 }
 
 impl Tracking for Headless {

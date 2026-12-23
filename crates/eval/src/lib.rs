@@ -33,6 +33,7 @@ mod matte;
 mod media;
 mod media_files;
 mod nest;
+mod nest_sound;
 mod nested;
 mod reframe;
 mod relight;
@@ -49,7 +50,7 @@ mod track;
 mod transition;
 mod worked;
 
-pub use audio::{AudioError, MixWindow, audio_slice};
+pub use audio::{AudioError, MixWindow, audio_slice, audio_slice_kept};
 pub use clean_voice::{
     VOICE_MODEL, VoiceAsk, VoiceAskError, VoiceClean, isolate_ask, missing_voices, voice_ask,
 };
@@ -88,6 +89,7 @@ pub use matte::{
 };
 pub use media::{FailedOpen, OpenClips};
 pub use media_files::{MediaFile, drawn_files, heard_files, media_files};
+pub use nest_sound::Nests;
 pub use nested::{Missing, NestedClip, nested_clips};
 pub use reframe::{
     CutDraft, REFRAME_MODEL, REFRAME_RATE, ReframeAsk, missing_subjects, reframe_ask,

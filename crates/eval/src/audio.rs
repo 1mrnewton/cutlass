@@ -17,6 +17,7 @@ use cutlass_engine::{
 use cutlass_model::{Draft, DraftId, MaterialRef, Micros, Segment, SegmentId};
 
 use crate::nest::{descend, skips_child};
+use crate::nest_sound::{self, Nests, Take};
 
 use crate::Snapshot;
 
@@ -82,7 +83,42 @@ where
     if window.rate == 0 {
         return Err(AudioError::NoClock);
     }
-    mix_at(snapshot, time, window, clock, &mut fill, &[])
+    mix_at(snapshot, time, window, clock, &mut fill, &[], None)
+}
+
+/// [`audio_slice`] for windows mixed one after another: an export's video
+/// frames, a preview's buffers.
+///
+/// A compound clip at another speed is stretched across its windows with
+/// the child's sound either side of each, by what `nests` keeps of it, so
+/// the stretch does not start again at every window; its child is then
+/// asked for more than the window, from before it and past it. `nests` is
+/// for one draft as it is: start a new one for another draft or after an
+/// edit. Windows that do not follow each other start again by themselves.
+pub fn audio_slice_kept<F>(
+    snapshot: &Snapshot<'_>,
+    time: Micros,
+    window: MixWindow,
+    clock: ClockKind,
+    nests: &mut Nests,
+    mut fill: F,
+) -> Result<MixResult, AudioError>
+where
+    F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, AudioError>,
+{
+    if window.rate == 0 {
+        return Err(AudioError::NoClock);
+    }
+    let kept = Some(Kept { nests, trail: "" });
+    mix_at(snapshot, time, window, clock, &mut fill, &[], kept)
+}
+
+/// The compound clips followed from window to window, and the clips gone
+/// into to reach the draft being mixed, which tell one use of a compound
+/// clip from another.
+struct Kept<'a> {
+    nests: &'a mut Nests,
+    trail: &'a str,
 }
 
 fn mix_at<F>(
@@ -92,6 +128,7 @@ fn mix_at<F>(
     clock: ClockKind,
     fill: &mut F,
     ancestors: &[DraftId],
+    mut kept: Option<Kept<'_>>,
 ) -> Result<MixResult, AudioError>
 where
     F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, AudioError>,
@@ -125,7 +162,15 @@ where
             window: part,
             speed: clip.speed,
         };
-        match compound_pcm(draft, segment, nest, clock, fill, ancestors)? {
+        let followed = kept.as_mut().map(|kept| Kept {
+            nests: &mut *kept.nests,
+            trail: kept.trail,
+        });
+        match compound_pcm(draft, segment, nest, clock, fill, ancestors, followed)? {
+            Compound::Timed(pcm) => {
+                clip.pcm = ClipPcm::Timed(pcm);
+                keep.push(true);
+            }
             Compound::Media => {
                 clip.pcm = fill(&segment.id, from, part.frames, part.rate)?;
                 keep.push(true);
@@ -158,6 +203,9 @@ where
 enum Compound {
     Media,
     Slice(MixResult),
+    /// The clip's samples already at its speed, from a tape that follows
+    /// it.
+    Timed(Pcm),
     Drop,
 }
 
@@ -189,6 +237,7 @@ fn compound_pcm<F>(
     clock: ClockKind,
     fill: &mut F,
     ancestors: &[DraftId],
+    kept: Option<Kept<'_>>,
 ) -> Result<Compound, AudioError>
 where
     F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, AudioError>,
@@ -210,6 +259,45 @@ where
         return Ok(Compound::Drop);
     };
     let rate = nest.window.rate;
+    let chain = descend(ancestors, &draft.id);
+    let mut kept = kept;
+    if let Some(kept) = kept.as_mut() {
+        // Followed from window to window, the clip is stretched with its
+        // child's sound around each one.
+        let key = format!("{}/{}", kept.trail, segment.id.as_str());
+        let mut tape = kept.nests.take(&key);
+        let take = Take {
+            time: nest.time,
+            frames: nest.window.frames,
+            rate,
+        };
+        let timed = nest_sound::timed(&mut tape, draft, segment, &take, &mut |time, frames| {
+            let child_window = MixWindow {
+                frames,
+                ..nest.window
+            };
+            let inside = Some(Kept {
+                nests: &mut *kept.nests,
+                trail: &key,
+            });
+            mix_at(
+                &Snapshot::new(child),
+                time,
+                child_window,
+                clock,
+                fill,
+                &chain,
+                inside,
+            )
+            .map(|mixed| mixed.pcm)
+        })?;
+        if let Some(tape) = tape {
+            kept.nests.keep(key, tape);
+        }
+        if let Some(timed) = timed {
+            return Ok(Compound::Timed(timed));
+        }
+    }
     let speed = if nest.speed.is_finite() && nest.speed > 0.0 {
         nest.speed
     } else {
@@ -240,7 +328,16 @@ where
         frames,
         ..nest.window
     };
-    let chain = descend(ancestors, &draft.id);
+    let key = kept
+        .as_ref()
+        .map(|kept| format!("{}/{}", kept.trail, segment.id.as_str()));
+    let inside = match (kept, key.as_deref()) {
+        (Some(kept), Some(key)) => Some(Kept {
+            nests: kept.nests,
+            trail: key,
+        }),
+        _ => None,
+    };
     let mut mixed = mix_at(
         &Snapshot::new(child),
         start,
@@ -248,6 +345,7 @@ where
         clock,
         fill,
         &chain,
+        inside,
     )?;
     if mixed.pcm.samples == 0 {
         return Ok(Compound::Drop);

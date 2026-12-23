@@ -24,6 +24,7 @@ use cutlass_engine::{
 use cutlass_model::{Draft, DraftId, Micros, Segment, SegmentId, VoiceChange};
 
 use crate::AudioError;
+use crate::nest_sound::Nests;
 
 /// Source frames one preview window may ask a file for.
 const MAX_SOURCE_FRAMES: u32 = 480_000;
@@ -63,6 +64,9 @@ pub struct Heard {
     voices: HashMap<String, Voice>,
     /// Each clip's run of windows at another rate or speed, by segment id.
     tapes: HashMap<String, Tape>,
+    /// The compound clips' runs of windows at another speed, for the mix
+    /// that is given this reader's clips.
+    nests: Nests,
 }
 
 impl Default for Heard {
@@ -82,6 +86,7 @@ impl Heard {
             read_at: HashMap::new(),
             voices: HashMap::new(),
             tapes: HashMap::new(),
+            nests: Nests::new(),
         }
     }
 
@@ -97,8 +102,22 @@ impl Heard {
         self.read_at.clear();
         self.voices.clear();
         self.tapes.clear();
+        self.nests.clear();
         self.revision = 0;
         self.bound = false;
+    }
+
+    /// The compound clips followed so far at `revision`, taken out for
+    /// one [`crate::audio_slice_kept`] whose clips this reader gives.
+    /// Hand them back with [`Self::keep_nests`] for the next window.
+    pub fn take_nests(&mut self, revision: u64) -> Nests {
+        self.prepare(revision);
+        std::mem::take(&mut self.nests)
+    }
+
+    /// See [`Self::take_nests`].
+    pub fn keep_nests(&mut self, nests: Nests) {
+        self.nests = nests;
     }
 
     /// The sound of `ask.segment` for the `ask.frames` samples from
@@ -192,6 +211,7 @@ impl Heard {
         // Another revision may play a clip at another speed or from
         // another place in its file.
         self.tapes.clear();
+        self.nests.clear();
         self.revision = revision;
         self.bound = true;
     }
@@ -463,7 +483,7 @@ fn timed(
 }
 
 /// The nearest frame at `rate` to `micros`; none before zero.
-fn micros_to_frames(micros: i64, rate: u32) -> i64 {
+pub(crate) fn micros_to_frames(micros: i64, rate: u32) -> i64 {
     let frames = (i128::from(micros.max(0)) * i128::from(rate) + 500_000) / 1_000_000;
     i64::try_from(frames).unwrap_or(i64::MAX)
 }
@@ -483,7 +503,7 @@ fn floats(pcm: &Pcm) -> Option<(u32, ChannelLayout, Vec<f32>)> {
 
 /// How the file is read for one window.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Read {
+pub(crate) enum Read {
     /// From the source time on.
     Forward,
     /// Back from the source time, no earlier than the first source
@@ -495,13 +515,13 @@ enum Read {
 
 /// Where a window starts in the file, how fast it is read, and which way.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct SourceAt {
-    source: Micros,
-    speed: f64,
-    read: Read,
+pub(crate) struct SourceAt {
+    pub(crate) source: Micros,
+    pub(crate) speed: f64,
+    pub(crate) read: Read,
     /// The clip's source range: where its sound starts and ends in the file.
-    first: Micros,
-    end: Micros,
+    pub(crate) first: Micros,
+    pub(crate) end: Micros,
 }
 
 impl SourceAt {
@@ -516,7 +536,7 @@ impl SourceAt {
 impl SourceAt {
     /// From the clip's first frame as heard to the window's first, in
     /// microseconds of the file.
-    fn heard_micros(&self) -> i64 {
+    pub(crate) fn heard_micros(&self) -> i64 {
         match self.read {
             Read::Backward(_) => self.end.0.saturating_sub(self.source.0),
             Read::Forward | Read::Silent => self.source.0.saturating_sub(self.first.0),
@@ -526,7 +546,7 @@ impl SourceAt {
 
     /// The same clip read from heard frame `frame` at `rate`, so its
     /// [`Self::index`] there is `frame`.
-    fn at_frame(&self, frame: i64, rate: u32) -> Self {
+    pub(crate) fn at_frame(&self, frame: i64, rate: u32) -> Self {
         let micros =
             (i128::from(frame.max(0)) * 1_000_000 + i128::from(rate / 2)) / i128::from(rate.max(1));
         let micros = i64::try_from(micros).unwrap_or(i64::MAX);
@@ -556,7 +576,12 @@ impl SourceAt {
 /// Where the window that starts at `time` and runs `span` microseconds
 /// reads. It reads at the span's mean speed, as the mix stretches it, so on
 /// a speed curve the next window starts where this one stops.
-fn source_at(draft: &Draft, segment: &Segment, time: Micros, span: i64) -> Option<SourceAt> {
+pub(crate) fn source_at(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    span: i64,
+) -> Option<SourceAt> {
     match placement_of(draft, segment) {
         Ok(map) => {
             let speed = mean_speed(&map, time, Micros(time.0.saturating_add(span))).ok()?;
@@ -1152,6 +1177,168 @@ mod tests {
             assert!(exported == played, "{speed}x: playback and export differ");
             let _ = std::fs::remove_file(&path);
         }
+    }
+
+    /// [`mixed_in_windows`] as an export and the preview mix them: one
+    /// window after another, with the compound clips followed between.
+    fn followed_in_windows(draft: &Draft, start: i64, end: i64, edges: i64) -> Vec<f32> {
+        let readers = readers();
+        let mut heard = Heard::new();
+        let mut out = Vec::new();
+        let mut time = start;
+        let frame = |micros: i64| micros * 48 / 1_000;
+        while time < end {
+            let next = (time + edges).min(end);
+            let frames = u32::try_from(frame(next) - frame(time)).expect("frames");
+            let mut nests = heard.take_nests(1);
+            let mixed = crate::audio_slice_kept(
+                &Snapshot::new(draft),
+                Micros(time),
+                MixWindow {
+                    rate: 48_000,
+                    limiter: 0,
+                    frames,
+                },
+                ClockKind::Export,
+                &mut nests,
+                |segment, time, frames, rate| {
+                    heard.clip(ClipAsk {
+                        readers: &readers,
+                        draft,
+                        revision: 1,
+                        segment,
+                        time,
+                        frames,
+                        rate,
+                        root: None,
+                    })
+                },
+            )
+            .expect("mix");
+            heard.keep_nests(nests);
+            let samples = mixed.pcm.as_f32().expect("f32");
+            assert_eq!(samples.len(), frames as usize * mixed.pcm.layout.len());
+            out.extend_from_slice(samples);
+            time = next;
+        }
+        out
+    }
+
+    /// `inner` as a compound clip `group` that plays `source` microseconds
+    /// of it over `target` at `speed`.
+    fn grouped_at(inner: Draft, (target, source): (i64, i64), speed: f64) -> Draft {
+        let mut outer = Draft::empty("outer");
+        outer.duration = Micros(target);
+        outer.materials.drafts.push(MaterialDraft {
+            id: MaterialId::new("inside"),
+            draft: Some(Box::new(inner)),
+            ..MaterialDraft::default()
+        });
+        let mut track = Track::main("groups");
+        track.kind = TrackType::Audio;
+        let mut group = Segment::new("group", "inside", TimeRange::new(0, target));
+        group.source_range = Some(TimeRange::new(0, source));
+        group.speed = speed;
+        track.segments.push(group);
+        outer.tracks = vec![track];
+        outer
+    }
+
+    /// A compound clip has no file reader to follow it, so its own speed
+    /// was still stretched anew in every video frame of an export after a
+    /// file clip's no longer was: the same jump thirty times a second.
+    #[test]
+    fn a_compound_clip_at_another_speed_has_no_seam_at_each_export_frame() {
+        for (speed, target, source) in [
+            (1.5, 2_000_000, 3_000_000),
+            (0.8, 2_000_000, 1_600_000),
+            (2.0, 1_500_000, 3_000_000),
+            (0.5, 2_000_000, 1_000_000),
+        ] {
+            let (path, inner) = sped_tone("group-seam", 48_000, (4_000_000, 4_000_000), 1.0);
+            let draft = grouped_at(inner, (target, source), speed);
+            assert!(!draft.tracks[0].segments[0].is_tone_modify);
+            let exported = followed_in_windows(&draft, 0, target, 33_333);
+            let ntsc = followed_in_windows(&draft, 0, target, 33_367);
+            let played = followed_in_windows(&draft, 0, target, 20_000);
+            for (name, mixed) in [
+                ("30 fps", &exported),
+                ("29.97 fps", &ntsc),
+                ("played", &played),
+            ] {
+                assert_eq!(mixed.len(), usize::try_from(target * 48 / 1_000).unwrap());
+                let off = off_a_sine(&mixed[4_800..mixed.len() - 4_800], 1_000.0);
+                assert!(off < -70.0, "{speed}x {name}: {off:.1} dB off the tone");
+            }
+            assert!(exported == played, "{speed}x: playback and export differ");
+            // Each window alone, as a mix that keeps nothing still makes
+            // it, has the jump this is about.
+            let alone = mixed_in_windows(&draft, 0, target, 33_333);
+            let off = off_a_sine(&alone[4_800..alone.len() - 4_800], 1_000.0);
+            assert!(off > -30.0, "{speed}x each window alone: {off:.1} dB");
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    #[test]
+    fn a_sped_clip_inside_a_sped_compound_clip_keeps_the_tone() {
+        // 1.5x inside and 1.5x outside: 2.25 s of the file in a second.
+        let (path, inner) = sped_tone("group-both", 48_000, (1_500_000, 2_250_000), 1.5);
+        let draft = grouped_at(inner, (1_000_000, 1_500_000), 1.5);
+        for edges in [33_333, 33_367, 20_000] {
+            let mixed = followed_in_windows(&draft, 0, 1_000_000, edges);
+            let off = off_a_sine(&mixed[4_800..mixed.len() - 4_800], 1_000.0);
+            assert!(off < -50.0, "{edges}: {off:.1} dB off the tone");
+        }
+        // A compound clip inside a compound clip, each at its own speed.
+        let (path_deep, inner) = sped_tone("group-deep", 48_000, (4_000_000, 4_000_000), 1.0);
+        let middle = grouped_at(inner, (2_000_000, 3_000_000), 1.5);
+        let mut draft = grouped_at(middle, (1_600_000, 2_000_000), 1.25);
+        draft.id = "outermost".into();
+        let mixed = followed_in_windows(&draft, 0, 1_600_000, 33_333);
+        let off = off_a_sine(&mixed[4_800..mixed.len() - 4_800], 1_000.0);
+        assert!(off < -50.0, "two deep: {off:.1} dB off the tone");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&path_deep);
+    }
+
+    #[test]
+    fn a_seek_a_reverse_and_a_followed_pitch_keep_a_compound_clips_tone() {
+        let (path, inner) = sped_tone("group-seek", 48_000, (4_000_000, 4_000_000), 1.0);
+        let mut draft = grouped_at(inner, (2_000_000, 3_000_000), 1.5);
+        // From the middle on, as a player started there asks.
+        let seek = followed_in_windows(&draft, 1_000_000, 2_000_000, 20_000);
+        let off = off_a_sine(&seek[4_800..seek.len() - 4_800], 1_000.0);
+        assert!(off < -70.0, "after a seek: {off:.1} dB off the tone");
+        draft.tracks[0].segments[0].reverse = true;
+        let backward = followed_in_windows(&draft, 0, 2_000_000, 33_333);
+        let off = off_a_sine(&backward[4_800..backward.len() - 4_800], 1_000.0);
+        assert!(off < -70.0, "backward: {off:.1} dB off the tone");
+        // The pitch following the speed is one resample, joined the same.
+        draft.tracks[0].segments[0].reverse = false;
+        draft.tracks[0].segments[0].is_tone_modify = true;
+        let raised = followed_in_windows(&draft, 0, 2_000_000, 33_333);
+        let off = off_a_sine(&raised[4_800..raised.len() - 4_800], 1_500.0);
+        assert!(off < -70.0, "pitch with speed: {off:.1} dB off the tone");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_compound_clip_at_its_childs_speed_is_mixed_sample_for_sample_as_before() {
+        let (path, inner) = sped_tone("group-plain", 48_000, (4_000_000, 4_000_000), 1.0);
+        let mut draft = grouped_at(inner, (2_000_000, 2_000_000), 1.0);
+        for reverse in [false, true] {
+            draft.tracks[0].segments[0].reverse = reverse;
+            let followed = followed_in_windows(&draft, 0, 2_000_000, 33_333);
+            let alone = mixed_in_windows(&draft, 0, 2_000_000, 33_333);
+            assert!(followed == alone, "reverse {reverse}");
+        }
+        // And a file clip in no compound clip is untouched by the keeping.
+        let (path_file, plain) = sped_tone("group-none", 48_000, (2_000_000, 3_000_000), 1.5);
+        let followed = followed_in_windows(&plain, 0, 2_000_000, 33_333);
+        assert!(followed == mixed_in_windows(&plain, 0, 2_000_000, 33_333));
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&path_file);
     }
 
     #[test]

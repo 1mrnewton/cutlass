@@ -266,7 +266,37 @@ impl Sps {
             .is_some_and(|max_fs| macroblocks_fit(width_mbs, height_mbs, max_fs));
         named || frame_within_levels(width_mbs, height_mbs)
     }
+
+    /// `MaxDpbFrames` of the highest level for this size, clause A.3.1: the
+    /// pictures a decoder is asked to hold at most.
+    pub(crate) fn dpb_frames(&self) -> usize {
+        (MAX_DPB_MBS / self.mb_width.saturating_mul(self.mb_height).max(1)).clamp(1, 16)
+    }
+
+    /// Whether the references named are more than any level holds at this
+    /// size and would take more than [`REFERENCE_BYTES`]. Encoders do name
+    /// sixteen at 7680×4320, where the levels hold five, and those are
+    /// decoded all the same up to 10-bit 4:2:2.
+    pub(crate) fn references_too_large(&self) -> bool {
+        let refs = self.max_num_ref_frames as usize;
+        let samples = self.mb_width.saturating_mul(self.mb_height)
+            * 128
+            * match self.chroma {
+                2 => 4,
+                3 => 6,
+                _ => 3,
+            };
+        let bytes = if self.bit_depth > 8 { 2 } else { 1 };
+        refs > self.dpb_frames()
+            && samples.saturating_mul(bytes).saturating_mul(refs) > REFERENCE_BYTES
+    }
 }
+
+/// `MaxDpbMbs` of the highest level in Table A-1.
+const MAX_DPB_MBS: usize = 696_320;
+/// Bytes of samples in the references of a stream that names more of them
+/// than any level holds.
+const REFERENCE_BYTES: usize = 1 << 31;
 
 struct Level {
     idc: u8,
@@ -750,6 +780,11 @@ fn parse_sequence(rbsp: &[u8], subset: bool) -> Result<Sps, CodecError> {
     if !sps.within_level() {
         return Err(CodecError::Limit {
             what: "picture size",
+        });
+    }
+    if sps.references_too_large() {
+        return Err(CodecError::Limit {
+            what: "reference frames",
         });
     }
     sps.visible()?;

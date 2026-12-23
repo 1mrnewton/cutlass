@@ -4912,7 +4912,8 @@ fn new_frame<S: Sample>(
     };
     let (unit_x, unit_y) = sps.crop_unit();
     let reorder = if sps.max_reorder > 0 {
-        sps.max_reorder as usize
+        // Clause E.2.1: no more than the level's picture memory holds.
+        (sps.max_reorder as usize).min(sps.dpb_frames())
     } else if sps.max_num_ref_frames > 1 {
         1
     } else {
@@ -8211,6 +8212,23 @@ mod tests {
         let held = pushed as usize - shown;
         assert!(held <= 16, "{held} pictures are held for reordering");
         assert_eq!(decoder.drain().unwrap().len(), held);
+        // The levels hold five pictures of the largest size, not sixteen.
+        for (mbs, waiting) in [((372, 374), 5), ((256, 135), 16)] {
+            let mut sps = type1_sps(&[], 0, 0);
+            (sps.mb_width, sps.mb_height) = mbs;
+            (sps.width, sps.height) = (mbs.0 as u32 * 16, mbs.1 as u32 * 16);
+            sps.max_reorder = 16;
+            let frame = super::new_frame::<u8>(
+                &sps,
+                &p_header(1, 1, Vec::new()),
+                (0, false),
+                &Packet::video(vec![1], 0, 1, 30, false),
+                (false, false),
+                None,
+            )
+            .unwrap();
+            assert_eq!(frame.reorder, waiting);
+        }
     }
 
     #[test]

@@ -155,6 +155,35 @@ fn a_picture_past_every_level_is_refused() {
     }
 }
 
+/// The levels hold five pictures of the largest size, and a file of 140 KB
+/// that named sixteen, waiting for as many again, took 4.5 GB. Files that
+/// encoders make name sixteen too, so only what is far larger is refused.
+#[test]
+fn a_picture_past_every_level_asks_for_no_more_memory_than_real_ones() {
+    let parsed = |mb_w, mb_h| parse_sps(&sps(62, mb_w, mb_h, true)).expect("sps");
+    assert_eq!(parsed(372, 374).dpb_frames(), 5);
+    assert_eq!(parsed(480, 270).dpb_frames(), 5);
+    assert_eq!(parsed(256, 170).dpb_frames(), 16);
+    assert_eq!(parsed(1, 1).dpb_frames(), 16);
+    let refused = |(mb_w, mb_h), chroma, bit_depth, refs| {
+        let mut sps = parsed(mb_w, mb_h);
+        sps.chroma = chroma;
+        sps.bit_depth = bit_depth;
+        sps.max_num_ref_frames = refs;
+        sps.references_too_large()
+    };
+    let (largest, eight_k, four_k) = ((372, 374), (480, 270), (256, 135));
+    // What a level allows, in any format.
+    assert!(!refused(largest, 3, 14, 5));
+    assert!(!refused(four_k, 3, 14, 16));
+    // What encoders write past it.
+    assert!(!refused(eight_k, 1, 10, 16));
+    assert!(!refused(eight_k, 2, 10, 16));
+    // Twice that.
+    assert!(refused(largest, 3, 14, 16));
+    assert!(refused(eight_k, 3, 10, 16));
+}
+
 fn stream(rbsp: &[u8], mbs: u32) -> Vec<u8> {
     let mut out = annex_b_nal(3, 7, rbsp);
     out.extend(annex_b_nal(3, 8, &pps()));

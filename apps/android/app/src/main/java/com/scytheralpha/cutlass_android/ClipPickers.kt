@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -45,21 +46,21 @@ internal fun rememberClipPickers(model: EditorModel): (Pick) -> Unit {
     }
 }
 
-/** Copy the one picked item out, hand its path to `use`, then drop the copy. */
+/** Copy the one picked item out, hand the copy to `use`, then drop what is left of it. */
 private fun takeOne(
     context: Context,
     model: EditorModel,
     scope: CoroutineScope,
     uri: Uri?,
-    use: (String) -> Unit,
+    use: (File) -> Unit,
 ) {
     if (uri == null) return
     model.beginImport()
     scope.launch {
         val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
         copy.onSuccess { file ->
-            use(file.path)
-            // Rust reads the copy once the edit runs: drop it after.
+            use(file)
+            // The edit moves the copy into the project: drop its folder after.
             model.afterEdits { file.parentFile?.deleteRecursively() }
         }.onFailure { model.show(it) }
         model.endImport()

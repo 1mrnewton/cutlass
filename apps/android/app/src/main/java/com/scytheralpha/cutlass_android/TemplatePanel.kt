@@ -84,14 +84,14 @@ fun EditorModel.templateView(clip: String): TemplateView? =
 fun EditorModel.templatePoster(clip: String, slot: String): ImageBitmap? =
     reading("templatePoster:$clip:$slot", fallback = null) { it.templatePoster(clip, slot, 160u)?.bitmap() }
 
-fun EditorModel.fillTemplateSlot(clip: String, slot: String, path: String) =
-    edit { it.fillTemplateSlot(clip, slot, path) }
+fun EditorModel.fillTemplateSlot(clip: String, slot: String, scratch: File) =
+    edit { it.movedIn(scratch) { path -> it.fillTemplateSlot(clip, slot, path) } }
 
 fun EditorModel.setTemplateText(clip: String, text: String, words: String) =
     edit { it.setTemplateText(clip, text, words) }
 
-fun EditorModel.setTemplateMusic(clip: String, path: String) =
-    edit { it.setTemplateMusic(clip, path) }
+fun EditorModel.setTemplateMusic(clip: String, scratch: File) =
+    edit { it.movedIn(scratch) { path -> it.setTemplateMusic(clip, path) } }
 
 fun EditorModel.setTemplateMusicVolume(clip: String, volume: Double) =
     edit { it.setTemplateMusicVolume(clip, volume) }
@@ -123,14 +123,14 @@ private fun usePicked(
     scope: CoroutineScope,
     uri: Uri?,
     copies: MutableList<File>,
-    use: (String) -> Unit,
+    use: (File) -> Unit,
 ) {
     uri ?: return
     scope.launch {
         val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
         copy.onSuccess { file ->
             file.parentFile?.let(copies::add)
-            use(file.path)
+            use(file)
         }.onFailure { model.show(it) }
     }
 }

@@ -147,4 +147,29 @@ class ImportMoveTest {
         assertTrue("the copy writes the file again (${copied.first} bytes)", copied.first >= size)
         assertTrue("the move writes none of the file again (${moved.first} bytes)", moved.first < size / 8)
     }
+
+    /**
+     * Rust runs one call at a time, and letting go of the preview as the app
+     * is left waits for the one running: a copy of a large file there held
+     * the screen.
+     */
+    @Test
+    fun replacing_a_clips_media_writes_none_of_the_picked_file_again() {
+        val size = 32 shl 20
+        cost(size) { file -> model.importScratch(file) }
+        val clip = model.lanes.flatMap { it.clips }.single()
+        compose.runOnUiThread { model.selectedClip = clip.id }
+        val picked = scratch("other.wav")
+        sound(picked, size)
+        val was = inode(picked)
+        settle()
+        val before = written()
+        compose.runOnUiThread { model.replaceSelected(picked) }
+        settle()
+        val wrote = written().first - before.first
+        Log.i("cutlass-import", "REPLACE with $size bytes wrote $wrote bytes")
+        assertEquals("the clip plays the very file that was picked", "other.wav", inProject(was)?.name)
+        assertTrue("the replace writes none of the file again ($wrote bytes)", wrote < size / 8)
+        picked.parentFile?.deleteRecursively()
+    }
 }

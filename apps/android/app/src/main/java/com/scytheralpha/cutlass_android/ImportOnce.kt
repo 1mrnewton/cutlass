@@ -40,6 +40,25 @@ internal fun EditorInterface.importMoved(scratch: File): String {
     return import(scratch.path)
 }
 
+/**
+ * Hand `scratch`, a file made only for this call, to `use` from inside the
+ * project: Rust then uses the file where it lies. It would otherwise copy it
+ * on the one thread every call to the editor waits for, and with a large
+ * video the screen froze when the app was left in the middle of the copy, as
+ * letting go of the preview waits too. A file that cannot be moved is handed
+ * over where it is and copied. A file `use` refuses is removed again.
+ */
+internal fun <T> EditorInterface.movedIn(scratch: File, use: (String) -> T): T {
+    val place = runCatching { File(libraryDestination(scratch.name)) }.getOrNull()
+    if (place == null || !moved(scratch, place)) return use(scratch.path)
+    return try {
+        use(place.path)
+    } catch (error: Throwable) {
+        place.delete()
+        throw error
+    }
+}
+
 /** Move `file` to `place`, which must be free. False, with `file` still there, when it could not be. */
 private fun moved(file: File, place: File): Boolean = try {
     // No REPLACE_EXISTING: a place taken in between is not written over.

@@ -84,6 +84,36 @@ class ImportOnceTest {
     }
 
     @Test
+    fun a_file_for_a_clip_or_a_template_place_is_handed_over_from_inside_the_project() {
+        val file = scratch("clip.mp4", byteArrayOf(1, 2, 3))
+        val was = inode(file)
+        val place = File(resources, "clip.mp4")
+        assertEquals("done", editor { place.path }.movedIn(file) { path -> "done".also { calls += path } })
+        assertEquals(listOf(place.path), calls)
+        assertFalse(file.exists())
+        assertEquals("the same file, moved", was, inode(place))
+    }
+
+    @Test
+    fun a_file_rust_refuses_is_not_left_in_the_project() {
+        val file = scratch("notes.mp4", byteArrayOf(1, 2, 3))
+        val place = File(resources, "notes.mp4")
+        val refused = runCatching {
+            editor { place.path }.movedIn(file) { throw IllegalStateException("not a movie") }
+        }
+        assertEquals("not a movie", refused.exceptionOrNull()?.message)
+        assertFalse(place.exists())
+    }
+
+    @Test
+    fun a_file_that_cannot_be_moved_is_handed_over_where_it_is() {
+        val file = scratch(".hidden.mp4", byteArrayOf(1, 2, 3))
+        editor { null }.movedIn(file) { path -> calls += path }
+        assertEquals(listOf(file.path), calls)
+        assertTrue("left for the copy to read", file.exists())
+    }
+
+    @Test
     fun a_picked_item_is_written_out_in_megabyte_pieces() {
         // 4 MiB: 512 reads and 512 writes at the 8 KiB default.
         val bytes = ByteArray(4 shl 20) { (it * 31).toByte() }

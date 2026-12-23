@@ -127,6 +127,9 @@ pub struct ModelFrame {
     pub pose: cutlass_glb::Pose,
     pub view: ModelView,
     pub light: crate::ModelRig,
+    /// How high in the model's own space the ground its soft shadow lies on
+    /// is; `None` for a model with no shadow.
+    pub ground: Option<f64>,
 }
 
 impl PartialEq for ModelFrame {
@@ -135,6 +138,7 @@ impl PartialEq for ModelFrame {
         Arc::ptr_eq(&self.model, &other.model)
             && self.view == other.view
             && self.light == other.light
+            && self.ground == other.ground
             && self.pose == other.pose
     }
 }
@@ -147,6 +151,7 @@ impl std::fmt::Debug for ModelFrame {
             .field("model", &self.model.id())
             .field("view", &self.view)
             .field("light", &self.light)
+            .field("ground", &self.ground)
             .finish_non_exhaustive()
     }
 }
@@ -592,6 +597,21 @@ impl GpuLayer {
         match self.source {
             GpuSource::Edge(edge) => Self {
                 source: GpuSource::Edge(edge.unlit()),
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    /// This layer as a clip's subject, what a body effect goes round: a 3D
+    /// model without the shadow it lays on the ground.
+    pub(crate) fn unshadowed(self) -> Self {
+        match self.source {
+            GpuSource::Model(frame) if frame.ground.is_some() => Self {
+                source: GpuSource::Model(Arc::new(ModelFrame {
+                    ground: None,
+                    ..ModelFrame::clone(&frame)
+                })),
                 ..self
             },
             _ => self,

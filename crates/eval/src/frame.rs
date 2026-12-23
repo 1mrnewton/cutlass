@@ -385,8 +385,10 @@ fn gpu_layers(
                 Paint::Video(placed) => placed.subject_gpu(time).zip(placed.frame_gpu(time)),
                 // A title or a colour has no frame edge to cut a subject:
                 // the whole canvas is its frame.
-                _ => GpuLayer::whole_frame(extent.width, extent.height)
-                    .map(|frame| (drawn.clone(), vec![frame])),
+                _ => GpuLayer::whole_frame(extent.width, extent.height).map(|frame| {
+                    let body = drawn.iter().cloned().map(GpuLayer::unshadowed);
+                    (body.collect(), vec![frame])
+                }),
             })
             .flatten()
             .map(|(mut subject, frame)| {
@@ -956,6 +958,8 @@ enum Paint<'a> {
 /// A clip in a transition: both sides and the moment, mixed on the GPU when
 /// the frame is drawn there and on the CPU when it is composed.
 struct Mixed {
+    /// The covering clip's [`Ordered::depth_row`], where only its paint knew.
+    depth: Option<[f64; 3]>,
     moment: crate::transition::Moment,
     /// What each side had of its clip's own work before the mix.
     done: Done,
@@ -1029,7 +1033,8 @@ impl Ordered<'_> {
             Paint::Lottie(lottie) => lottie.depth_row(),
             Paint::Nest(nested) => nested.depth_row(),
             Paint::Model(model) => Some(model.depth_row()),
-            Paint::Solid(_) | Paint::Mixed(_) => None,
+            Paint::Mixed(mixed) => mixed.depth,
+            Paint::Solid(_) => None,
         }
     }
 
@@ -1120,7 +1125,14 @@ fn apply_transitions(
         let Some(sides) = sides_of(outgoing, incoming, extent) else {
             continue;
         };
+        // A 3D model is as far away as its posed middle, which only its
+        // paint knows: without it its focus would jump as the mix starts.
+        let depth = match &layers[index].paint {
+            Paint::Model(model) => Some(model.depth_row()),
+            _ => None,
+        };
         layers[index].paint = Paint::Mixed(Mixed {
+            depth,
             moment,
             done,
             sides,

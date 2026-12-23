@@ -383,3 +383,53 @@ fn fs_blend(in: Point, @builtin(front_facing) front: bool) -> @location(0) vec4<
     let alpha = clamp(color.a, 0.0, 1.0);
     return vec4<f32>(lit(in, color.rgb, front) * alpha, alpha);
 }
+
+// The model from straight below, for the shadow it lays on the ground (see
+// `model_ground.wgsl`). `part.place` takes a point to where it is on the
+// shadow's square, and how high it is in the model's box, 0 to 1; the lowest
+// surface is the nearest. `view.clip.xy` makes of that its height over the
+// ground, in texels of the square.
+@vertex
+fn vs_under(file: Vertex, @builtin(vertex_index) index: u32) -> Point {
+    let own = index - part.joints.w;
+    let vertex = jointed(morphed(file, own), own);
+    let at = vec4<f32>(vertex.position, 1.0);
+    let seen = vec3<f32>(dot(part.place[0], at), dot(part.place[1], at), dot(part.place[2], at));
+    var out: Point;
+    out.position = vec4<f32>(seen.xy, 0.99 - 0.98 * clamp(seen.z, 0.0, 1.0), 1.0);
+    out.seen = seen;
+    out.normal = vertex.normal.xyz;
+    out.tangent = vertex.tangent;
+    out.uv = vertex.uv;
+    out.color = vertex.color * look.color;
+    return out;
+}
+
+// As much of the ground as a surface covers, and that times its height.
+fn hides(in: Point, much: f32) -> vec4<f32> {
+    let high = max(in.seen.z * view.clip.x + view.clip.y, 0.0);
+    return vec4<f32>(much, much * high, 0.0, much);
+}
+
+@fragment
+fn fs_under_solid(in: Point) -> @location(0) vec4<f32> {
+    return hides(in, 1.0);
+}
+
+@fragment
+fn fs_under_mask(in: Point) -> Masked {
+    let count = covered(surface(in).a, look.kind.z);
+    if count == 0u {
+        discard;
+    }
+    var masks = array<u32, 5>(0u, 1u, 9u, 11u, 15u);
+    var out: Masked;
+    out.color = hides(in, 1.0);
+    out.samples = masks[count];
+    return out;
+}
+
+@fragment
+fn fs_under_blend(in: Point) -> @location(0) vec4<f32> {
+    return hides(in, clamp(surface(in).a, 0.0, 1.0));
+}

@@ -17,6 +17,9 @@
 //! The light on a surface is all from the room the model stands in; see
 //! [`crate::model_room`].
 //!
+//! A clip can ask for a soft shadow on the ground; see
+//! [`crate::model_ground`].
+//!
 //! There is no CPU twin. A device that cannot draw this way says so with
 //! [`RenderError::Model`].
 
@@ -31,6 +34,7 @@ use cutlass_glb::{
 use wgpu::util::DeviceExt as _;
 
 use crate::model_bend::{Moving, Shown, Still};
+use crate::model_ground::{Ground, Lie};
 use crate::model_room::Rooms;
 use crate::model_store::{Kept, Part};
 use crate::pool::{Bind, Pool, TextureKey};
@@ -41,7 +45,7 @@ const FINAL: &str = include_str!("../shaders/model_final.wgsl");
 const MIPS: &str = include_str!("../shaders/model_mips.wgsl");
 
 pub(crate) const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Colours, and plain numbers.
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -134,6 +138,7 @@ pub(crate) struct Meshes {
     /// One for each of [`Holds::ALL`].
     mips: [wgpu::RenderPipeline; 3],
     pub(crate) rooms: Rooms,
+    ground: Ground,
     frame_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     /// One texture: what the last pass and the smaller copies read.
@@ -177,7 +182,7 @@ pub(crate) fn watched<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Res
     }
 }
 
-fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -187,6 +192,22 @@ fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
             multisampled: false,
         },
         count: None,
+    }
+}
+
+/// How a vertex of `VERTEX` bytes is read.
+pub(crate) fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Snorm16x4,
+        2 => Float32x4,
+        3 => Unorm16x4,
+        4 => Snorm16x4
+    ];
+    wgpu::VertexBufferLayout {
+        array_stride: VERTEX,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRIBUTES,
     }
 }
 
@@ -398,17 +419,7 @@ impl Meshes {
                         module: &shader,
                         entry_point: Some("vs"),
                         compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        buffers: &[Some(wgpu::VertexBufferLayout {
-                            array_stride: VERTEX,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &wgpu::vertex_attr_array![
-                                0 => Float32x3,
-                                1 => Snorm16x4,
-                                2 => Float32x4,
-                                3 => Unorm16x4,
-                                4 => Snorm16x4
-                            ],
-                        })],
+                        buffers: &[Some(vertex_layout())],
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &shader,
@@ -453,6 +464,7 @@ impl Meshes {
             surface("fs_mask", false),
             surface("fs_blend", true),
         );
+        let ground = Ground::new(device, &shader, [&frame_layout, &material_layout], samples);
         let reads = pipeline_layout(
             device,
             "cutlass-render model picture",
@@ -484,6 +496,7 @@ impl Meshes {
             last,
             mips,
             rooms,
+            ground,
             frame_layout,
             material_layout,
             picture_layout,
@@ -717,10 +730,20 @@ impl Meshes {
         (target, size): (&wgpu::TextureView, (u32, u32)),
     ) -> Result<(), RenderError> {
         let mut moving = Moving::default();
-        let (view, [solid, masked, blended]) = match near_plane(frame) {
+        let lie = Lie::of(frame);
+        let near = near_plane(frame, lie.as_ref());
+        let lie = lie.zip(near);
+        let mut under: [Vec<Drawn<'_>>; 3] = Default::default();
+        let (view, [solid, masked, blended]) = match near {
             Some(near) => {
                 moving = Moving::of(&frame.pose);
-                (view_bytes(frame, near), arranged(frame, kept, &mut moving)?)
+                let seen = arranged(frame, &frame.view, kept, &mut moving)?;
+                if let Some((lie, _)) = &lie {
+                    under = arranged(frame, &lie.under, kept, &mut moving)?;
+                    // Of two see-through ones the lower goes over the higher.
+                    under[2].reverse();
+                }
+                (view_bytes(frame, near), seen)
             }
             None => (vec![0; VIEW as usize], Default::default()),
         };
@@ -729,9 +752,11 @@ impl Meshes {
         let step = PART.next_multiple_of(u64::from(
             device.limits().min_uniform_buffer_offset_alignment.max(1),
         ));
-        let count = solid.len() + masked.len() + blended.len();
+        let seen = solid.len() + masked.len() + blended.len();
+        let count = seen + under.iter().map(Vec::len).sum::<usize>();
         let mut records = Vec::with_capacity(count.max(1) * step as usize);
-        for part in solid.iter().chain(&masked).chain(&blended) {
+        let all = solid.iter().chain(&masked).chain(&blended);
+        for part in all.chain(under.iter().flatten()) {
             records.extend_from_slice(&part.record);
             records.resize(records.len().next_multiple_of(step as usize), 0);
         }
@@ -751,17 +776,52 @@ impl Meshes {
         );
         let moving = moving.texture(pool, device, queue)?;
         let window = wgpu::BufferSize::new(PART).unwrap_or(wgpu::BufferSize::MIN);
-        let shared = pool.group(
-            device,
-            "cutlass-render model frame",
-            &self.frame_layout,
-            &[
-                (0, Bind::Buffer(&view)),
-                (1, Bind::Window(&parts, window)),
-                (2, Bind::View(&kept.still)),
-                (3, Bind::View(moving.as_ref().unwrap_or(&kept.still))),
-            ],
-        );
+        let sharing = |view: &wgpu::Buffer| {
+            pool.group(
+                device,
+                "cutlass-render model frame",
+                &self.frame_layout,
+                &[
+                    (0, Bind::Buffer(view)),
+                    (1, Bind::Window(&parts, window)),
+                    (2, Bind::View(&kept.still)),
+                    (3, Bind::View(moving.as_ref().unwrap_or(&kept.still))),
+                ],
+            )
+        };
+        let shared = sharing(&view);
+        let shadow = lie.map(|(lie, near)| {
+            let view = pool.uniform(
+                device,
+                queue,
+                "cutlass-render model view",
+                VIEW,
+                &lie.view_bytes(VIEW as usize),
+            );
+            let shared = sharing(&view);
+            let place = (device, queue, pool.as_ref());
+            self.ground
+                .shade(place, encoder, &lie, (frame, near), |pass| {
+                    pass.set_vertex_buffer(0, kept.vertices.slice(..));
+                    pass.set_index_buffer(kept.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    // Their records come after those of the parts seen.
+                    let mut at = seen as u32 * step as u32;
+                    for (pipeline, parts) in self.ground.under.iter().zip(&under) {
+                        pass.set_pipeline(pipeline);
+                        for drawn in parts {
+                            pass.set_bind_group(0, &shared, &[at]);
+                            at += step as u32;
+                            let part = drawn.part;
+                            let Some(material) = kept.materials.get(part.material) else {
+                                continue;
+                            };
+                            pass.set_bind_group(1, material, &[]);
+                            let corners = part.first..part.first + part.count;
+                            pass.draw_indexed(corners, part.base, 0..1);
+                        }
+                    }
+                })
+        });
 
         let [samples, depth, light] = self.pictures(size);
         let samples = pool.attachment(device, "cutlass-render model samples", samples);
@@ -795,7 +855,10 @@ impl Meshes {
             pass.set_bind_group(2, room, &[]);
             pass.set_index_buffer(kept.indices.slice(..), wgpu::IndexFormat::Uint32);
             let mut at = 0_u32;
-            let mut paint = |surface: &Surface, parts: &[Drawn<'_>], see_through: bool| {
+            let mut paint = |pass: &mut wgpu::RenderPass<'_>,
+                             surface: &Surface,
+                             parts: &[Drawn<'_>],
+                             see_through: bool| {
                 for drawn in parts {
                     pass.set_bind_group(0, &shared, &[at]);
                     at += step as u32;
@@ -810,9 +873,13 @@ impl Meshes {
                     }
                 }
             };
-            paint(&self.solid, &solid, false);
-            paint(&self.masked, &masked, false);
-            paint(&self.blended, &blended, true);
+            paint(&mut pass, &self.solid, &solid, false);
+            paint(&mut pass, &self.masked, &masked, false);
+            // Glass over the ground shows the shadow through it.
+            if let Some(shadow) = &shadow {
+                self.ground.lay(&mut pass, shadow);
+            }
+            paint(&mut pass, &self.blended, &blended, true);
         }
         let reads = pool.group(
             device,
@@ -846,9 +913,10 @@ impl Drawn<'_> {
     }
 }
 
-/// The distance ahead of the camera that nothing nearer is drawn at. `None`
-/// when all of the model is behind the camera.
-fn near_plane(frame: &ModelFrame) -> Option<f64> {
+/// The distance ahead of the camera that nothing nearer is drawn at, for the
+/// model and its shadow, if it has one. `None` when all of the model is
+/// behind the camera.
+fn near_plane(frame: &ModelFrame, shadow: Option<&Lie>) -> Option<f64> {
     let (min, max) = (frame.pose.bounds.min, frame.pose.bounds.max);
     let (mut nearest, mut farthest) = (f64::INFINITY, 0.0_f64);
     for corner in 0..8 {
@@ -862,6 +930,12 @@ fn near_plane(frame: &ModelFrame) -> Option<f64> {
         }
         nearest = nearest.min(ahead);
         farthest = farthest.max(ahead);
+    }
+    if farthest > 0.0 {
+        for ahead in shadow.into_iter().flat_map(Lie::ahead) {
+            nearest = nearest.min(ahead);
+            farthest = farthest.max(ahead);
+        }
     }
     // Well short of the box, which depth without a far end can afford.
     let near = (nearest / 2.0).max(farthest * 1e-4);
@@ -908,11 +982,12 @@ fn view_bytes(frame: &ModelFrame, near: f64) -> Vec<u8> {
     bytes
 }
 
-/// The parts this frame draws: solid, cut out, and see-through, the last
+/// The parts this frame draws as `view` sees them: solid, cut out, and see-through, the last
 /// from the farthest to the nearest. What bends them goes to `moving`,
 /// which has the pose's joints.
 fn arranged<'a>(
     frame: &'a ModelFrame,
+    view: &ModelView,
     kept: &'a Kept,
     moving: &mut Moving,
 ) -> Result<[Vec<Drawn<'a>>; 3], RenderError> {
@@ -920,7 +995,7 @@ fn arranged<'a>(
     let pose = &frame.pose;
     let mut lists: [Vec<Drawn<'a>>; 3] = Default::default();
     // What joints move is in the model's space already.
-    let whole = Placed::new(&frame.view, &IDENTITY);
+    let whole = Placed::new(view, &IDENTITY);
     for (at, &node) in model.draws.iter().enumerate() {
         let (Some(from), Some(place)) = (model.nodes.get(node), frame.pose.nodes.get(node)) else {
             continue;
@@ -939,7 +1014,7 @@ fn arranged<'a>(
         let joints = used
             .and_then(|draw| Some((draw.joints.start, pose.joints.get(draw.joints.clone())?)))
             .filter(|(_, joints)| !joints.is_empty());
-        let own = Placed::new(&frame.view, place);
+        let own = Placed::new(view, place);
         for part in parts {
             let (placed, start, joints) = match joints {
                 Some((start, joints)) if part.bend.has_joints() => {
@@ -1048,7 +1123,7 @@ fn placed(view: &ModelView, node: &[f32; 16]) -> [[f64; 4]; 3] {
 
 /// Rows that turn a normal as `place` turns the surface it stands on, and
 /// whether `place` mirrors the surface.
-fn turned(place: &[[f64; 4]; 3]) -> ([[f64; 3]; 3], bool) {
+pub(crate) fn turned(place: &[[f64; 4]; 3]) -> ([[f64; 3]; 3], bool) {
     let [a, b, c] = place.map(|row| [row[0], row[1], row[2]]);
     let cross = |a: [f64; 3], b: [f64; 3]| {
         [

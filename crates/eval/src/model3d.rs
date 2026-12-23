@@ -110,6 +110,20 @@ fn light_of(look: &ModelLook) -> ModelRig {
     )
 }
 
+/// How high in the space of a model that is `rest` tall at rest the ground
+/// under it is, as it stands in `pose`. The ground is where the file's own
+/// pose stands, so a jump leaves it and comes back to it. An animation that
+/// goes clearly lower takes the ground along: [`Pose::bounds`] may be a
+/// little larger than the model, so a small step down is not one.
+fn ground_under(rest: &cutlass_glb::Bounds, pose: &cutlass_glb::Bounds) -> f64 {
+    let (foot, top) = (f64::from(rest.min[1]), f64::from(rest.max[1]));
+    let tall = top - foot;
+    let level = foot.min(f64::from(pose.min[1]) + 0.08 * tall);
+    // A hair under it, so a sole flat on the ground is not lost in it.
+    let widest = [0, 2].map(|axis| f64::from(rest.max[axis]) - f64::from(rest.min[axis]));
+    level - 0.002 * tall.max(widest[0]).max(widest[1])
+}
+
 /// `segment`, a clip of `draft`, at `time` as `model` in `pose`, on a canvas
 /// this size. The model fits the card of a `picture` wide and tall picture,
 /// as a photo that size would lie, moves with the clip's keyframes, its
@@ -127,7 +141,11 @@ pub fn model_layer(
 ) -> Option<GpuLayer> {
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
     let plain = ModelLook::default();
-    let light = light_of(segment.model.as_ref().unwrap_or(&plain));
+    let look = segment.model.as_ref().unwrap_or(&plain);
+    let light = light_of(look);
+    let ground = look
+        .shadow
+        .then(|| ground_under(&model.bounds, &pose.bounds));
     let transform = model_transform(draft, time, &clip, &uniform, canvas)?;
     if transform.omitted() {
         return None;
@@ -139,6 +157,7 @@ pub fn model_layer(
             pose,
             view,
             light,
+            ground,
         })),
         placement: Placement {
             opacity: f64::from(transform.opacity()) / 255.0,

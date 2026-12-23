@@ -1051,7 +1051,20 @@ pub(crate) fn drawn_box(drawn: &[GpuLayer], width: u32, height: u32) -> [f64; 4]
     let (w, h) = (f64::from(width), f64::from(height));
     let whole = [0.0, 0.0, w, h];
     let mut found: Option<[f64; 4]> = None;
+    let mut add = |x: f64, y: f64| {
+        let next = found.map_or([x, y, x, y], |[left, top, right, bottom]| {
+            [left.min(x), top.min(y), right.max(x), bottom.max(y)]
+        });
+        found = Some(next);
+    };
     for layer in drawn {
+        if let GpuSource::Model(frame) = &layer.source {
+            let Some(corners) = model_corners(frame) else {
+                return whole;
+            };
+            corners.into_iter().for_each(|(x, y)| add(x, y));
+            continue;
+        }
         let placed = matches!(
             layer.source,
             GpuSource::Rgba(_) | GpuSource::Yuv { .. } | GpuSource::Vector(_)
@@ -1070,10 +1083,7 @@ pub(crate) fn drawn_box(drawn: &[GpuLayer], width: u32, height: u32) -> [f64; 4]
             let Some((x, y)) = back.apply(u, v) else {
                 return whole;
             };
-            let next = found.map_or([x, y, x, y], |[left, top, right, bottom]| {
-                [left.min(x), top.min(y), right.max(x), bottom.max(y)]
-            });
-            found = Some(next);
+            add(x, y);
         }
     }
     match found {
@@ -1087,6 +1097,26 @@ pub(crate) fn drawn_box(drawn: &[GpuLayer], width: u32, height: u32) -> [f64; 4]
         }
         None => whole,
     }
+}
+
+/// Where the corners of the box round a posed model are drawn: all of the
+/// model is between them, its shadow not. `None` when one is not ahead of
+/// the camera, so that nothing bounds what is seen.
+fn model_corners(frame: &crate::ModelFrame) -> Option<[(f64, f64); 8]> {
+    let bounds = &frame.pose.bounds;
+    let mut corners = [(0.0, 0.0); 8];
+    for (corner, place) in corners.iter_mut().enumerate() {
+        let point = [0, 1, 2].map(|axis| {
+            let side = if corner >> axis & 1 == 0 {
+                bounds.min
+            } else {
+                bounds.max
+            };
+            f64::from(side[axis])
+        });
+        *place = frame.view.project(point)?;
+    }
+    Some(corners)
 }
 
 /// The places of a dissolve's `size`, `x`, `y`, `stretch` and `angle`

@@ -10,7 +10,7 @@
 //! the model's animation in seconds, or `times=` with several, a row for
 //! each; `play=` with the animation's number or `none`; the turns, each a
 //! tilt and a turn in degrees; `size=` with the clip's scale; `light=` with presets, or `all`, a row for each; `dial=` with
-//! the light's angle and height; and `ground=` with `grey`, `white`, `black`
+//! the light's angle and height; `shadow` for one on the ground; and `ground=` with `grey`, `white`, `black`
 //! or a file of raw RGBA bytes the size of one picture.
 
 #![allow(clippy::print_stdout)]
@@ -35,14 +35,19 @@ fn main() -> Result<(), Failure> {
     let mut file = || {
         args.next()
             .map(PathBuf::from)
-            .ok_or("usage: model_sheet <in.glb> <out.png> [WxH] [seconds] [times=] [play=] [tilt,turn ...] [size=] [light=] [dial=] [ground=]")
+            .ok_or("usage: model_sheet <in.glb> <out.png> [WxH] [seconds] [times=] [play=] [tilt,turn ...] [size=] [light=] [dial=] [shadow] [ground=]")
     };
     let (from, to) = (file()?, file()?);
     let (mut size, mut times, mut turns) = ((640_u32, 480_u32), vec![0.0], Vec::new());
     let (mut play, mut scale) = (Play::First, 1.0);
     let mut lights = vec![MODEL_LIGHTS[0].id.to_owned()];
     let (mut dial, mut ground) = ((0.0, 0.0), "grey".to_owned());
+    let mut shadow = false;
     for arg in args {
+        if arg == "shadow" {
+            shadow = true;
+            continue;
+        }
         if let Some(names) = arg.strip_prefix("light=") {
             lights = match names {
                 "all" => MODEL_LIGHTS.map(|light| light.id.to_owned()).to_vec(),
@@ -109,6 +114,7 @@ fn main() -> Result<(), Failure> {
             light: light.clone(),
             light_angle: dial.0,
             light_height: dial.1,
+            shadow,
             ..ModelLook::default()
         });
         let pose = model.pose(seconds, play, true);

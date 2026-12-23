@@ -55,7 +55,7 @@ pub use json::{JsonLimit, parse_draft, write_draft};
 pub use matte::{MatteKey, find_matte, matte_file, remove_mattes_but};
 pub use projects::{
     ListedProject, create_project, create_project_sized, delete_project, duplicate_project,
-    list_projects, listed_project, rename_project, saved_at,
+    list_projects, list_projects_again, listed_project, rename_project, saved_at,
 };
 pub use proxies::ProjectProxies;
 pub use reframe::{

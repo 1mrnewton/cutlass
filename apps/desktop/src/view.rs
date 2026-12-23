@@ -563,7 +563,7 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         projects_home(shell, ui, view, full, parent);
         job_strip(shell, ui, full);
     } else {
-        view.listed.clear();
+        // Home looks at once on the way back, and reads what was saved.
         view.listed_stamp.clear();
         let sizes = sizes(shell, full.size());
         project_bar(shell, ui, view, full, sizes.head, parent);
@@ -933,8 +933,8 @@ fn projects_home(
 const PROJECTS_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The projects under the projects folder and the recent ones elsewhere.
-/// Each is read again only when a check, once a second, finds a project
-/// added, removed, renamed or saved; between, the last reading is kept.
+/// A check, once a second, finds a project added, removed, renamed or saved,
+/// and only that one is read again; the last reading of the rest is kept.
 fn listed_projects(
     shell: &Shell,
     view: &mut ViewState,
@@ -947,7 +947,7 @@ fn listed_projects(
         let root = projects_root(view);
         let stamp = format!("{}|{}", root.display(), directory_stamp(&root));
         if view.listed_stamp != stamp {
-            view.listed = Shell::list_projects(&root);
+            view.listed = Shell::list_projects_again(&root, &view.listed);
             view.listed_stamp = stamp;
         }
         let recent = &shell.settings().recent_projects;
@@ -12668,6 +12668,63 @@ mod tests {
         let painted = painted_text(&output);
         output.textures_delta.clear();
         assert!(painted.lines().any(|line| line == "Project"), "{painted}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Home reads a project again when it was saved, not when another was,
+    /// nor on the way back from one.
+    #[test]
+    fn home_reads_again_only_the_project_that_was_saved() {
+        let root = std::env::temp_dir().join(format!("cutlass-home-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let start = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+        let name = |path: &std::path::Path, name: &str, saved: std::time::SystemTime| {
+            cutlass_store::rename_project(path, name).unwrap();
+            std::fs::File::options()
+                .append(true)
+                .open(path.join("draft_info.json"))
+                .and_then(|file| file.set_modified(saved))
+                .unwrap();
+        };
+        let (one, two) = (
+            Shell::create_project(&root).unwrap(),
+            Shell::create_project(&root).unwrap(),
+        );
+        name(&one, "Quiet", start);
+        name(&two, "Busy", start);
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        let mut view = ViewState::new();
+        view.projects_root = Some(root.clone());
+        let ctx = egui::Context::default();
+        let mut words = |shell: &mut Shell| {
+            view.listed_checked = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            painted_text(&output)
+        };
+        let shows = |painted: &str, name: &str| painted.lines().any(|line| line == name);
+        let painted = words(&mut shell);
+        assert!(shows(&painted, "Quiet") && shows(&painted, "Busy"));
+        // Its words change under the time it had: only a reading sees them.
+        name(&one, "Read", start);
+        name(&two, "Saved", start + std::time::Duration::from_secs(60));
+        let painted = words(&mut shell);
+        assert!(shows(&painted, "Saved"), "{painted}");
+        assert!(shows(&painted, "Quiet"), "{painted}");
+        shell.open_folder(&two).unwrap();
+        words(&mut shell);
+        shell.close_project().unwrap();
+        let painted = words(&mut shell);
+        assert!(shows(&painted, "Saved"), "{painted}");
+        assert!(shows(&painted, "Quiet"), "{painted}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

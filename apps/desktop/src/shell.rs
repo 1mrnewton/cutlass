@@ -1906,6 +1906,12 @@ impl Shell {
         cutlass_store::list_projects(root)
     }
 
+    /// [`Self::list_projects`], reading only what was saved since `kept`.
+    #[must_use]
+    pub fn list_projects_again(root: &Path, kept: &[ListedProject]) -> Vec<ListedProject> {
+        cutlass_store::list_projects_again(root, kept)
+    }
+
     /// Write a new empty project under `root` and return its folder.
     pub fn create_project(root: &Path) -> Result<PathBuf, ShellError> {
         cutlass_store::create_project(root).map_err(ShellError::Store)

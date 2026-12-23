@@ -4,8 +4,10 @@
 //! Each project is a folder under one root. The desktop and the phones list
 //! and create them the same way.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cutlass_model::{Draft, Micros};
@@ -44,8 +46,10 @@ pub fn listed_project(path: &Path) -> Option<ListedProject> {
     if !path.is_dir() {
         return None;
     }
-    let (draft, as_template) = read_card(path)?;
+    // Asked before the reading: a save that lands between the two leaves an
+    // older time on the card, so the next look finds it changed.
     let modified = saved_at(path).unwrap_or(UNIX_EPOCH);
+    let (draft, as_template) = read_card(path)?;
     let name = if draft.name.is_empty() {
         path.file_name()?.to_string_lossy().into_owned()
     } else {
@@ -66,22 +70,76 @@ pub fn listed_project(path: &Path) -> Option<ListedProject> {
 /// is skipped, and a missing root lists nothing.
 #[must_use]
 pub fn list_projects(root: &Path) -> Vec<ListedProject> {
+    list_projects_again(root, &[])
+}
+
+/// [`list_projects`], reading only what was saved since `kept`, an earlier
+/// list, was made: a project in it whose draft file has the same time is
+/// taken from it as it is.
+#[must_use]
+pub fn list_projects_again(root: &Path, kept: &[ListedProject]) -> Vec<ListedProject> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
+    let known: HashMap<&Path, &ListedProject> = kept
+        .iter()
+        .map(|project| (project.path.as_path(), project))
+        .collect();
     let mut projects = Vec::new();
+    let mut unread = Vec::new();
     for entry in entries.flatten() {
-        if let Some(project) = listed_project(&entry.path()) {
-            projects.push(project);
+        let path = entry.path();
+        match known.get(path.as_path()) {
+            Some(project) if saved_at(&path) == Some(project.modified) => {
+                projects.push((*project).clone());
+            }
+            _ => unread.push(path),
         }
     }
+    projects.extend(read_all(&unread));
     projects.sort_by(|left, right| {
         right
             .modified
             .cmp(&left.modified)
             .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.path.cmp(&right.path))
     });
     projects
+}
+
+/// The most projects read side by side. Each holds its draft file while it
+/// is read, so a few large ones do not fill the memory together.
+const READERS: usize = 8;
+
+/// The cards of the folders `paths` that are projects. The window waits for
+/// them at its first frame, so several are read at once.
+fn read_all(paths: &[PathBuf]) -> Vec<ListedProject> {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let readers = cores.min(READERS).min(paths.len());
+    if readers < 2 {
+        return paths
+            .iter()
+            .filter_map(|path| listed_project(path))
+            .collect();
+    }
+    let next = AtomicUsize::new(0);
+    let read = || {
+        let mut found = Vec::new();
+        while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
+            found.extend(listed_project(path));
+        }
+        found
+    };
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (1..readers)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, read).ok())
+            .collect();
+        let mut found = read();
+        for other in others {
+            found.extend(other.join().unwrap_or_default());
+        }
+        found
+    })
 }
 
 /// Write a new empty project under `root` and return its folder.
@@ -324,8 +382,8 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::{
-        create_project, delete_project, duplicate_project, list_projects, listed_project,
-        rename_project, saved_at,
+        create_project, delete_project, duplicate_project, list_projects, list_projects_again,
+        listed_project, rename_project, saved_at,
     };
     use crate::Folder;
 
@@ -465,6 +523,49 @@ mod tests {
         let listed = list_projects(&temp.path);
         assert_eq!(listed[0].path, newer);
         assert_eq!(listed[1].path, older);
+    }
+
+    /// Home looks once a second, and a list of long projects takes a while
+    /// to read: one save reads one project.
+    #[test]
+    fn listing_again_reads_only_what_was_saved_since() {
+        let temp = Temp::new();
+        let name = |path: &std::path::Path, name: &str, saved: SystemTime| {
+            let mut folder = Folder::read(path).unwrap();
+            folder.draft.name = name.to_owned();
+            folder.save(path).unwrap();
+            fs::File::options()
+                .append(true)
+                .open(path.join(crate::folder::DRAFT_FILE))
+                .and_then(|file| file.set_modified(saved))
+                .unwrap();
+        };
+        let names = |listed: &[crate::ListedProject]| -> Vec<String> {
+            listed.iter().map(|project| project.name.clone()).collect()
+        };
+        let start = SystemTime::now() - Duration::from_secs(3_600);
+        let later = start + Duration::from_secs(60);
+        let still = create_project(&temp.path).unwrap();
+        let saved = create_project(&temp.path).unwrap();
+        name(&still, "Still", start);
+        name(&saved, "Before", start - Duration::from_secs(1));
+        let first = list_projects(&temp.path);
+        assert_eq!(names(&first), ["Still", "Before"]);
+
+        // The words change under the same time, which only a reading sees.
+        name(&still, "Read again", start);
+        name(&saved, "After", later);
+        let again = list_projects_again(&temp.path, &first);
+        assert_eq!(names(&again), ["After", "Still"]);
+        assert_eq!(names(&list_projects(&temp.path)), ["After", "Read again"]);
+
+        // One deleted goes, one made comes, and nothing kept is still nothing.
+        delete_project(&still).unwrap();
+        let made = create_project(&temp.path).unwrap();
+        let third = list_projects_again(&temp.path, &again);
+        assert_eq!(third.len(), 2);
+        assert!(third.iter().any(|project| project.path == made));
+        assert!(list_projects_again(&temp.path.join("gone"), &third).is_empty());
     }
 
     #[test]

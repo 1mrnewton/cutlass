@@ -60,5 +60,5 @@ pub use model::{
     Material, Mesh, Model, Morph, Node, Primitive, Sampler, Skin, Target, Texture, TextureUse,
     Track, UvTransform, Wrap,
 };
-pub use pack::{pack, pack_text, pack_within};
+pub use pack::{pack, pack_text, pack_within, side_files};
 pub use pose::{Play, Pose, PosedDraw};

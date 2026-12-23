@@ -2705,7 +2705,13 @@ impl Shell {
         let link = self.settings.import.link;
         self.start_job("Import", move |progress| {
             let placed = bring_in(&project, &source, Some(progress), link);
+            let parts = model_import::parts(&source);
             Box::new(move |shell: &mut Shell| {
+                // Also when it failed: why is said of the model, not of a
+                // file it is made of.
+                shell
+                    .waiting_imports
+                    .retain(|waiting| !model_import::is_one_of(&parts, waiting));
                 let (probed, stored, mut copy) = placed.inspect_err(|error| {
                     cutlass_logger::error!("import {name}: {error}");
                 })?;
@@ -6694,7 +6700,8 @@ impl Shell {
     }
 
     /// What files dropped on the window do: a project folder opens, and
-    /// files go into the open project one import after another.
+    /// files go into the open project one import after another. The files a
+    /// dropped `.gltf` is made of go in with it and not by themselves.
     pub fn drop_files(&mut self, paths: &[PathBuf]) -> Result<(), ShellError> {
         let Some(first) = paths.first() else {
             return Ok(());
@@ -6707,11 +6714,13 @@ impl Shell {
                 "open a project to import into first".to_owned(),
             ));
         }
-        let files: Vec<PathBuf> = paths
+        let mut files: Vec<PathBuf> = paths
             .iter()
             .filter(|path| path.is_file())
             .cloned()
             .collect();
+        // First, as its import takes the files it is made of off the queue.
+        files.sort_by_key(|path| !model_import::named_gltf(path));
         if files.is_empty() {
             return Err(ShellError::Unavailable(
                 "only files and project folders can be dropped".to_owned(),

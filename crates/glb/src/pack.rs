@@ -36,11 +36,53 @@ pub fn pack_within(path: &Path, limits: &Limits) -> Result<Vec<u8>, GlbError> {
     let name = path.file_name().unwrap_or(path.as_os_str());
     let name = name.to_string_lossy();
     let text = side::read_file(path, &name, limits.file_bytes, limits)?;
-    let folder = match path.parent() {
+    pack_text(text, folder_of(path), limits)
+}
+
+fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
         Some(folder) if !folder.as_os_str().is_empty() => folder,
         _ => Path::new("."),
+    }
+}
+
+/// The files the `.gltf` file at `path` is made of besides itself, whether
+/// they are there or not, so that someone who brings them along with it
+/// brings one model. An address [`pack`] refuses names none, and a file
+/// that cannot be read has none.
+#[must_use]
+pub fn side_files(path: &Path) -> Vec<PathBuf> {
+    let limits = Limits::default();
+    let name = path.to_string_lossy();
+    let Ok(text) = side::read_file(path, &name, limits.file_bytes, &limits) else {
+        return Vec::new();
     };
-    pack_text(text, folder, limits)
+    let Ok(root) = parsed(&text, &limits) else {
+        return Vec::new();
+    };
+    let folder = folder_of(path);
+    let mut files = Vec::new();
+    for list in ["buffers", "images"] {
+        let items = root.get(list).and_then(Value::as_array);
+        for item in items.into_iter().flatten() {
+            // Data written into the file is no address of one, and is
+            // refused here as any other scheme is.
+            if let Some(address) = item.get("uri").and_then(Value::as_str)
+                && let Ok(file) = side::relative(address)
+            {
+                files.push(folder.join(file));
+            }
+        }
+    }
+    files.sort_unstable();
+    files.dedup();
+    files
+}
+
+/// The scene in the text of a `.gltf`. What is written into it as `data:`
+/// leaves it when it is packed, so its length is held to no cap here.
+fn parsed(text: &[u8], limits: &Limits) -> Result<Value, GlbError> {
+    json::parse_any_length(text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text), limits)
 }
 
 /// As [`pack_within`], for the text of a `.gltf` whose files are in
@@ -55,10 +97,7 @@ pub fn pack_text(text: Vec<u8>, folder: &Path, limits: &Limits) -> Result<Vec<u8
         // A GLB file under the other name.
         return Ok(text);
     }
-    // What is written into it as `data:` leaves it here, so only what is
-    // left is held to the cap on the scene description.
-    let mut root =
-        json::parse_any_length(text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text), limits)?;
+    let mut root = parsed(&text, limits)?;
     let mut packer = Packer {
         folder,
         limits,

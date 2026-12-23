@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use cutlass_glb::limits::{Cap, Limits};
 use cutlass_glb::testing::{Glb, cube, everything, png, triangle};
-use cutlass_glb::{Compression, GlbError, Model, pack, pack_text, pack_within};
+use cutlass_glb::{Compression, GlbError, Model, pack, pack_text, pack_within, side_files};
 use serde_json::{Value, json};
 
 /// A folder of its own, `inner` in it for the model, gone when dropped.
@@ -124,6 +124,51 @@ fn a_bin_and_a_png_beside_it_go_in() {
     let model = Model::parse(&pack(&path).unwrap()).unwrap();
     assert_eq!(model.images[0].rgba, [10, 20, 30, 255, 40, 50, 60, 70]);
     assert!(same(&model, &Model::parse(&glb.bytes()).unwrap()));
+}
+
+#[test]
+fn the_files_a_gltf_names_are_told_there_or_not_and_none_outside_its_folder() {
+    let folder = Folder::new().unwrap();
+    let path = folder
+        .scene(&json!({
+            "asset": {"version": "2.0"},
+            "extensionsRequired": ["KHR_draco_mesh_compression"],
+            "buffers": [
+                {"uri": "robot%20arm.bin", "byteLength": 4},
+                {"uri": "data:application/octet-stream;base64,AAAA", "byteLength": 3},
+                {"byteLength": 4},
+                7,
+            ],
+            "images": [
+                {"uri": "textures/skin.png"},
+                {"uri": "robot%20arm.bin"},
+                {"uri": "../inner/up.png"},
+                {"uri": "/etc/passwd"},
+                {"uri": "https://example.com/a.png"},
+                {"uri": 7},
+                {"bufferView": 0},
+            ],
+        }))
+        .unwrap();
+    let inner = folder.0.join("inner");
+    assert_eq!(
+        side_files(&path),
+        [
+            inner.join("robot arm.bin"),
+            inner.join("textures").join("skin.png")
+        ]
+    );
+    for scene in [
+        "",
+        "[]",
+        "{\"buffers\": 3, \"images\": {}}",
+        "{\"buffers\": [",
+    ] {
+        let path = folder.write("inner/model.gltf", scene.as_bytes()).unwrap();
+        assert!(side_files(&path).is_empty(), "{scene}");
+    }
+    assert!(side_files(&inner).is_empty());
+    assert!(side_files(&inner.join("gone.gltf")).is_empty());
 }
 
 /// The triangle, its corners and its places in two files of odd lengths,

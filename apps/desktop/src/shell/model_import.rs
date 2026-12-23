@@ -3,7 +3,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cutlass_agent::KeptModel;
 use cutlass_probe::{ModelFile, Probed, model_file, probe};
@@ -67,6 +67,30 @@ pub(super) fn bring_in(
 pub(super) fn named_glb(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
+}
+
+/// Whether the file at `path` calls itself a `.gltf`.
+pub(super) fn named_gltf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("gltf"))
+}
+
+/// The files the model at `source` is made of besides itself, none for any
+/// other medium. They are read from the disk's own names, as
+/// [`is_one_of`] compares them.
+pub(super) fn parts(source: &Path) -> Vec<PathBuf> {
+    if !named_gltf(source) {
+        return Vec::new();
+    }
+    cutlass_glb::side_files(source)
+        .iter()
+        .filter_map(|file| file.canonicalize().ok())
+        .collect()
+}
+
+/// Whether the file at `path` is one of `parts`.
+pub(super) fn is_one_of(parts: &[PathBuf], path: &Path) -> bool {
+    !parts.is_empty() && path.canonicalize().is_ok_and(|path| parts.contains(&path))
 }
 
 /// Put the 3D model at `source` in `project` as one `.glb` file, for the

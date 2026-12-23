@@ -212,6 +212,52 @@ fn a_gltf_becomes_one_file_that_outlives_its_folder_linked_or_not() {
     }
 }
 
+/// All of a `.gltf`'s files picked and dragged in at once, in the order the
+/// file browser gives them.
+#[test]
+fn a_gltf_dropped_with_its_own_files_is_one_model_and_no_error() {
+    let temp = Temp::new();
+    let mut desktop = open(&temp);
+    let mut glb = robot();
+    let skin = cutlass_glb::testing::png(1, 1, &[200, 10, 10, 255]).unwrap();
+    glb.texture(&skin);
+    let (text, files) = glb.apart();
+    let text = String::from_utf8(text).unwrap();
+    let text = text.replace("textures/image%200", "skin.png");
+    let bin = outside(&temp, "robot/scene.bin", &files[0].1);
+    // Not one of its files, so a photo of its own.
+    let photo = outside(&temp, "robot/photo.png", &skin);
+    let source = outside(&temp, "robot/robot.gltf", text.as_bytes());
+    let texture = outside(&temp, "robot/skin.png", &skin);
+    let dropped = [bin.clone(), source.clone(), texture.clone(), photo];
+    desktop.drop_files(&dropped).unwrap();
+    let mut said = Vec::new();
+    while desktop.job().is_some() {
+        desktop.poll_job();
+        if said.last().is_none_or(|last| last != desktop.notice()) {
+            said.push(desktop.notice().to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    said.retain(|notice| !notice.is_empty());
+    assert_eq!(said, ["Imported robot.gltf", "Imported photo.png"]);
+    let [model, photo] = videos(&desktop) else {
+        panic!("{:?}", videos(&desktop));
+    };
+    assert!(model.is_model() && !photo.is_model());
+
+    // With one of them gone, what is said is about the model.
+    std::fs::remove_file(bin).unwrap();
+    desktop.drop_files(&[texture, source]).unwrap();
+    land_job(&mut desktop);
+    assert!(
+        desktop.notice().contains("scene.bin"),
+        "{}",
+        desktop.notice()
+    );
+    assert_eq!(videos(&desktop).len(), 2);
+}
+
 #[test]
 fn a_model_by_another_name_is_kept_as_a_glb_and_a_linked_one_stays_where_it_is() {
     let temp = Temp::new();

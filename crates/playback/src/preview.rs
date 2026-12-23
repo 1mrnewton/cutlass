@@ -5,7 +5,9 @@
 
 use std::path::Path;
 
-use cutlass_eval::{ClipAsk, ClockKind, Heard, MixWindow, ReaderFactory, Snapshot, audio_slice};
+use cutlass_eval::{
+    ClipAsk, ClockKind, Heard, MixWindow, ReaderFactory, Snapshot, audio_slice_kept,
+};
 use cutlass_model::{Draft, Micros};
 
 use crate::apple::{AudioOutput, FRAME_BYTES, MAX_SLICE_BYTES, RATE};
@@ -95,7 +97,10 @@ fn max_frames() -> u32 {
 }
 
 fn mixed_bytes(mix: PreviewMix<'_>, frames: u32) -> Vec<u8> {
-    let mixed = audio_slice(
+    // A compound clip at another speed runs on from the window before, by
+    // what the reader keeps of it for this revision.
+    let mut nests = mix.heard.take_nests(mix.revision);
+    let mixed = audio_slice_kept(
         &Snapshot::new(mix.draft),
         mix.time,
         MixWindow {
@@ -104,6 +109,7 @@ fn mixed_bytes(mix: PreviewMix<'_>, frames: u32) -> Vec<u8> {
             frames,
         },
         ClockKind::Playback,
+        &mut nests,
         |segment, time, count, rate| {
             mix.heard.clip(ClipAsk {
                 readers: mix.readers,
@@ -117,6 +123,7 @@ fn mixed_bytes(mix: PreviewMix<'_>, frames: u32) -> Vec<u8> {
             })
         },
     );
+    mix.heard.keep_nests(nests);
     match mixed {
         Ok(mixed) => stereo_bytes(&mixed),
         Err(_) => Vec::new(),

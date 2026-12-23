@@ -1,0 +1,358 @@
+#if DEBUG
+import SwiftUI
+import UIKit
+
+/// Checks of the editor's screen made without a hand on the phone, for
+/// Debug builds only.
+///
+/// Launched with `-cutlassBenchScreen <check>`, the app makes the project
+/// "Screen test" afresh from three photos it draws and a title, runs one
+/// check on it, prints what it saw and `BENCH screen PASS` or `FAIL`, and
+/// quits. The checks:
+///
+/// - `replace`: Replace is tapped on the first clip and the second is
+///   selected while the pick still loads. The first one's media changes.
+/// - `export`: with the phone on its side, the export sheet's Close shows,
+///   and Export and Save as template can be reached.
+/// - `panels`: with the phone on its side, the picture and the main row
+///   stay in sight beside every tool panel, and its Done can be reached.
+///   The heights upright are printed, to compare builds.
+/// - `access`: what VoiceOver is given for the strip: every clip, selected
+///   by its action, moved, and trimmed by its grips, and the playhead.
+///
+/// The last three read the accessibility tree, which the system builds only
+/// when asked. In the simulator, before the launch:
+/// `simctl spawn <device> defaults write com.apple.Accessibility
+/// ApplicationAccessibilityEnabled -bool true`.
+@MainActor
+enum ScreenBench {
+    /// What the bench does to the editor's screen, as a finger would.
+    struct Hands {
+        let panel: (EditorScreen.Panel?) -> Void
+        let export: (Bool) -> Void
+        /// Tap Replace on the selected clip and pick these.
+        let replace: ([PickedMedia]) -> Void
+        /// The preview's and the strip's heights as laid out.
+        let heights: () -> (preview: CGFloat, strip: CGFloat)
+    }
+
+    nonisolated static let check: String? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassBenchScreen"), at + 1 < arguments.count
+        else { return nil }
+        return arguments[at + 1]
+    }()
+
+    private static let projectName = "Screen test"
+
+    /// The test project, made afresh each launch.
+    static func summary() -> ProjectSummary? {
+        guard check != nil else { return nil }
+        let root = Places.root
+        for found in listProjects(root: root) where found.name == projectName {
+            try? deleteProject(root: root, project: found.path)
+        }
+        guard let path = try? createProject(root: root) else { return nil }
+        try? renameProject(root: root, project: path, name: projectName)
+        return listProjects(root: root).first { $0.name == projectName }
+    }
+
+    private static var failures: [String] = []
+
+    private static func say(_ text: String) { print("BENCH screen " + text) }
+
+    private static func expect(_ holds: Bool, _ what: String) {
+        say((holds ? "ok: " : "NOT: ") + what)
+        if !holds { failures.append(what) }
+    }
+
+    private static func nap(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+
+    static func run(_ model: EditorModel, _ hands: Hands) async {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        while model.isOpening { await nap(0.05) }
+        await fill(model)
+        let main = clips(model)
+        expect(main.count == 3, "the project has three clips")
+        if main.count == 3 {
+            switch check {
+            case "replace": await replace(model, hands)
+            case "export": await export(hands)
+            case "panels": await panels(model, hands)
+            case "access": await access(model)
+            default: expect(false, "a check named \(check ?? "")")
+            }
+        }
+        say(failures.isEmpty ? "PASS" : "FAIL")
+        print("BENCH DONE")
+        exit(failures.isEmpty ? 0 : 1)
+    }
+
+    private static func clips(_ model: EditorModel) -> [Clip] {
+        model.lanes.first(where: \.main)?.clips ?? []
+    }
+
+    private static func fill(_ model: EditorModel) async {
+        for index in 1...3 { model.importFile(at: photo("photo \(index)", hue: CGFloat(index) / 4)) }
+        await nap(2)
+        model.seek(500_000)
+        model.typeText(into: TypingTarget(nil), "Hello there", face: model.fonts.first?.name ?? "") { _ in }
+        await nap(2)
+        model.selectedClip = nil
+        await nap(0.5)
+    }
+
+    private static func photo(_ name: String, hue: CGFloat) -> URL {
+        let file = URL.temporaryDirectory.appending(path: name + ".png")
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 1280, height: 720)
+        let data = UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+            UIColor(hue: hue, saturation: 0.7, brightness: 0.8, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            (name as NSString).draw(
+                at: CGPoint(x: 340, y: 270),
+                withAttributes: [.font: UIFont.boldSystemFont(ofSize: 150), .foregroundColor: UIColor.white])
+        }
+        try? data.write(to: file)
+        return file
+    }
+
+    // MARK: Replace
+
+    private static func replace(_ model: EditorModel, _ hands: Hands) async {
+        let before = clips(model)
+        model.selectedClip = before[0].id
+        await nap(0.5)
+        hands.replace([.file(photo("other", hue: 0.9))])
+        // The pick loads in a task of its own, so it is not in yet.
+        model.selectedClip = before[1].id
+        await nap(2)
+        let after = clips(model)
+        say("names before \(before.map(\.name)), after \(after.map(\.name))")
+        expect(after[0].name != before[0].name, "the clip Replace was tapped on has the new media")
+        expect(after[1].name == before[1].name, "the clip selected meanwhile keeps its own")
+        expect(model.selectedClip == before[1].id, "the clip selected meanwhile stays selected")
+        // With nothing selected by then, the pick still lands.
+        model.selectedClip = before[2].id
+        await nap(0.5)
+        hands.replace([.file(photo("third", hue: 0.1))])
+        model.selectedClip = nil
+        await nap(2)
+        expect(clips(model)[2].name != before[2].name, "a pick lands with nothing selected")
+    }
+
+    // MARK: On its side
+
+    private static var scene: UIWindowScene? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    }
+
+    /// The window and the view on top in it: a sheet, or the editor's cover.
+    private static var top: (window: UIWindow, view: UIView)? {
+        guard let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first,
+              var shown = window.rootViewController
+        else { return nil }
+        while let next = shown.presentedViewController { shown = next }
+        return (window, shown.view)
+    }
+
+    private static func turn(_ way: UIInterfaceOrientationMask) async {
+        scene?.requestGeometryUpdate(.iOS(interfaceOrientations: way)) { say("did not turn: \($0)") }
+        await nap(3)
+    }
+
+    /// Time for a picture from outside.
+    private static func picture(_ name: String) async {
+        await nap(1)
+        say("shot \(name)")
+        await nap(3)
+    }
+
+    private static func export(_ hands: Hands) async {
+        await turn(.landscapeRight)
+        hands.export(true)
+        await nap(2)
+        await picture("export")
+        expect(inside("Close"), "Close shows")
+        for scroll in scrolls(top?.view) {
+            let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+            if end > scroll.contentOffset.y { scroll.setContentOffset(CGPoint(x: 0, y: end), animated: false) }
+        }
+        await picture("export-end")
+        expect(inside("Close"), "Close stays")
+        expect(inside("Export", button: true), "Export can be reached")
+        expect(inside("Save as template"), "Save as template can be reached")
+        hands.export(false)
+        await turn(.portrait)
+        hands.export(true)
+        await nap(2)
+        await picture("export-upright")
+    }
+
+    private static func panels(_ model: EditorModel, _ hands: Hands) async {
+        let clip = clips(model)[1].id
+        let ofClip: [(String, EditorScreen.Panel)] = [
+            ("speed", .speed), ("volume", .volume), ("basic", .basic), ("filters", .filters),
+            ("mask", .mask), ("adjust", .adjust), ("animations", .animations), ("crop", .crop),
+            ("opacity", .opacity), ("layers", .layers), ("chromaKey", .chromaKey),
+            ("effects", .clipEffects),
+        ]
+        let ofProject: [(String, EditorScreen.Panel)] = [
+            ("ratio", .ratio), ("background", .background), ("stickers", .stickers),
+            ("video effects", .effects),
+        ]
+        for side in [false, true] {
+            if side { await turn(.landscapeRight) }
+            let bare = hands.heights()
+            say("\(side ? "on its side" : "upright"), no panel: picture \(Int(bare.preview)), strip \(Int(bare.strip))")
+            if side { await picture("panel-none") }
+            for (name, panel) in ofClip + ofProject {
+                model.selectedClip = ofClip.contains { $0.0 == name } ? clip : nil
+                await nap(0.4)
+                hands.panel(panel)
+                await nap(1)
+                let now = hands.heights()
+                let text = "\(name): picture \(Int(now.preview)), strip \(Int(now.strip))"
+                if side {
+                    expect(now.preview >= 110 && now.strip >= 92 && inside("Done"), text + ", Done shows")
+                    if ["speed", "basic", "filters", "mask", "stickers"].contains(name) {
+                        await picture("panel-\(name)")
+                    }
+                } else {
+                    say(text)
+                }
+            }
+            hands.panel(nil)
+            model.selectedClip = nil
+            await nap(0.5)
+        }
+    }
+
+    // MARK: What VoiceOver is given
+
+    private static func access(_ model: EditorModel) async {
+        dump()
+        let first = clips(model)
+        for clip in first {
+            let element = find { $0.accessibilityLabel?.contains(clip.name) == true }
+            expect(element != nil, "\(clip.name) is there")
+            if let element { expect(element.accessibilityTraits.contains(.button), "\(clip.name) is a button") }
+        }
+        _ = find { $0.accessibilityLabel?.contains(first[1].name) == true }?.accessibilityActivate()
+        await nap(1)
+        expect(model.selectedClip == first[1].id, "a double tap selects the clip")
+        dump()
+        let chosen = find { $0.accessibilityLabel?.contains(first[1].name) == true }
+        expect(chosen?.accessibilityTraits.contains(.selected) == true, "the selected clip says so")
+        await picture("access")
+
+        let long = first[1].durationUs
+        for (edge, name) in [("Trim end", "end"), ("Trim start", "start")] {
+            let before = clips(model)[1].durationUs
+            let grip = find { $0.accessibilityLabel == edge }
+            expect(grip?.accessibilityTraits.contains(.adjustable) == true, "\(edge) is adjustable")
+            grip?.accessibilityDecrement()
+            await nap(1)
+            let after = clips(model)[1].durationUs
+            expect(after == before - 100_000, "a swipe down on the \(name) takes 0.1 s off: \(before) to \(after)")
+        }
+        model.undo()
+        model.undo()
+        await nap(1)
+        expect(clips(model)[1].durationUs == long, "two undos put both back")
+
+        act("Move later", on: first[1].name)
+        await nap(1)
+        expect(clips(model).map(\.id) == [first[0].id, first[2].id, first[1].id], "Move later moves the clip")
+        act("Move earlier", on: first[1].name)
+        await nap(1)
+        expect(clips(model).map(\.id) == first.map(\.id), "Move earlier moves it back")
+
+        model.seek(1_500_000)
+        await nap(0.5)
+        let playhead = find { $0.accessibilityLabel == "Playhead" }
+        expect(playhead?.accessibilityTraits.contains(.adjustable) == true, "the playhead is adjustable")
+        playhead?.accessibilityIncrement()
+        await nap(0.5)
+        expect(model.playheadUs == 2_500_000, "a swipe up moves it 1 s: \(model.playheadUs)")
+
+        act("Move to playhead", on: "Hello there")
+        await nap(1)
+        let title = model.lanes.first { $0.kind == .text }?.clips.first
+        expect(title?.startUs == 2_500_000, "Move to playhead moves the title: \(title?.startUs ?? -1)")
+    }
+
+    /// Take the custom action `name` of the element whose label has `label`.
+    private static func act(_ name: String, on label: String) {
+        let element = find { $0.accessibilityLabel?.contains(label) == true && $0.accessibilityCustomActions?.isEmpty == false }
+        let action = element?.accessibilityCustomActions?.first { $0.name == name }
+        expect(action != nil, "\(label) has the action \(name)")
+        guard let action else { return }
+        if let handler = action.actionHandler {
+            _ = handler(action)
+        } else if let target = action.target as? NSObject {
+            _ = target.perform(action.selector, with: action)
+        }
+    }
+
+    private static func dump() {
+        guard let top else { return say("no window") }
+        say("the tree, \(Int(top.window.bounds.width)) by \(Int(top.window.bounds.height)):")
+        for element in elements(top.view) {
+            let frame = place(element, in: top.window)
+            let actions = (element.accessibilityCustomActions ?? []).map(\.name).joined(separator: ", ")
+            var traits: [String] = []
+            if element.accessibilityTraits.contains(.button) { traits.append("button") }
+            if element.accessibilityTraits.contains(.selected) { traits.append("selected") }
+            if element.accessibilityTraits.contains(.adjustable) { traits.append("adjustable") }
+            say("  [\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))] "
+                + "\(element.accessibilityLabel ?? "-") = \(element.accessibilityValue ?? "-") \(traits) \(actions)")
+        }
+    }
+
+    private static func find(_ matches: (NSObject) -> Bool) -> NSObject? {
+        top.flatMap { elements($0.view).first(where: matches) }
+    }
+
+    /// Whether the element with this label is wholly inside the window's
+    /// safe width and height.
+    private static func inside(_ label: String, button: Bool = false) -> Bool {
+        guard let top else { return false }
+        return elements(top.view).contains { element in
+            guard element.accessibilityLabel == label,
+                  !button || element.accessibilityTraits.contains(.button)
+            else { return false }
+            let frame = place(element, in: top.window)
+            return top.window.bounds.contains(frame) && frame.height > 0
+        }
+    }
+
+    private static func place(_ element: NSObject, in window: UIWindow) -> CGRect {
+        window.convert(element.accessibilityFrame, from: window.screen.coordinateSpace)
+    }
+
+    private static func scrolls(_ view: UIView?) -> [UIScrollView] {
+        guard let view else { return [] }
+        return ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrolls($0) }
+    }
+
+    /// The accessibility elements under `object`, in the order given.
+    private static func elements(_ object: NSObject, depth: Int = 0) -> [NSObject] {
+        guard depth < 60 else { return [] }
+        if let view = object as? UIView, view.isHidden || view.alpha < 0.01 || view.accessibilityElementsHidden {
+            return []
+        }
+        if object.isAccessibilityElement { return [object] }
+        if let inner = object.accessibilityElements, !inner.isEmpty {
+            return inner.compactMap { $0 as? NSObject }.flatMap { elements($0, depth: depth + 1) }
+        }
+        let count = object.accessibilityElementCount()
+        if count != NSNotFound, count > 0 {
+            return (0..<count).compactMap { object.accessibilityElement(at: $0) as? NSObject }
+                .flatMap { elements($0, depth: depth + 1) }
+        }
+        return (object as? UIView)?.subviews.flatMap { elements($0, depth: depth + 1) } ?? []
+    }
+}
+#endif

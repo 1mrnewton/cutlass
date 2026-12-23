@@ -81,6 +81,7 @@ struct AppScreen: View {
         .onAppear { if open == nil { open = VoiceBench.summary().map { Opened(project: $0) } } }
         .onAppear { if open == nil { open = SoundBench.summary().map { Opened(project: $0) } } }
         .onAppear { if open == nil { open = LeaveBench.summary().map { Opened(project: $0) } } }
+        .onAppear { if open == nil { open = ScreenBench.summary().map { Opened(project: $0) } } }
         .task { await GapsBenchB.run() }
         .task { await CoreMLBench.run() }
         .task { await PreviewBench.run() }

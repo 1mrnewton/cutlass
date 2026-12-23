@@ -133,6 +133,16 @@ struct EditorScreen: View {
                 if AIBench.steps != nil { await AIBench.run(model) }
                 if GapsBench.steps != nil { await GapsBench.run(model) }
                 if ExportBench.asked != nil { await ExportBench.run(model) { exporting = true } }
+                if ScreenBench.check != nil {
+                    await ScreenBench.run(model, ScreenBench.Hands(
+                        panel: { panel = $0 }, export: { exporting = $0 },
+                        replace: {
+                            use(ToolItem(kind: .replace, label: "Replace", ready: true, opens: nil))
+                            pickingReplace = false
+                            replace(with: $0)
+                        },
+                        heights: { (previewShown, timelineShown) }))
+                }
             }
         #endif
     }
@@ -228,7 +238,7 @@ struct EditorScreen: View {
             importEach($0, inPlace: .overlay) { model.addOverlay(at: $0, libraryId: $1) }
         }
         .mediaBrowser(isPresented: $pickingReplace, most: 1, inProject: model.libraryIdsInUse) {
-            importEach($0) { model.replaceSelected(with: $0, libraryId: $1) }
+            replace(with: $0)
         }
         .mediaBrowser(isPresented: $pickingExtract, most: 1, kinds: .videos) {
             importEach($0) { url, _ in model.extractSound(at: url) }
@@ -846,6 +856,11 @@ struct EditorScreen: View {
     static let subtitleTypes: [UTType] =
         [UTType(filenameExtension: "srt"), UTType(filenameExtension: "lrc")].compactMap { $0 }
         + [.plainText]
+
+    /// Put the pick in place of the media of the clip Replace was tapped on.
+    private func replace(with picked: [PickedMedia]) {
+        importEach(picked) { model.replaceSelected(with: $0, libraryId: $1) }
+    }
 
     /// Write each picked item to a file and hand it to `use`, in pick
     /// order, then drop the copy once Rust has read it. With `inPlace`, a

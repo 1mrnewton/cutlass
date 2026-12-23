@@ -629,6 +629,35 @@ enum ScreenBench {
         field?.becomeFirstResponder()
         await nap(1)
         await typed(model, " again", into: "the timeline's field", all: "Hello there again")
+        // Undo, from the row over the panel, takes them back in the field
+        // too, and Done then gives the project what the field says.
+        model.undo()
+        await nap(1)
+        expect(await written(model) == "Hello there", "undo takes the panel's words back")
+        let shown = (field as? UITextField)?.text ?? "nothing"
+        expect(shown == "Hello there", "after the undo the timeline's field says \(shown)")
+        field?.becomeFirstResponder()
+        await nap(0.5)
+        if shown == "Hello there" { (field as? UITextField)?.insertText(" again") }
+        await nap(0.5)
+        // Done on the keyboard, by whichever road this system takes it.
+        var again = await written(model)
+        if let field = field as? UITextField {
+            let roads: [(String, () -> Void)] = [
+                ("the delegate", { _ = field.delegate?.textFieldShouldReturn?(field) }),
+                ("a line end", { field.insertText("\n") }),
+                ("the primary action", { field.sendActions(for: .primaryActionTriggered) }),
+                ("the end on exit", { field.sendActions(for: .editingDidEndOnExit) }),
+            ]
+            for (road, press) in roads where again != "Hello there again" {
+                press()
+                await nap(1)
+                again = await written(model)
+                say("Done by \(road): the project says \(again ?? "nothing")")
+            }
+        }
+        expect(again == "Hello there again", "Done after the undo: the project says \(again ?? "nothing")")
+        await picture("panel")
         field?.becomeFirstResponder()
         await nap(0.5)
         (field as? UITextField)?.insertText("!")

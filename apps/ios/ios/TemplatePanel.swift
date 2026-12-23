@@ -20,8 +20,9 @@ extension EditorModel {
         }
     }
 
-    func setTemplateText(_ clip: String, _ text: String, _ words: String) {
-        edit { try $0.setTemplateText(clipId: clip, textId: text, words: words) }
+    /// `read` hears that the project was read again, the words kept or not.
+    func setTemplateText(_ clip: String, _ text: String, _ words: String, read: @escaping () -> Void = {}) {
+        edit({ try $0.setTemplateText(clipId: clip, textId: text, words: words) }, read: read)
     }
 
     func setTemplateMusic(_ clip: String, with url: URL) {
@@ -71,9 +72,11 @@ struct TemplatePanel: View {
     /// What the place being filled takes, so the browser shows only that.
     @State private var fillingKinds = MediaLibrary.Kinds.all
     @State private var choosingMusic = false
-    /// The words typed, and those of them the project was given, by text.
+    /// The words typed that the project is not yet seen to hold, by text,
+    /// and the texts typed in since their words were last sent. A field
+    /// with no entry says what the project says, so it follows an Undo.
     @State private var words: [String: String] = [:]
-    @State private var given: [String: String] = [:]
+    @State private var unsent: Set<String> = []
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -88,9 +91,16 @@ struct TemplatePanel: View {
                             "Words",
                             text: Binding(
                                 get: { words[text.textId] ?? text.words },
-                                set: { words[text.textId] = $0 }),
-                            onCommit: keepWords
+                                set: { typed in
+                                    guard typed != words[text.textId] ?? text.words else { return }
+                                    words[text.textId] = typed
+                                    unsent.insert(text.textId)
+                                })
                         )
+                        // Done sends what the field says whether or not it
+                        // was typed just now: Rust drops words that are no
+                        // change, and saves again after a save that failed.
+                        .onSubmit { send(text.textId, words[text.textId] ?? text.words) }
                         .textFieldStyle(.roundedBorder)
                         .submitLabel(.done)
                         .accessibilityLabel("Template words")
@@ -192,16 +202,26 @@ struct TemplatePanel: View {
         }
     }
 
-    /// Give the project the words typed since it was last given any: on
-    /// Done, when the panel closes, and when the app leaves the screen,
-    /// where iOS may remove it.
+    /// Give the project the words typed since they were last sent: when
+    /// the panel closes, and when the app leaves the screen, where iOS may
+    /// remove it.
     private func keepWords() {
+        for text in unsent {
+            if let typed = words[text] { send(text, typed) }
+        }
+    }
+
+    /// Give the project `typed` as the words of `text`. Once the project
+    /// is read again the field says what it says, unless more was typed
+    /// meanwhile: so words that were refused, or taken back by Undo, do
+    /// not stay in the field as if the project held them.
+    private func send(_ text: String, _ typed: String) {
         // Closed because its clip went, or while an export has the project.
         guard model.takesEdits, model.lanes.contains(where: { $0.clips.contains { $0.id == clip } })
         else { return }
-        for (text, typed) in words where given[text] != typed {
-            given[text] = typed
-            model.setTemplateText(clip, text, typed)
+        unsent.remove(text)
+        model.setTemplateText(clip, text, typed) {
+            if !unsent.contains(text) { words[text] = nil }
         }
     }
 

@@ -1433,6 +1433,7 @@ name = "cutlass-playback"
 version = "0.9.1"
 dependencies = [
  "cutlass-audio",
+ "cutlass-audio-stream",
  "cutlass-container",
  "cutlass-editor",
  "cutlass-engine",

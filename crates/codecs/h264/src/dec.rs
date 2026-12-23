@@ -1895,7 +1895,7 @@ fn present<S: Sample>(
     let mut explicit = false;
     let mut chosen = None;
     for message in messages {
-        if message.kind == 1 {
+        if message.kind == crate::sei::PICTURE_TIMING {
             let (pts, duration) = crate::sei::picture_timing(
                 &message.data,
                 &pic.shown.clock,
@@ -1905,7 +1905,7 @@ fn present<S: Sample>(
             )?;
             pic.shown.pts = pts;
             pic.shown.duration = duration;
-        } else if message.kind == 19 {
+        } else if message.kind == crate::sei::FILM_GRAIN {
             match crate::sei::film_grain(&message.data, S::BITS)? {
                 crate::sei::GrainChoice::Cancel => {
                     hold.clear();

@@ -217,6 +217,30 @@ fn flat(picture: &VideoOutput) -> bool {
         .all(|sample| *sample == 128)
 }
 
+/// A message can be two bytes, and each was held at 32 and a call to the
+/// allocator, so a packet of them took many times its size.
+#[test]
+fn only_messages_that_are_used_are_held() {
+    let filler: Vec<(u32, &[u8])> = vec![(3, &[]); 100_000];
+    let used = timing(0, 4, 7);
+    let mut mixed = filler;
+    mixed.push((1, &used));
+    mixed.push((19, &[0x80]));
+    let held = crate::sei::payloads(&sei(&mixed)).unwrap();
+    assert_eq!(held.iter().map(|m| m.kind).collect::<Vec<_>>(), [1, 19]);
+    let picture = decode(&[&access(&[sei(&mixed)], head_idr(), 1, 30)], 10, 2);
+    assert_eq!((picture[0].pts, picture[0].duration), (14, 4));
+
+    let many = |count: usize| crate::sei::payloads(&sei(&vec![(1, &used[..]); count]));
+    assert_eq!(many(64).unwrap().len(), 64);
+    assert!(matches!(
+        many(65),
+        Err(CodecError::Limit {
+            what: "sei messages"
+        })
+    ));
+}
+
 fn open() -> H264Decoder {
     H264Decoder::open(&CodecParams::video(CodecId::H264, 16, 16)).unwrap()
 }

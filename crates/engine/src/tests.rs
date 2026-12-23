@@ -1041,6 +1041,28 @@ fn a_clip_that_comes_on_past_its_last_picture_shows_that_one_while_the_time_move
     assert_eq!(held.start, waited.start);
 }
 
+#[test]
+fn a_target_that_keeps_moving_past_the_end_is_given_the_last_picture() {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_two_hundred);
+    readers
+        .decoders_mut()
+        .register(CodecId::Jpeg, |_params| Ok(Box::new(OnePicture)));
+    let mut media = readers.open(&fixture("pattern.jpg")).expect("open");
+    let tick = |ticks: i64| ticks_to_micros(ticks, Timescale::new(30)).expect("time");
+    // It has moved on by the time each picture is decoded, as while playing.
+    let (mut now, mut decoded) = (tick(300), 0);
+    let held = media
+        .decode_steered(now, &TimeRange::new(0, 20_000_000), &mut |_| {
+            decoded += 1;
+            now.0 += 16_667;
+            Steer::Retarget(now)
+        })
+        .expect("the last one");
+    assert_eq!(held.start, tick(199));
+    assert_eq!(decoded, 1, "one seek finds it");
+}
+
 /// [`OnePicture`], three milliseconds a picture, so a test sees a decode on
 /// its way.
 struct SlowPicture;

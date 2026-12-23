@@ -786,8 +786,9 @@ impl Media {
     /// [`Self::decode_at`], asking `steer` after each picture decoded on the
     /// way. It can move the target to a later time, which the decode then
     /// stops at, or stop the decode. A later time more than
-    /// [`FORWARD_REACH`] past the picture just decoded seeks to the keyframe
-    /// before it instead of decoding every picture on the way. A stopped
+    /// [`FORWARD_REACH`] past the picture just decoded, and past the time last
+    /// sought, seeks to the keyframe before it instead of decoding every
+    /// picture on the way. A stopped
     /// decode is
     /// [`EngineError::Interrupted`], and the stream stays where it got to, so
     /// a later time continues from there without a seek.
@@ -814,6 +815,11 @@ impl Media {
                 (None, None)
             }
         };
+        // Where the last seek of this decode was asked to go. A target that
+        // moves on from there a little is reached by going on: a seek for it
+        // lands on the same keyframe, and with a target that moves during
+        // every picture there would be no end to seeking.
+        let mut sought = previous.is_none().then_some(source);
         let mut skipped = 0_u32;
         for _ in 0..MAX_SCAN_PICTURES {
             let next = match ahead.take() {
@@ -835,8 +841,14 @@ impl Media {
             };
             match steer(&held) {
                 Steer::Go => {}
-                Steer::Retarget(later) if later.0.saturating_sub(held.end.0) > FORWARD_REACH => {
+                Steer::Retarget(later)
+                    if later.0.saturating_sub(held.end.0) > FORWARD_REACH
+                        && sought.is_none_or(|sought| {
+                            later.0.saturating_sub(sought.0) > FORWARD_REACH
+                        }) =>
+                {
                     source = later;
+                    sought = Some(later);
                     self.restart_picture(source)?;
                     previous = None;
                     continue;

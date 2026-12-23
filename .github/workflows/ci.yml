@@ -360,9 +360,11 @@ jobs:
         run: |
           apps/android/build-rust.sh
           git diff --exit-code -- apps/android/app/src/main/java/uniffi
-      - name: Build and unit test
+      # Lint is what sees a call to an Android API the oldest phones lack:
+      # the device tests below run on new ones only.
+      - name: Build, unit test and lint
         working-directory: apps/android
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest lintDebug
       - name: KVM for the emulator
         if: github.event_name != 'pull_request' || github.base_ref == 'main'
         run: |

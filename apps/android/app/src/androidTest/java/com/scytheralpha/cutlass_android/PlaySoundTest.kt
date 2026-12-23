@@ -10,6 +10,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -178,5 +180,25 @@ class PlaySoundTest {
         assertTrue("play went on out loud", soon { !model.isPlaying })
         // And it can be played again, on the speaker.
         play()
+    }
+
+    @Test
+    fun a_voice_sample_pauses_the_music_and_gives_it_back() {
+        anotherAppTakes(AudioManager.AUDIOFOCUS_GAIN)
+        val size = 192_000
+        val sample = File(target.cacheDir, "sample-${System.nanoTime()}.wav")
+        val head = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
+        head.put("RIFF".toByteArray()).putInt(36 + size).put("WAVE".toByteArray())
+        head.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(2).putInt(48_000).putInt(192_000).putShort(4).putShort(16)
+        head.put("data".toByteArray()).putInt(size)
+        sample.writeBytes(head.array())
+        compose.runOnUiThread { model.playSample(sample.path) }
+        assertTrue("the music goes on under the sample", soon { AudioManager.AUDIOFOCUS_LOSS_TRANSIENT in told })
+        assertTrue("the music stays off after the sample", soon { told.lastOrNull() == AudioManager.AUDIOFOCUS_GAIN })
+        // One that cannot be played gives the sound back too.
+        sample.writeText("not a sound")
+        compose.runOnUiThread { model.playSample(sample.path) }
+        assertTrue(soon { model.notice?.text == "The sample could not be played" && told.last() == AudioManager.AUDIOFOCUS_GAIN })
+        sample.delete()
     }
 }

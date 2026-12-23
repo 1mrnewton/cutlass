@@ -1,5 +1,6 @@
 package com.scytheralpha.cutlass_android
 
+import android.media.AudioManager
 import android.media.MediaPlayer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -139,6 +140,11 @@ private val voiceStops = HashMap<EditorModel, AtomicBoolean>()
 /** Plays a voice's sample. */
 private var voicePlayer: MediaPlayer? = null
 
+/** Held for the few seconds of a sample, so music pauses for it and comes back. */
+private val sampleSound by lazy {
+    PlaySound(Places.app, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) { stopSample() }
+}
+
 /** Jobs outlive the panel, as the iPhone's do; they land on the main thread. */
 private val voiceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -233,6 +239,7 @@ private fun stopSample() {
     voicePlayer?.let { player ->
         runCatching { player.stop() }
         player.release()
+        sampleSound.giveBack()
     }
     voicePlayer = null
 }
@@ -264,7 +271,7 @@ private fun EditorModel.runVoice(job: VoiceJob) {
         voiceStops.remove(model)
         result.onSuccess { (lines, sample) ->
             if (sample != null) {
-                play(sample)
+                playSample(sample)
             } else {
                 // Read the project again: the edit was made off this thread.
                 edit(save = false) {}
@@ -278,15 +285,23 @@ private fun EditorModel.runVoice(job: VoiceJob) {
     }
 }
 
-private fun EditorModel.play(sample: String) {
+internal fun EditorModel.playSample(sample: String) {
     stopSample()
+    if (!sampleSound.take()) {
+        say(PlaySound.REFUSED)
+        return
+    }
+    val player = MediaPlayer()
+    voicePlayer = player
     runCatching {
-        voicePlayer = MediaPlayer().apply {
-            setDataSource(sample)
-            prepare()
-            start()
-        }
-    }.onFailure { say("The sample could not be played") }
+        player.setDataSource(sample)
+        player.prepare()
+        player.setOnCompletionListener { if (voicePlayer === it) stopSample() }
+        player.start()
+    }.onFailure {
+        stopSample()
+        say("The sample could not be played")
+    }
 }
 
 /** Rust calls this from its own threads. */

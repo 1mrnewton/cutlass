@@ -334,18 +334,24 @@ impl<R: Read + Seek> MatroskaDemux<R> {
     fn read_cues(&mut self) -> Result<Option<Vec<meta::Cue>>> {
         let mut entries = self.seek_head.clone();
         if !entries.iter().any(|entry| entry.id == ids::CUES) {
-            // One level of SeekHead pointing at a second SeekHead.
+            // One level of SeekHead pointing at a second SeekHead. All of
+            // them together hold no more than one header may, and each is
+            // read once, however many entries name it.
+            let mut left = self.limits.max_header_bytes;
+            let mut read = Vec::new();
             for entry in self.seek_head.clone() {
-                if entry.id != ids::SEEK_HEAD {
+                if entry.id != ids::SEEK_HEAD || read.contains(&entry.position) {
                     continue;
                 }
+                read.push(entry.position);
                 let Some(header) = self.element_at(entry.position, ids::SEEK_HEAD)? else {
                     continue;
                 };
                 let Size::Known(size) = header.size else {
                     continue;
                 };
-                let data = self.source.bytes(size, self.limits.max_header_bytes)?;
+                let data = self.source.bytes(size, left)?;
+                left = left.saturating_sub(size);
                 entries.extend(meta::parse_seek_head(&data)?);
             }
         }

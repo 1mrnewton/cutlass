@@ -315,9 +315,9 @@ impl Riders {
                 followed.entry(id.clone()).or_insert_with(|| go(id));
             }
         }
-        followed.retain(|_, moved| moved.by != 0);
-        grouped.retain(|_, moved| moved.by != 0);
+        // One whose own clip ends where it was stays with it.
         grouped.extend(followed);
+        grouped.retain(|_, moved| moved.by != 0);
         grouped
     }
 }

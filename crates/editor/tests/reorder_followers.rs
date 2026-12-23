@@ -409,6 +409,25 @@ fn riders_that_touch_go_to_a_new_row_together() {
 }
 
 #[test]
+fn a_rider_stays_when_its_own_clip_does_though_its_group_moves() {
+    // `c` comes in between `a` and `b`; `a`, in its group, stays at zero.
+    let mut session = three(&[("over", "a1", SECOND, SECOND)], &[("a", "a1")]);
+    let group = Request::SetGroup {
+        segment_ids: ["a", "c", "a1"].map(Into::into).to_vec(),
+        group_id: "g".into(),
+    };
+    session.apply(session.revision(), &[group]).unwrap();
+    reorder(&mut session, "c", 1).unwrap();
+    assert_eq!(
+        rows(&session),
+        [
+            shown("over", &[("a1", SECOND)]),
+            shown("main", &[("a", 0), ("c", STILL), ("b", 2 * STILL)]),
+        ]
+    );
+}
+
+#[test]
 fn grouped_main_clips_side_by_side_change_places_together() {
     let group = |ids: &[&str]| Request::SetGroup {
         segment_ids: ids.iter().map(|id| (*id).into()).collect(),

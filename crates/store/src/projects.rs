@@ -236,7 +236,8 @@ pub(crate) fn claim_folder(
 /// Every file and folder under `from` into `to`, a folder already claimed
 /// with [`claim_folder`]. A link is not
 /// followed: it would reach outside the project. The hold on the folder
-/// stays with it, and so does the undo history: a copy starts fresh, and
+/// stays with it, and so do damaged files kept aside and the undo history:
+/// a copy starts fresh, and
 /// the edits undone or deleted in the project do not travel with it. Every
 /// other file does, played or not: a template leaves those out itself,
 /// with [`crate::unplayed`].
@@ -252,6 +253,10 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
             .map_err(|error| io(&entry.path(), error))?;
         if entry.file_name() == crate::hold::LOCK_FILE
             || entry.file_name() == crate::history::HISTORY_FILE
+            || entry
+                .file_name()
+                .to_str()
+                .is_some_and(crate::folder::damaged::is_kept)
         {
             continue;
         }

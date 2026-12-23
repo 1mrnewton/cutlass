@@ -54,6 +54,9 @@ pub enum RepairNote {
     SpeedPoint { material_id: MaterialId },
     /// The top draft and the main timeline differ. The timeline folder was loaded.
     OutwardCopyDiffers,
+    /// This file, by its path in the folder, does not parse. It was read from
+    /// its copy, or left out when it has none, and is kept as `<name>.damaged`.
+    DamagedFile { file: String },
     /// This timeline folder's draft id is not the directory name. It was not loaded.
     TimelineIdMismatch { directory: String, draft_id: String },
 }

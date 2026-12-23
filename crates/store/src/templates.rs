@@ -197,7 +197,12 @@ pub fn save_as_template_with(
     let target = new_folder(root, name)?;
     let made = (|| {
         copy_tree(project, &target)?;
-        let mut copied = Folder::read(&target)?;
+        let (mut copied, damage) = Folder::read_past_damage(&target)?;
+        // What a damaged file still says cannot be checked before it is shared.
+        for file in &damage.files {
+            let file = target.join(file);
+            fs::remove_file(&file).map_err(|error| io(&file, &error))?;
+        }
         // First, so a linked file no clip plays is never copied in.
         let unplayed = crate::unplayed::leave_out_unplayed(&mut copied, &target)?;
         let carried = carry_linked_media(&mut copied, &target)?;
@@ -696,6 +701,24 @@ mod tests {
     }
 
     /// Every file under `folder`, as its path from it and its bytes.
+    #[test]
+    fn a_template_carries_nothing_of_a_damaged_file() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        fs::write(
+            project.join("common_attachment/notes.json"),
+            "/Users/someone",
+        )
+        .unwrap();
+        fs::write(project.join("project.json"), "/Users/someone").unwrap();
+        crate::open(&project).unwrap();
+        assert!(project.join("project.json.damaged").is_file());
+        let template =
+            save_as_template(&project, &temp.path.join("Templates"), "Trip", "").unwrap();
+        assert!(!holds(&files_under(&template), "/Users/someone"));
+        assert_eq!(Folder::read(&template).unwrap().draft.name, "Trip");
+    }
+
     fn files_under(folder: &Path) -> Vec<(String, Vec<u8>)> {
         let mut files = Vec::new();
         let mut folders = vec![folder.to_path_buf()];

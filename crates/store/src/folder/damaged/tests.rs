@@ -1,0 +1,227 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use cutlass_model::Draft;
+
+use super::super::tests::Temp;
+use super::super::{Folder, open};
+use crate::{RepairNote, StoreError, list_projects, listed_project};
+
+const TIMELINE: &str = "Timelines/D/draft_info.json";
+
+/// A saved project whose cut is named "Film", with every file a save writes.
+fn saved(temp: &Temp) -> PathBuf {
+    let root = temp.path.join("project");
+    let mut draft = Draft::empty("D");
+    draft.name = "Film".to_owned();
+    let mut folder = Folder::new(draft);
+    folder.set_linkage_enabled(true);
+    folder.virtual_store = Some(cutlass_model::VirtualStore::default());
+    folder
+        .sidecars
+        .insert("notes.json".to_owned(), serde_json::json!({"a": 1}));
+    folder.save(&root).unwrap();
+    root
+}
+
+fn cut_in_half(path: &Path) -> Vec<u8> {
+    let bytes = fs::read(path).unwrap();
+    let half = bytes[..bytes.len() / 2].to_vec();
+    fs::write(path, &half).unwrap();
+    half
+}
+
+fn damaged(file: &str) -> RepairNote {
+    RepairNote::DamagedFile {
+        file: file.to_owned(),
+    }
+}
+
+#[test]
+fn one_damaged_file_leaves_the_project_listed_and_opening() {
+    for file in [
+        "draft_info.json",
+        "project.json",
+        "timeline_layout.json",
+        "draft_meta_info.json",
+        "draft_biz_config.json",
+        "draft_virtual_store.json",
+        "common_attachment/attachment_id_mapping.json",
+        "common_attachment/notes.json",
+        TIMELINE,
+    ] {
+        for empty in [false, true] {
+            let temp = Temp::new();
+            let root = saved(&temp);
+            let path = root.join(file);
+            let left = if empty {
+                fs::write(&path, b"").unwrap();
+                Vec::new()
+            } else {
+                cut_in_half(&path)
+            };
+            // Listing reads and changes nothing.
+            let listed = list_projects(&temp.path);
+            assert_eq!(listed.len(), 1, "{file}");
+            assert_eq!(listed[0].name, "Film", "{file}");
+            assert_eq!(fs::read(&path).unwrap(), left, "{file}");
+
+            let opened = open(&root).unwrap();
+            assert!(opened.report.contains(&damaged(file)), "{file}");
+            let mut folder = opened.folder;
+            assert_eq!(folder.draft.name, "Film", "{file}");
+            assert_eq!(folder.project.main_timeline_id, "D", "{file}");
+
+            // A save makes it whole, and what was left of a file that the
+            // save writes over is still there.
+            folder.draft.name = "Edited".to_owned();
+            folder.save(&root).unwrap();
+            let again = open(&root).unwrap();
+            assert_eq!(again.folder.draft.name, "Edited", "{file}");
+            if file.ends_with("notes.json") {
+                assert_eq!(fs::read(&path).unwrap(), left, "a save left it alone");
+            } else {
+                assert!(!again.report.contains(&damaged(file)), "{file}");
+                let kept = root.join(format!("{file}.damaged"));
+                assert_eq!(fs::read(kept).unwrap(), left, "{file}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cut_damaged_in_two_places_is_read_from_the_third() {
+    let places = ["draft_info.json", TIMELINE, "draft_info.json.bak"];
+    for whole in places {
+        let temp = Temp::new();
+        let root = saved(&temp);
+        for file in places.iter().filter(|file| **file != whole) {
+            cut_in_half(&root.join(file));
+        }
+        assert_eq!(open(&root).unwrap().folder.draft.name, "Film", "{whole}");
+    }
+    // Damaged in all three it is refused, by the file's own error.
+    let temp = Temp::new();
+    let root = saved(&temp);
+    for file in places {
+        cut_in_half(&root.join(file));
+    }
+    assert!(matches!(
+        open(&root).unwrap_err(),
+        StoreError::Json { path, .. } if path.ends_with("draft_info.json")
+    ));
+    assert!(listed_project(&root).is_none());
+}
+
+#[test]
+fn a_project_index_damaged_with_its_backup_is_made_again_from_the_timelines() {
+    let temp = Temp::new();
+    let root = saved(&temp);
+    let mut folder = Folder::read(&root).unwrap();
+    let mut other = Draft::empty("B");
+    other.name = "Second".to_owned();
+    folder.timelines.insert("B".to_owned(), other);
+    folder.save(&root).unwrap();
+    cut_in_half(&root.join("project.json"));
+    cut_in_half(&root.join("project.json.bak"));
+    for keep_timeline in [true, false] {
+        if !keep_timeline {
+            fs::remove_dir_all(root.join("Timelines/D")).unwrap();
+        }
+        let folder = open(&root).unwrap().folder;
+        assert_eq!(folder.project.main_timeline_id, "D");
+        let named: Vec<_> = folder
+            .project
+            .timelines
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.name.as_str()))
+            .collect();
+        assert_eq!(named, [("D", "Film"), ("B", "Second")]);
+        assert_eq!(folder.draft.name, "Film");
+    }
+}
+
+#[test]
+fn a_folder_with_no_index_and_a_damaged_top_file_opens_from_its_backup() {
+    let temp = Temp::new();
+    let root = saved(&temp);
+    fs::remove_file(root.join("project.json")).unwrap();
+    fs::remove_dir_all(root.join("Timelines")).unwrap();
+    cut_in_half(&root.join("draft_info.json"));
+    assert_eq!(open(&root).unwrap().folder.draft.name, "Film");
+    // The timeline made from it is whole, not a copy of the damaged file.
+    assert_eq!(open(&root).unwrap().folder.draft.name, "Film");
+    assert!(
+        crate::parse_draft(
+            &fs::read(root.join(TIMELINE)).unwrap(),
+            &root.join(TIMELINE)
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_damaged_timeline_that_is_not_the_main_one_is_left_as_it_is() {
+    let temp = Temp::new();
+    let root = saved(&temp);
+    let mut folder = Folder::read(&root).unwrap();
+    folder.timelines.insert("B".to_owned(), Draft::empty("B"));
+    folder.save(&root).unwrap();
+    let file = "Timelines/B/draft_info.json";
+    let left = cut_in_half(&root.join(file));
+    let opened = open(&root).unwrap();
+    assert!(opened.report.contains(&damaged(file)));
+    opened.folder.save(&root).unwrap();
+    assert_eq!(fs::read(root.join(file)).unwrap(), left);
+}
+
+#[test]
+fn every_damaged_version_is_kept_once_and_a_copy_of_the_project_has_none() {
+    let temp = Temp::new();
+    let root = saved(&temp);
+    let path = root.join("project.json");
+    let kept = |root: &Path| {
+        let mut names: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".damaged"))
+            .collect();
+        names.sort();
+        names
+    };
+    for damage in ["first", "first", "second"] {
+        fs::write(&path, damage).unwrap();
+        open(&root).unwrap();
+    }
+    assert_eq!(
+        kept(&root),
+        ["project.json.damaged", "project.json.damaged-2"]
+    );
+    // However often a file is damaged, only so many are kept.
+    for damage in 0..20 {
+        fs::write(&path, format!("damage {damage}")).unwrap();
+        open(&root).unwrap();
+    }
+    assert_eq!(kept(&root).len(), 8);
+    assert_eq!(
+        fs::read(root.join("project.json.damaged")).unwrap(),
+        b"first"
+    );
+
+    let copy = crate::duplicate_project(&root).unwrap();
+    assert!(kept(&copy).is_empty());
+    assert_eq!(open(&copy).unwrap().folder.draft.name, "Film copy");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backup_that_is_a_link_out_of_the_folder_is_not_read() {
+    let temp = Temp::new();
+    let root = saved(&temp);
+    let outside = temp.path.join("outside.json");
+    fs::rename(root.join("draft_info.json.bak"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("draft_info.json.bak")).unwrap();
+    cut_in_half(&root.join("draft_info.json"));
+    cut_in_half(&root.join(TIMELINE));
+    assert!(open(&root).is_err());
+}

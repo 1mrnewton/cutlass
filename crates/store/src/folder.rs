@@ -7,7 +7,7 @@
 //! copy only when it is newer and `last_modified_platform.os` is outside
 //! `windows`, `mac`, and `macOS`. Any other difference is reported and the
 //! timeline folder is what loads. A path that resolves outside the folder
-//! is refused.
+//! is refused. A damaged file is read from its copy, by [`damaged`].
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -41,6 +41,10 @@ const ON_TIMELINE: &str = "template_on_timeline";
 const VIRTUAL_STORE_FILE: &str = "draft_virtual_store.json";
 const DESKTOP_OS: &[&str] = &["windows", "mac", "macOS"];
 
+pub(crate) mod damaged;
+
+use damaged::{Damage, read_side};
+
 fn default_next_index() -> i64 {
     1000
 }
@@ -54,15 +58,30 @@ pub struct Opened {
 
 /// Parse the folder, upgrade every loaded draft, then report on the main timeline.
 pub fn open(path: &Path) -> Result<Opened, StoreError> {
-    let mut folder = Folder::read(path)?;
+    let (mut folder, damage) = Folder::read_past_damage(path)?;
     let root = canonicalize_root(path)?;
     let mut report = Vec::new();
+    damaged::keep(&root, &damage)?;
     if root.join(PROJECT_FILE).is_file() {
-        reconcile_main_copy(&root, &mut folder, &mut report)?;
+        if !damage.copies_stand_in {
+            reconcile_main_copy(&root, &mut folder, &mut report)?;
+        }
     } else {
+        // A damaged top file is not copied: what stood in for it is.
+        let bytes = if damage.copies_stand_in {
+            write_draft(&folder.draft)?
+        } else {
+            read_required(&root.join(DRAFT_FILE))?
+        };
         folder.draft = upgrade(&folder.draft)?;
-        promote_single_timeline(&root, &mut folder)?;
+        promote_single_timeline(&root, &mut folder, &bytes)?;
     }
+    report.extend(
+        damage
+            .files
+            .into_iter()
+            .map(|file| RepairNote::DamagedFile { file }),
+    );
     report.extend(skip_id_mismatches(&mut folder)?);
     load_main_timeline(&mut folder)?;
     upgrade_loaded(&mut folder)?;
@@ -249,31 +268,52 @@ impl Folder {
         }
     }
 
-    /// Read the folder. Missing sidecars stay empty. `draft_info.json` is required.
+    /// Read the folder. Missing sidecars stay empty. `draft_info.json` is
+    /// required. A damaged file is read from its copy, or left empty when
+    /// it has none, and nothing is written.
     pub fn read(path: &Path) -> Result<Self, StoreError> {
+        Self::read_past_damage(path).map(|(folder, _)| folder)
+    }
+
+    /// [`Self::read`], with the files that were damaged.
+    pub(crate) fn read_past_damage(path: &Path) -> Result<(Self, Damage), StoreError> {
         let root = canonicalize_root(path)?;
-        let draft_path = root.join(DRAFT_FILE);
-        let draft = parse_draft(&read_required(&draft_path)?, &draft_path)?;
-        let project = read_project(&root, &draft)?;
-        let layout = read_struct::<TimelineLayout>(&root, LAYOUT_FILE)?;
-        let meta = read_struct::<DraftMeta>(&root, META_FILE)?;
-        let (id_map, id_map_rest) = read_id_map(&root)?;
-        let sidecars = read_sidecars(&root)?;
-        let biz_config = read_biz_config(&root)?;
-        let virtual_store = read_virtual_store(&root)?;
-        let timelines = read_timelines(&root)?;
-        Ok(Self {
-            draft,
-            project,
-            layout,
-            meta,
+        let mut damage = Damage::default();
+        let cuts = damaged::read_cuts(&root, &mut damage)?;
+        let layout = read_side(&root, LAYOUT_FILE, &mut damage, parse_struct)?;
+        let meta = read_side(&root, META_FILE, &mut damage, parse_struct)?;
+        let id_file = format!("{ATTACHMENT_DIR}/{ID_MAP_FILE}");
+        let (id_map, id_map_rest) =
+            read_side(&root, &id_file, &mut damage, parse_struct::<IdMapFile>)?
+                .map(|file| (file.id_mapping, file.rest))
+                .unwrap_or_default();
+        let sidecars = read_sidecars(&root, &mut damage)?;
+        let biz_config = read_side(&root, BIZ_CONFIG_FILE, &mut damage, parse_value)?;
+        let virtual_store = read_side(&root, VIRTUAL_STORE_FILE, &mut damage, parse_struct)?;
+        // Started again and not left absent, so the next save writes them.
+        let biz_config = biz_config.or_else(|| {
+            damage
+                .holds(BIZ_CONFIG_FILE)
+                .then(|| Value::Object(Map::new()))
+        });
+        let virtual_store = virtual_store.or_else(|| {
+            damage
+                .holds(VIRTUAL_STORE_FILE)
+                .then(cutlass_model::VirtualStore::default)
+        });
+        let folder = Self {
+            draft: cuts.draft,
+            project: cuts.project,
+            layout: layout.unwrap_or_default(),
+            meta: meta.unwrap_or_default(),
             id_map,
             id_map_rest,
             sidecars,
             biz_config,
             virtual_store,
-            timelines,
-        })
+            timelines: cuts.timelines,
+        };
+        Ok((folder, damage))
     }
 
     /// Record the linkage switch for this draft. Other keys in the file stay.
@@ -428,58 +468,7 @@ fn validate(folder: &Folder) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn read_project(root: &Path, draft: &Draft) -> Result<ProjectIndex, StoreError> {
-    let path = root.join(PROJECT_FILE);
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok(ProjectIndex {
-            main_timeline_id: draft.id.to_string(),
-            timelines: vec![TimelineEntry {
-                id: draft.id.to_string(),
-                name: draft.name.clone(),
-                ..TimelineEntry::default()
-            }],
-            rest: Map::new(),
-        });
-    };
-    let project: ProjectIndex = parse_struct(&bytes, &path)?;
-    if !project.main_timeline_id.is_empty() {
-        require_component(&project.main_timeline_id)?;
-    }
-    for entry in &project.timelines {
-        require_component(&entry.id)?;
-    }
-    Ok(project)
-}
-
-fn read_struct<T>(root: &Path, name: &str) -> Result<T, StoreError>
-where
-    T: for<'de> Deserialize<'de> + Default,
-{
-    let path = root.join(name);
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok(T::default());
-    };
-    parse_struct(&bytes, &path)
-}
-
-fn read_virtual_store(root: &Path) -> Result<Option<cutlass_model::VirtualStore>, StoreError> {
-    let path = root.join(VIRTUAL_STORE_FILE);
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok(None);
-    };
-    parse_struct(&bytes, &path).map(Some)
-}
-
-fn read_id_map(root: &Path) -> Result<(IdMap, Map<String, Value>), StoreError> {
-    let path = root.join(ATTACHMENT_DIR).join(ID_MAP_FILE);
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok((IdMap::default(), Map::new()));
-    };
-    let file: IdMapFile = parse_struct(&bytes, &path)?;
-    Ok((file.id_mapping, file.rest))
-}
-
-fn read_sidecars(root: &Path) -> Result<BTreeMap<String, Value>, StoreError> {
+fn read_sidecars(root: &Path, damage: &mut Damage) -> Result<BTreeMap<String, Value>, StoreError> {
     let dir = root.join(ATTACHMENT_DIR);
     if !dir.exists() {
         return Ok(BTreeMap::new());
@@ -504,44 +493,23 @@ fn read_sidecars(root: &Path) -> Result<BTreeMap<String, Value>, StoreError> {
         }
         let path = entry.path();
         stay_inside(root, &path)?;
-        let value = parse_value(&read_existing(&path)?, &path)?;
-        sidecars.insert(name, value);
+        let file = format!("{ATTACHMENT_DIR}/{name}");
+        if let Some(value) = read_side(root, &file, damage, parse_value)? {
+            sidecars.insert(name, value);
+        }
     }
     Ok(sidecars)
 }
 
-fn read_timelines(root: &Path) -> Result<BTreeMap<String, Draft>, StoreError> {
-    let dir = root.join(TIMELINES_DIR);
-    if !dir.exists() {
-        return Ok(BTreeMap::new());
-    }
-    stay_inside(root, &dir)?;
-    let mut timelines = BTreeMap::new();
-    for entry in fs::read_dir(&dir).map_err(|error| io_error(&dir, error))? {
-        let entry = entry.map_err(|error| io_error(&dir, error))?;
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
-            return Err(StoreError::PathEscapes {
-                name: entry.path().display().to_string(),
-            });
-        };
-        require_component(&id)?;
-        let draft_path = entry.path().join(DRAFT_FILE);
-        if !draft_path.exists() {
-            continue;
-        }
-        stay_inside(root, &draft_path)?;
-        let draft = parse_draft(&read_existing(&draft_path)?, &draft_path)?;
-        timelines.insert(id, draft);
-    }
-    Ok(timelines)
-}
-
-fn promote_single_timeline(root: &Path, folder: &mut Folder) -> Result<(), StoreError> {
+fn promote_single_timeline(
+    root: &Path,
+    folder: &mut Folder,
+    bytes: &[u8],
+) -> Result<(), StoreError> {
     let id = folder.draft.id.to_string();
     require_component(&id)?;
-    let bytes = read_required(&root.join(DRAFT_FILE))?;
     let timeline_path = root.join(TIMELINES_DIR).join(&id).join(DRAFT_FILE);
-    write_bytes(root, &timeline_path, &bytes)?;
+    write_bytes(root, &timeline_path, bytes)?;
     folder.project = ProjectIndex {
         main_timeline_id: id.clone(),
         timelines: vec![TimelineEntry {
@@ -684,14 +652,6 @@ fn remove_timeline(root: &Path, id: &str) -> Result<(), StoreError> {
     }
     stay_inside(root, &dir)?;
     fs::remove_dir_all(&dir).map_err(|error| io_error(&dir, error))
-}
-
-fn read_biz_config(root: &Path) -> Result<Option<Value>, StoreError> {
-    let path = root.join(BIZ_CONFIG_FILE);
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok(None);
-    };
-    Ok(Some(parse_value(&bytes, &path)?))
 }
 
 fn write_struct<T>(root: &Path, path: &Path, value: &T) -> Result<(), StoreError>
@@ -1083,12 +1043,12 @@ mod tests {
         let error = open(&root).unwrap_err();
         assert!(matches!(error, StoreError::Json { .. }));
         Folder::new(Draft::empty("D")).save(&root).unwrap();
+        // The index can be had from its backup, so it does not fail the rest.
         fs::write(root.join("project.json"), b"{").unwrap();
-        let error = open(&root).unwrap_err();
-        assert!(matches!(
-            error,
-            StoreError::Json { ref path, .. } if path.ends_with("project.json")
-        ));
+        let opened = open(&root).unwrap();
+        assert!(opened.report.contains(&RepairNote::DamagedFile {
+            file: "project.json".to_owned(),
+        }));
     }
 
     #[test]

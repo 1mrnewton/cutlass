@@ -687,7 +687,9 @@ mod tests {
             }),
             stop: Arc::new(AtomicBool::new(false)),
             event: Arc::new(EventHandle::create().expect("event")),
-            thread: Some(thread::spawn(move || drop(wait.recv()))),
+            thread: Some(thread::spawn(move || {
+                let _ = wait.recv();
+            })),
             timing: Timing {
                 period: 0,
                 latency: 0,

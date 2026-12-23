@@ -380,7 +380,9 @@ mod tests {
         let queue = OutputQueue {
             stream: Arc::new(Stream::new(8).expect("stream")),
             stop: Arc::new(AtomicBool::new(false)),
-            thread: Some(thread::spawn(move || drop(wait.recv()))),
+            thread: Some(thread::spawn(move || {
+                let _ = wait.recv();
+            })),
             device_frames: 0,
         };
         assert_eq!(queue.resume(), Ok(()));

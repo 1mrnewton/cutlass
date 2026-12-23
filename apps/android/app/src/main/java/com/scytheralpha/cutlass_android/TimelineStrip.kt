@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import java.util.Locale
@@ -858,7 +859,7 @@ private fun AddRow(label: String, icon: String, origin: Float, action: () -> Uni
         ) {
             val ink = Color.White.copy(alpha = 0.75f)
             HugeIcon(icon, size = 16.dp, tint = ink)
-            Text("+ $label", color = ink, fontSize = 13.sp)
+            Text("+ $label", color = ink, fontSize = 13.sp, lineHeight = 1.2.em)
         }
     }
 }
@@ -941,7 +942,15 @@ private fun CoverButton(image: ImageBitmap?, openCover: () -> Unit, modifier: Mo
             Image(image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
         }
-        Text("Cover", color = Color.White.copy(alpha = 0.9f), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        // The square cannot grow: it sits between the clips and the screen's side.
+        Text(
+            "Cover",
+            color = Color.White.copy(alpha = 0.9f),
+            fontSize = atMost(10.sp, 13.dp),
+            lineHeight = atMost(24.sp, 24.dp),
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
     }
 }
 
@@ -963,7 +972,13 @@ private fun MuteButton(lane: Lane, toggle: () -> Unit, modifier: Modifier) {
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
         HugeIcon(if (lane.muted) "volumeOff" else "volume", size = 18.dp, tint = ink)
-        Text(if (lane.muted) "Muted" else "Sound", color = ink, fontSize = 9.sp, lineHeight = 10.sp)
+        Text(
+            if (lane.muted) "Muted" else "Sound",
+            color = ink,
+            fontSize = atMost(9.sp, 12.dp),
+            lineHeight = atMost(10.sp, 14.dp),
+            maxLines = 1,
+        )
     }
 }
 

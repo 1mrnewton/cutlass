@@ -33,11 +33,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -84,6 +86,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -305,10 +308,12 @@ private fun EditorScreenLaidOut(project: ProjectSummary, home: () -> Unit) {
                         color = Palette.buttonInk,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
+                        lineHeight = 1.2.em,
+                        maxLines = 1,
                         modifier = Modifier
                             .alpha(if (model.hasClips) 1f else 0.4f)
                             .padding(end = 6.dp)
-                            .height(30.dp)
+                            .heightIn(min = 30.dp)
                             .background(Palette.button, CircleShape)
                             .clickable(role = Role.Button, enabled = enabled) {
                                 model.pause()
@@ -514,7 +519,12 @@ private fun Transport(model: EditorModel, openGraphs: () -> Unit, openFullScreen
                 .benchDraw("transport")
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // Kept left of play, 14 dp each side of the middle: the clock takes
+            // a second line where large text would run it under the button.
+            Row(
+                Modifier.align(Alignment.CenterStart).fillMaxWidth(0.5f).padding(end = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(Modifier.alpha(if (model.hasClips) 1f else 0.4f)) {
                     IconButton("fullScreen", "Full screen", size = 20, enabled = model.hasClips, onClick = openFullScreen)
                 }
@@ -525,11 +535,13 @@ private fun Transport(model: EditorModel, openGraphs: () -> Unit, openFullScreen
                     clock(second * 1_000_000) + " / " + clock(model.durationUs),
                     color = Color.White.copy(alpha = 0.7f),
                     fontSize = 13.sp,
+                    lineHeight = 1.2.em,
                     style = androidx.compose.ui.text.TextStyle(
                         fontFeatureSettings = "tnum",
                     ),
                 )
-                Spacer(Modifier.weight(1f))
+            }
+            Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
                 val keys = model.keys
                 if (keys != null && keys.inSpan) {
                     IconButton("graphs", "Graphs", onClick = openGraphs)
@@ -914,10 +926,13 @@ fun ToolBarView(tools: List<ToolItem>, back: (() -> Unit)?, tap: (ToolItem) -> U
                     .padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                // Larger text gets a taller bar, and a long name a wider place.
+                val room = 68.dp * textGrowth()
                 for (tool in tools) {
                     Column(
                         Modifier
-                            .size(width = 68.dp, height = 52.dp)
+                            .widthIn(min = 68.dp, max = room)
+                            .heightIn(min = 52.dp)
                             .alpha(if (tool.ready) 1f else 0.4f)
                             .clickable(role = Role.Button) { tap(tool) }
                             .semantics { if (!tool.ready) stateDescription = "Not available yet" },
@@ -926,7 +941,7 @@ fun ToolBarView(tools: List<ToolItem>, back: (() -> Unit)?, tap: (ToolItem) -> U
                     ) {
                         // Link shows a whole link; Unlink, on a linked clip, a broken one.
                         HugeIcon(if (tool.kind == ToolKind.UNLINK && tool.label == "Link") "linkage" else tool.kind.icon)
-                        ToolLabel(tool.label, room = 68.dp)
+                        ToolLabel(tool.label, room = room)
                     }
                 }
             }
@@ -962,6 +977,8 @@ private fun ToolLabel(label: String, room: Dp) {
     Text(
         label,
         fontSize = size.sp,
+        // The usual line at the usual size, and no more than larger text needs.
+        lineHeight = with(density) { maxOf(24.dp, (size * 1.3f).sp.toDp()).toSp() },
         maxLines = 1,
         softWrap = false,
         textAlign = TextAlign.Center,

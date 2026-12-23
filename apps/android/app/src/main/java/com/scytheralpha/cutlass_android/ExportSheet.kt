@@ -19,8 +19,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
@@ -52,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -59,6 +63,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -567,34 +572,51 @@ private fun ExportOption(title: String, picker: @Composable () -> Unit) {
     }
 }
 
-/** The choices side by side, the chosen one raised, like a segmented picker. */
+/**
+ * The choices side by side, the chosen one raised, like a segmented picker;
+ * in rows where large text leaves no room for them all in one.
+ */
 @Composable
 internal fun <T> ExportSegments(choices: List<Pair<T, String>>, chosen: T, choose: (T) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(32.dp)
-            .background(Palette.raised, CircleShape)
-            .padding(2.dp)
-            .selectableGroup(),
-    ) {
-        for ((choice, label) in choices) {
-            val on = choice == chosen
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(if (on) Palette.white(0.36) else Palette.raised)
-                    .selectable(selected = on, role = Role.Tab, onClick = { choose(choice) }),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label,
-                    color = Palette.text,
-                    fontSize = 13.sp,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                )
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val room = constraints.maxWidth - with(LocalDensity.current) { 4.dp.roundToPx() }
+        val widest = choices.maxOfOrNull { (_, label) ->
+            measurer.measure(label, style, maxLines = 1, softWrap = false).size.width
+        } ?: 0
+        val across = choicesAcross(choices.size, widest, room)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(Palette.raised, RoundedCornerShape(16.dp))
+                .padding(2.dp)
+                .selectableGroup(),
+        ) {
+            for (row in choices.chunked(across)) {
+                Row(Modifier.fillMaxWidth()) {
+                    for ((choice, label) in row) {
+                        val on = choice == chosen
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 28.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (on) Palette.white(0.36) else Palette.raised)
+                                .selectable(selected = on, role = Role.Tab, onClick = { choose(choice) }),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label,
+                                color = Palette.text,
+                                fontSize = 13.sp,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (row.size < across) Spacer(Modifier.weight((across - row.size).toFloat()))
+                }
             }
         }
     }
@@ -751,7 +773,7 @@ private fun ExportWideButton(title: String, action: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .heightIn(min = 46.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(Palette.button)
             .clickable(onClick = action)

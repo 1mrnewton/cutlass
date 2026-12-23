@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -440,37 +441,39 @@ fun TitleBar(
     leading: @Composable RowScope.() -> Unit = {},
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    Box(
-        Modifier
+    Layout(
+        content = {
+            Text(
+                title,
+                color = Palette.text,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 17.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, content = leading)
+            Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
+        },
+        modifier = Modifier
             .fillMaxWidth()
             .background(background)
-            .height(48.dp),
-    ) {
-        Text(
-            title,
-            color = Palette.text,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 17.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 80.dp),
-        )
-        Row(
-            Modifier
-                .align(Alignment.CenterStart)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            content = leading,
-        )
-        Row(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            content = trailing,
-        )
+            .heightIn(min = 48.dp),
+    ) { (name, before, after), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val start = before.measure(loose)
+        val end = after.measure(loose)
+        val width = constraints.maxWidth
+        // The title is in the middle, and only between the buttons: large
+        // text makes them wider than the 80 dp usually kept for them.
+        val room = (width - maxOf(160.dp.roundToPx(), start.width + end.width)).coerceAtLeast(0)
+        val middle = name.measure(loose.copy(maxWidth = room))
+        val height = maxOf(constraints.minHeight, start.height, end.height, middle.height)
+        layout(width, height) {
+            val last = maxOf(start.width, width - end.width - middle.width)
+            middle.placeRelative(((width - middle.width) / 2).coerceIn(start.width, last), (height - middle.height) / 2)
+            start.placeRelative(0, (height - start.height) / 2)
+            end.placeRelative(width - end.width, (height - end.height) / 2)
+        }
     }
 }
 

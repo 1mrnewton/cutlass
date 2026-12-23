@@ -537,23 +537,32 @@ impl Remote {
     }
 }
 
-/// Whether `url` is plain http to a loopback address.
+/// Whether `url` is plain http to a loopback address. Its host and port
+/// must be written plainly: a name and password before an `@`, as in
+/// `http://localhost:1@example.com`, make the host something other than what
+/// the address begins with.
 fn on_this_machine(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = match authority.strip_prefix('[') {
-        // An IPv6 address in brackets, with or without a port.
-        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
-        None => authority
-            .rsplit_once(':')
-            .map_or(authority, |(host, _)| host),
+    // An IPv6 address is in brackets.
+    let split = match authority.strip_prefix('[') {
+        Some(bracketed) => bracketed.split_once(']'),
+        None => Some(authority.split_at(authority.find(':').unwrap_or(authority.len()))),
     };
-    host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+    let Some((host, port)) = split else {
+        return false;
+    };
+    let plain_port = port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|port| port.bytes().all(|byte| byte.is_ascii_digit()));
+    plain_port
+        && (host == "localhost"
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback()))
 }
 
 /// The JSON-RPC messages in a reply body: one object, a batch, or the
@@ -723,6 +732,7 @@ done
         for (name, url) in [
             ("clear", "http://example.com/mcp"),
             ("spoof", "http://localhost.example.com/mcp"),
+            ("password", "http://localhost:1@example.invalid/mcp"),
             ("file", "ftp://example.com/mcp"),
         ] {
             settings.mcp_servers.push(McpServer {
@@ -735,7 +745,7 @@ done
         }
         let mut servers = McpServers::default();
         servers.configure(&settings.mcp_servers);
-        for name in ["clear", "spoof", "file"] {
+        for name in ["clear", "spoof", "password", "file"] {
             let error = servers.call(name, "tools/list", "").unwrap_err();
             assert!(error.to_string().contains("https://"), "{name}: {error}");
         }
@@ -743,7 +753,16 @@ done
             ("http://127.0.0.1:8080/mcp", true),
             ("http://localhost/mcp", true),
             ("http://[::1]:9000/mcp", true),
+            ("http://127.0.0.1", true),
+            ("http://localhost:8080?key=a@b", true),
             ("http://10.0.0.5/mcp", false),
+            ("http://localhost@example.com/mcp", false),
+            ("http://127.0.0.1:80@example.com:80/mcp", false),
+            ("http://[::1]@example.com/mcp", false),
+            ("http://[::1].example.com/mcp", false),
+            ("http://[::1", false),
+            ("http://localhost:1\\@example.com/mcp", false),
+            ("http://:80/mcp", false),
             ("https://127.0.0.1/mcp", false),
         ] {
             assert_eq!(super::on_this_machine(url), local, "{url}");

@@ -120,10 +120,10 @@ class RightToLeftTest {
             }
             compose.waitForIdle()
             val open = places()
-            // The clip starts at the playhead, in the middle of the strip, on the mute button's row.
+            // The clip starts at the playhead, just right of the mute button and on its row,
+            // with the phone upright or sideways.
             val row = compose.onNodeWithContentDescription("Mute clip audio").fetchSemanticsNode().boundsInRoot
-            val width = compose.onRoot().fetchSemanticsNode().boundsInRoot.width
-            compose.onRoot().performTouchInput { click(Offset(width / 2 + 24f * density, row.center.y)) }
+            compose.onRoot().performTouchInput { click(Offset(row.right + 40f * density, row.center.y)) }
             compose.waitUntil(30_000) {
                 compose.onAllNodesWithContentDescription("Delete clip").fetchSemanticsNodes().isNotEmpty() &&
                     compose.onAllNodesWithContentDescription("Trim end").fetchSemanticsNodes().isNotEmpty()
@@ -135,10 +135,9 @@ class RightToLeftTest {
         val (open, selected) = both()
         for (name in listOf("Add media", "Cover", "Mute clip audio")) assertTrue(name, name in open)
         for (name in listOf("Trim start", "Trim end", "Delete clip", "Scale and turn")) assertTrue(name, name in selected)
-        // Time runs to the right: the clip's end is right of its start, right of the playhead.
-        val width = compose.onRoot().fetchSemanticsNode().boundsInRoot.width
+        // Time runs to the right: the clip's end is right of its start, and both right of the row's buttons.
         assertTrue(selected.getValue("Trim end").first().left > selected.getValue("Trim start").first().left)
-        assertTrue(selected.getValue("Trim end").first().left > width / 2)
+        assertTrue(selected.getValue("Trim start").first().right > open.getValue("Mute clip audio").first().right)
 
         compose.runOnUiThread { reads = LayoutDirection.Rtl }
         doorIdle()

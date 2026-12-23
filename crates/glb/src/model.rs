@@ -126,9 +126,10 @@ impl Model {
 impl Primitive {
     fn bytes(&self) -> usize {
         let moved = |list: &Option<Vec<[f32; 3]>>| list.as_ref().map_or(0, |list| list.len() * 12);
-        let morphs = self.morphs.iter().map(|morph| {
-            moved(&morph.positions) + moved(&morph.normals) + moved(&morph.tangents)
-        });
+        let morphs = self
+            .morphs
+            .iter()
+            .map(|morph| moved(&morph.positions) + moved(&morph.normals) + moved(&morph.tangents));
         let wide = |list: &Option<Vec<[f32; 4]>>| list.as_ref().map_or(0, |list| list.len() * 16);
         let uvs = self.uvs.iter().flatten().map(|set| set.len() * 8);
         let joints = self.influences.as_ref();

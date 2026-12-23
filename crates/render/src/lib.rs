@@ -778,9 +778,9 @@ impl Renderer {
                             ));
                         }
                     };
-                    let kept = self.models.of(&frame.model, || {
-                        meshes.upload(device, queue, &frame.model)
-                    })?;
+                    let kept = self
+                        .models
+                        .of(&frame.model, || meshes.upload(device, queue, &frame.model))?;
                     if let Some(copies) = kept.take_copies() {
                         model::watched(device, || self.submit(copies)).map_err(|reason| {
                             self.models.refuse(&frame.model, reason.clone());
@@ -1368,7 +1368,10 @@ impl Renderer {
     /// Ask before each frame that draws the model, or will soon: what was
     /// asked for is kept until that frame.
     #[must_use]
-    pub fn model_ready(self: &std::sync::Arc<Self>, model: &std::sync::Arc<cutlass_glb::Model>) -> bool {
+    pub fn model_ready(
+        self: &std::sync::Arc<Self>,
+        model: &std::sync::Arc<cutlass_glb::Model>,
+    ) -> bool {
         if self.model.settled() && !matches!(self.model.ready(), Some(Ok(_))) {
             return true;
         }

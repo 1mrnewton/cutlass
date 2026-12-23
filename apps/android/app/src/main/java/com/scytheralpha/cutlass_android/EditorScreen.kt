@@ -91,6 +91,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.cutlass_ffi_bindings.Clip
 import uniffi.cutlass_ffi_bindings.ProjectSummary
 import uniffi.cutlass_ffi_bindings.SpeechStage
 import uniffi.cutlass_ffi_bindings.ToolBar
@@ -589,11 +590,26 @@ fun IconButton(
 }
 
 /**
+ * What the bottom shows at one moment. A change of [key] slides the new
+ * content in over the old; anything else that changes is drawn in place.
+ */
+private data class BottomShown(
+    val key: Any,
+    val panel: Panel?,
+    val openBar: ToolBar,
+    val clipBar: ToolBar?,
+    val selectionBar: ToolBar?,
+    val selection: Clip?,
+    val picked: Boolean,
+    val cut: Boolean,
+)
+
+/**
  * A panel when one is open, the selected clip's bar, else the bar the root
  * tools opened. Rust lists every bar.
  */
 @Composable
-private fun Bottom(
+internal fun Bottom(
     model: EditorModel,
     panel: Panel?,
     setPanel: (Panel?) -> Unit,
@@ -616,15 +632,30 @@ private fun Bottom(
         selectionBar != null -> selectionBar
         else -> "open:$openBar"
     }
+    // During a change the old content and the new are both on screen. Each
+    // draws from what it was shown for, never from the newest values: drawn
+    // from those, the leaving copy became a second copy of the new panel,
+    // and its leaving undid what the real one had set up (Slip's drag).
+    val now = BottomShown(
+        key, panel, openBar, clipBar, selectionBar, selection,
+        picked = model.picked != null,
+        cut = model.selectedCut != null,
+    )
     AnimatedContent(
-        targetState = key,
+        targetState = now,
         modifier = Modifier.benchDraw("bottom"),
         transitionSpec = {
             (slideInVertically(tween(200)) { it / 3 } + fadeIn(tween(200))) togetherWith
                 fadeOut(tween(120))
         },
+        contentKey = { it.key },
         label = "bottom",
-    ) { _ ->
+    ) { shown ->
+        val panel = shown.panel
+        val openBar = shown.openBar
+        val clipBar = shown.clipBar
+        val selectionBar = shown.selectionBar
+        val selection = shown.selection
         val use: (ToolItem) -> Unit = { tool ->
             // A clip's bar opens a bar of its own, and goes back to it.
             val open: (ToolBar) -> Unit = if (selectionBar != null) setClipBar else setOpenBar
@@ -680,8 +711,8 @@ private fun Bottom(
             panel == Panel.EffectTarget && selection != null -> key(selection.id) {
                 EffectTargetPanel(model, selection.id, done)
             }
-            panel == Panel.Transitions && model.selectedCut != null -> TransitionsPanel(model, done)
-            model.picked != null -> ToolBarView(
+            panel == Panel.Transitions && shown.cut -> TransitionsPanel(model, done)
+            shown.picked -> ToolBarView(
                 tools = toolBar(ToolBar.PICKED).map { tool ->
                     if (tool.kind == ToolKind.DESELECT_ALL) tool.copy(label = "${tool.label} (${model.picked?.size ?: 0})") else tool
                 },

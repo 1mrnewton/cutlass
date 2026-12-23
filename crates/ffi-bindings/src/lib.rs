@@ -40,6 +40,7 @@ mod speech_models;
 mod speed;
 mod stable;
 mod sticker_sets;
+mod strip_touch;
 mod template;
 mod template_make;
 mod template_pick;
@@ -3997,31 +3998,32 @@ fn closed() -> EditorError {
 }
 
 fn lanes_of(host: &PhoneHost) -> Vec<Lane> {
-    host.lanes()
-        .into_iter()
-        .map(|lane| Lane {
-            id: lane.track_id.as_str().to_owned(),
-            kind: lane_kind(lane.kind),
-            main: lane.main,
-            group: lane.group.map(RowGroup::from),
-            locked: lane.locked,
-            muted: lane.muted,
-            off: lane.off,
-            clips: lane
-                .clips
-                .into_iter()
-                .map(|clip| Clip {
-                    id: clip.id.as_str().to_owned(),
-                    name: clip.name,
-                    start_us: clip.start.0,
-                    duration_us: clip.duration.0,
-                    volume: clip.volume,
-                    speed: clip.speed,
-                    beats_us: clip.beats.iter().map(|beat| beat.0).collect(),
-                })
-                .collect(),
-        })
-        .collect()
+    host.lanes().into_iter().map(lane_record).collect()
+}
+
+fn lane_record(lane: cutlass_ffi::PhoneLane) -> Lane {
+    Lane {
+        id: lane.track_id.as_str().to_owned(),
+        kind: lane_kind(lane.kind),
+        main: lane.main,
+        group: lane.group.map(RowGroup::from),
+        locked: lane.locked,
+        muted: lane.muted,
+        off: lane.off,
+        clips: lane
+            .clips
+            .into_iter()
+            .map(|clip| Clip {
+                id: clip.id.as_str().to_owned(),
+                name: clip.name,
+                start_us: clip.start.0,
+                duration_us: clip.duration.0,
+                volume: clip.volume,
+                speed: clip.speed,
+                beats_us: clip.beats.iter().map(|beat| beat.0).collect(),
+            })
+            .collect(),
+    }
 }
 
 fn cuts_of(host: &PhoneHost) -> Vec<Cut> {

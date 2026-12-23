@@ -651,3 +651,44 @@ fn a_video_ai_remove_has_not_filled_is_refused_and_not_begun_on_a_phone() {
         .unwrap();
     host.refuse_unfilled().unwrap();
 }
+
+#[test]
+fn a_made_file_the_shell_refuses_at_the_end_is_removed_and_the_job_stopped() {
+    let folder = std::env::temp_dir().join(format!("cutlass-ffi-kept-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("matte.mp4");
+    let made = || -> Result<PathBuf, Option<String>> {
+        std::fs::write(&file, b"a matte").unwrap();
+        Ok(file.clone())
+    };
+
+    // Asked once, at the whole of the work, and kept on a yes.
+    let mut asked = Vec::new();
+    let kept = kept_if_allowed(made(), &mut |done| {
+        asked.push(done);
+        true
+    });
+    assert_eq!(kept, Ok(file.clone()));
+    assert_eq!(asked, [1.0]);
+    assert!(file.is_file());
+
+    // A no: the file goes, and the job is stopped rather than failed.
+    let refused = kept_if_allowed(made(), &mut |_| false);
+    assert_eq!(refused, Err(None));
+    assert!(!file.exists(), "a refused matte was kept");
+
+    // A job that failed or was stopped is not asked.
+    let mut asked = 0;
+    let failed = kept_if_allowed(Err(Some("no model".to_owned())), &mut |_| {
+        asked += 1;
+        true
+    });
+    assert_eq!(failed, Err(Some("no model".to_owned())));
+    let stopped = kept_if_allowed::<String>(Err(None), &mut |_| {
+        asked += 1;
+        true
+    });
+    assert_eq!(stopped, Err(None));
+    assert_eq!(asked, 0);
+    let _ = std::fs::remove_dir_all(&folder);
+}

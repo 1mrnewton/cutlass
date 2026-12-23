@@ -507,6 +507,7 @@ impl PhonePickJob {
             ),
         };
         release_gpu_memory();
+        let made = kept_if_allowed(made, progress);
         made.map(|_| ()).map_err(|stopped| match stopped {
             None => refused("stopped"),
             Some(reason) if self.removes() => {
@@ -519,6 +520,26 @@ impl PhonePickJob {
             }
         })
     }
+}
+
+/// Ask `progress` once more whether the file a job made is kept. A photo's
+/// is written before the job asks anything, and a video's last frame after
+/// its last question, so a shell that learns late that the work was no
+/// good has this to say so: a phone that went to the background in the
+/// middle of a frame, where the GPU's work is refused without an error.
+/// Refused here, the file is removed and the job counts as stopped.
+fn kept_if_allowed<E>(
+    made: Result<PathBuf, Option<E>>,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<PathBuf, Option<E>> {
+    let file = made?;
+    if progress(1.0) {
+        return Ok(file);
+    }
+    if let Err(error) = std::fs::remove_file(&file) {
+        cutlass_logger::error!("picks: {}: {error}", file.display());
+    }
+    Err(None)
 }
 
 /// Frees the GPU's kept buffers, saying how much went.

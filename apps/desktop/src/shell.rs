@@ -2069,7 +2069,7 @@ impl Shell {
         self.hold = Some(hold);
         self.open_socket();
         self.waiting_imports.clear();
-        let recent = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let recent = crate::plain_path::full_path(path).unwrap_or_else(|_| path.to_path_buf());
         self.settings.note_recent(&recent);
         self.save_settings();
         self.playhead = Micros(0);
@@ -10437,17 +10437,23 @@ pub const REVEAL_LABEL: &str = "Show in folder";
 /// Open `path`'s folder in the system's file manager, with the file picked
 /// where the system can do that.
 pub fn reveal(path: &Path) -> Result<(), ShellError> {
-    let mut command = if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    let mut command = {
         let mut open = std::process::Command::new("open");
         open.arg("-R").arg(path);
         open
-    } else if cfg!(target_os = "windows") {
+    };
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
         let mut explorer = std::process::Command::new("explorer");
-        let mut select = std::ffi::OsString::from("/select,");
-        select.push(path);
-        explorer.arg(select);
+        // Written as it is: `arg` would put the quotes round the option too
+        // when the path has a space, which is not how Explorer reads it.
+        explorer.raw_arg(crate::plain_path::explorer_select(path));
         explorer
-    } else {
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let mut command = {
         let mut open = std::process::Command::new("xdg-open");
         open.arg(path.parent().unwrap_or(path));
         open
@@ -11008,7 +11014,8 @@ fn place_in_project(
         return Ok((portable(relative), None));
     }
     if link {
-        return Ok((source_path.to_string_lossy().into_owned(), None));
+        let kept = crate::plain_path::plain(source_path);
+        return Ok((kept.to_string_lossy().into_owned(), None));
     }
     let resources = project.join("Resources");
     std::fs::create_dir_all(&resources).map_err(|error| ShellError::Io(error.to_string()))?;

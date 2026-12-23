@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod mcp_servers;
 mod menu;
 pub mod menubar;
+mod plain_path;
 mod readers;
 pub mod sandbox;
 

@@ -130,3 +130,60 @@ fn a_caption_too_long_to_count_is_refused() {
     );
     assert!(added.is_err(), "{added:?}");
 }
+
+/// JSON has no NaN: it is written as null, and the project then does not
+/// open.
+#[test]
+fn a_clip_or_key_that_is_not_a_number_is_refused() {
+    use cutlass_model::{CommonKeyframe, CommonKeyframeGroup};
+    let mut session = session();
+    let Request::Place { segment, .. } = place("over", "a", "film", 0, 1_000_000) else {
+        unreachable!()
+    };
+    let keys = |value: f64| {
+        vec![CommonKeyframeGroup {
+            property_type: "KFTypeVolume".to_owned(),
+            keyframe_list: vec![CommonKeyframe {
+                values: vec![value],
+                ..CommonKeyframe::default()
+            }],
+            ..CommonKeyframeGroup::default()
+        }]
+    };
+    let spoil: [fn(&mut Segment); 5] = [
+        |clip| clip.speed = f64::NAN,
+        |clip| clip.volume = f64::INFINITY,
+        |clip| clip.last_nonzero_volume = f64::NAN,
+        |clip| clip.clip.transform.x = f64::NEG_INFINITY,
+        |clip| clip.uniform_scale.value = f64::NAN,
+    ];
+    let mut spoiled: Vec<Segment> = spoil
+        .iter()
+        .map(|spoil| {
+            let mut segment = (*segment).clone();
+            spoil(&mut segment);
+            segment
+        })
+        .collect();
+    let mut keyed = (*segment).clone();
+    keyed.common_keyframes = keys(f64::NAN);
+    spoiled.push(keyed);
+    for segment in spoiled {
+        let told = format!("{segment:?}");
+        let placed = apply(
+            &mut session,
+            &[Request::Place {
+                track_id: "over".into(),
+                segment: Box::new(segment),
+            }],
+        );
+        assert!(placed.is_err(), "{told}");
+    }
+    apply(&mut session, &[place("over", "a", "film", 0, 1_000_000)]).unwrap();
+    let set = |value: f64| Request::SetKeyframes {
+        segment_id: "a".into(),
+        keyframes: keys(value),
+    };
+    assert!(apply(&mut session, &[set(f64::INFINITY)]).is_err());
+    apply(&mut session, &[set(0.5)]).unwrap();
+}

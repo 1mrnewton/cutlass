@@ -123,7 +123,39 @@ fn speed_of(draft: &Draft, segment: &Segment) -> f64 {
     }
 }
 
+/// Refuse a clip that holds a number JSON cannot: it would be written as
+/// null, and the project would not open again.
+fn all_finite(segment: &Segment) -> Result<(), EditError> {
+    if !segment.speed.is_finite() {
+        return Err(EditError::Speed(ConstantSpeedError::NonPositiveSpeed));
+    }
+    if !segment.volume.is_finite() || !segment.last_nonzero_volume.is_finite() {
+        return Err(EditError::Volume);
+    }
+    let clip = &segment.clip;
+    let finite = |numbers: &[f64]| numbers.iter().all(|number| number.is_finite());
+    if !finite(&[clip.scale.x, clip.scale.y, segment.uniform_scale.value]) {
+        return Err(EditError::Scale);
+    }
+    if !finite(&[
+        clip.transform.x,
+        clip.transform.y,
+        clip.pivot.x,
+        clip.pivot.y,
+    ]) {
+        return Err(EditError::Position);
+    }
+    if !clip.rotation.is_finite() {
+        return Err(EditError::Angle);
+    }
+    if !clip.alpha.is_finite() {
+        return Err(EditError::Opacity);
+    }
+    super::keyframe::all_finite(&segment.common_keyframes)
+}
+
 pub fn place(draft: &mut Draft, track_id: &TrackId, segment: Segment) -> Result<(), EditError> {
+    all_finite(&segment)?;
     if segment.target.duration.0 <= 0 {
         return Err(EditError::Range(
             cutlass_model::RangeError::NonPositiveDuration,

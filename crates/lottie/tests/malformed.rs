@@ -260,6 +260,68 @@ fn layers_that_never_show_are_not_worked_out_for_each_instance() {
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
 }
 
+/// A path of `count` points, each from `at`.
+fn path(count: usize, at: impl Fn(usize) -> (usize, usize)) -> String {
+    let points: Vec<String> = (0..count)
+        .map(|index| {
+            let (x, y) = at(index);
+            format!("[{x},{y}]")
+        })
+        .collect();
+    format!(
+        r#"{{"ty":"sh","ks":{{"k":{{"c":true,"v":[{}]}}}}}}"#,
+        points.join(",")
+    )
+}
+
+#[test]
+fn a_path_that_leaves_no_edges_is_still_counted() {
+    // Every line of it is level, so no edge is kept, however often it is
+    // filled; and trimmed to nothing it has no lines at all.
+    let level = path(20_000, |index| (index % 60, 32));
+    let fill = r#"{"ty":"fl","c":{"k":[1,0,0,1]}}"#;
+    let file = |fills: usize| shape_layer(&format!("{level},{}", vec![fill; fills].join(",")));
+    assert!(frame(&file(20)).expect("scene").items.is_empty());
+    assert_eq!(
+        frame(&file(600)),
+        Err(LottieError::Limit("points in a frame"))
+    );
+    let square = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
+    let nothing = r#"{"ty":"tm","s":{"k":50},"e":{"k":50}}"#;
+    let text = shape_layer(&format!(
+        "{},{nothing},{}",
+        vec![square; 5_000].join(","),
+        vec![fill; 5_000].join(",")
+    ));
+    assert_eq!(frame(&text), Err(LottieError::Limit("points in a frame")));
+}
+
+#[test]
+fn trims_are_counted_by_what_they_measure() {
+    let curve = path(20_000, |index| (index % 60, index % 59));
+    let trim = r#"{"ty":"tm","s":{"k":0.001},"e":{"k":99.999}}"#;
+    let file = |trims: usize| shape_layer(&format!("{curve},{}", vec![trim; trims].join(",")));
+    assert!(frame(&file(10)).expect("scene").items.is_empty());
+    assert_eq!(
+        frame(&file(100)),
+        Err(LottieError::Limit("points in a frame"))
+    );
+}
+
+#[test]
+fn a_dash_pattern_is_counted_for_each_line_it_cuts() {
+    // 1,000 paths under a stroke of 20,000 dashes, each of which looks
+    // through the whole pattern to find where it starts.
+    let square = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
+    let dash = r#"{"n":"d","v":{"k":1}}"#;
+    let text = shape_layer(&format!(
+        r#"{},{{"ty":"st","c":{{"k":[1,0,0,1]}},"w":{{"k":1}},"d":[{}]}}"#,
+        vec![square; 1_000].join(","),
+        vec![dash; 20_000].join(",")
+    ));
+    assert_eq!(frame(&text), Err(LottieError::Limit("points in a frame")));
+}
+
 #[test]
 fn a_parent_loop_draws_without_hanging() {
     let text = header(

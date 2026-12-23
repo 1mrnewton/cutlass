@@ -30,6 +30,11 @@ use crate::transform::Transform;
 
 /// How far a drawn line may stray from its curve, in output pixels.
 const TOLERANCE: f64 = 0.2;
+/// The points a trim costs for each curve it measures and cuts.
+const TRIM_POINTS: usize = 8;
+/// The points a stroke costs for each point of its line: the four of the
+/// piece from it to the next, and those of the join.
+const STROKE_POINTS: usize = 8;
 /// The longest parent chain followed.
 const MAX_PARENTS: usize = 64;
 /// The most gradient stops kept.
@@ -459,12 +464,13 @@ fn shape_items<'a>(
                 offset,
                 one_run,
             } => trim(
+                &mut context.budget,
                 &mut paths[first..],
                 start.scalar(time, 0.0) / 100.0,
                 end.scalar(time, 100.0) / 100.0,
                 offset.scalar(time, 0.0) / 360.0,
                 *one_run,
-            ),
+            )?,
             ShapeItem::Repeat { items, repeater } => {
                 let copies = repeater.copies.scalar(time, 1.0).ceil();
                 if copies.is_nan() || copies < 1.0 {
@@ -522,15 +528,28 @@ fn repeated(transform: &Transform, time: f64, times: f64) -> Affine {
 }
 
 /// Trim `paths`, every path above the trim in its list.
-fn trim(paths: &mut [PathEntry], start: f64, end: f64, offset: f64, one_run: bool) {
+fn trim(
+    budget: &mut Budget,
+    paths: &mut [PathEntry],
+    start: f64,
+    end: f64,
+    offset: f64,
+    one_run: bool,
+) -> Result<(), LottieError> {
     let Some(ranges) = trim_ranges(start, end, offset) else {
-        return;
+        return Ok(());
     };
+    for entry in &*paths {
+        budget.points(1)?;
+        for contour in &entry.contours {
+            budget.points(contour.cubics.len() * TRIM_POINTS)?;
+        }
+    }
     if !one_run {
         for entry in paths {
             entry.contours = trim_run(&entry.contours, &ranges);
         }
-        return;
+        return Ok(());
     }
     // One run through every path in turn.
     let lengths: Vec<f64> = paths
@@ -557,6 +576,7 @@ fn trim(paths: &mut [PathEntry], start: f64, end: f64, offset: f64, one_run: boo
         entry.contours = trim_run(&entry.contours, &local);
         from = to;
     }
+    Ok(())
 }
 
 fn draw_paint(
@@ -698,10 +718,15 @@ fn contour_edges(
     contours: &[Contour],
     to_out: Affine,
 ) -> Result<Vec<Edge>, LottieError> {
-    let polygons = contours
-        .iter()
-        .map(|contour| flatten(contour, to_out, TOLERANCE).points);
-    let polygons: Vec<Vec<Point>> = polygons.collect();
+    // One more for the path: thousands with nothing left in them are
+    // work too. A contour counts before the next one is cut.
+    context.budget.points(1)?;
+    let mut polygons = Vec::with_capacity(contours.len());
+    for contour in contours {
+        let points = flatten(contour, to_out, TOLERANCE).points;
+        context.budget.points(points.len())?;
+        polygons.push(points);
+    }
     polygon_edges(context, polygons.into_iter(), Affine::IDENTITY)
 }
 
@@ -720,16 +745,30 @@ fn stroke_edges(
         return Ok(Vec::new());
     }
     let tolerance = TOLERANCE / stretch;
-    let mut lines: Vec<Polyline> = contours
-        .iter()
-        .map(|contour| flatten(contour, to_paint, tolerance))
-        .collect();
+    context.budget.points(1)?;
+    let mut lines: Vec<Polyline> = Vec::with_capacity(contours.len());
+    for contour in contours {
+        let line = flatten(contour, to_paint, tolerance);
+        context.budget.points(line.points.len())?;
+        lines.push(line);
+    }
     if let Some((pattern, offset)) = dashes {
+        // Each line looks through the pattern for where it starts.
+        context
+            .budget
+            .points(pattern.len().saturating_mul(lines.len() + 1))?;
         lines = dash(lines, pattern, offset);
     }
-    let mut polygons = Vec::new();
+    let mut polygons: Vec<Vec<Point>> = Vec::new();
     for line in &lines {
+        let before = polygons.len();
+        context
+            .budget
+            .points(line.points.len().saturating_mul(STROKE_POINTS))?;
         stroke(line, pen, tolerance, &mut polygons);
+        // Round joins and caps have as many points as the pen is wide.
+        let made: usize = polygons[before..].iter().map(Vec::len).sum();
+        context.budget.points(made)?;
     }
     polygon_edges(context, polygons.into_iter(), paint_to_out)
 }

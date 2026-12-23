@@ -38,6 +38,10 @@ pub const MAX_FRAME_SHAPES: usize = 1 << 20;
 pub const MAX_FRAME_CURVES: usize = 1 << 21;
 /// See [`MAX_FRAME_CURVES`].
 pub(crate) const PATH_COST: usize = 3;
+/// Points worked out in one frame: those lines are cut into, those of a
+/// stroke's pieces, and those of the curves a trim measures. Several times
+/// [`MAX_FRAME_EDGES`], as a point need not leave an edge.
+pub const MAX_FRAME_POINTS: usize = 1 << 23;
 /// Line edges in one frame.
 pub const MAX_FRAME_EDGES: usize = 1 << 20;
 
@@ -88,6 +92,7 @@ pub(crate) struct Budget {
     edges: usize,
     shapes: usize,
     curves: usize,
+    points: usize,
 }
 
 impl Budget {
@@ -117,6 +122,12 @@ impl Budget {
     pub(crate) fn path(&mut self, curves: usize) -> Result<(), LottieError> {
         self.curves = self.curves.saturating_add(curves).saturating_add(PATH_COST);
         check(self.curves <= MAX_FRAME_CURVES, "curves in a frame")
+    }
+
+    /// `count` points, whether or not they become edges.
+    pub(crate) fn points(&mut self, count: usize) -> Result<(), LottieError> {
+        self.points = self.points.saturating_add(count);
+        check(self.points <= MAX_FRAME_POINTS, "points in a frame")
     }
 
     pub(crate) fn edges(&mut self, count: usize) -> Result<(), LottieError> {

@@ -63,12 +63,23 @@ internal suspend fun saveExportToMovies(
     return withContext(Dispatchers.IO) { saveExportToMoviesFolder(context, file) }
 }
 
-/** Put the movie into a pending MediaStore entry, on storage with `room` bytes free, then publish it. */
+/**
+ * Put the movie into a pending MediaStore entry, on storage with `room`
+ * bytes free, then publish it with `publish`.
+ *
+ * When it fails, `file` is whole for sharing, or gone. The entry is taken
+ * away again unless it alone has the whole movie: a movie moved into it
+ * and then not published is first put back into `file`.
+ */
 @RequiresApi(Build.VERSION_CODES.Q)
 internal fun saveExportToMediaStore(
     context: Context,
     file: File,
     room: Long = Environment.getExternalStorageDirectory().usableSpace,
+    publish: (Uri) -> Unit = { uri ->
+        val published = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+        context.contentResolver.update(uri, published, null, null)
+    },
 ): ExportSheetSave {
     val resolver = context.contentResolver
     val values = ContentValues().apply {
@@ -84,17 +95,27 @@ internal fun saveExportToMediaStore(
         Log.e("cutlass", "movies refused the movie: ${error.message}")
         null
     } ?: return ExportSheetSave.Failed
+    val size = file.length()
+    // Whether the entry alone has the whole movie, so that it is not taken away.
+    var onlyInMovies = false
     return try {
-        val sink = resolver.openFileDescriptor(uri, "rw") ?: error("no file for $uri")
-        sink.use { putMovie(file, FileSink(it.fileDescriptor), room) }
-        val published = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-        resolver.update(uri, published, null, null)
+        val opened = resolver.openFileDescriptor(uri, "rw") ?: error("no file for $uri")
+        opened.use {
+            val sink = FileSink(it.fileDescriptor)
+            val moved = putMovie(file, sink, room)
+            try {
+                publish(uri)
+            } catch (error: Exception) {
+                if (moved) onlyInMovies = takeMovieBack(file, sink, size) == TakenBack.IN_SINK
+                throw error
+            }
+        }
         ExportSheetSave.Saved(uri)
     } catch (error: Exception) {
         Log.e("cutlass", "movies refused the movie: ${error.message}")
-        runCatching { resolver.delete(uri, null, null) }
-        // Moved whole and then not published: nothing of it is left to share.
-        if (file.length() == 0L) file.delete()
+        if (!onlyInMovies) runCatching { resolver.delete(uri, null, null) }
+        // A part of a movie does not play: nothing of it is left to share.
+        if (file.length() != size) file.delete()
         ExportSheetSave.Failed
     }
 }

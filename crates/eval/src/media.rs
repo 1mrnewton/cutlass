@@ -23,11 +23,13 @@
 //! used again at the next one, with its decoded pictures and its thread,
 //! and so are the matte, depth and subject videos made from it.
 //! Within a revision at most [`MAX_OPEN`] clips stay open besides the ones
-//! the frame being drawn asks for: past that the clips asked for longest
-//! ago are closed, and open again if a later time shows them. A file that
-//! is there and will not open is named by [`OpenClips::take_failed`].
+//! the frame being drawn and the one before it ask for: past that the clips
+//! asked for longest ago are closed, and open again if a later time shows
+//! them. Opening ahead of a cut closes only clips the playhead has passed.
+//! A file that is there and will not open is named by
+//! [`OpenClips::take_failed`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -53,6 +55,11 @@ pub(crate) mod solid;
 
 /// Pictures each open clip decodes ahead of the time asked for.
 const READ_AHEAD: usize = 8;
+
+/// How long after its end a clip the playhead has passed is still held
+/// against being closed to open another ahead, so a short step back, or a
+/// clip that flashes on and off, does not open it again.
+const LINGER: Micros = Micros(1_000_000);
 
 /// The clips, and the compounds, kept open within one revision when the
 /// frame being drawn asks for no more than this. Each open clip holds its
@@ -116,6 +123,15 @@ fn open_clip(
         return Ok(started(media, source, patient));
     }
     let own = segment_plan_in(draft, id, root).map_err(|_| NotOpened::Absent)?;
+    // An animated sticker's file is drawn by its own reader, never
+    // decoded: there is no clip to open for it, and nothing failed.
+    if own
+        .path
+        .to_str()
+        .is_some_and(cutlass_lottie::is_lottie_path)
+    {
+        return Err(NotOpened::Absent);
+    }
     if let Some(source) = kept
         && source.reads(media, &own)
     {
@@ -324,17 +340,26 @@ impl OpenClips {
 
     /// Close the clips asked for longest ago until one more fits under
     /// [`MAX_OPEN`], with what each opened beside it. A clip the frame
-    /// being drawn asked for stays, whatever the count.
+    /// being drawn asked for stays, whatever the count, and so does one
+    /// the frame before it asked for: this frame most likely draws it
+    /// again, and has only not come to it yet.
     fn make_room(&mut self) {
+        self.close_idle(|_| true);
+    }
+
+    /// [`Self::make_room`] with the clips `may` allows, and whether one
+    /// more now fits.
+    fn close_idle(&mut self, may: impl Fn(&SegmentId) -> bool) -> bool {
         if self.sources.len() < MAX_OPEN {
-            return;
+            return true;
         }
+        let frame = self.frame;
         let mut idle: Vec<(u64, SegmentId)> = self
             .sources
             .keys()
             .filter_map(|id| {
                 let used = self.used.get(id).copied().unwrap_or(0);
-                (used < self.frame).then(|| (used, id.clone()))
+                (used.saturating_add(1) < frame && may(id)).then(|| (used, id.clone()))
             })
             .collect();
         idle.sort();
@@ -351,6 +376,30 @@ impl OpenClips {
                 self.subjects.remove(&id);
             }
         }
+        self.sources.len() < MAX_OPEN
+    }
+
+    /// Close the clips asked for longest ago that are drawn neither at
+    /// `time`, nor in the second before it, nor from there to `until`,
+    /// until one more fits. Whether it does.
+    fn close_passed(&mut self, draft: &Draft, time: i64, until: i64) -> bool {
+        if self.sources.len() < MAX_OPEN {
+            return true;
+        }
+        let mut near = HashSet::new();
+        for (row, track) in draft.tracks.iter().enumerate() {
+            for (place, segment) in track.segments.iter().enumerate() {
+                let range = &segment.target;
+                let end = range.start.0.saturating_add(range.duration.0);
+                if end.saturating_add(LINGER.0) >= time
+                    && crate::transition::first_drawn(draft, row, place)
+                        .is_some_and(|first| first.0 <= until)
+                {
+                    near.insert(&segment.id);
+                }
+            }
+        }
+        self.close_idle(|id| !near.contains(id))
     }
 
     /// The same for compounds, before one more is opened.
@@ -363,7 +412,7 @@ impl OpenClips {
             .keys()
             .filter_map(|id| {
                 let used = self.used.get(id).copied().unwrap_or(0);
-                (used < self.frame).then(|| (used, id.clone()))
+                (used.saturating_add(1) < self.frame).then(|| (used, id.clone()))
             })
             .collect();
         idle.sort();
@@ -728,7 +777,9 @@ impl OpenClips {
         time: Micros,
         horizon: Micros,
     ) {
-        self.prepare(draft, revision);
+        // Opening ahead draws no frame: the clips the last one drew still
+        // count as on screen.
+        self.bind(draft, revision);
         let until = time.0.saturating_add(horizon.0);
         for (row, track) in draft.tracks.iter().enumerate() {
             if track.attribute.contains(TrackAttribute::HIDE) {
@@ -747,8 +798,11 @@ impl OpenClips {
                 {
                     continue;
                 }
-                // Opening ahead is only for speed: it never closes a clip.
-                if !self.sources.contains_key(&segment.id) && self.sources.len() >= MAX_OPEN {
+                // Opening ahead is only for speed: it closes no clip that
+                // is on screen or comes up as soon as this one.
+                if !self.sources.contains_key(&segment.id)
+                    && !self.close_passed(draft, time.0, until)
+                {
                     continue;
                 }
                 if !self.ensure_clip(media, draft, &segment.id) {
@@ -807,8 +861,15 @@ impl OpenClips {
         true
     }
 
+    /// Start a frame of `draft` at `revision`.
     pub(crate) fn prepare(&mut self, draft: &Draft, revision: u64) {
         self.frame = self.frame.saturating_add(1);
+        self.bind(draft, revision);
+    }
+
+    /// Follow `draft` at `revision`: a new one sets the open clips aside
+    /// to be used again.
+    fn bind(&mut self, draft: &Draft, revision: u64) {
         if self.bound && self.draft.as_ref() == Some(&draft.id) && self.revision == revision {
             return;
         }
@@ -5945,6 +6006,11 @@ mod tests {
         /// A draft of `count` clips of 100 microseconds, one after another,
         /// each showing the fixture photo.
         fn cuts(count: usize) -> Draft {
+            cuts_of(count, 100)
+        }
+
+        /// The same with each clip `length` microseconds long.
+        fn cuts_of(count: usize, length: i64) -> Draft {
             let path =
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
             let mut draft = Draft::empty("cuts");
@@ -5952,10 +6018,13 @@ mod tests {
             video.path = path.display().to_string();
             draft.materials.videos.push(video);
             for place in 0..count {
-                let start = i64::try_from(place).expect("place") * 100;
-                let mut segment =
-                    Segment::new(format!("cut{place}"), "still", TimeRange::new(start, 100));
-                segment.source_range = Some(TimeRange::new(0, 100));
+                let start = i64::try_from(place).expect("place") * length;
+                let mut segment = Segment::new(
+                    format!("cut{place}"),
+                    "still",
+                    TimeRange::new(start, length),
+                );
+                segment.source_range = Some(TimeRange::new(0, length));
                 draft.tracks[0].segments.push(segment);
             }
             draft
@@ -6017,19 +6086,36 @@ mod tests {
                         .contains_key(&SegmentId::new(format!("cut{place}")))
                 );
             }
-            // The next frame asks for one more: the frame before's go.
+            // The next frame comes to one more first: the clips the frame
+            // before drew are not closed and opened again under it.
             clips.prepare(&draft, 0);
             let mut more = cuts(MAX_OPEN * 2 + 1);
             more.id = draft.id.clone();
             let last = SegmentId::new(format!("cut{}", MAX_OPEN * 2));
             assert!(clips.ensure_clip(&media, &more, &last));
+            assert_eq!(clips.open_count(), MAX_OPEN * 2 + 1);
+            opens();
+            for place in 0..MAX_OPEN * 2 {
+                let id = SegmentId::new(format!("cut{place}"));
+                assert!(clips.ensure_clip(&media, &more, &id));
+            }
+            assert_eq!(opens(), 0, "only the new clip was opened");
+            // Two frames on they are no longer on screen, and go.
+            clips.prepare(&draft, 0);
+            assert!(clips.ensure_clip(&media, &more, &last));
+            clips.prepare(&draft, 0);
+            let first = SegmentId::new("cut0");
+            assert!(clips.ensure_clip(&media, &more, &last));
+            // Closed by hand, so that asking for it opens a clip.
+            clips.sources.remove(&first);
+            assert!(clips.ensure_clip(&media, &more, &first));
             assert_eq!(clips.open_count(), MAX_OPEN);
             assert!(clips.sources.contains_key(&last));
             opens();
         }
 
         #[test]
-        fn opening_ahead_closes_no_clip() {
+        fn opening_ahead_closes_no_clip_that_is_on_screen_or_coming_up() {
             use super::super::MAX_OPEN;
             use cutlass_model::Micros;
 
@@ -6039,10 +6125,90 @@ mod tests {
             clips.prepare(&draft, 1);
             let first = SegmentId::new("cut0");
             assert!(clips.ensure_clip(&media, &draft, &first));
-            // Every later cut starts within the horizon.
-            clips.preroll(&media, &draft, 1, Micros(0), Micros(1_000_000));
-            assert_eq!(clips.open_count(), MAX_OPEN);
-            assert!(clips.sources.contains_key(&first), "the clip on screen");
+            // Every later cut starts within the horizon: none makes room
+            // for another.
+            for _ in 0..3 {
+                clips.preroll(&media, &draft, 1, Micros(0), Micros(1_000_000));
+                assert_eq!(clips.open_count(), MAX_OPEN);
+                assert!(clips.sources.contains_key(&first), "the clip on screen");
+            }
+            opens();
+        }
+
+        #[test]
+        fn playing_a_long_run_of_cuts_finds_every_next_clip_open_at_its_cut() {
+            use super::super::MAX_OPEN;
+            use cutlass_model::Micros;
+
+            const SECOND: i64 = 1_000_000;
+            let media = counted_media();
+            let count = MAX_OPEN * 2 + 8;
+            let draft = cuts_of(count, SECOND);
+            let mut clips = OpenClips::new();
+            let mut cold = Vec::new();
+            let mut most = 0;
+            // Playback: one revision, and each tick opens ahead, then draws.
+            let frames = i64::try_from(count).expect("count") * 30;
+            for frame in 0..frames {
+                let time = Micros(frame * SECOND / 30);
+                let place = usize::try_from(time.0 / SECOND).expect("place");
+                let id = SegmentId::new(format!("cut{place}"));
+                clips.preroll(&media, &draft, 1, time, Micros(SECOND));
+                if !clips.sources.contains_key(&id) && !cold.contains(&place) {
+                    cold.push(place);
+                }
+                clips.prepare(&draft, 1);
+                assert!(clips.ensure_clip(&media, &draft, &id), "clip {place}");
+                most = most.max(clips.open_count());
+            }
+            // Only the clip playback starts on opens on its own frame.
+            assert_eq!(cold, [0], "cuts whose clip was not open when they came");
+            assert!(most <= MAX_OPEN, "{most} clips open at once");
+            assert!(clips.take_failed().is_empty());
+            opens();
+        }
+
+        #[test]
+        fn opening_ahead_does_not_close_a_clip_just_passed() {
+            use super::super::MAX_OPEN;
+            use cutlass_model::Micros;
+
+            const SECOND: i64 = 1_000_000;
+            let media = counted_media();
+            let draft = cuts_of(MAX_OPEN + 4, SECOND / 4);
+            let mut clips = OpenClips::new();
+            // Sixteen clips drawn one after another, a quarter second each.
+            for place in 0..MAX_OPEN {
+                clips.prepare(&draft, 1);
+                let id = SegmentId::new(format!("cut{place}"));
+                assert!(clips.ensure_clip(&media, &draft, &id));
+            }
+            let time = Micros(i64::try_from(MAX_OPEN).expect("place") * SECOND / 4 - 1);
+            clips.preroll(&media, &draft, 1, time, Micros(SECOND));
+            // The four ahead took the place of the four passed longest ago;
+            // the ones that ended within the last second stay.
+            for place in 0..MAX_OPEN + 4 {
+                let open = clips
+                    .sources
+                    .contains_key(&SegmentId::new(format!("cut{place}")));
+                assert_eq!(open, place >= 4, "cut{place}");
+            }
+            opens();
+        }
+
+        #[test]
+        fn an_animated_sticker_has_no_clip_to_open_and_is_not_a_failure() {
+            let sticker = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../lottie/tests/fixtures/sticker.json");
+            assert!(sticker.exists());
+            let mut draft = cuts(1);
+            draft.materials.videos[0].path = sticker.display().to_string();
+            let id = SegmentId::new("cut0");
+            let mut clips = OpenClips::new();
+            clips.prepare(&draft, 0);
+            // A transition beside it asks for its clip like any other.
+            assert!(!clips.ensure_clip(&counted_media(), &draft, &id));
+            assert!(clips.take_failed().is_empty(), "nothing failed to open");
             opens();
         }
 

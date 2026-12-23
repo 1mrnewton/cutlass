@@ -534,7 +534,7 @@ impl PhoneHost {
         let (segment, _) = clip::unlocked(self.draft(), segment_id)?;
         if !matches!(
             self.draft().materials.get(segment.material_id.as_str()),
-            Some(MaterialRef::Video(_))
+            Some(MaterialRef::Video(video)) if !video.is_model()
         ) {
             return Err(refused(
                 "only a video or photo clip can have its background removed",
@@ -551,7 +551,7 @@ impl PhoneHost {
         let (segment, _) = cutlass_picks::placed(draft, segment_id)?;
         if !matches!(
             draft.materials.get(segment.material_id.as_str()),
-            Some(MaterialRef::Video(_))
+            Some(MaterialRef::Video(video)) if !video.is_model()
         ) {
             return None;
         }

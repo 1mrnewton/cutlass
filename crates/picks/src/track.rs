@@ -68,7 +68,7 @@ pub fn video_below(draft: &Draft, id: &SegmentId, time: Micros) -> Result<Segmen
                 && key(*ti, *si) < mine
                 && matches!(
                     draft.materials.get(segment.material_id.as_str()),
-                    Some(MaterialRef::Video(video)) if video.kind != "photo"
+                    Some(MaterialRef::Video(video)) if video.has_frames()
                 )
         })
         .max_by_key(|(ti, si, _)| key(*ti, *si))

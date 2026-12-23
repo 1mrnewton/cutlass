@@ -17,7 +17,7 @@ fn held_time(
     let segment = &draft.tracks[track_index].segments[segment_index];
     let photo = matches!(
         draft.materials.get(segment.material_id.as_str()),
-        Some(MaterialRef::Video(video)) if video.kind == cutlass_model::MetaType::Photo.as_str()
+        Some(MaterialRef::Video(video)) if video.kind == cutlass_model::MetaType::Photo.as_str() && !video.is_model()
     );
     let Some(source) = segment.source_range.as_ref().filter(|_| !photo) else {
         return Ok(at);

@@ -19,6 +19,8 @@ const BACK: &str = "a 3D model has a body of its own, so it has no back to hide"
 const ALWAYS: &str = "a 3D model is always in 3D";
 const EDGE: &str = "a 3D model is not a flat picture, so it has no edge to crop, round or border";
 const FOOTAGE: &str = "a 3D model is not footage, so this has no frames to work on";
+const BARS: &str = "a 3D model has no bars round it to fill; put the color or the background on the \
+                    canvas, or on a clip under it";
 const SILENT: &str = "a 3D model has no sound";
 const SLOT: &str = "a 3D model cannot be a template's slot, though a template may contain one";
 const NOT_MODEL: &str = "only a 3D model clip has these settings";
@@ -105,6 +107,17 @@ fn asked(request: &Request) -> Option<(&SegmentId, &'static str)> {
         Request::SetFit {
             segment_id, fit, ..
         } => (segment_id, *fit == CanvasFit::Fill, EDGE),
+        Request::SetLetterbox {
+            segment_id, color, ..
+        } => (segment_id, !color.trim().is_empty(), BARS),
+        Request::SetLetterboxBlur {
+            segment_id, blur, ..
+        } => (segment_id, blur.is_some(), BARS),
+        Request::SetLetterboxPattern {
+            segment_id,
+            pattern,
+            ..
+        } => (segment_id, pattern.is_some(), BARS),
         Request::SetStable { segment_id, level }
         | Request::SetEnhance { segment_id, level }
         | Request::SetDenoise { segment_id, level }

@@ -127,6 +127,14 @@ fn what_a_model_cannot_take_is_refused_with_the_reason() {
             "edge",
         ),
         (
+            json!({"op":"set_letterbox","segment_id":"a","color":"#ff0000","canvas_id":"c"}),
+            "no bars",
+        ),
+        (
+            json!({"op":"set_letterbox_blur","segment_id":"a","blur":0.5,"canvas_id":"c"}),
+            "no bars",
+        ),
+        (
             json!({"op":"set_enhance","segment_id":"a","level":1}),
             "footage",
         ),

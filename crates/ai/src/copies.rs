@@ -74,7 +74,7 @@ impl ClipLevels {
 }
 
 /// The movie clip `segment_id` plays, with its file's material; `None`
-/// for a photo, a sound, or a clip that is not in `draft`.
+/// for a photo, a 3D model, a sound, or a clip that is not in `draft`.
 fn movie<'a>(draft: &'a Draft, segment_id: &SegmentId) -> Option<&'a cutlass_model::MaterialVideo> {
     let segment = draft
         .tracks
@@ -82,7 +82,7 @@ fn movie<'a>(draft: &'a Draft, segment_id: &SegmentId) -> Option<&'a cutlass_mod
         .flat_map(|track| &track.segments)
         .find(|segment| &segment.id == segment_id)?;
     match draft.materials.get(segment.material_id.as_str()) {
-        Some(MaterialRef::Video(video)) if video.kind != "photo" => Some(video),
+        Some(MaterialRef::Video(video)) if video.has_frames() => Some(video),
         _ => None,
     }
 }

@@ -144,7 +144,7 @@ pub fn panel_of(draft: &Draft, track: &Track, segment: &Segment) -> Panel {
         }
     };
     match draft.materials.get(segment.material_id.as_str()) {
-        Some(MaterialRef::Video(video)) => picture(video.kind == "photo"),
+        Some(MaterialRef::Video(video)) => picture(!video.has_frames()),
         // A compound clip is a video wherever it sits: one an older build
         // left on a sticker row still opens the video panel.
         Some(MaterialRef::Draft(_)) if track.is_main() => Panel::Main { still: false },

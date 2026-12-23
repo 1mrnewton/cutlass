@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use cutlass_engine::Waveforms;
-use cutlass_model::{Draft, MaterialRef, MetaType, Micros, SegmentId, TrackAttribute};
+use cutlass_model::{Draft, MaterialRef, Micros, SegmentId, TrackAttribute};
 
 use crate::film::media_file;
 
@@ -63,7 +63,7 @@ pub fn clip_wave(
         Some(MaterialRef::Video(video)) if video.freeze.is_some() => return None,
         // So is a picture whose sound was taken off it.
         Some(MaterialRef::Video(video)) if video.has_sound_separated => return None,
-        Some(MaterialRef::Video(video)) if video.kind != MetaType::Photo.as_str() => true,
+        Some(MaterialRef::Video(video)) if video.has_frames() => true,
         _ => return None,
     };
     let path = media_file(project, cutlass_engine::media_path(draft, segment))?;
@@ -147,7 +147,17 @@ mod tests {
             has_sound_separated: true,
             ..MaterialVideo::default()
         });
-        for (id, material) in [("playing", "movie"), ("still", "held"), ("mute", "quiet")] {
+        draft.materials.videos.push(MaterialVideo {
+            id: "car".into(),
+            path: "/car.glb".to_owned(),
+            ..MaterialVideo::default()
+        });
+        for (id, material) in [
+            ("playing", "movie"),
+            ("still", "held"),
+            ("mute", "quiet"),
+            ("model", "car"),
+        ] {
             let mut segment = Segment::new(id, material, TimeRange::new(0, 4_000_000));
             segment.source_range = Some(TimeRange::new(0, 4_000_000));
             draft.tracks[0].segments.push(segment);
@@ -170,5 +180,6 @@ mod tests {
         assert!(wave("playing").is_some());
         assert!(wave("still").is_none());
         assert!(wave("mute").is_none(), "its sound is no longer on it");
+        assert!(wave("model").is_none(), "a 3D model has no sound");
     }
 }

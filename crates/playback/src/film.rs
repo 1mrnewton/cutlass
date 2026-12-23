@@ -58,7 +58,7 @@ fn film_time(source: Micros, span: i64) -> Micros {
 /// meet `visible`, pixels from the clip's left edge. `pixel_size` is pixels
 /// per microsecond. A tile is as wide as the file's upright picture at that
 /// height. `project` resolves a file stored relative to the project. A clip
-/// with no picture file, or an unknown id, has no filmstrip.
+/// with no picture file, a 3D model, or an unknown id, has no filmstrip.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn film_cells(
@@ -82,6 +82,10 @@ pub fn film_cells(
     let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
         return Vec::new();
     };
+    // A 3D model's file has no frames to read.
+    if video.is_model() {
+        return Vec::new();
+    }
     let Some(path) = media_file(project, cutlass_engine::media_path(draft, segment)) else {
         return Vec::new();
     };
@@ -200,6 +204,22 @@ mod tests {
         assert!(cells.iter().all(|cell| cell.key.time == Micros(0)));
         assert!(cells.iter().all(|cell| cell.key.path == pattern()));
         assert_eq!(cells[1].tile.left, 80.0);
+        // A 3D model's file is never asked for a frame.
+        for video in &mut draft.materials.videos {
+            video.path = "/car.glb".to_owned();
+        }
+        let id = SegmentId::new("photo");
+        let model = film_cells(
+            &draft,
+            None,
+            &thumbnails,
+            &id,
+            400.0,
+            40.0,
+            0.0..400.0,
+            0.0001,
+        );
+        assert!(model.is_empty());
     }
 
     #[test]

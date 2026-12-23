@@ -6,8 +6,8 @@
 //! sound, a freeze or an extract on a video, a beat on a sound row.
 
 use cutlass_model::{
-    Crop, Draft, MaterialRef, Micros, Segment, SegmentId, TrackAttribute, TrackId, TrackType,
-    segment_beats, source_time_at, track_holds_beats, user_beats,
+    Crop, Draft, MaterialRef, MaterialVideo, Micros, Segment, SegmentId, TrackAttribute, TrackId,
+    TrackType, segment_beats, source_time_at, track_holds_beats, user_beats,
 };
 use cutlass_session::Request;
 
@@ -114,7 +114,7 @@ pub fn clip_state(draft: &Draft, segment_id: &SegmentId, time: Micros) -> Option
         picture,
         mirrored: picture && segment.clip.flip.horizontal,
         rotation: segment.clip.rotation,
-        can_crop: video.is_some(),
+        can_crop: video.is_some_and(|video| !video.is_model()),
         crop: video.map_or_else(String::new, |video| {
             crop_name(&video.crop, video.width, video.height)
         }),
@@ -124,14 +124,15 @@ pub fn clip_state(draft: &Draft, segment_id: &SegmentId, time: Micros) -> Option
         fade_in: Micros(fade_in),
         fade_out: Micros(fade_out),
         can_freeze: video.is_some_and(|video| video.freeze.is_none() && !is_still(&video.kind)),
-        can_extract: video.is_some_and(|video| !is_still(&video.kind)) && !extracted,
+        can_extract: video.is_some_and(|video| !is_still(&video.kind) && !video.is_model())
+            && !extracted,
         extracted,
         can_beat,
         beat_here,
         on_main: track.is_main(),
         can_splice: !track.is_main() && track.kind == TrackType::Video && video.is_some(),
-        can_ai_remove: video.is_some_and(|video| is_still(&video.kind)),
-        is_photo: video.is_some_and(|video| is_still(&video.kind)),
+        can_ai_remove: video.is_some_and(is_photo),
+        is_photo: video.is_some_and(is_photo),
     })
 }
 
@@ -141,12 +142,16 @@ fn is_still(kind: &str) -> bool {
     matches!(kind, "photo" | "image")
 }
 
+fn is_photo(video: &MaterialVideo) -> bool {
+    is_still(&video.kind) && !video.is_model()
+}
+
 /// Whether `segment` shows a photo: the only clip AI remove fills on a
 /// phone.
 pub(crate) fn shows_photo(draft: &Draft, segment: &Segment) -> bool {
     matches!(
         draft.materials.get(segment.material_id.as_str()),
-        Some(MaterialRef::Video(video)) if is_still(&video.kind)
+        Some(MaterialRef::Video(video)) if is_photo(video)
     )
 }
 
@@ -364,5 +369,24 @@ mod tests {
             assert_eq!(degrees, expected);
         }
         assert_eq!(clockwise_quarter(f64::NAN), 270.0);
+    }
+
+    #[test]
+    fn a_model_offers_freeze_and_nothing_that_reads_frames() {
+        let mut draft = Draft::empty("D");
+        for (id, path) in [("car", "car.glb"), ("film", "film.mp4")] {
+            draft.materials.videos.push(MaterialVideo {
+                kind: "video".to_owned(),
+                path: path.to_owned(),
+                ..MaterialVideo::new(id)
+            });
+            let clip = Segment::new(id, id, cutlass_model::TimeRange::new(0, 1_000_000));
+            draft.tracks[0].segments.push(clip);
+        }
+        let state = |id: &str| clip_state(&draft, &SegmentId::new(id), Micros(0)).unwrap();
+        let (car, film) = (state("car"), state("film"));
+        assert!(car.can_freeze && film.can_freeze);
+        assert!(film.can_crop && film.can_extract);
+        assert!(!(car.can_crop || car.can_extract || car.can_ai_remove || car.is_photo));
     }
 }

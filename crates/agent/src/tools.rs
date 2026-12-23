@@ -1141,7 +1141,7 @@ where
             })?;
         if !matches!(
             draft.materials.get(segment.material_id.as_str()),
-            Some(cutlass_model::MaterialRef::Video(_))
+            Some(cutlass_model::MaterialRef::Video(video)) if !video.is_model()
         ) {
             return Err(ToolError::BadArguments(format!(
                 "cuts.find: {segment_id} is not a video clip"

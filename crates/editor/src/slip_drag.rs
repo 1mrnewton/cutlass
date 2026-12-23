@@ -26,7 +26,7 @@ pub struct SlipWindow {
 }
 
 /// The stretch clip `id` can slip, or `None` for a clip with no stretch of
-/// media: a still, a title, an effect, a compound, a clip of no length, or
+/// media: a still, a 3D model, a title, an effect, a compound, a clip of no length, or
 /// one not on the timeline. A locked row is the caller's to refuse.
 #[must_use]
 pub fn slip_window(draft: &Draft, id: &SegmentId) -> Option<SlipWindow> {
@@ -37,7 +37,7 @@ pub fn slip_window(draft: &Draft, id: &SegmentId) -> Option<SlipWindow> {
         .find(|segment| &segment.id == id)?;
     let source = segment.source_range.as_ref()?;
     let media = match draft.materials.get(segment.material_id.as_str()) {
-        Some(MaterialRef::Video(video)) if !video.is_still() => video.duration.0,
+        Some(MaterialRef::Video(video)) if !video.is_endless() => video.duration.0,
         Some(MaterialRef::Audio(audio)) => audio.duration.0,
         _ => return None,
     };

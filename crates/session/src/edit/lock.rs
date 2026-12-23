@@ -62,7 +62,7 @@ pub fn lock(draft: &mut Draft, ask: &LockAsk<'_>) -> Result<(), EditError> {
     let segment = &draft.tracks[t].segments[s];
     let movie = matches!(
         draft.materials.get(segment.material_id.as_str()),
-        Some(MaterialRef::Video(video)) if video.kind != "photo"
+        Some(MaterialRef::Video(video)) if video.has_frames()
     );
     if draft.tracks[t].kind != TrackType::Video || !movie {
         return Err(EditError::NotVideo);

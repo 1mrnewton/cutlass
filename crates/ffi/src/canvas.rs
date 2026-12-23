@@ -233,7 +233,8 @@ pub(crate) fn background_requests(
     }
 }
 
-/// The segments on the main lane that show a picture.
+/// The segments on the main lane that show a picture with bars round it,
+/// which a 3D model has not.
 fn main_pictures(draft: &Draft) -> Vec<SegmentId> {
     let Some(main) = draft.main_track() else {
         return Vec::new();
@@ -244,7 +245,7 @@ fn main_pictures(draft: &Draft) -> Vec<SegmentId> {
             matches!(
                 draft.materials.get(segment.material_id.as_str()),
                 Some(MaterialRef::Video(_) | MaterialRef::Draft(_))
-            )
+            ) && !cutlass_eval::shows_model(draft, segment)
         })
         .map(|segment| segment.id.clone())
         .collect()

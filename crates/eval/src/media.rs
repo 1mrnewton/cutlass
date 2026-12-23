@@ -21,6 +21,10 @@
 //! that file. A failed open is not kept, so the next time tries again. A
 //! clip open at the last revision whose file and timing did not change is
 //! used again at the next one, with its decoded pictures and its thread.
+//! Within a revision at most [`MAX_OPEN`] clips stay open besides the ones
+//! the frame being drawn asks for: past that the clips asked for longest
+//! ago are closed, and open again if a later time shows them. A file that
+//! is there and will not open is named by [`OpenClips::take_failed`].
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -29,8 +33,8 @@ use std::sync::Arc;
 use cutlass_codec::access::{ColorPrimaries, ColorRange, PixelFormat, Transfer};
 use cutlass_color::{Matrix, Signal, SignalCurve};
 use cutlass_engine::{
-    ClockKind, DecodedFrame, DisplayQuarter, ReaderFactory, VideoSource, decoded_picture,
-    open_plan, open_segment_from, segment_plan_from, segment_plan_in,
+    ClockKind, DecodedFrame, DisplayQuarter, EngineError, ReaderFactory, VideoSource,
+    decoded_picture, open_plan, open_segment_from, segment_plan_from, segment_plan_in,
 };
 use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvMatrix, YuvTone};
 use cutlass_model::{
@@ -49,6 +53,33 @@ pub(crate) mod solid;
 /// Pictures each open clip decodes ahead of the time asked for.
 const READ_AHEAD: usize = 8;
 
+/// The clips, and the compounds, kept open within one revision when the
+/// frame being drawn asks for no more than this. Each open clip holds its
+/// file open twice, a decode thread and [`READ_AHEAD`] pictures, so a
+/// timeline of hundreds of cuts played or exported from end to end would
+/// otherwise pass the files a process may hold open (256 on macOS) and
+/// keep every picture it decoded ahead.
+const MAX_OPEN: usize = 16;
+
+/// A clip whose file is there and did not open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedOpen {
+    pub segment: SegmentId,
+    /// The file asked for.
+    pub path: std::path::PathBuf,
+    /// Why it did not open.
+    pub cause: String,
+}
+
+/// Why [`open_clip`] has no clip.
+enum NotOpened {
+    /// The draft names no file to open for it, or the file is not there:
+    /// the clip is left out, as it always was.
+    Absent,
+    /// The file is there and did not open.
+    Failed(std::path::PathBuf, EngineError),
+}
+
 /// Open one clip and start its decode thread. A clip whose thread cannot
 /// start still decodes on the caller's thread.
 ///
@@ -62,7 +93,7 @@ fn open_clip(
     patient: bool,
     still_edge: u32,
     kept: Option<VideoSource>,
-) -> Option<VideoSource> {
+) -> Result<VideoSource, NotOpened> {
     // A clip kept at another still size would show its photo at that size.
     let kept = kept.filter(|source| source.still_edge() == still_edge);
     // A clip with an enhanced copy, or else a filled one, draws from it;
@@ -73,23 +104,29 @@ fn open_clip(
     if let (Some(plan), Some(source)) = (&copy, &kept)
         && source.reads(media, plan)
     {
-        return kept.map(|source| patient_as(source, patient));
+        return kept
+            .map(|source| patient_as(source, patient))
+            .ok_or(NotOpened::Absent);
     }
     if let Some(plan) = copy
         && let Ok(mut source) = open_plan(media, plan, ClockKind::Export, 1)
     {
         source.set_still_edge(still_edge);
-        return Some(started(media, source, patient));
+        return Ok(started(media, source, patient));
     }
-    let own = segment_plan_in(draft, id, root).ok()?;
+    let own = segment_plan_in(draft, id, root).map_err(|_| NotOpened::Absent)?;
     if let Some(source) = kept
         && source.reads(media, &own)
     {
-        return Some(patient_as(source, patient));
+        return Ok(patient_as(source, patient));
     }
-    let mut source = open_plan(media, own, ClockKind::Export, 1).ok()?;
+    let path = own.path.clone();
+    let mut source = open_plan(media, own, ClockKind::Export, 1).map_err(|error| match error {
+        EngineError::MissingFile { .. } => NotOpened::Absent,
+        error => NotOpened::Failed(path, error),
+    })?;
     source.set_still_edge(still_edge);
-    Some(started(media, source, patient))
+    Ok(started(media, source, patient))
 }
 
 /// `source` with its decode thread started and `patient` set.
@@ -201,6 +238,12 @@ pub struct OpenClips {
     nested: bool,
     /// The finder these clips use in place of the process's, if any.
     finder: Option<Arc<dyn crate::subject::SubjectFinder>>,
+    /// Counts the frames drawn: [`Self::prepare`] starts each one.
+    frame: u64,
+    /// The frame each open clip and compound was last asked for.
+    used: HashMap<SegmentId, u64>,
+    /// The clips whose file is there and did not open this revision.
+    failed: HashMap<SegmentId, FailedOpen>,
 }
 
 impl OpenClips {
@@ -231,6 +274,84 @@ impl OpenClips {
             worked: Arc::default(),
             nested: false,
             finder: None,
+            frame: 0,
+            used: HashMap::new(),
+            failed: HashMap::new(),
+        }
+    }
+
+    /// The clips whose file is there and did not open since the last call,
+    /// in these clips and their compounds', in segment order. Such a clip
+    /// was left out of the pictures drawn. A caller that must not write a
+    /// picture with a clip missing, as export must not, fails on one; a
+    /// file that is not there is not named here, and its clip is left out
+    /// as before.
+    pub fn take_failed(&mut self) -> Vec<FailedOpen> {
+        let mut failed: Vec<FailedOpen> = self.failed.drain().map(|(_, failed)| failed).collect();
+        for nest in self.nests.values_mut() {
+            failed.extend(nest.take_failed());
+        }
+        failed.sort_by(|a, b| a.segment.as_str().cmp(b.segment.as_str()));
+        failed
+    }
+
+    /// How many clips are open.
+    #[must_use]
+    pub fn open_count(&self) -> usize {
+        self.sources.len()
+    }
+
+    /// Close the clips asked for longest ago until one more fits under
+    /// [`MAX_OPEN`], with what each opened beside it. A clip the frame
+    /// being drawn asked for stays, whatever the count.
+    fn make_room(&mut self) {
+        if self.sources.len() < MAX_OPEN {
+            return;
+        }
+        let mut idle: Vec<(u64, SegmentId)> = self
+            .sources
+            .keys()
+            .filter_map(|id| {
+                let used = self.used.get(id).copied().unwrap_or(0);
+                (used < self.frame).then(|| (used, id.clone()))
+            })
+            .collect();
+        idle.sort();
+        for (_, id) in idle {
+            if self.sources.len() < MAX_OPEN {
+                break;
+            }
+            self.sources.remove(&id);
+            self.used.remove(&id);
+            self.relights.remove(&id);
+            self.mattes.remove(&id);
+            // A finder that runs as the clip is drawn holds no file.
+            if matches!(self.subjects.get(&id), Some(Some(Subject::Made(_)))) {
+                self.subjects.remove(&id);
+            }
+        }
+    }
+
+    /// The same for compounds, before one more is opened.
+    fn make_nest_room(&mut self) {
+        if self.nests.len() < MAX_OPEN {
+            return;
+        }
+        let mut idle: Vec<(u64, SegmentId)> = self
+            .nests
+            .keys()
+            .filter_map(|id| {
+                let used = self.used.get(id).copied().unwrap_or(0);
+                (used < self.frame).then(|| (used, id.clone()))
+            })
+            .collect();
+        idle.sort();
+        for (_, id) in idle {
+            if self.nests.len() < MAX_OPEN {
+                break;
+            }
+            self.nests.remove(&id);
+            self.used.remove(&id);
         }
     }
 
@@ -256,6 +377,7 @@ impl OpenClips {
         self.kept.clear();
         self.kept_nests.clear();
         self.nests.clear();
+        self.used.clear();
         self.worked.clear();
     }
 
@@ -330,6 +452,8 @@ impl OpenClips {
         self.reframes.clear();
         self.faces.clear();
         self.worked.clear();
+        self.used.clear();
+        self.failed.clear();
         self.draft = None;
         self.revision = 0;
         self.bound = false;
@@ -526,11 +650,13 @@ impl OpenClips {
         let patient = self.patient;
         let still_edge = self.still_edge;
         let worked = Arc::clone(&self.worked);
-        if !self.nests.contains_key(id)
-            && let Some(kept) = self.kept_nests.remove(id)
-        {
-            self.nests.insert(id.clone(), kept);
+        if !self.nests.contains_key(id) {
+            self.make_nest_room();
+            if let Some(kept) = self.kept_nests.remove(id) {
+                self.nests.insert(id.clone(), kept);
+            }
         }
+        self.used.insert(id.clone(), self.frame);
         let child = self.nests.entry(id.clone()).or_default();
         if child.root.is_none() {
             child.root = root;
@@ -579,6 +705,10 @@ impl OpenClips {
                 {
                     continue;
                 }
+                // Opening ahead is only for speed: it never closes a clip.
+                if !self.sources.contains_key(&segment.id) && self.sources.len() >= MAX_OPEN {
+                    continue;
+                }
                 if !self.ensure_clip(media, draft, &segment.id) {
                     continue;
                 }
@@ -591,13 +721,15 @@ impl OpenClips {
 
     /// Open clip `id` unless it is open: used again from the last revision
     /// when it reads the same file the same way. `false` when it will not
-    /// open.
+    /// open; [`Self::take_failed`] then names it if its file is there.
     fn ensure_clip(&mut self, media: &ReaderFactory, draft: &Draft, id: &SegmentId) -> bool {
         if self.sources.contains_key(id) {
+            self.used.insert(id.clone(), self.frame);
             return true;
         }
+        self.make_room();
         let kept = self.kept.remove(id);
-        let Some(source) = open_clip(
+        let source = match open_clip(
             media,
             draft,
             id,
@@ -605,21 +737,45 @@ impl OpenClips {
             self.patient,
             self.still_edge,
             kept,
-        ) else {
-            return false;
+        ) {
+            Ok(source) => source,
+            Err(NotOpened::Absent) => return false,
+            Err(NotOpened::Failed(path, error)) => {
+                if !self.failed.contains_key(id) {
+                    cutlass_logger::warn!(
+                        "clip {} did not open {}: {error}",
+                        id.as_str(),
+                        path.display()
+                    );
+                }
+                self.failed.insert(
+                    id.clone(),
+                    FailedOpen {
+                        segment: id.clone(),
+                        path,
+                        cause: error.to_string(),
+                    },
+                );
+                return false;
+            }
         };
+        self.failed.remove(id);
         self.sources.insert(id.clone(), source);
+        self.used.insert(id.clone(), self.frame);
         true
     }
 
     pub(crate) fn prepare(&mut self, draft: &Draft, revision: u64) {
+        self.frame = self.frame.saturating_add(1);
         if self.bound && self.draft.as_ref() == Some(&draft.id) && self.revision == revision {
             return;
         }
+        self.failed.clear();
         // Clips and compounds wait to be used again; a clip the new
         // revision does not ask for is dropped at the revision after.
         self.kept = std::mem::take(&mut self.sources);
         self.kept_nests = std::mem::take(&mut self.nests);
+        self.used.clear();
         self.relights.clear();
         self.mattes.clear();
         self.subjects.clear();
@@ -5685,6 +5841,153 @@ mod tests {
             clips.prepare(&draft, 5);
             assert!(clips.ensure_clip(&media, &draft, &id));
             assert!(opens() > 0, "a clip left out is opened again");
+        }
+
+        /// A draft of `count` clips of 100 microseconds, one after another,
+        /// each showing the fixture photo.
+        fn cuts(count: usize) -> Draft {
+            let path =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+            let mut draft = Draft::empty("cuts");
+            let mut video = MaterialVideo::new("still");
+            video.path = path.display().to_string();
+            draft.materials.videos.push(video);
+            for place in 0..count {
+                let start = i64::try_from(place).expect("place") * 100;
+                let mut segment =
+                    Segment::new(format!("cut{place}"), "still", TimeRange::new(start, 100));
+                segment.source_range = Some(TimeRange::new(0, 100));
+                draft.tracks[0].segments.push(segment);
+            }
+            draft
+        }
+
+        fn counted_media() -> ReaderFactory {
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            media
+        }
+
+        #[test]
+        fn a_long_run_of_cuts_keeps_few_clips_open_and_every_clip_opens() {
+            use super::super::MAX_OPEN;
+
+            let media = counted_media();
+            let draft = cuts(300);
+            let mut clips = OpenClips::new();
+            let mut most = 0;
+            // One revision from end to end, as an export draws it.
+            for place in 0..300 {
+                clips.prepare(&draft, 0);
+                let id = SegmentId::new(format!("cut{place}"));
+                assert!(clips.ensure_clip(&media, &draft, &id), "clip {place}");
+                most = most.max(clips.open_count());
+            }
+            assert_eq!(most, MAX_OPEN, "clips behind the playhead are closed");
+            assert!(clips.take_failed().is_empty());
+            // The latest clips are the ones still open, and one closed
+            // long ago opens again when a time shows it.
+            opens();
+            clips.prepare(&draft, 0);
+            assert!(clips.ensure_clip(&media, &draft, &SegmentId::new("cut299")));
+            assert_eq!(opens(), 0, "the clip just drawn is still open");
+            assert!(clips.ensure_clip(&media, &draft, &SegmentId::new("cut0")));
+            assert!(opens() > 0, "a closed clip opens again");
+            assert_eq!(clips.open_count(), MAX_OPEN);
+        }
+
+        #[test]
+        fn a_frame_keeps_every_clip_it_asks_for_past_the_most_kept_open() {
+            use super::super::MAX_OPEN;
+
+            let media = counted_media();
+            let draft = cuts(MAX_OPEN * 2);
+            let mut clips = OpenClips::new();
+            // One frame that draws them all: none is closed under it.
+            clips.prepare(&draft, 0);
+            for place in 0..MAX_OPEN * 2 {
+                let id = SegmentId::new(format!("cut{place}"));
+                assert!(clips.ensure_clip(&media, &draft, &id));
+            }
+            assert_eq!(clips.open_count(), MAX_OPEN * 2);
+            for place in 0..MAX_OPEN * 2 {
+                assert!(
+                    clips
+                        .sources
+                        .contains_key(&SegmentId::new(format!("cut{place}")))
+                );
+            }
+            // The next frame asks for one more: the frame before's go.
+            clips.prepare(&draft, 0);
+            let mut more = cuts(MAX_OPEN * 2 + 1);
+            more.id = draft.id.clone();
+            let last = SegmentId::new(format!("cut{}", MAX_OPEN * 2));
+            assert!(clips.ensure_clip(&media, &more, &last));
+            assert_eq!(clips.open_count(), MAX_OPEN);
+            assert!(clips.sources.contains_key(&last));
+            opens();
+        }
+
+        #[test]
+        fn opening_ahead_closes_no_clip() {
+            use super::super::MAX_OPEN;
+            use cutlass_model::Micros;
+
+            let media = counted_media();
+            let draft = cuts(MAX_OPEN * 3);
+            let mut clips = OpenClips::new();
+            clips.prepare(&draft, 1);
+            let first = SegmentId::new("cut0");
+            assert!(clips.ensure_clip(&media, &draft, &first));
+            // Every later cut starts within the horizon.
+            clips.preroll(&media, &draft, 1, Micros(0), Micros(1_000_000));
+            assert_eq!(clips.open_count(), MAX_OPEN);
+            assert!(clips.sources.contains_key(&first), "the clip on screen");
+            opens();
+        }
+
+        fn open_refused(_: &Path) -> Result<Box<dyn Demux>, OpenError> {
+            Err(OpenError::Source {
+                message: "too many open files".to_owned(),
+            })
+        }
+
+        #[test]
+        fn a_file_that_is_there_and_does_not_open_is_named_and_a_missing_one_is_not() {
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_refused);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            let mut draft = cuts(2);
+            let id = SegmentId::new("cut0");
+            let mut clips = OpenClips::new();
+            clips.prepare(&draft, 0);
+            assert!(!clips.ensure_clip(&media, &draft, &id));
+            assert!(!clips.ensure_clip(&media, &draft, &id), "asked for twice");
+            let failed = clips.take_failed();
+            assert_eq!(failed.len(), 1, "{failed:?}");
+            assert_eq!(failed[0].segment, id);
+            assert!(failed[0].path.ends_with("pattern.png"), "{failed:?}");
+            assert!(
+                failed[0].cause.contains("too many open files"),
+                "{failed:?}"
+            );
+            assert!(clips.take_failed().is_empty(), "named once");
+
+            // A file that is not there leaves its clip out, as before.
+            draft.materials.videos[0].path = "/no/such/folder/gone.png".to_owned();
+            clips.prepare(&draft, 1);
+            assert!(!clips.ensure_clip(&media, &draft, &id));
+            assert!(clips.take_failed().is_empty());
+
+            // A clip that opens after all is no longer named.
+            let draft = cuts(1);
+            let mut clips = OpenClips::new();
+            clips.prepare(&draft, 0);
+            assert!(!clips.ensure_clip(&media, &draft, &id));
+            assert!(clips.ensure_clip(&counted_media(), &draft, &id));
+            assert!(clips.take_failed().is_empty());
+            opens();
         }
 
         #[test]

@@ -25,6 +25,14 @@ fn from(bytes: &[u8]) -> impl FnMut(u64, usize) -> Option<Vec<u8>> + '_ {
     }
 }
 
+fn into(bytes: &[u8]) -> impl FnMut(u64, &mut [u8]) -> Option<()> + '_ {
+    move |offset, wanted| {
+        let start = usize::try_from(offset).ok()?;
+        wanted.copy_from_slice(bytes.get(start..start.checked_add(wanted.len())?)?);
+        Some(())
+    }
+}
+
 fn listed(bytes: &[u8]) -> Vec<FaceEntry> {
     list_faces(from(bytes)).expect("faces")
 }
@@ -215,7 +223,7 @@ fn an_instance_is_loaded_as_a_face_of_its_own() {
     let default = drawn(&original);
     for instance in &listed(VARIABLE)[0].instances {
         let bytes =
-            load_instance(from(VARIABLE), None, &instance.coordinates, 1 << 20).expect("instance");
+            load_instance(into(VARIABLE), None, &instance.coordinates, 1 << 20).expect("instance");
         // Opened like any face, it is the face set to the instance.
         let face = read(&bytes).expect("face");
         let set = original.varied(&instance.coordinates).expect("set");
@@ -259,8 +267,8 @@ fn an_instance_is_loaded_as_a_face_of_its_own() {
 
 #[test]
 fn a_face_that_does_not_vary_is_itself_pinned_or_not() {
-    let whole = load_face(from(STATIC), None, 1 << 20).expect("face");
-    let pinned = load_instance(from(STATIC), None, &[(WGHT, 700.0)], 1 << 20).expect("face");
+    let whole = load_face(into(STATIC), None, 1 << 20).expect("face");
+    let pinned = load_instance(into(STATIC), None, &[(WGHT, 700.0)], 1 << 20).expect("face");
     let (one, other) = (read(&whole).expect("face"), read(&pinned).expect("face"));
     assert!(!other.is_variable());
     for glyph in 0..one.glyph_count() {
@@ -269,7 +277,7 @@ fn a_face_that_does_not_vary_is_itself_pinned_or_not() {
     }
     // A face of a collection is taken out and pinned; a collection
     // itself is refused, as is a face with no room for its pin.
-    let second = load_instance(from(COLLECTION), Some(1), &[(WGHT, 700.0)], 1 << 20).expect("face");
+    let second = load_instance(into(COLLECTION), Some(1), &[(WGHT, 700.0)], 1 << 20).expect("face");
     let copied = single_face(COLLECTION, 1).expect("copied");
     assert_eq!(second.len(), copied.len() + 16 + 12);
     assert_eq!(
@@ -277,10 +285,10 @@ fn a_face_that_does_not_vary_is_itself_pinned_or_not() {
         Err(FontError::Collection)
     );
     assert_eq!(
-        load_instance(from(VARIABLE), None, &[(WGHT, 700.0)], VARIABLE.len() + 27),
+        load_instance(into(VARIABLE), None, &[(WGHT, 700.0)], VARIABLE.len() + 27),
         Err(FontError::Unsupported)
     );
-    assert!(load_instance(from(VARIABLE), None, &[(WGHT, 700.0)], VARIABLE.len() + 28).is_ok());
+    assert!(load_instance(into(VARIABLE), None, &[(WGHT, 700.0)], VARIABLE.len() + 28).is_ok());
     assert_eq!(
         pin_instance(&[], &[(WGHT, 700.0)]),
         Err(FontError::Truncated)
@@ -429,7 +437,7 @@ fn the_instances_of_the_named_files_load() {
                 face.full_name,
                 face.instances.len()
             );
-            let whole = load_face(from(&bytes), face.index, 256 << 20).expect("face");
+            let whole = load_face(into(&bytes), face.index, 256 << 20).expect("face");
             let original = read(&whole).expect("face");
             for instance in &face.instances {
                 println!(
@@ -445,7 +453,7 @@ fn the_instances_of_the_named_files_load() {
                         .collect::<Vec<_>>()
                 );
                 let pinned =
-                    load_instance(from(&bytes), face.index, &instance.coordinates, 256 << 20)
+                    load_instance(into(&bytes), face.index, &instance.coordinates, 256 << 20)
                         .expect("instance");
                 let pinned = read(&pinned).expect("face");
                 let set = original.varied(&instance.coordinates).expect("set");

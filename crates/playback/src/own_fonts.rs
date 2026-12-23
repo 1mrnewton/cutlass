@@ -206,6 +206,11 @@ fn reads(bytes: &[u8]) -> bool {
     let Ok(faces) = cutlass_font::list_faces(read_at) else {
         return false;
     };
+    let read_into = |offset: u64, wanted: &mut [u8]| {
+        let start = usize::try_from(offset).ok()?;
+        wanted.copy_from_slice(bytes.get(start..start.checked_add(wanted.len())?)?);
+        Some(())
+    };
     let listed = |face: &cutlass_font::FaceEntry| {
         !face
             .full_name
@@ -214,7 +219,7 @@ fn reads(bytes: &[u8]) -> bool {
     };
     faces.iter().any(listed)
         && faces.iter().all(|face| {
-            cutlass_font::load_face(read_at, face.index, bytes.len().saturating_mul(2)).is_ok_and(
+            cutlass_font::load_face(read_into, face.index, bytes.len().saturating_mul(2)).is_ok_and(
                 |alone| cutlass_font::read(&alone).is_ok_and(|font| font.glyph_count() > 1),
             )
         })

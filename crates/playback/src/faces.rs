@@ -1228,20 +1228,16 @@ fn read_face(source: &Source) -> Option<Vec<u8>> {
     let mut file = File::open(&source.path).ok()?;
     let length = file.metadata().ok()?.len();
     let most = usize::try_from(MAX_FACE_BYTES).ok()?;
-    let read_at = |offset: u64, len: usize| {
-        // A read past the end, or of more than a face may hold, is
-        // refused before any bytes are asked for.
-        if len > most || offset.checked_add(len as u64)? > length {
+    let read_into = |offset: u64, bytes: &mut [u8]| {
+        if offset.checked_add(bytes.len() as u64)? > length {
             return None;
         }
         file.seek(SeekFrom::Start(offset)).ok()?;
-        let mut bytes = vec![0; len];
-        file.read_exact(&mut bytes).ok()?;
-        Some(bytes)
+        file.read_exact(bytes).ok()
     };
     match &source.pinned {
-        Some(pinned) => cutlass_font::load_instance(read_at, source.index, pinned, most),
-        None => cutlass_font::load_face(read_at, source.index, most),
+        Some(pinned) => cutlass_font::load_instance(read_into, source.index, pinned, most),
+        None => cutlass_font::load_face(read_into, source.index, most),
     }
     .ok()
 }

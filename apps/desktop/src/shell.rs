@@ -2188,16 +2188,23 @@ impl Shell {
                 "{} was not closed cleanly last time; recovered",
                 path.display()
             );
-            self.set_notice(RECOVERED_NOTICE.to_owned());
-        }
-        if let Some(note) = self.missing_fonts_note() {
-            cutlass_logger::warn!("{}: {note}", path.display());
-            self.set_notice(note);
         }
         self.damaged_files = damaged_files(&opened.report);
-        if let Some(note) = self.damaged_note() {
+        // One notice shows at a time, so all there is to say goes in it, a
+        // line each.
+        let mut said = Vec::new();
+        if unclean {
+            said.push(RECOVERED_NOTICE.to_owned());
+        }
+        for note in [self.damaged_note(), self.missing_fonts_note()]
+            .into_iter()
+            .flatten()
+        {
             cutlass_logger::warn!("{}: {note}", path.display());
-            self.set_notice(note);
+            said.push(note);
+        }
+        if !said.is_empty() {
+            self.set_notice(said.join("\n"));
         }
         self.close_media();
         self.silence();
@@ -13229,6 +13236,38 @@ mod tests {
         .unwrap();
         desktop.open_folder(&elsewhere).unwrap();
         assert_eq!(desktop.notice(), super::RECOVERED_NOTICE);
+    }
+
+    #[test]
+    fn a_recovered_project_that_is_damaged_and_lacks_a_font_says_all_three() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        let mut text = MaterialText::new("words");
+        text.font_path = "Zz Gone.ttf".to_owned();
+        draft.materials.texts.push(text);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let unclean = || {
+            std::fs::write(
+                temp.path.join(".locked"),
+                b"{\"address\":null,\"open\":true}\n",
+            )
+            .unwrap();
+        };
+        let mut desktop = shell();
+        unclean();
+        desktop.open_folder(&temp.path).unwrap();
+        let font = desktop.missing_fonts_note().unwrap();
+        assert!(font.contains("Zz Gone.ttf"), "{font}");
+        let both = format!("{}\n{font}", super::RECOVERED_NOTICE);
+        assert_eq!(desktop.notice(), both);
+        desktop.close_project().unwrap();
+
+        std::fs::write(temp.path.join("draft_info.json"), "{\"id\":").unwrap();
+        unclean();
+        desktop.open_folder(&temp.path).unwrap();
+        let damaged = desktop.damaged_note().unwrap();
+        let all = format!("{}\n{damaged}\n{font}", super::RECOVERED_NOTICE);
+        assert_eq!(desktop.notice(), all);
     }
 
     #[test]

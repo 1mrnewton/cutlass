@@ -397,7 +397,8 @@ struct EditorScreen: View {
 
     /// Export, top right as in the reference phone editor.
     private var exportButton: some View {
-        let ready = model.hasClips && !model.isOpening
+        // A movie made now would lack the clips still coming in.
+        let ready = model.hasClips && !model.isOpening && !model.isImporting
         return Button {
             model.pause()
             exporting = true

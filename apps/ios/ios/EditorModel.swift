@@ -1710,14 +1710,18 @@ final class EditorModel {
     /// Run one edit, save the project, and redraw, off the main thread. A
     /// refusal shows its reason and leaves the project as it was. `then`
     /// gets what the edit answered once the project is read again; `read`
-    /// hears that the project was read again, refused or not.
+    /// hears that the project was read again, refused or not. With no
+    /// project to change, a notice says why, and only `read` is told.
     func edit<T>(
         save: Bool = true,
         _ change: @escaping @Sendable (Editor) throws -> T,
         then: @escaping (T) -> Void = { _ in },
         read: @escaping () -> Void = {}
     ) {
-        guard let rust else { return }
+        guard let rust else {
+            say(exporting ? "The project is being exported" : failedOpen ?? "The project is still opening")
+            return read()
+        }
         rust.send({ rust in
             let editor = rust.editor
             let done = Result { () throws -> T in

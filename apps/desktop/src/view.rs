@@ -8333,7 +8333,9 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
     let with_angles = crate::menu::with_children(entries, "angle", &angle_rows);
     let entries: &[crate::menu::Entry<'_>] = &with_angles;
     let enabled = |id: &str| match id {
-        "multicam" => shell.multicam_enabled(),
+        // These two always answer: what is picked may not do, and only a
+        // press can say why.
+        "multicam" | "sync" => true,
         "angle" => !angle_rows.is_empty(),
         id if id.starts_with(multicam::ANGLE_ROW) => {
             let shown = cameras.as_ref().map(|view| view.shown.as_str());
@@ -8341,7 +8343,6 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
                 .is_some_and(|angle| Some(angle.id.as_str()) != shown)
         }
         "edit-effects" => !effects.is_empty(),
-        "sync" => shell.sync_enabled(),
         "auto-beats" => shell.auto_beats_enabled(),
         "edit-freeze" => shell.freeze_enabled(),
         "edit-reverse" => shell.reverse_enabled(),

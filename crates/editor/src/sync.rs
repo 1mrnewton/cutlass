@@ -34,7 +34,9 @@ pub enum SyncMiss {
 impl std::fmt::Display for SyncMiss {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::TooFew => "pick a video clip and the sound that goes with it",
+            Self::TooFew => {
+                "pick a video clip and the sound that goes with it, at normal speed and played forwards"
+            },
             Self::NoPicture => "one of the clips must be a video for the others to follow",
         })
     }

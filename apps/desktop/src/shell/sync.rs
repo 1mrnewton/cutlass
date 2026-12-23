@@ -534,7 +534,7 @@ pub(crate) mod tests {
         assert!(!desktop.sync_enabled());
         assert_eq!(
             desktop.start_sync(false).unwrap_err().to_string(),
-            "pick a video clip and the sound that goes with it"
+            "pick a video clip and the sound that goes with it, at normal speed and played forwards"
         );
         desktop.select(Some(SegmentId::new("take")));
         desktop.toggle_selected(SegmentId::new("elsewhere"));

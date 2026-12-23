@@ -558,14 +558,44 @@ mod tests {
     }
 
     #[test]
-    fn one_clip_or_only_sounds_leave_the_menu_row_dead() {
+    fn picks_that_cannot_be_synced_or_be_angles_are_told_why() {
         let temp = Temp::new();
         cameras(&temp.path);
         let mut harness = window(opened(&temp, &["wide"]), Vec2::new(1280.0, 900.0));
-        menu(&mut harness);
-        row(&mut harness, "Create multi-camera clip");
-        let shell = &harness.state().0;
-        assert!(shell.job().is_none() && shell.notice().is_empty());
+        let said = |harness: &mut Window<'_>, name: &str| {
+            harness.state_mut().0.set_notice("");
+            menu(harness);
+            row(harness, name);
+            let shell = &harness.state().0;
+            assert!(shell.job().is_none() && shell.clip_menu().is_none());
+            shell.notice().to_owned()
+        };
+        let (create, sync) = ("Create multi-camera clip", "Sync video and audio");
+        let few = "pick two or more clips of the same moment, at normal speed and played forwards";
+        let alone = "pick a video clip and the sound that goes with it, at normal speed and played forwards";
+        assert_eq!(said(&mut harness, create), few);
+        assert_eq!(said(&mut harness, sync), alone);
+        // Two of them, one played backwards.
+        let shell = &mut harness.state_mut().0;
+        shell
+            .apply(cutlass_session::Request::SetReverse {
+                segment_id: "wide".into(),
+                reverse: true,
+                path: String::new(),
+            })
+            .unwrap();
+        shell.toggle_selected(SegmentId::new("close"));
+        assert_eq!(said(&mut harness, create), few);
+        assert_eq!(said(&mut harness, sync), alone);
+        // One that has its angles already.
+        let temp = Temp::new();
+        let mut desktop = made(&temp);
+        desktop.toggle_selected(SegmentId::new("other"));
+        let mut harness = window(desktop, Vec2::new(1280.0, 900.0));
+        assert_eq!(
+            said(&mut harness, create),
+            "a multi-camera clip takes no more cameras; pick all the recordings themselves and make another"
+        );
     }
 
     #[test]

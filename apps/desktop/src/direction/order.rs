@@ -8,7 +8,9 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use cutlass_text::{is_attached, is_right_to_left, line_orders, mirrored, of_right_to_left_script};
+use cutlass_text::{
+    cluster_length, is_attached, is_right_to_left, line_orders, mirrored, of_right_to_left_script,
+};
 use egui::epaint::text::{Glyph, PlacedRow, Row};
 use egui::text::{ByteIndex, Galley, LayoutJob, LayoutSection, TextWrapping};
 use egui::{Align, Rect, emath::GuiRounding as _};
@@ -412,9 +414,8 @@ impl Lines<'_> {
             return;
         }
         // The places a letter can end, without its marks being left behind.
-        let places: Vec<usize> = row
-            .clone()
-            .filter(|&place| !is_attached(self.paragraph.characters[place]))
+        let places: Vec<usize> = starts(&self.paragraph.characters[row.clone()])
+            .map(|place| row.start + place)
             .collect();
         let (mut low, mut high) = (0, places.len());
         while low + 1 < high {
@@ -468,16 +469,24 @@ impl Lines<'_> {
                 length += 1;
             }
             let stretch: Vec<usize> = (index + 1 - length..=*index).collect();
+            let typed: Vec<char> = stretch
+                .iter()
+                .map(|&index| self.character(index).0)
+                .collect();
             let mut groups: Vec<&[usize]> = Vec::new();
             let mut left = stretch.as_slice();
             while let [first, following @ ..] = left {
                 let (character, section) = self.character(*first);
                 let word = is_right_to_left(character);
+                // An emoji made of several characters is turned as one.
+                let cluster = cluster_length(&typed[typed.len() - left.len()..]);
                 let joined = following
                     .iter()
-                    .take_while(|&&next| {
+                    .enumerate()
+                    .take_while(|&(place, &next)| {
                         let (next, own) = self.character(next);
-                        own == section && (is_attached(next) || (word && is_right_to_left(next)))
+                        let goes_on = is_attached(next) || is_right_to_left(next);
+                        own == section && (place + 1 < cluster || (word && goes_on))
                     })
                     .count();
                 let (group, others) = left.split_at(joined + 1);
@@ -634,6 +643,15 @@ impl Lines<'_> {
     }
 }
 
+/// Where the letters and signs among `characters` start, each with what goes
+/// with it.
+fn starts(characters: &[char]) -> impl Iterator<Item = usize> {
+    std::iter::successors(Some(0), |&start| {
+        Some(start + cluster_length(&characters[start..]))
+    })
+    .take_while(|&start| start < characters.len())
+}
+
 /// Where each character of a piece stands, left and right, from the glyphs
 /// egui gives the piece on its own.
 fn cells(piece: &Piece, glyphs: &[Glyph]) -> Vec<(f32, f32)> {
@@ -686,13 +704,18 @@ fn letters(piece: &Piece, glyphs: &[Glyph]) -> Option<Vec<(f32, f32)>> {
 }
 
 /// Share the width from `left` to `right` among the characters of `text`;
-/// what is written on a letter gets none of it.
+/// what goes with the one before it gets none of it.
 fn share(text: &str, cells: &mut [(f32, f32)], left: f32, right: f32, runs_left: bool) {
-    let letters = text.chars().filter(|&character| !is_attached(character));
-    let each = (right - left) / (letters.count().max(1) as f32);
+    let characters: Vec<char> = text.chars().collect();
+    let mut letters = vec![false; characters.len()];
+    for start in starts(&characters) {
+        letters[start] = !is_attached(characters[start]);
+    }
+    let count = letters.iter().filter(|&&letter| letter).count();
+    let each = (right - left) / (count.max(1) as f32);
     let mut done = 0.0;
-    for (character, cell) in text.chars().zip(cells) {
-        let width = if is_attached(character) { 0.0 } else { each };
+    for (letter, cell) in letters.into_iter().zip(cells) {
+        let width = if letter { each } else { 0.0 };
         *cell = if runs_left {
             (right - done - width, right - done)
         } else {

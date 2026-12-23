@@ -172,6 +172,32 @@ pub fn is_attached(character: char) -> bool {
     matches!(character, '\u{200C}' | '\u{200D}') || props(character).is_mark()
 }
 
+/// How many of `characters`, from the first on, are read as one: a letter
+/// with its marks, or an emoji made of several, such as a hand with its skin
+/// tone, a family or a flag. 0 when there are none.
+#[must_use]
+pub fn cluster_length(characters: &[char]) -> usize {
+    let Some(first) = characters.first() else {
+        return 0;
+    };
+    let pictograph = props(*first).pictographic();
+    let flag = props(*first).regional_indicator();
+    let mut before = *first;
+    let mut length = 1;
+    for &character in &characters[1..] {
+        let goes_on = is_attached(character)
+            || matches!(character, '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}')
+            || (pictograph && before == '\u{200D}' && props(character).pictographic())
+            || (flag && length == 1 && props(character).regional_indicator());
+        if !goes_on {
+            break;
+        }
+        before = character;
+        length += 1;
+    }
+    length
+}
+
 /// The characters of `text`, one line, in the order they are seen from left
 /// to right: the index of each, counted in characters, and its level. An odd
 /// level runs right to left.
@@ -692,8 +718,8 @@ pub(crate) fn visual_order(levels: &[u8]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::{
-        has_right_to_left, is_attached, is_right_to_left, line_order, line_orders, mirrored,
-        of_right_to_left_script, resolve, visual_order,
+        cluster_length, has_right_to_left, is_attached, is_right_to_left, line_order, line_orders,
+        mirrored, of_right_to_left_script, resolve, visual_order,
     };
 
     /// The levels of `text` as one line, a digit each.
@@ -914,6 +940,30 @@ mod tests {
         }
         assert!(is_right_to_left('ب') && is_right_to_left('א'));
         assert!(!is_right_to_left('،') && !is_right_to_left('\u{64E}') && !is_right_to_left('a'));
+    }
+
+    #[test]
+    fn an_emoji_made_of_several_characters_is_one() {
+        for (text, length) in [
+            ("", 0),
+            ("ab", 1),
+            ("بَّب", 3),
+            ("👍🏽👍", 2),
+            ("👩‍💻💻", 3),
+            ("👨‍👩‍👧 ", 5),
+            ("🏳️‍🌈🌈", 4),
+            ("👩🏽‍💻", 4),
+            ("1️⃣2", 3),
+            // Two flags, and one named by its tags.
+            ("🇬🇭🇬🇭", 2),
+            ("🏴\u{E0067}\u{E0062}\u{E007F}a", 4),
+            // A joiner joins no letters.
+            ("ب\u{200D}ب", 2),
+            ("a\u{200D}👍", 2),
+        ] {
+            let characters: Vec<char> = text.chars().collect();
+            assert_eq!(cluster_length(&characters), length, "{text:?}");
+        }
     }
 
     /// Compare with another implementation's levels, one case a line: code

@@ -169,6 +169,42 @@ fn a_number_without_a_letter_is_read_from_the_left() {
 }
 
 #[test]
+fn an_emoji_made_of_several_characters_stays_whole() {
+    let ctx = context();
+    let shapes = |galley: &Galley| -> Vec<_> {
+        let glyphs = galley.rows[0].glyphs.iter();
+        glyphs
+            .filter(|glyph| !glyph.uv_rect.is_nothing())
+            .map(|glyph| (glyph.chr, glyph.advance_width, glyph.uv_rect))
+            .collect()
+    };
+    for emoji in ["👍🏽", "🏳️‍🌈", "👩‍💻", "👨‍👩‍👧", "🇬🇭", "1️⃣"]
+    {
+        let (alone, _) = drawn(&ctx, &simple(emoji, f32::INFINITY));
+        let alone = shapes(&alone);
+        assert!(!alone.is_empty(), "{emoji}");
+        for text in [format!("سلام {emoji}"), format!("سلام {emoji} سلام")] {
+            let (galley, _) = drawn(&ctx, &simple(&text, f32::INFINITY));
+            let all = shapes(&galley);
+            let found: Vec<_> = all
+                .into_iter()
+                .filter(|(character, ..)| !cutlass_text::is_right_to_left(*character))
+                .collect();
+            assert_eq!(found, alone, "{text}");
+        }
+        // Two of them are read from the right, like words.
+        let (pair, _) = drawn(&ctx, &simple(&format!("سلام {emoji}🎬"), f32::INFINITY));
+        if emoji != "🇬🇭" && emoji != "1️⃣" {
+            assert_eq!(shapes(&pair)[0].0, '🎬', "{emoji}");
+        }
+        // In a field its characters keep a caret each.
+        let text = format!("سلام {emoji}");
+        let shown = Typing::new(&text, false).frame(vec![]);
+        assert_eq!(letters(&shown).len(), text.chars().count());
+    }
+}
+
+#[test]
 fn brackets_are_turned_with_the_words_around_them() {
     assert_eq!(line("صوت (جديد)"), "(ديدج) توص");
     assert_eq!(line("صوت [جديد]"), "[ديدج] توص");

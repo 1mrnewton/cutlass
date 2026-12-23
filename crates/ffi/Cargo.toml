@@ -86,6 +86,7 @@ cutlass-platform-apple = { path = "../platform-apple", version = "0.9.1" }
 cutlass-platform-android = { path = "../platform-android", version = "0.9.1" }
 
 [dev-dependencies]
+cutlass-glb = { path = "../glb", features = ["test-support"] }
 # Signs a test index; already in the tree under rustls and the content crate.
 ring = "0.17.14"
 # Builds the faces a search keeps, for the Retouch tests.

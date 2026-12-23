@@ -558,9 +558,7 @@ impl PhoneHost {
     /// Returns the new material id. A refused probe or a failed request
     /// leaves the draft unchanged and removes the copy.
     pub fn import(&mut self, source: &Path) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         self.import_probed(source, probed)
     }
 
@@ -572,9 +570,7 @@ impl PhoneHost {
         source: &Path,
         library_id: &str,
     ) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         self.import_probed_from(source, probed, library_id)
     }
 
@@ -608,9 +604,7 @@ impl PhoneHost {
         stored: String,
         library_id: &str,
     ) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(file).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(file)?;
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
         let request = Request::Import {
@@ -666,9 +660,7 @@ impl PhoneHost {
                 reason: "only a photo, video or sound clip can be replaced".to_owned(),
             });
         }
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         media::check(&probed)?;
         if matches!(probed, Probed::Video { .. }) != wants_picture {
             return Err(FfiError::Refused {
@@ -701,9 +693,7 @@ impl PhoneHost {
     /// library, without its picture. Returns the new material id, for
     /// [`Self::append`]. A photo or a video with no sound is refused.
     pub fn import_sound_of(&mut self, source: &Path) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         let duration = match probed {
             Probed::Video { meta, duration, .. } if meta != cutlass_model::MetaType::Photo => {
                 duration

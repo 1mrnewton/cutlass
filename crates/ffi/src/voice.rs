@@ -295,11 +295,13 @@ impl PhoneHost {
 
 /// How long the sound file at `path` plays, in microseconds.
 fn sound_length(path: &Path) -> Result<i64, FfiError> {
-    let probed = cutlass_probe::probe(path).map_err(|error| refused(error.to_string()))?;
+    let probed = media::probe(path)?;
     media::check(&probed)?;
     match probed {
         Probed::Audio { duration } => Ok(duration),
-        Probed::Video { .. } => Err(refused("the speech file did not read as sound")),
+        Probed::Video { .. } | Probed::Model { .. } => {
+            Err(refused("the speech file did not read as sound"))
+        }
     }
 }
 

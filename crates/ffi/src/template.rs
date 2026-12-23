@@ -12,7 +12,6 @@ use cutlass_editor::{
     template_remove_place_requests,
 };
 use cutlass_model::{MaterialId, MaterialVideo, SegmentId, TemplateMark, template_clip};
-use cutlass_probe::Probed;
 use cutlass_session::{ImportedMedium, Request};
 
 use crate::{FfiError, PhoneHost, clip, media};
@@ -368,8 +367,7 @@ impl PhoneHost {
         copied: &mut Vec<PathBuf>,
         more: &[MaterialId],
     ) -> Result<Read, FfiError> {
-        let probed: Probed =
-            cutlass_probe::probe(source).map_err(|error| refused(&error.to_string()))?;
+        let probed = media::probe(source)?;
         media::check(&probed)?;
         let mut taken = media::ids(self.draft());
         if let Some((_, inside)) = template_clip(self.draft(), clip) {

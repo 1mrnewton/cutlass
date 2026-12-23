@@ -1,0 +1,93 @@
+# The word this language uses for each editing term. What a term means is in
+# locales/en/glossary.txt.
+
+# The project
+
+project = проект
+media = медиа
+library = медиатека
+timeline = таймлайн
+clip = клип
+track = дорожка
+main track = основная дорожка
+playhead = курсор воспроизведения
+preview = просмотр
+canvas = холст
+cover = обложка
+template = шаблон
+compound clip = составной клип
+export = экспортировать
+import = импортировать
+
+# Editing on the timeline
+
+split = разрезать
+trim = подрезать
+crop = кадрировать
+ripple delete = удалить со сдвигом
+slip = сдвинуть содержимое
+freeze frame = стоп-кадр
+marker = маркер
+mark in = точка входа
+mark out = точка выхода
+snap = прилипать
+magnet = магнит
+linkage = связь
+group = сгруппировать
+ungroup = разгруппировать
+undo = отменить
+redo = повторить
+
+# The picture
+
+keyframe = ключевой кадр
+transition = переход
+effect = эффект
+filter = фильтр
+adjustment = коррекция
+overlay = наложение
+opacity = непрозрачность
+blend mode = режим наложения
+mask = маска
+matte = матт
+chroma key = хромакей
+cutout = вырезание фона
+stabilize = стабилизировать
+tracking = отслеживание
+motion blur = размытие в движении
+aspect ratio = соотношение сторон
+reframe = сменить кадрирование
+frame = кадр
+frame rate = частота кадров
+speed curve = кривая скорости
+reverse = обратить
+LUT = LUT
+stroke = обводка
+letterbox = чёрные полосы
+still = неподвижный кадр
+
+# Words on the picture
+
+title = титр
+caption = субтитр
+sticker = стикер
+text style = стиль текста
+
+# Sound
+
+volume = громкость
+fade = затухание
+mute = выключить звук
+solo = соло
+beat = бит
+voiceover = закадровый голос
+loudness = уровень громкости
+limiter = лимитер
+
+# Files and speed
+
+proxy = прокси
+render = рендерить
+bitrate = битрейт
+codec = кодек
+resolution = разрешение

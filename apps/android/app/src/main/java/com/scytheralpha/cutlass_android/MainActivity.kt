@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Places.set(this)
+        Scratch.sweep(cacheDir)
         Bench.read(this, intent)
         PicksBench.read(this, intent)
         AIBench.read(this, intent)

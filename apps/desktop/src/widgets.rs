@@ -68,6 +68,7 @@ type Site = &'static std::panic::Location<'static>;
 fn scrim(ui: &mut Ui, site: Site) {
     let screen = ui.max_rect();
     ui::Surface::scrim().paint(ui.painter(), screen);
+    crate::direction::cover(ui, screen);
     let _ = ui.interact(
         screen,
         egui::Id::unique(("scrim", site)),

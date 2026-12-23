@@ -33,7 +33,7 @@ fn context() -> Context {
 
 fn input(events: Vec<Event>) -> RawInput {
     RawInput {
-        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 700.0))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
         events,
         ..Default::default()
     }
@@ -325,9 +325,11 @@ fn any_other_text_is_the_very_galley_that_went_in() {
         "🎬",
         "",
     ] {
-        for shown in ["en", "ar"] {
+        // A text of several lines has them at its other side in a window that
+        // is turned over, so there it is a line.
+        for (shown, width) in [("en", 200.0), ("ar", f32::INFINITY)] {
             within(language(shown), || {
-                let (galley, own) = drawn(&ctx, &simple(text, 200.0));
+                let (galley, own) = drawn(&ctx, &simple(text, width));
                 assert!(Arc::ptr_eq(&galley, &own), "{text}");
             });
         }
@@ -373,7 +375,7 @@ fn a_galley_that_was_shared_is_left_as_it_was() {
     );
 }
 
-fn rows_of(galley: &Galley) -> Vec<(egui::Pos2, Vec<(char, egui::Pos2)>)> {
+fn rows_of(galley: &Galley) -> Vec<(Pos2, Vec<(char, Pos2)>)> {
     let glyphs = |row: &Row| {
         row.glyphs
             .iter()
@@ -440,7 +442,7 @@ fn a_text_is_right_the_first_time_it_is_seen() {
         let font = FontId::proportional(SIZE);
         painter.text(
             pos2(9.0, 9.0),
-            egui::Align2::LEFT_TOP,
+            Align2::LEFT_TOP,
             "صوت أول",
             font,
             Color32::RED,
@@ -617,7 +619,7 @@ fn text_nobody_would_type_is_drawn_without_harm() {
                 let ctx = ui.ctx().clone();
                 let galley = ctx
                     .with_plugin(|direction: &mut Direction| {
-                        direction.order(&ctx, &galley, Use::Edited)
+                        direction.order(&ctx, &galley, Use::Edited, None)
                     })
                     .unwrap();
                 if has_right_to_left(text) && text.chars().all(|character| character != '\t') {
@@ -642,7 +644,7 @@ struct Typing {
 
 struct Shown {
     galley: Arc<Galley>,
-    at: egui::Pos2,
+    at: Pos2,
     caret: Option<f32>,
     marked: Vec<Rect>,
     range: Option<(usize, usize)>,
@@ -681,7 +683,7 @@ impl Typing {
             galley: Arc::new(Galley::clone(
                 &ctx.fonts_mut(|fonts| fonts.layout_job(LayoutJob::default())),
             )),
-            at: egui::Pos2::ZERO,
+            at: Pos2::ZERO,
             caret: None,
             marked: vec![],
             range: None,
@@ -707,7 +709,7 @@ impl Typing {
         shown
     }
 
-    fn press(&mut self, at: egui::Pos2, pressed: bool) -> Shown {
+    fn press(&mut self, at: Pos2, pressed: bool) -> Shown {
         self.frame(vec![
             Event::PointerMoved(at),
             Event::PointerButton {
@@ -720,7 +722,7 @@ impl Typing {
     }
 
     /// Click, long enough after the last time not to be a double click.
-    fn click(&mut self, at: egui::Pos2) -> Shown {
+    fn click(&mut self, at: Pos2) -> Shown {
         for _ in 0..40 {
             self.frame(vec![]);
         }
@@ -743,7 +745,7 @@ impl Typing {
 
 /// The middle of each character of a field's galley on the screen, and the
 /// side the reader comes to it from.
-fn letters(shown: &Shown) -> Vec<(egui::Pos2, f32)> {
+fn letters(shown: &Shown) -> Vec<(Pos2, f32)> {
     let mut letters = Vec::new();
     for row in &shown.galley.rows {
         for glyph in &row.glyphs {
@@ -908,9 +910,167 @@ fn frames_of_a_thousand_texts() {
                 let galley = ui.fonts_mut(|fonts| {
                     fonts.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE)
                 });
-                ui.painter()
-                    .galley(egui::Pos2::ZERO, galley, Color32::WHITE);
+                ui.painter().galley(Pos2::ZERO, galley, Color32::WHITE);
             }
         });
     }
+}
+
+#[test]
+fn a_shape_is_turned_over_but_a_text_and_a_picture_only_move() {
+    let map = Map::Flip(100.0);
+    let turn = |shape: Shape| {
+        let mut clipped = ClippedShape {
+            clip_rect: Rect::from_x_y_ranges(0.0..=40.0, 0.0..=50.0),
+            shape,
+            transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
+        };
+        map.clipped(&mut clipped, None);
+        assert_eq!(
+            clipped.clip_rect,
+            Rect::from_x_y_ranges(60.0..=100.0, 0.0..=50.0)
+        );
+        clipped.shape
+    };
+    let corners = egui::epaint::CornerRadius {
+        nw: 1,
+        ne: 2,
+        sw: 3,
+        se: 4,
+    };
+    let place = Rect::from_x_y_ranges(10.0..=30.0, 5.0..=15.0);
+    let Shape::Rect(shape) = turn(Shape::rect_filled(place, corners, Color32::WHITE)) else {
+        panic!("not a box");
+    };
+    assert_eq!(shape.rect, Rect::from_x_y_ranges(70.0..=90.0, 5.0..=15.0));
+    let turned = shape.corner_radius;
+    assert_eq!((turned.nw, turned.ne, turned.sw, turned.se), (2, 1, 4, 3));
+
+    let ink = Stroke::new(1.0, Color32::WHITE);
+    let line = [pos2(10.0, 0.0), pos2(20.0, 8.0)];
+    let Shape::LineSegment { points, .. } = turn(Shape::line_segment(line, ink)) else {
+        panic!("not a line");
+    };
+    assert_eq!(points, [pos2(90.0, 0.0), pos2(80.0, 8.0)]);
+
+    // A plain mesh is a drawing; one with a picture keeps its corners' order.
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(pos2(10.0, 0.0), Color32::RED);
+    mesh.colored_vertex(pos2(30.0, 0.0), Color32::BLUE);
+    let Shape::Mesh(mesh) = turn(Shape::mesh(mesh)) else {
+        panic!("not a mesh");
+    };
+    assert_eq!(mesh.vertices[0].pos, pos2(90.0, 0.0));
+    let mut film = egui::Mesh::with_texture(egui::TextureId::User(7));
+    film.add_rect_with_uv(
+        place,
+        Rect::from_x_y_ranges(0.0..=1.0, 0.0..=1.0),
+        ink.color,
+    );
+    let before = film.clone();
+    let Shape::Mesh(film) = turn(Shape::mesh(film)) else {
+        panic!("not a mesh");
+    };
+    for (vertex, was) in film.vertices.iter().zip(&before.vertices) {
+        assert_eq!(vertex.uv, was.uv);
+        assert_eq!(vertex.pos, was.pos + vec2(60.0, 0.0));
+    }
+}
+
+#[test]
+fn a_part_that_keeps_its_way_moves_as_one() {
+    let part = Rect::from_x_y_ranges(10.0..=40.0, 0.0..=10.0);
+    let window = Map::Flip(100.0);
+    let kept = window.keeping(part);
+    assert_eq!(kept, Map::Shift(50.0));
+    assert_eq!(kept.rect(part), window.rect(part));
+    for map in [window, kept] {
+        let at = pos2(17.0, 3.0);
+        assert_eq!(map.back(map.pos(at)), at);
+    }
+    // In a part that keeps its way another one is where it was.
+    assert_eq!(kept.keeping(part), kept);
+}
+
+#[test]
+fn a_menus_own_window_is_where_the_menu_is_seen() {
+    // Asked for at 300 in a window 1000 wide that starts at 200.
+    let opens = Opens(Map::Flip(700.0 + 300.0)).on_monitor(pos2(200.0, 50.0));
+    // Laid out from 300 on, so at 500 of the monitor; it is seen left of the
+    // place clicked, 700 of the window and 900 of the monitor.
+    let laid = Rect::from_min_size(pos2(500.0, 90.0), vec2(240.0, 400.0));
+    let seen = opens.turn(laid);
+    assert_eq!(seen.right(), 900.0);
+    assert_eq!(seen.size(), laid.size());
+    assert_eq!(opens.turn(seen), laid);
+}
+
+/// A window with one of each kind of part, and what it hands over.
+fn parts(ctx: &Context, marked: bool, events: Vec<Event>) -> FullOutput {
+    let place = Rect::from_min_size(pos2(20.0, 100.0), vec2(300.0, 100.0));
+    let mut output = ctx.run_ui(input(events), |ui| {
+        let _ = ui.button("Before");
+        let ink = Stroke::new(2.0, Color32::WHITE);
+        let tick = vec![pos2(30.0, 60.0), pos2(35.0, 66.0), pos2(45.0, 50.0)];
+        let lanes = |ui: &mut Ui| {
+            ui.painter().rect_filled(place, 3.0, Color32::BLUE);
+            let _ = ui.put(place.shrink(20.0), egui::Button::new("Lane"));
+        };
+        if marked {
+            island(ui, place, lanes);
+            upright(ui.painter(), place, |painter| painter.line(tick, ink));
+            let screen = ui.max_rect();
+            cover(ui, screen);
+        } else {
+            lanes(ui);
+            ui.painter().line(tick, ink);
+        }
+        let _ = ui.button("After");
+    });
+    output.textures_delta.clear();
+    output
+}
+
+#[test]
+fn a_window_that_runs_left_to_right_is_as_if_nothing_was_marked() {
+    within(language("en"), || {
+        let (plain, marked) = (context(), context());
+        install(&marked);
+        for at in [None, Some(pos2(60.0, 150.0)), Some(pos2(20.0, 20.0))] {
+            let events: Vec<Event> = at.map(Event::PointerMoved).into_iter().collect();
+            let expected = parts(&plain, false, events.clone());
+            let found = parts(&marked, true, events);
+            assert!(expected.shapes == found.shapes);
+            let hover = |ctx: &Context| ctx.input(|input| input.pointer.hover_pos());
+            assert_eq!(hover(&plain), hover(&marked));
+            assert_eq!(hover(&marked), at.or(hover(&plain)));
+        }
+    });
+}
+
+#[test]
+fn an_island_and_a_tick_keep_their_way_in_a_window_that_is_turned_over() {
+    within(language("ar"), || {
+        let ctx = context();
+        install(&ctx);
+        let output = parts(&ctx, true, Vec::new());
+        let lines: Vec<_> = (output.shapes.iter())
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Path(path) => Some(path.points.clone()),
+                _ => None,
+            })
+            .collect();
+        // It stands in the island's place at the other side: 580 to 880.
+        assert_eq!(
+            lines,
+            [[pos2(590.0, 60.0), pos2(595.0, 66.0), pos2(605.0, 50.0)]]
+        );
+        // No mark is left for the painter to stumble on.
+        let calls = |shape: &Shape| matches!(shape, Shape::Callback(_));
+        assert!(!output.shapes.iter().any(|clipped| calls(&clipped.shape)));
+        // What is told of the pointer is where that was laid out.
+        let _ = parts(&ctx, true, vec![Event::PointerMoved(pos2(600.0, 300.0))]);
+        let at = ctx.input(|input| input.pointer.hover_pos());
+        assert_eq!(at, Some(pos2(300.0, 300.0)));
+    });
 }

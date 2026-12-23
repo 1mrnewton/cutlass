@@ -112,7 +112,15 @@ pub fn set_crop(draft: &mut Draft, segment_id: &SegmentId, crop: Crop) -> Result
         .iter_mut()
         .find(|compound| compound.id == material_id)
     {
-        compound.crop = crop;
+        // The file keeps no crop for a compound's whole picture.
+        let whole = Crop {
+            upper_right_x: 1.0,
+            lower_left_y: 1.0,
+            lower_right_x: 1.0,
+            lower_right_y: 1.0,
+            ..Crop::default()
+        };
+        compound.crop = if crop == whole { Crop::default() } else { crop };
         return Ok(());
     }
     if draft.materials.get(material_id.as_str()).is_some() {

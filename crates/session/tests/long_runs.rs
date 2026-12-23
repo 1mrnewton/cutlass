@@ -523,3 +523,31 @@ fn a_crop_that_is_not_a_number_is_refused() {
     );
     assert!(cropped.is_err(), "{cropped:?}");
 }
+
+/// A saved compound has no crop for its whole picture, so one stored would
+/// be gone when the project opens again.
+#[test]
+fn a_compound_cropped_to_its_whole_picture_is_not_cropped() {
+    let mut session = session();
+    apply(
+        &mut session,
+        &[
+            place("over", "a", "film", 0, 1_000_000),
+            Request::CreateCompound {
+                segment_ids: vec!["a".into()],
+                segment_id: "nest".into(),
+                material_id: "inside".into(),
+            },
+            Request::SetFit {
+                segment_id: "nest".into(),
+                fit: cutlass_session::CanvasFit::Fill,
+                focus: None,
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        session.draft().materials.drafts[0].crop,
+        cutlass_model::Crop::default()
+    );
+}

@@ -89,6 +89,7 @@ struct AnimationsPanel: View {
                 Text(String(format: "%.1fs", shown))
                     .font(.footnote.monospacedDigit())
                     .frame(minWidth: 40, alignment: .leading)
+                    .accessibilityHidden(true)
                 Slider(
                     value: Binding(get: { shown }, set: { dragging = $0 }),
                     in: 0.1...longest,
@@ -100,6 +101,17 @@ struct AnimationsPanel: View {
                     }
                 )
                 .tint(Palette.accent)
+                // An element of its own: the slider's took a swipe in the
+                // simulator without moving.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Length")
+                .accessibilityValue(String(format: "%.1f seconds", shown))
+                .accessibilityAdjustableAction { direction in
+                    let step = max((longest / 2).rounded() / 10, 0.1)
+                    let seconds = min(max(shown + (direction == .increment ? step : -step), 0.1), longest)
+                    dragging = nil
+                    model.setAnimation(side: side, id: picked.id, durationUs: Int64((seconds * 10).rounded()) * 100_000)
+                }
                 // A drag the slider never reports ending still lands once
                 // the finger rests.
                 .task(id: dragging) {

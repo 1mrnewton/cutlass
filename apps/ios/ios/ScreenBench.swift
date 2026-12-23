@@ -498,6 +498,9 @@ enum ScreenBench {
         expect(now > 500_000, "a swipe up makes it longer: \(now)")
         let said = slider()?.accessibilityValue ?? "nothing"
         expect(said == StripAccess.seconds(now), "and it says so: \(said)")
+        slider()?.accessibilityDecrement()
+        await nap(1)
+        expect(model.animations?.inUs == 500_000, "a swipe down takes it back: \(model.animations?.inUs ?? 0)")
         await picture("length")
     }
 

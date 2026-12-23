@@ -291,7 +291,7 @@ pub fn camera_pose(draft: &Draft, segment: &Segment, time: Micros) -> Option<Cam
 
 fn covers(segment: &Segment, time: Micros) -> bool {
     let start = segment.target.start.0;
-    time.0 >= start && time.0 - start < segment.target.duration.0
+    time.0 >= start && time.0.saturating_sub(start) < segment.target.duration.0
 }
 
 #[cfg(test)]
@@ -319,6 +319,12 @@ mod tests {
             });
         }
         draft
+    }
+
+    #[test]
+    fn a_camera_starting_at_the_least_time_there_is_sees_nothing_now() {
+        let draft = cameras(&[("cam", i64::MIN, 35.0)]);
+        assert_eq!(camera_at(&draft, Micros(0)), None);
     }
 
     #[test]

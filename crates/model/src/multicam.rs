@@ -199,7 +199,32 @@ fn pictured(row: &Track) -> bool {
     matches!(row.kind, TrackType::Video | TrackType::Mixed) && !row.segments.is_empty()
 }
 
+/// An angle whose row is there, and what is on it. See
+/// [`Multicam::rows_played`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AngleRow<'a> {
+    pub angle: &'a Angle,
+    pub row: &'a Track,
+    /// It has a picture to show.
+    pub picture: bool,
+    /// It has sound, or a movie not known to have none.
+    pub sound: bool,
+}
+
 impl Multicam {
+    /// Every angle whose row `inside` has, in order, with what is on it.
+    #[must_use]
+    pub fn rows_played<'a>(&'a self, inside: &'a Draft) -> Vec<AngleRow<'a>> {
+        self.rows(inside)
+            .map(|(angle, row)| AngleRow {
+                angle,
+                row,
+                picture: pictured(row),
+                sound: sound_on(inside, row) != Sound::None,
+            })
+            .collect()
+    }
+
     /// The angle `id` names.
     #[must_use]
     pub fn angle(&self, id: &str) -> Option<&Angle> {

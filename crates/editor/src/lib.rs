@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod act;
+mod angle_wall;
 mod animation;
 mod append;
 mod blend_edit;
@@ -80,6 +81,10 @@ mod voiceover;
 mod zoom;
 
 pub use act::{can_cut_at, clip_under, delete_side, frame_margin};
+pub use angle_wall::{
+    AngleWall, FollowedCut, WALL_PAGE, WallCell, angle_wall, followed_cut, has_multicam,
+    switch_time, wall_page,
+};
 pub use animation::{ClipAnimation, ClipAnimations, animation_choices, clip_animations};
 pub use append::{Append, AppendLane, append_placement, free_row, material_span};
 pub use blend_edit::{blend_request, clip_blend};

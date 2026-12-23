@@ -208,8 +208,17 @@ pub const INSPECTOR_MIN: f32 = 340.0;
 pub const TIMELINE_MIN: f32 = 160.0;
 pub const PREVIEW_MIN_WIDTH: f32 = 320.0;
 pub const PREVIEW_MIN_HEIGHT: f32 = 268.0;
+/// The least the window is made, on a screen with room for it.
 pub const MIN_WINDOW_WIDTH: f32 = 1100.0;
 pub const MIN_WINDOW_HEIGHT: f32 = 700.0;
+/// What a screen's height loses to the taskbar (48 on Windows) or the menu
+/// bar (up to 38 on a Mac), with some to spare. The window library tells a
+/// screen's whole size, not the part a window can use.
+pub const SCREEN_BARS: f32 = 64.0;
+/// The window's least on the smallest screen: below this it would not be
+/// worth fitting.
+pub const FLOOR_WINDOW_WIDTH: f32 = 640.0;
+pub const FLOOR_WINDOW_HEIGHT: f32 = 400.0;
 
 /// Lane height shared by drawing and hit testing.
 pub const LANE_HEIGHT: f64 = 48.0;

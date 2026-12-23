@@ -1210,12 +1210,24 @@ fn sizes(shell: &Shell, window: Vec2) -> Sizes {
             0.0
         }
     };
-    let library = side(PANEL_LIBRARY, shell.library_width());
-    let inspector = side(PANEL_INSPECTOR, shell.inspector_width());
+    let mut library = side(PANEL_LIBRARY, shell.library_width());
+    let mut inspector = side(PANEL_INSPECTOR, shell.inspector_width());
     let gaps = [library, inspector]
         .iter()
         .filter(|width| **width > 0.0)
         .count() as f32;
+    // In a window too narrow for them all, the side panels give up what
+    // they have over their least before the preview goes under its own.
+    let short = tokens::PREVIEW_MIN_WIDTH - (window.x - library - inspector - tokens::SPLIT * gaps);
+    if short > 0.0 {
+        let over = [
+            (library - tokens::LIBRARY_MIN).max(0.0),
+            (inspector - tokens::INSPECTOR_MIN).max(0.0),
+        ];
+        let part = (short / (over[0] + over[1]).max(short)).min(1.0);
+        library -= over[0] * part;
+        inspector -= over[1] * part;
+    }
     let preview = (window.x - library - inspector - tokens::SPLIT * gaps).max(0.0);
     Sizes {
         head,
@@ -16006,6 +16018,53 @@ mod tests {
         propose_settings(&mut shell, &mut view, off);
         assert!(view.approval.is_none());
         assert!(!shell.settings().model.cloud);
+    }
+
+    /// A screen with large scaling leaves the window fewer points than the
+    /// layout is made for: its bar, its panels and its timeline are still
+    /// all in it, and none covers another.
+    #[test]
+    fn a_window_on_a_small_screen_still_holds_every_panel() {
+        use egui_kittest::kittest::Queryable as _;
+        for window in [
+            Vec2::new(1024.0, 576.0),
+            Vec2::new(1092.0, 550.0),
+            Vec2::new(1100.0, 656.0),
+        ] {
+            let (shell, temp) = open_span("small-screen", 1_000_000);
+            let laid = sizes(&shell, window);
+            assert!(
+                laid.preview >= tokens::PREVIEW_MIN_WIDTH - 0.5,
+                "{window:?}: {}",
+                laid.preview
+            );
+            assert!(laid.library >= tokens::LIBRARY_MIN - 0.5);
+            assert!(laid.inspector >= tokens::INSPECTOR_MIN - 0.5);
+            assert!(laid.row >= tokens::PREVIEW_MIN_HEIGHT - 0.5);
+            assert!(laid.timeline >= tokens::TIMELINE_MIN);
+            assert!(laid.head + laid.row + tokens::SPLIT + laid.timeline <= window.y + 0.5);
+            let builder = egui_kittest::Harness::builder().with_size(window);
+            let builder = if std::env::var_os("CUTLASS_RENDER_DIR").is_some() {
+                builder.wgpu()
+            } else {
+                builder
+            };
+            let mut harness = builder.build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, ViewState::new()),
+            );
+            harness.run_steps(4);
+            keep_picture(&mut harness, &format!("small-{}", window.x));
+            let export = harness.get_by_label("Export").rect();
+            assert!(export.right() <= window.x, "{window:?}: {export:?}");
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+        // With room for all, the panels keep the widths they were given.
+        let (shell, temp) = open_span("small-screen", 1_000_000);
+        let laid = sizes(&shell, Vec2::new(1100.0, 700.0));
+        assert_eq!(laid.library, shell.library_width());
+        assert_eq!(laid.inspector, shell.inspector_width());
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]

@@ -58,6 +58,14 @@ Function .onInit
   !else
     !error "ARCH is ${ARCH}, not x86_64 or aarch64"
   !endif
+  ; Cutlass 0.9.1 and earlier hand their folder over as \\?\C:\..., which
+  ; would go into the shortcut and the registry.
+  StrCpy $0 "$INSTDIR" 4
+  StrCpy $1 "$INSTDIR" 2 5
+  ${If} $0 == "\\?\"
+  ${AndIf} $1 == ":\"
+    StrCpy $INSTDIR "$INSTDIR" "" 4
+  ${EndIf}
 FunctionEnd
 
 ; Part of a program that did not fit on the disk is of no use.

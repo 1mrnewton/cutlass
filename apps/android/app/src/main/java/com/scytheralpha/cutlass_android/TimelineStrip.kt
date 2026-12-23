@@ -39,6 +39,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -153,6 +154,23 @@ private const val EDGE_REACH = 32f
  * show and its size stays inside what a layout can hold.
  */
 private const val REACH = 40f
+
+/** Counts the clips the strip composes, for its test; a release build has no call to it. */
+internal object StripWork {
+    /** How many times a clip was composed, and which clips were. */
+    var runs = 0
+    val clips = HashSet<String>()
+
+    fun clip(id: String) {
+        runs += 1
+        clips += id
+    }
+
+    fun clear() {
+        runs = 0
+        clips.clear()
+    }
+}
 
 /** How long a press must last before a clip lifts, as on iOS. */
 private const val HOLD_MILLIS = 300L
@@ -678,11 +696,32 @@ private fun LaneRow(
             .height(height.dp),
     ) {
         FreeRow(Modifier.fillMaxSize().alpha(shown)) {
+            // Only what could show is composed: a captioned project holds
+            // hundreds of clips and a screen a few. What a finger may hold
+            // stays wherever it is, as its gesture ends with it.
+            // Given to each clip as its own flag, so a tap composes the two
+            // clips it changes and not the whole row.
+            val chosen = model.selectedClip
+            val picked = model.picked
+            val kept = only(model, state) {
+                setOfNotNull(model.selectedClip, state.trimming?.id, state.moving?.id, state.slipping?.first, state.reordering?.id)
+            }
+            val push = pushed(model, state, Long.MAX_VALUE, lane)
             for (clip in lane.clips) {
-                key(clip.id) { ClipView(model, state, clip, lane, index, origin, stripWidth, summary, clip.id in stacked) }
+                val left = origin + model.stripX(clip.startUs)
+                val width = model.stripX(clip.durationUs)
+                if (!nearStrip(left, width, push, stripWidth) && clip.id !in kept) continue
+                key(clip.id) {
+                    ClipView(
+                        model, state, clip, lane, index, origin, stripWidth, summary, clip.id in stacked,
+                        selected = clip.id == chosen,
+                        picked = picked?.contains(clip.id) == true,
+                    )
+                }
             }
             if (lane.main) {
                 for (cut in model.cuts) {
+                    if (!nearStrip(origin + model.stripX(cut.atUs) - 17, 34f, push, stripWidth)) continue
                     if (onSelectedEdge(model, cut, lane)) continue
                     key(cut.outgoingId) {
                         val x = origin + model.stripX(cut.atUs) - 11 + pushed(model, state, cut.atUs, lane)
@@ -722,6 +761,22 @@ private fun LaneRow(
         }
     }
 }
+
+/**
+ * Whether something `width` dp long at `left` is within what the strip
+ * draws, where it lies or slid along by `push`. The rows slide up to half a
+ * strip from where they were laid out, so a strip's width more each side is
+ * drawn.
+ */
+internal fun nearStrip(left: Float, width: Float, push: Float, stripWidth: Float): Boolean {
+    val from = -stripWidth - REACH
+    val to = 2 * stripWidth + REACH
+    return (left + width > from && left < to) || (push != 0f && left + push + width > from && left + push < to)
+}
+
+/** What `read` gives, composing the caller again only when that changes, not whenever something `read` looked at does. The two keys stand for all it captures. */
+@Composable
+private fun <T> only(key: Any, other: Any, read: () -> T): T = remember(key, other) { derivedStateOf(read) }.value
 
 /**
  * A row whose children keep the size they ask for and sit at their own
@@ -936,14 +991,20 @@ private fun ClipView(
     stripWidth: Float,
     summary: Boolean = false,
     stacked: Boolean = false,
+    selected: Boolean,
+    picked: Boolean,
 ) {
+    if (BuildConfig.BENCH) StripWork.clip(clip.id)
     val height = rowHeight(lane)
-    val selected = model.selectedClip == clip.id
-    val slid = slid(model, state) + state.snapShift
+    // Read as what each means for this clip, so that another clip's drag or
+    // film does not compose this one again.
+    val trim = only(state, clip.id) { state.trimming?.takeIf { it.id == clip.id } }
+    val moving = only(state, clip.id) { state.moving?.takeIf { it.id == clip.id } }
+    val film = only(model, clip.id) { model.films[clip.id].orEmpty() }
+    val slid = if (trim != null || moving != null) slid(model, state) + state.snapShift else 0f
     var left = origin + model.stripX(clip.startUs)
     var width = model.stripX(clip.durationUs)
     var shownUs = clip.durationUs
-    val trim = state.trimming?.takeIf { it.id == clip.id }
     if (trim != null) {
         if (trim.startEdge) {
             val dx = min(trim.dx + slid, width - 4f)
@@ -954,7 +1015,6 @@ private fun ClipView(
         }
         shownUs = model.micros(width)
     }
-    val moving = state.moving?.takeIf { it.id == clip.id }
     // The clip being moved, then the selected one, over the rest of its row.
     val lift = if (moving != null) 2f else if (selected) 1f else 0f
     val moved = moving?.offset?.let { it.copy(x = it.x + slid) } ?: Offset.Zero
@@ -969,7 +1029,7 @@ private fun ClipView(
     } else {
         cutLeft
     }
-    val push = if (trim != null) 0f else pushed(model, state, clip.startUs, lane)
+    val push = if (trim != null) 0f else only(clip, lane) { pushed(model, state, clip.startUs, lane) }
     // The whole clip, then the part of it drawn: the strip and a little more.
     val clipLeft = left + 1 + moved.x + push
     val clipWidth = max(width - 2, 2f)
@@ -981,13 +1041,13 @@ private fun ClipView(
     val drawn = max(to - from, 0f)
     val placed = remember { Placed() }
     // While a slip is dragged, the frames the slid media would show.
-    val slipTiles = if (state.slipping?.first == clip.id) {
+    val slipTiles = if (only(state, clip.id) { state.slipping?.first == clip.id }) {
         model.slipLook?.takeIf { it.id == clip.id && it.look.tiles.isNotEmpty() }?.look?.tiles
     } else {
         null
     }
     val slipMode = selected && model.slipClip == clip.id && !lane.locked
-    val tiles = slipTiles ?: preview?.tiles ?: model.films[clip.id].orEmpty()
+    val tiles = slipTiles ?: preview?.tiles ?: film
 
     val gestures = when {
         lane.locked -> Modifier
@@ -1041,11 +1101,11 @@ private fun ClipView(
         ClipBlock(
             clip = clip,
             kind = lane.kind,
-            selected = selected || model.picked?.contains(clip.id) == true,
+            selected = selected || picked,
             height = height,
             tiles = tiles,
             thumbs = model.thumbs,
-            wave = model.waves[clip.id],
+            wave = only(model, clip.id) { model.waves[clip.id] },
             beats = clip.beatsUs.map { model.stripX(it - clip.startUs) },
             shift = filmLeft + cut,
             waveShift = cutLeft + cut,
@@ -1059,7 +1119,7 @@ private fun ClipView(
         )
         if (selected) {
             // A clip that shows its name keeps the length below it.
-            val filmed = model.films[clip.id]?.isNotEmpty() == true
+            val filmed = film.isNotEmpty()
             Text(
                 String.format(Locale.ROOT, "%.1fs", shownUs / 1_000_000.0),
                 color = Color.White,
@@ -1103,8 +1163,8 @@ private fun ClipView(
             Grip(model, state, clip, startEdge = true, Modifier.offset(x = (-cut - 8).dp))
             Grip(model, state, clip, startEdge = false, Modifier.offset(x = (-cut + clipWidth - 20).dp))
         }
-        val keys = model.keys
-        if (selected && keys != null) {
+        val keys = if (selected) model.keys else null
+        if (keys != null) {
             for (time in keys.timesUs) {
                 KeyDiamond(
                     Modifier

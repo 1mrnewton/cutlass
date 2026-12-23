@@ -3,9 +3,10 @@
 //! A save writes about ten files and syncs each to the disk, which takes a
 //! phone tens of milliseconds. Every edit saves, so the editor hands the
 //! folder over and goes on; one thread writes it, the newest folder first,
-//! skipping any it was given while busy. A failure is answered by the next
-//! save or by [`Writer::settle`]. Dropping the writer waits for the last
-//! folder, so a closed project is on the disk.
+//! skipping any it was given while busy. A failure is logged, and answered
+//! by the next save or by [`Writer::settle`]. Dropping the writer waits for
+//! the last folder, so a closed project is on the disk; it cannot answer
+//! one that failed, so a shell settles before it lets go.
 //!
 //! One folder can be open twice in a process: a long job keeps the editor
 //! that started it alive after its screen is gone, and the project is
@@ -181,6 +182,7 @@ fn write_loop(shared: &Shared, root: &Path, turn: u64) {
             state = lock(&shared.state);
             state.busy = false;
             if let Err(error) = written {
+                cutlass_logger::error!("save: {}: {error}", root.display());
                 state.failed = Some(error);
             }
             if state.next.is_none() {

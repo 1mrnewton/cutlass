@@ -258,3 +258,80 @@ pub fn predict_scaled<P: Pixel>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{FILTERS, Pixel, predict, scalar};
+
+    /// Whatever [`predict`] runs on this CPU gives the plain filter's
+    /// samples, for every filter and fraction this decoder has, on every
+    /// pattern of eight samples that are each 0 or the largest.
+    fn exact_on_extremes<P: Pixel + PartialEq + core::fmt::Debug>(max: i32) {
+        const SIDE: usize = 272;
+        let sample =
+            |pattern: usize, k: usize| P::new(if pattern >> (k % 8) & 1 == 1 { max } else { 0 });
+        // One pattern a row, repeated along it, and the same as columns.
+        let rows: Vec<P> = (0..SIDE * SIDE)
+            .map(|i| sample(i / SIDE % 256, i % SIDE))
+            .collect();
+        let columns: Vec<P> = (0..SIDE * SIDE)
+            .map(|i| sample(i % SIDE % 256, i / SIDE))
+            .collect();
+        let mut scratch = vec![0u8; cutlass_simd::vp9::mc::TMP];
+        for (kind, filter) in FILTERS.iter().enumerate() {
+            for fraction in 1..16 {
+                for (src, mx, my) in [
+                    (&rows, fraction, 0),
+                    (&columns, 0, fraction),
+                    (&rows, fraction, fraction),
+                    (&columns, fraction, fraction),
+                ] {
+                    for band in 0..4 {
+                        let along = std::ptr::eq(src, &columns);
+                        let at = if along {
+                            4 * SIDE + 4 + band * 64
+                        } else {
+                            (4 + band * 64) * SIDE + 4
+                        };
+                        let mut got = vec![P::default(); 64 * 64];
+                        let mut want = got.clone();
+                        let size = (64, 64);
+                        predict(
+                            &mut got,
+                            64,
+                            src,
+                            at,
+                            SIDE,
+                            size,
+                            (mx, my),
+                            filter,
+                            max,
+                            false,
+                            &mut scratch,
+                        );
+                        scalar(
+                            &mut want,
+                            64,
+                            src,
+                            at,
+                            SIDE,
+                            size,
+                            (mx, my),
+                            filter,
+                            max,
+                            false,
+                        );
+                        assert!(got == want, "filter {kind} at ({mx}, {my}), band {band}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_filter_is_exact_on_black_and_white() {
+        exact_on_extremes::<u8>(255);
+        exact_on_extremes::<u16>(1023);
+        exact_on_extremes::<u16>(4095);
+    }
+}

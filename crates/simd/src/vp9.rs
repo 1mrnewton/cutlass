@@ -15,6 +15,8 @@
 //! run on this CPU or does not take its input; the codec then does the
 //! work itself.
 
+#[cfg(test)]
+mod filters;
 pub mod frame;
 pub mod lf;
 pub mod lf16;

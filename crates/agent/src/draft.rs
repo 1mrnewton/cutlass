@@ -13,6 +13,7 @@ use cutlass_model::{
 use cutlass_session::{EditError, Request, Session};
 use serde_json::Value;
 
+use crate::angle_view::{angle_lines, angle_mark, without_inside};
 use crate::notes::notes;
 
 /// A compact read of the open draft.
@@ -106,6 +107,8 @@ pub struct SegmentSnapshot {
     pub track: TrackId,
     /// That track's kind word.
     pub kind: String,
+    /// The angle a multi-camera cut shows; `None` for any other clip.
+    pub angle: Option<String>,
     /// What the segment stores beyond a plain clip, and its materials; only
     /// a segment query reads it.
     pub detail: Option<SegmentDetail>,
@@ -120,6 +123,9 @@ pub struct SegmentDetail {
     /// The material the segment plays and each one it refers to: the pool
     /// it is in and its record, without its empty, zero and false values.
     pub materials: Vec<(String, String)>,
+    /// What a multi-camera cut shows and sounds, then its angles, a line
+    /// each; empty for any other clip.
+    pub angles: Vec<String>,
 }
 
 /// A title's boxes on the canvas at one revision.
@@ -259,6 +265,7 @@ impl fmt::Display for QueryView {
                         " {}@{}+{}",
                         segment.id, segment.start.0, segment.duration.0
                     )?;
+                    write_angle(formatter, segment.angle.as_deref())?;
                 }
                 Ok(())
             }
@@ -284,6 +291,9 @@ impl fmt::Display for QueryView {
                     write!(formatter, " transition={effect}+{}", duration.0)?;
                 }
                 if let Some(detail) = &segment.detail {
+                    for line in &detail.angles {
+                        write!(formatter, "\n{line}")?;
+                    }
                     if !detail.changed.is_empty() {
                         write!(formatter, "\nset={}", detail.changed)?;
                     }
@@ -343,6 +353,7 @@ impl fmt::Display for QueryView {
                         segment.duration.0,
                         shown_track(&segment.track)
                     )?;
+                    write_angle(formatter, segment.angle.as_deref())?;
                 }
                 Ok(())
             }
@@ -414,11 +425,20 @@ impl fmt::Display for QueryView {
                         if let Some((effect, duration)) = transition_of(draft, segment) {
                             write!(formatter, " transition={effect}+{}", duration.0)?;
                         }
+                        write_angle(formatter, angle_mark(draft, segment).as_deref())?;
                     }
                 }
                 Ok(())
             }
         }
+    }
+}
+
+/// The angle a multi-camera cut shows, after the clip in a list.
+fn write_angle(formatter: &mut fmt::Formatter<'_>, angle: Option<&str>) -> fmt::Result {
+    match angle {
+        Some(angle) => write!(formatter, "[angle={angle}]"),
+        None => Ok(()),
     }
 }
 
@@ -1332,6 +1352,7 @@ fn segment_snapshot(
         transition: transition_of(draft, segment),
         track: track.id.clone(),
         kind: track.kind.as_str().to_owned(),
+        angle: angle_mark(draft, segment),
         detail: None,
     }
 }
@@ -1361,13 +1382,19 @@ fn segment_detail(draft: &Draft, segment: &Segment) -> SegmentDetail {
     let mut materials = Vec::new();
     for id in std::iter::once(&segment.material_id).chain(&segment.extra_material_refs) {
         if let Some((pool, record)) = find_material(&pools, id.as_str()) {
+            // The angle lines say what is inside a multi-camera clip.
+            let brief = without_inside(pool, record);
             materials.push((
                 pool.to_owned(),
-                cut(&shown_record(pool, record).to_string()),
+                cut(&shown_record(pool, brief.as_ref().unwrap_or(record)).to_string()),
             ));
         }
     }
-    SegmentDetail { changed, materials }
+    SegmentDetail {
+        changed,
+        materials,
+        angles: angle_lines(draft, segment),
+    }
 }
 
 /// The material pools as JSON: each pool's name and its records.

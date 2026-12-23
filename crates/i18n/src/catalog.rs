@@ -9,7 +9,7 @@ use fluent_bundle::{FluentArgs, FluentError, FluentResource, FluentValue};
 use fluent_syntax::ast::Entry;
 use unic_langid::LanguageIdentifier;
 
-use crate::{Language, plural, pseudo};
+use crate::{Language, fold, plural, pseudo};
 
 /// The file that names a language and its direction.
 const ABOUT: &str = "language.ftl";
@@ -264,6 +264,26 @@ impl Catalog {
     /// Where a message is, or `None` when English lacks it.
     pub(crate) fn slot(&self, key: &str) -> Option<u32> {
         self.slots.get(key).copied()
+    }
+
+    /// A message in English and in `language`.
+    pub(crate) fn both(
+        &'static self,
+        language: Language,
+        key: &str,
+    ) -> (&'static str, &'static str) {
+        let slot = self.slot(key);
+        (
+            self.text(Language::ENGLISH, slot, key),
+            self.text(language, slot, key),
+        )
+    }
+
+    /// Whether every word of `query` is in the message, in English or in
+    /// `language`.
+    pub(crate) fn matches(&'static self, language: Language, key: &str, query: &str) -> bool {
+        let (english, shown) = self.both(language, key);
+        fold::matches(&[english, shown], query)
     }
 
     /// The words of a message without variables.

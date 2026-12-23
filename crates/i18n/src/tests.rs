@@ -534,6 +534,69 @@ fn search_finds_both_languages() {
 }
 
 #[test]
+fn an_effect_is_found_by_its_english_or_its_translated_name() {
+    let catalog = catalog_of(&[
+        (
+            "en",
+            "effect-grain = Film grain\neffect-zoom = Zoom blur\neffect-new = Halftone",
+        ),
+        (
+            "ar",
+            "effect-grain = حُبَيْبات الفيلم\neffect-zoom = ضبابية التكبير",
+        ),
+        (
+            "ja",
+            "effect-grain = フィルムグレイン\neffect-zoom = ズームブラー",
+        ),
+    ]);
+    let ids = ["effect-grain", "effect-zoom", "effect-new"];
+    let found = |tag: &str, query: &str| -> Vec<&str> {
+        let language = catalog.tagged(tag).unwrap();
+        ids.into_iter()
+            .filter(|id| catalog.matches(language, id, query))
+            .collect()
+    };
+    for tag in ["en", "ar", "ja"] {
+        assert_eq!(found(tag, "Grain"), ["effect-grain"], "{tag}");
+        assert_eq!(found(tag, "blur zoom"), ["effect-zoom"], "{tag}");
+        assert_eq!(found(tag, "  "), ids, "{tag}");
+        assert_eq!(found(tag, "sparkle"), [""; 0], "{tag}");
+        // Not translated yet: English still finds it.
+        assert_eq!(found(tag, "halft"), ["effect-new"], "{tag}");
+    }
+    // As people type: no vowel marks, a plain alef, kana of any kind.
+    assert_eq!(found("ar", "حبيبات"), ["effect-grain"]);
+    assert_eq!(found("ar", "ألتكبير"), ["effect-zoom"]);
+    assert_eq!(found("ar", "film حبيبات"), ["effect-grain"]);
+    for query in ["グレイン", "ぐれいん", "ｸﾞﾚｲﾝ"] {
+        assert_eq!(found("ja", query), ["effect-grain"], "{query}");
+    }
+    // Another language's word is not looked for.
+    assert_eq!(found("ja", "حبيبات"), [""; 0]);
+    assert_eq!(found("en", "グレイン"), [""; 0]);
+}
+
+/// What a library asks on every frame while something is typed in its search
+/// field: 300 names. A coarse bound, for the wall clock of a busy computer.
+#[test]
+fn searching_a_library_is_quick() {
+    within(language("ar"), || {
+        let best = (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                for _ in 0..300 {
+                    std::hint::black_box(matches("language-name", "عرب"));
+                }
+                start.elapsed()
+            })
+            .min()
+            .unwrap();
+        println!("300 names: {best:?}");
+        assert!(best < Duration::from_millis(100), "{best:?}");
+    });
+}
+
+#[test]
 fn ids_made_at_run_time() {
     crate::keys!("sample-", "language-name");
     for part in ["plain", "plain.tooltip"] {

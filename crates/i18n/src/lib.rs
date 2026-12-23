@@ -147,20 +147,19 @@ pub fn text(id: &str) -> &'static str {
 /// either.
 #[must_use]
 pub fn both(id: &str) -> (&'static str, &'static str) {
-    let slot = CATALOG.slot(id);
-    (
-        CATALOG.text(Language::ENGLISH, slot, id),
-        CATALOG.text(current(), slot, id),
-    )
+    CATALOG.both(current(), id)
 }
 
 /// Whether every word of `query` is somewhere in the message, in English or
-/// in the current language. Case, accents, Arabic vowel marks and the width
-/// or kind of a kana letter make no difference. An empty query matches.
+/// in the current language. Case, accents, Arabic vowel marks, the dot under
+/// a Hindi letter and the width or kind of a kana letter make no difference.
+/// An empty query matches.
+///
+/// This is for a person's search. `catalog.search`, the assistant's, is
+/// English in every language and does not come here.
 #[must_use]
 pub fn matches(id: &str, query: &str) -> bool {
-    let (english, shown) = both(id);
-    fold::matches(&[english, shown], query)
+    CATALOG.matches(current(), id, query)
 }
 
 /// The words of a message, in the current language.

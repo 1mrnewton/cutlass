@@ -96,6 +96,7 @@ pub fn download<T: Transport>(
             url: offer.package.url.clone(),
             destination: partial.clone(),
             checksum: Some(checksum),
+            bytes: (offer.package.size > 0).then_some(offer.package.size),
             priority: Priority::Visible,
         })
         .map_err(|error| UpdateError::Network(error.to_string()))?;

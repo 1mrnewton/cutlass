@@ -231,6 +231,27 @@ fn a_package_that_does_not_match_its_checksum_is_refused() {
 }
 
 #[test]
+fn a_package_longer_than_the_feed_says_is_refused_for_its_size() {
+    let platform = Platform::Windows { arch: "x86_64" };
+    let package = vec![7u8; 300_000];
+    let files = serve(files_for(platform, &package));
+    let json = feed(&files.base, "v0.2.0", platform, 1_000);
+    let feed_server = serve(HashMap::from([("/feed".to_owned(), json.into_bytes())]));
+    let running = Version::parse("0.1.0").unwrap();
+    let feed_url = format!("{}/feed", feed_server.base);
+    let offer = check(&Http::new(), &feed_url, &running, platform)
+        .unwrap()
+        .unwrap();
+    let folder = scratch("longer");
+    let error = download(Http::new(), &offer, &folder, &mut |_| {}, &|| false).unwrap_err();
+    assert!(
+        matches!(&error, UpdateError::Network(message) if message.contains("not the file's 1000")),
+        "{error}"
+    );
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn an_unreachable_or_missing_feed_is_a_network_error() {
     let running = Version::parse("0.1.0").unwrap();
     let empty = serve(HashMap::new());

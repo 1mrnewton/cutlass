@@ -5,9 +5,13 @@
 //! and what only means something to a flat card or to filmed frames is
 //! refused with the reason. Every such refusal is here, in [`refused`].
 
+use cutlass_effects::{CHROMA, COLOR_CORRECTION, MATTING, REMOVAL, SELECTION, SkinKey};
 use cutlass_model::{
-    BEND_KEYS, CLIP_EDGE_KEYS, Draft, MAX_MODEL_LIGHT_ANGLE, MAX_MODEL_LIGHT_HEIGHT, MODEL_LIGHTS,
-    MaterialRef, MaterialVideo, ModelAnimation, ModelLook, Segment, SegmentId, TemplateMark,
+    BEND_KEYS, CANVAS_COLOR_KEYS, CHROMA_SHADOW_KEYS, CHROMA_STRENGTH_KEYS, CLIP_EDGE_KEYS, Draft,
+    LOCK_OBJECT, MAX_MODEL_LIGHT_ANGLE, MAX_MODEL_LIGHT_HEIGHT, MODEL_LIGHTS,
+    MOTION_BLUR_BLEND_KEYS, MOTION_BLUR_LENGTH_KEYS, MaterialId, MaterialRef, MaterialVideo,
+    ModelAnimation, ModelLook, RELIGHT_ANGLE_KEYS, RELIGHT_COLOR_KEYS, RELIGHT_STRENGTH_KEYS,
+    SKIN_KEYS, Segment, SegmentId, TemplateMark,
 };
 use serde_json::Value;
 
@@ -30,7 +34,7 @@ const ANIMATION: &str = "a model's animation is its number, from 0, or \"none\""
 const LINK: &str = "a 3D model can only be linked to another GLB, and other media to none";
 
 /// Whether the material `material_id` is a 3D model.
-fn is_model(draft: &Draft, material_id: &str) -> bool {
+pub(super) fn is_model(draft: &Draft, material_id: &str) -> bool {
     matches!(
         draft.materials.get(material_id),
         Some(MaterialRef::Video(video)) if video.is_model()
@@ -38,7 +42,9 @@ fn is_model(draft: &Draft, material_id: &str) -> bool {
 }
 
 /// `segment` as a clip of its own media: a model stands in 3D with nothing
-/// on it that only a card has, and other media keeps no model's look.
+/// on it that [`refused`] would not let it have, nor a color correction,
+/// which was measured from filmed frames; and other media keeps no model's
+/// look. What is left on a model has a control in its panel.
 pub(super) fn stand(draft: &Draft, segment: &mut Segment) {
     if !is_model(draft, segment.material_id.as_str()) {
         segment.model = None;
@@ -51,6 +57,55 @@ pub(super) fn stand(draft: &Draft, segment: &mut Segment) {
     space.wave = 0.0;
     space.hide_back = false;
     segment.edge = None;
+    segment.clean_voice = None;
+    segment
+        .extra_material_refs
+        .retain(|id| !is_for_film(draft, id));
+    segment
+        .common_keyframes
+        .retain(|group| !keys_film(&group.property_type));
+}
+
+/// Whether what `id` names on a clip works on filmed frames, or on the bars
+/// round a flat picture.
+fn is_for_film(draft: &Draft, id: &MaterialId) -> bool {
+    match draft.materials.get(id.as_str()) {
+        Some(MaterialRef::Canvas(_)) => true,
+        Some(MaterialRef::Effect(effect)) => {
+            effect.kind == COLOR_CORRECTION || SkinKey::from_kind(&effect.kind).is_some()
+        }
+        Some(MaterialRef::Other(raw)) => {
+            [CHROMA, MATTING, REMOVAL, SELECTION, LOCK_OBJECT].contains(&raw.kind.as_str())
+        }
+        _ => false,
+    }
+}
+
+/// Whether keys of `property` move something a model never has.
+fn keys_film(property: &str) -> bool {
+    [
+        &BEND_KEYS[..],
+        &CLIP_EDGE_KEYS,
+        &SKIN_KEYS,
+        &CHROMA_STRENGTH_KEYS,
+        &CHROMA_SHADOW_KEYS,
+        &CANVAS_COLOR_KEYS,
+        &MOTION_BLUR_LENGTH_KEYS,
+        &MOTION_BLUR_BLEND_KEYS,
+        &RELIGHT_STRENGTH_KEYS,
+        &RELIGHT_COLOR_KEYS,
+        &RELIGHT_ANGLE_KEYS,
+    ]
+    .iter()
+    .any(|names| names.contains(&property))
+}
+
+/// Before the clip `segment_id` plays a 3D model: take its camera tracking
+/// off, whose keys hold still something its film showed.
+pub(super) fn leave_film(draft: &mut Draft, segment_id: &SegmentId) {
+    // A record that does not read has no span to take keys from, and goes
+    // with the others in `stand`.
+    let _ = super::lock::drop_camera_tracking(draft, segment_id);
 }
 
 /// Why `request` cannot be made of the 3D model it is asked of. `None` for

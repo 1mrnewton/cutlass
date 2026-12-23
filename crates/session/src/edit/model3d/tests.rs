@@ -425,6 +425,63 @@ fn a_clip_changes_into_a_model_and_back() {
 }
 
 #[test]
+fn a_film_replaced_by_a_model_leaves_what_only_film_has_and_keeps_the_rest() {
+    let film_only = [
+        json!({"op":"set_chroma","segment_id":"a","material_id":"key","color":"#00ff00",
+            "strength":0.5,"shadow":0.0}),
+        json!({"op":"set_color_correction","segment_id":"a","material_id":"corrected",
+            "measured":{"exposure":0.8},"intensity":1.0}),
+        json!({"op":"set_skin","segment_id":"a","material_id":"skin","key":"skin_smooth","value":0.6}),
+        json!({"op":"set_matting","segment_id":"a","material_id":"cut","matting":{"mode":"auto",
+            "feather":0.2,"clean_up":0.0,"picks":[]}}),
+        json!({"op":"set_removal","segment_id":"a","material_id":"removed","removal":{"picks":[
+            {"frame":0,"clicks":[{"x":0.62,"y":0.4,"keep":true}],"brushes":[]}],"grow":0.3}}),
+        json!({"op":"set_selection","segment_id":"a","material_id":"selected","selection":{
+            "width":4,"height":2,"runs":[1,2,2,2,1],"frame":0,"invert":false}}),
+        json!({"op":"lock_object","segment_id":"a","lock_id":"lock","anchor":2 * S,
+            "picture":[1.0,1.0],"canvas_id":"backdrop","path":{"mode":"object","samples":[
+                {"time":2 * S,"corners":[[-0.2,0.2],[0.2,0.2],[0.2,-0.2],[-0.2,-0.2]]},
+                {"time":3 * S,"corners":[[0.1,0.2],[0.5,0.2],[0.5,-0.2],[0.1,-0.2]]}]},
+            "with":{"fit":true,"keep_size":false,"blur":true}}),
+        json!({"op":"set_clean_voice","segment_id":"a","reduce_noise":true}),
+        json!({"op":"key_values","segment_id":"a","offset":0,"values":[["KFTypeBend",9.0],
+            ["KFTypeSkinSmooth",0.5],["KFTypeChromaIntensity",0.5]]}),
+    ];
+    let any_clip = [
+        json!({"op":"key_values","segment_id":"a","offset":S,"values":[["KFTypeAlpha",0.5]]}),
+        json!({"op":"set_mask","segment_id":"a","material_id":"shape","mask":{"shape":"circle",
+            "x":0.0,"y":0.0,"width":0.5,"height":0.5,"rotation":0.0,"feather":0.0,"round":0.0,
+            "invert":false}}),
+        json!({"op":"set_adjust","segment_id":"a","material_id":"bright","key":"brightness",
+            "value":0.2}),
+    ];
+    for swap in [replace, everywhere] {
+        let mut plain = with("film");
+        let mut session = with("film");
+        for request in &any_clip {
+            apply(&mut plain, reads(request.clone())).unwrap();
+        }
+        for request in film_only.iter().chain(&any_clip) {
+            apply(&mut session, reads(request.clone())).unwrap();
+        }
+        assert!(clip(&session).extra_material_refs.len() >= 9);
+        for session in [&mut plain, &mut session] {
+            apply(session, swap("car")).unwrap();
+        }
+        // As if the film had never had any of it.
+        assert_eq!(clip(&session), clip(&plain));
+        assert_eq!(clip(&session).extra_material_refs.len(), 2);
+        assert_eq!(clip(&session).common_keyframes.len(), 1);
+        // One undo gives the film all of it back.
+        session.undo().unwrap();
+        assert!(clip(&session).extra_material_refs.len() >= 9);
+        // And another film keeps what is film's.
+        apply(&mut session, swap("photo")).unwrap();
+        assert!(clip(&session).extra_material_refs.contains(&"key".into()));
+    }
+}
+
+#[test]
 fn a_frozen_model_swapped_for_another_holds_the_same_moment() {
     let mut session = with("car");
     apply(

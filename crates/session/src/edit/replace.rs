@@ -57,7 +57,10 @@ pub fn replace_media(
         (Some(range), None) => Some(TimeRange::new(0, range.duration.0)),
         (None, _) => None,
     };
-    let mut segment = segment.clone();
+    if super::model3d::is_model(draft, material_id.as_str()) {
+        super::model3d::leave_film(draft, segment_id);
+    }
+    let mut segment = draft.tracks[track_index].segments[segment_index].clone();
     segment.material_id = material_id.clone();
     segment.source_range = source;
     super::model3d::stand(draft, &mut segment);
@@ -264,14 +267,14 @@ fn swap(draft: &mut Draft, old: &File, new: &File, group: Option<&str>) -> Resul
             };
             let mut source = segment.source_range.clone();
             if let Some(length) = new.length() {
-                let reach = held.or_else(|| source.as_ref().map(TimeRange::end));
-                if let Some(reach) = reach.filter(|reach| reach.0 > length.0) {
-                    return Err(EditError::ShortMedia {
                 // A 3D model's clip may start before 0, and a file has nothing
                 // there.
                 if let Some(range) = &mut source {
                     range.start = Micros(range.start.0.max(0));
                 }
+                let reach = held.or_else(|| source.as_ref().map(TimeRange::end));
+                if let Some(reach) = reach.filter(|reach| reach.0 > length.0) {
+                    return Err(EditError::ShortMedia {
                         clip,
                         reach,
                         length,
@@ -290,6 +293,9 @@ fn swap(draft: &mut Draft, old: &File, new: &File, group: Option<&str>) -> Resul
                 None => new.clone(),
             }
             .store(draft);
+            if new.is_model() {
+                super::model3d::leave_film(draft, &clip);
+            }
             let mut segment = draft.tracks[track_index].segments[index].clone();
             segment.material_id = stored;
             segment.source_range = source;

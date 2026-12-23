@@ -26,14 +26,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.ProjectSummary
 import uniffi.cutlass_ffi_bindings.listProjects
+import uniffi.cutlass_ffi_bindings.releaseSelectModel
+import uniffi.cutlass_ffi_bindings.releaseVoice
 import uniffi.cutlass_ffi_bindings.setAiDevice
 import uniffi.cutlass_ffi_bindings.start
 
@@ -135,6 +139,15 @@ internal fun AppScreen(read: () -> List<ProjectSummary>) {
     // means reading every project, which kept the main thread from the fade
     // into the editor.
     var opened by remember { mutableStateOf<ProjectSummary?>(null) }
+    // The two large models kept between uses; one being used is left. The
+    // next use loads it again.
+    val scope = rememberCoroutineScope()
+    OnMemoryAsked {
+        scope.launch(Dispatchers.IO) {
+            releaseSelectModel()
+            releaseVoice()
+        }
+    }
     AnimatedContent(
         targetState = openPath,
         transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },

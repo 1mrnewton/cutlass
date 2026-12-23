@@ -1822,12 +1822,35 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
     }
 
-    /** Drop the least recently shown pictures past [THUMB_BYTES], never one of `shown`. */
-    private fun trimThumbs(shown: Collection<String>) {
-        if (thumbLedger.bytes <= THUMB_BYTES) return
+    /** Whether the editor is at [rest]: until [wake] nothing is read for the strip again. */
+    private var rested = false
+
+    /**
+     * The app went out of sight: give back the preview's open clips and the
+     * filmstrip pictures not on screen. An export keeps its editor busy and
+     * is left alone.
+     */
+    fun rest() {
+        rested = true
+        stripRetry?.cancel()
+        trimThumbs(readFilm.values.flatten().map { it.key }, limit = 0)
+        rust?.post { it.editor.releaseMemory() }
+    }
+
+    /** The app is back in sight: read the strip again, as Rust dropped the pictures it had ready. */
+    fun wake() {
+        if (!rested) return
+        rested = false
+        stripWindow = null
+        refreshStrip(lastHalfWidth)
+    }
+
+    /** Drop the least recently shown pictures past `limit` bytes, never one of `shown`. */
+    private fun trimThumbs(shown: Collection<String>, limit: Long = THUMB_BYTES) {
+        if (thumbLedger.bytes <= limit) return
         val keep = shown.toHashSet()
         val entries = thumbLedger.use.entries.iterator()
-        while (thumbLedger.bytes > THUMB_BYTES && entries.hasNext()) {
+        while (thumbLedger.bytes > limit && entries.hasNext()) {
             val (key, bytes) = entries.next()
             if (key in keep) continue
             entries.remove()
@@ -1881,6 +1904,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val shown = tiles.map { it.key }
         fetchThumbs(tiles, fetching, shown)
         stripRetry?.cancel()
+        if (rested) return
         if (tiles.any { !it.ready } || waves.values.any { !it.ready }) {
             stripRetry = scope.launch {
                 delay(250)

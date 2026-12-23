@@ -92,6 +92,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -233,6 +234,10 @@ private fun EditorScreenLaidOut(project: ProjectSummary, home: () -> Unit) {
     // would go on moving unseen and the sound play over whatever is in
     // front. An export is not play, and goes on.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (model.isPlaying) model.pause() }
+    val screen = LocalLifecycleOwner.current
+    // Asked late, the editor may be in sight again already.
+    OnMemoryAsked { if (!screen.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.rest() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { model.wake() }
     if (PicksBench.on) {
         LaunchedEffect(model) { PicksBench.run(model) }
     }

@@ -84,21 +84,7 @@ struct TextPanel: View {
                 ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
-            switch tab {
-            case .fonts: fonts
-            case .styles, .effects, .bubble:
-                if let typed {
-                    switch tab {
-                    case .effects: TextCatalogPage(model: model, clip: typed, catalog: .effects)
-                    case .bubble: TextCatalogPage(model: model, clip: typed, catalog: .bubbles)
-                    default: StylesTab(model: model, clip: typed)
-                    }
-                } else {
-                    Text("Type some words to style them.")
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.6))
-                }
-            }
+            page.modifier(ScrollsBeside())
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
@@ -139,6 +125,26 @@ struct TextPanel: View {
         .onChange(of: marked) { _, _ in read() }
         .onChange(of: typing) { _, _ in read() }
         .onChange(of: model.edits) { _, _ in read() }
+    }
+
+    /// What the chosen tab shows.
+    @ViewBuilder
+    private var page: some View {
+        switch tab {
+        case .fonts: fonts
+        case .styles, .effects, .bubble:
+            if let typed {
+                switch tab {
+                case .effects: TextCatalogPage(model: model, clip: typed, catalog: .effects)
+                case .bubble: TextCatalogPage(model: model, clip: typed, catalog: .bubbles)
+                default: StylesTab(model: model, clip: typed)
+                }
+            } else {
+                Text("Type some words to style them.")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+        }
     }
 
     /// The letters the buttons act on. The field keeps its selection after

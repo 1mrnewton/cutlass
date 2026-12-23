@@ -52,6 +52,9 @@ struct EditorScreen: View {
     @State private var resizeFrom: CGFloat?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    /// The phone is on its side, too low for a panel under the timeline.
+    private var low: Bool { verticalSizeClass == .compact }
 
     /// The height last dragged to, kept while the app runs, so the next
     /// project opens with it, as the desktop keeps its split.
@@ -337,11 +340,15 @@ struct EditorScreen: View {
 
     /// The preview, the timeline and its tools.
     private var timeline: some View {
-        VStack(spacing: 0) {
-            preview
-            transport
-            CompoundStrip(model: model)
-            grip
+        // One layout or the other of the same views, so turning the phone
+        // keeps what a panel holds.
+        let layout = low ? AnyLayout(SideLayout()) : AnyLayout(VStackLayout(spacing: 0))
+        return layout {
+            preview.editorPart(.preview)
+            transport.editorPart(.row)
+            CompoundStrip(model: model).editorPart(.row)
+            // On its side there is no height to give from one to the other.
+            if !low { grip.editorPart(.row) }
             TimelineStrip(
                 model: model, addMedia: { pickingMain = true }, openCut: { _ in panel = .transitions },
                 openCover: {
@@ -359,8 +366,10 @@ struct EditorScreen: View {
                 .frame(maxHeight: .infinity)
                 .background(Color(white: 0.09))
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { timelineShown = $0 }
+                .editorPart(.strip)
             bottom
         }
+        .environment(\.panelBeside, low)
         .animation(.easeOut(duration: 0.2), value: panel)
         .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
         .animation(.easeOut(duration: 0.15), value: openBar)
@@ -405,7 +414,7 @@ struct EditorScreen: View {
             WaitSpinner(busy: model.isOpening || model.isImporting)
         }
         .frame(maxWidth: .infinity)
-        .modifier(PreviewBox(height: previewHeight))
+        .modifier(PreviewBox(height: previewHeight, fills: low))
         // A box larger than the preview stays inside it.
         .clipped()
         .onGeometryChange(for: CGSize.self, of: \.size) { size in
@@ -695,9 +704,11 @@ struct EditorScreen: View {
                 tap: use
             )
             .id("picked")
+            .editorPart(.bar)
         } else if model.selectionBar != nil, let bar = clipBar {
             ToolBarView(tools: toolBar(bar: bar), back: { clipBar = nil }, tap: use)
                 .id(bar)
+                .editorPart(.bar)
         } else if let bar = model.selectionBar {
             let linked = model.selectionLinked
             // AI remove shows on a photo only: filling every frame of a
@@ -712,6 +723,7 @@ struct EditorScreen: View {
                 back: { model.selectedClip = nil }, tap: use
             )
             .id(bar)
+            .editorPart(.bar)
         } else {
             ToolBarView(
                 tools: toolBar(bar: openBar),
@@ -719,6 +731,7 @@ struct EditorScreen: View {
                 tap: use
             )
             .id(openBar)
+            .editorPart(.bar)
         }
     }
 
@@ -906,13 +919,15 @@ struct EditorScreen: View {
     }
 }
 
-/// The preview's box: the usual 16:10, or the height the grip set.
+/// The preview's box: the usual 16:10, or the height the grip set; all the
+/// room it is given where it `fills`.
 private struct PreviewBox: ViewModifier {
     let height: CGFloat?
+    let fills: Bool
 
     func body(content: Content) -> some View {
-        if let height {
-            content.frame(height: height)
+        if fills || height != nil {
+            content.frame(height: fills ? nil : height)
         } else {
             content.aspectRatio(16 / 10, contentMode: .fit)
         }

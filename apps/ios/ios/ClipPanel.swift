@@ -7,6 +7,7 @@ struct PanelFrame<Content: View>: View {
     let title: String
     let close: () -> Void
     @ViewBuilder let content: Content
+    @Environment(\.panelBeside) private var beside
 
     var body: some View {
         VStack(spacing: 14) {
@@ -22,7 +23,14 @@ struct PanelFrame<Content: View>: View {
                     .accessibilityLabel("Done")
                 }
             }
-            content
+            if beside {
+                ScrollView {
+                    VStack(spacing: 14) { content }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                content
+            }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)

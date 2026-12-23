@@ -16,6 +16,7 @@ import UIKit
 ///   and Export and Save as template can be reached.
 /// - `panels`: with the phone on its side, the picture and the main row
 ///   stay in sight beside every tool panel, and its Done can be reached.
+///   Over the keyboard only the picture has to.
 ///   The heights upright are printed, to compare builds.
 /// - `access`: what VoiceOver is given for the strip: every clip, selected
 ///   by its action, moved, and trimmed by its grips, and the playhead.
@@ -200,7 +201,7 @@ enum ScreenBench {
         ]
         let ofProject: [(String, EditorScreen.Panel)] = [
             ("ratio", .ratio), ("background", .background), ("stickers", .stickers),
-            ("video effects", .effects),
+            ("video effects", .effects), ("text", .text(nil)),
         ]
         for side in [false, true] {
             if side { await turn(.landscapeRight) }
@@ -215,8 +216,10 @@ enum ScreenBench {
                 let now = hands.heights()
                 let text = "\(name): picture \(Int(now.preview)), strip \(Int(now.strip))"
                 if side {
-                    expect(now.preview >= 110 && now.strip >= 92 && inside("Done"), text + ", Done shows")
-                    if ["speed", "basic", "filters", "mask", "stickers"].contains(name) {
+                    // The keyboard is up for new text, and leaves room for one.
+                    let fits = name == "text" ? now.preview >= 50 : now.preview >= 110 && now.strip >= 92
+                    expect(fits && inside("Done"), text + ", Done shows")
+                    if ["speed", "basic", "filters", "mask", "stickers", "text"].contains(name) {
                         await picture("panel-\(name)")
                     }
                 } else {

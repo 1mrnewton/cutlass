@@ -11,7 +11,7 @@ use std::path::Path;
 use cutlass_eval::{Heard, ReaderFactory};
 use cutlass_model::{Draft, Micros};
 
-use crate::apple::{AudioGap, AudioHost, AudioOutput, RATE};
+use crate::apple::{AudioGap, AudioHost, AudioOutput, RATE, StreamClock};
 use crate::master::PlayMastering;
 use crate::mixer::{MixJob, Mixer};
 use crate::preview::{PLAY_FRAMES, PreviewMix, preview_frames, queue_mix_peak};
@@ -22,8 +22,12 @@ const AUDIO_SNAP: i64 = 60_000;
 /// buffer-sized clock steps do not reach the picture.
 const AUDIO_PULL: i64 = 16;
 /// How long the playhead waits for the device to play the first frame before
-/// it gives up on the audio clock and follows the wall.
+/// it gives up on the audio clock and follows the wall, and how long a device
+/// that played may leave queued sound untaken before it counts as stopped.
 const DEAF_GRACE: i64 = 300_000;
+/// The most one tick adds to that wait, so one late tick, as after the app
+/// was suspended, does not take a running device for a stopped one.
+const DEAF_STEP: i64 = 50_000;
 
 /// What is playing: the draft at one revision, the folder its media paths
 /// resolve against, and the readers that open them.
@@ -66,9 +70,28 @@ struct Stream {
     waited: i64,
     /// The device never played in time, so the wall moves the playhead.
     deaf: bool,
+    /// The device's played count at the last tick, and how long it has
+    /// stood there with sound queued.
+    taken: (u64, i64),
+    /// The device played and then stopped, as when a call takes the sound:
+    /// the wall moves the playhead until it takes sound again.
+    stopped: bool,
 }
 
 impl Stream {
+    /// A stream from `start` on a device that has played `played` frames.
+    fn new(start: Micros, played: u64) -> Self {
+        Self {
+            start,
+            played,
+            heard: false,
+            waited: 0,
+            deaf: false,
+            taken: (played, 0),
+            stopped: false,
+        }
+    }
+
     fn time_at(self, frames: u64) -> Micros {
         let micros = i128::from(frames) * 1_000_000 / i128::from(RATE);
         Micros(
@@ -199,13 +222,7 @@ impl Transport {
             end,
             mastering: program.mastering(),
         });
-        self.stream = Some(Stream {
-            start: at,
-            played: clock.played,
-            heard: false,
-            waited: 0,
-            deaf: false,
-        });
+        self.stream = Some(Stream::new(at, clock.played));
     }
 
     /// Queue `frames` of the mix at `at`, for a scrub or a host with no
@@ -235,7 +252,9 @@ impl Transport {
     /// frame, lands on the heard time, and then leans toward it. Past `end`
     /// play stops there, or wraps to the start when `looping`. An empty
     /// timeline stops at zero. A draft changed while playing restarts the
-    /// stream at the playhead, so the edit is heard.
+    /// stream at the playhead, so the edit is heard. A device that stops
+    /// leaves the playhead to the wall, and gets the stream anew from the
+    /// playhead once it plays again, so sound and picture meet.
     pub fn tick(
         &mut self,
         program: Program<'_>,
@@ -282,6 +301,7 @@ impl Transport {
             let mastering = self.mixer.as_ref().and_then(Mixer::mastering);
             if self.mix_revision() != Some(program.revision)
                 || mastering != Some(program.mastering())
+                || self.plays_again()
             {
                 self.start(program, playhead, end);
             }
@@ -333,18 +353,51 @@ impl Transport {
     /// The playhead the heard audio gives, or `None` to follow the wall.
     fn streamed_playhead(&mut self, wall: i64, elapsed: i64) -> Option<i64> {
         let heard_frames = self.heard_frames()?;
-        self.stream.as_mut()?.playhead(heard_frames, wall, elapsed)
+        let clock = self.output.clock()?;
+        let stream = self.stream.as_mut()?;
+        stream.watch(clock, elapsed);
+        stream.playhead(heard_frames, wall, elapsed)
+    }
+
+    /// Whether a device that stopped mid-stream takes sound again.
+    fn plays_again(&self) -> bool {
+        let (Some(stream), Some(clock)) = (self.stream, self.output.clock()) else {
+            return false;
+        };
+        stream.plays_again(clock)
     }
 }
 
 impl Stream {
+    /// Notice a device that played and then stopped asking for sound: its
+    /// count stands still though sound is queued. A count that stands still
+    /// with nothing queued is the mixer being late, and the playhead waits
+    /// for it as before.
+    fn watch(&mut self, clock: StreamClock, elapsed: i64) {
+        if self.stopped {
+            return;
+        }
+        if !self.heard || clock.played != self.taken.0 || clock.buffered == 0 {
+            self.taken = (clock.played, 0);
+            return;
+        }
+        self.taken.1 = self.taken.1.saturating_add(elapsed.min(DEAF_STEP));
+        self.stopped = self.taken.1 > DEAF_GRACE;
+    }
+
+    /// Whether the device stopped and has taken sound since.
+    fn plays_again(self, clock: StreamClock) -> bool {
+        self.stopped && clock.played != self.taken.0
+    }
+
     /// The playhead once the device has played `heard_frames`: held at the
     /// start until the first frame is heard, on it then, and leaning toward
     /// it after. `None` once the device has played nothing for
-    /// [`DEAF_GRACE`], as when another app holds the audio, so the wall
-    /// moves the playhead instead of a picture frozen at the start.
+    /// [`DEAF_GRACE`], as when another app holds the audio, or has stopped
+    /// after playing, so the wall moves the playhead instead of a frozen
+    /// picture.
     fn playhead(&mut self, heard_frames: u64, wall: i64, elapsed: i64) -> Option<i64> {
-        if self.deaf {
+        if self.deaf || self.stopped {
             return None;
         }
         let heard = self.time_at(heard_frames).0;
@@ -381,7 +434,7 @@ mod tests {
     use cutlass_model::Micros;
 
     use super::{Program, Stream, Ticked, Transport, follow_audio};
-    use crate::apple::AudioHost;
+    use crate::apple::{AudioHost, StreamClock};
     use crate::color_session;
 
     #[test]
@@ -390,13 +443,7 @@ mod tests {
         assert_eq!(follow_audio(1_000_000, 1_016_000), 1_001_000);
         assert_eq!(follow_audio(1_000_000, 984_000), 999_000);
         assert_eq!(follow_audio(1_000_000, 1_100_000), 1_100_000);
-        let stream = Stream {
-            start: Micros(2_000_000),
-            played: 0,
-            heard: true,
-            waited: 0,
-            deaf: false,
-        };
+        let stream = Stream::new(Micros(2_000_000), 0);
         assert_eq!(
             stream.time_at(u64::from(crate::MIX_WINDOW)),
             Micros(2_020_000)
@@ -405,13 +452,7 @@ mod tests {
 
     #[test]
     fn a_device_that_never_plays_hands_the_playhead_to_the_wall() {
-        let mut stream = Stream {
-            start: Micros(1_000_000),
-            played: 0,
-            heard: false,
-            waited: 0,
-            deaf: false,
-        };
+        let mut stream = Stream::new(Micros(1_000_000), 0);
         // Held at the start while the device warms up.
         assert_eq!(stream.playhead(0, 1_016_000, 16_000), Some(1_000_000));
         let mut wall = 1_016_000;
@@ -428,17 +469,80 @@ mod tests {
 
     #[test]
     fn the_first_heard_frame_lands_the_playhead_on_it() {
-        let mut stream = Stream {
-            start: Micros(0),
-            played: 0,
-            heard: false,
-            waited: 0,
-            deaf: false,
-        };
+        let mut stream = Stream::new(Micros(0), 0);
         assert_eq!(stream.playhead(0, 16_000, 16_000), Some(0));
         assert_eq!(stream.playhead(480, 32_000, 16_000), Some(10_000));
         assert!(stream.heard && !stream.deaf);
         assert_eq!(stream.playhead(960, 26_000, 16_000), Some(25_625));
+    }
+
+    /// One screen frame.
+    const FRAME: i64 = 16_667;
+
+    fn clock(played: u64, buffered: usize) -> StreamClock {
+        StreamClock {
+            played,
+            since: None,
+            buffer: 512,
+            buffered,
+            latency: 0,
+        }
+    }
+
+    /// Tick `stream` once and move `playhead` as the transport does.
+    fn step(stream: &mut Stream, clock: StreamClock, playhead: &mut i64) {
+        let wall = *playhead + FRAME;
+        stream.watch(clock, FRAME);
+        *playhead = stream
+            .playhead(clock.heard(), wall, FRAME)
+            .map_or(wall, |next| next.max(*playhead));
+    }
+
+    /// A call took the sound two seconds in: the playhead stood at the last
+    /// heard frame for ever, with play still on.
+    #[test]
+    fn a_device_that_stops_hands_the_playhead_to_the_wall_until_it_plays_again() {
+        let mut stream = Stream::new(Micros(0), 0);
+        let mut playhead = 0;
+        // Two seconds of sound, 800 frames taken each tick.
+        for tick in 1..=120 {
+            step(&mut stream, clock(tick * 800, 6_144), &mut playhead);
+        }
+        assert!((playhead - 2_000_000).abs() < 20_000, "{playhead}");
+        // The device stops with sound queued. The playhead waits a moment,
+        // then goes on at the wall's pace.
+        let stood = clock(96_000, 6_144);
+        for _ in 0..60 {
+            step(&mut stream, stood, &mut playhead);
+        }
+        assert!(playhead > 2_600_000, "stuck at {playhead}");
+        assert!(!stream.plays_again(stood));
+        let before = playhead;
+        step(&mut stream, stood, &mut playhead);
+        assert_eq!(playhead, before + FRAME);
+        // It takes sound again: the transport starts a stream from here.
+        assert!(stream.plays_again(clock(96_512, 5_632)));
+    }
+
+    #[test]
+    fn a_late_mixer_or_one_late_tick_is_not_a_stopped_device() {
+        let mut stream = Stream::new(Micros(0), 0);
+        let mut playhead = 0;
+        for tick in 1..=60 {
+            step(&mut stream, clock(tick * 800, 6_144), &mut playhead);
+        }
+        // Nothing queued: the picture waits for the sound, however long.
+        for _ in 0..60 {
+            step(&mut stream, clock(48_000, 0), &mut playhead);
+        }
+        assert!(!stream.stopped);
+        assert!(playhead < 1_100_000, "ran ahead to {playhead}");
+        // The mixer is back, and a tick comes ten seconds late.
+        step(&mut stream, clock(48_000, 6_144), &mut playhead);
+        stream.watch(clock(48_000, 6_144), 10_000_000);
+        assert!(!stream.stopped);
+        step(&mut stream, clock(48_800, 5_344), &mut playhead);
+        assert!(!stream.stopped && !stream.plays_again(clock(49_600, 6_144)));
     }
 
     fn program<'a>(

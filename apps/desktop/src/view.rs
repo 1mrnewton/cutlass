@@ -1220,16 +1220,11 @@ fn project_bar(
     window_buttons(shell, ui, bar);
     // On macOS the menus live in the system's menu bar; the window's own
     // are the fallback when that could not be built, and elsewhere.
-    if !view.system_menus {
-        menus(shell, ui, view, bar, parent);
-    }
-    ui.painter().text(
-        bar.center(),
-        Align2::CENTER_CENTER,
-        shell.project_name(),
-        FontId::proportional(14.0),
-        tokens::TEXT,
-    );
+    let menus_end = if view.system_menus {
+        bar.left() + MENUS_LEFT
+    } else {
+        menus(shell, ui, view, bar, parent)
+    };
     let export = Rect::from_min_size(
         bar.right_center() - Vec2::new(caption_width() + 12.0 + 72.0, 13.0),
         Vec2::new(72.0, 26.0),
@@ -1246,6 +1241,12 @@ fn project_bar(
     let toggle = Rect::from_min_size(
         export.left_center() - Vec2::new(12.0 + 84.0, 13.0),
         Vec2::new(84.0, 26.0),
+    );
+    name_in_bar(
+        ui.painter(),
+        bar,
+        menus_end..=toggle.left(),
+        shell.project_name(),
     );
     let open = view.assistant.open;
     let response = ui
@@ -1265,6 +1266,30 @@ fn project_bar(
     if response.clicked() {
         view.assistant.open = !open;
     }
+}
+
+/// Paint the project's name in the middle of the bar, or beside it where that
+/// is taken: it stays in the `room` between the menus, whose words are longer
+/// in some languages, and the buttons, and is cut short when it has to be.
+fn name_in_bar(
+    painter: &egui::Painter,
+    bar: Rect,
+    room: std::ops::RangeInclusive<f32>,
+    name: String,
+) {
+    const GAP: f32 = 16.0;
+    let (left, right) = (room.start() + GAP, room.end() - GAP);
+    if right <= left {
+        return;
+    }
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(name, FontId::proportional(14.0), tokens::TEXT);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(right - left);
+    let galley = painter.layout_job(job);
+    let half = galley.size() / 2.0;
+    let middle = bar.center().x.min(right - half.x).max(left + half.x);
+    let at = Pos2::new(middle - half.x, bar.center().y - half.y);
+    painter.galley(at, galley, tokens::TEXT);
 }
 
 /// Where the window's own menus start on the bar: past the system's window
@@ -1467,13 +1492,14 @@ fn paint_caption_glyph(
     }
 }
 
+/// The window's own menus. Gives where they end on the bar.
 fn menus(
     shell: &mut Shell,
     ui: &mut Ui,
     view: &mut ViewState,
     bar: Rect,
     parent: Option<&eframe::Frame>,
-) {
+) -> f32 {
     let menu = Rect::from_min_size(
         bar.min + Vec2::new(MENUS_LEFT, 0.0),
         Vec2::new(400.0, bar.height()),
@@ -1501,11 +1527,14 @@ fn menus(
                     },
                 );
             }
-            ui.menu_button(RichText::new(t!("menu-help")).color(tokens::FAINT), |ui| {
+            let help = ui.menu_button(RichText::new(t!("menu-help")).color(tokens::FAINT), |ui| {
                 help_menu(shell, ui, view, parent);
             });
-        });
-    });
+            help.response.rect.right()
+        })
+        .inner
+    })
+    .inner
 }
 
 fn file_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option<&eframe::Frame>) {
@@ -14780,6 +14809,87 @@ mod tests {
         }
         drop(shell);
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// The texts painted in the top `height` of a window, with where they are.
+    fn texts_on_the_bar(output: &egui::FullOutput, height: f32) -> Vec<(String, Rect)> {
+        fn add(shape: &egui::Shape, height: f32, found: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    let place = text.galley.rect.translate(text.pos.to_vec2());
+                    if place.center().y < height && !text.galley.text().is_empty() {
+                        let row = text.galley.rows[0].row.text();
+                        found.push((row, place));
+                    }
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| add(shape, height, found));
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            add(&clipped.shape, height, &mut found);
+        }
+        found
+    }
+
+    #[test]
+    fn a_projects_name_keeps_clear_of_the_menus_in_every_language() {
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        let size = Vec2::new(tokens::MIN_WINDOW_WIDTH, tokens::MIN_WINDOW_HEIGHT);
+        let long = "Summer holiday in Greece 2026, the second cut with new music, \
+                    all the titles in five languages and a longer end";
+        for (at, name) in ["Trip", "Summer holiday in Greece 2026", long]
+            .into_iter()
+            .enumerate()
+        {
+            let temp =
+                std::env::temp_dir().join(format!("cutlass-bar-{}-{at}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&temp);
+            let mut draft = cutlass_model::Draft::empty("draft");
+            draft.name = name.to_owned();
+            cutlass_store::Folder::new(draft).save(&temp).unwrap();
+            shell.open_folder(&temp).unwrap();
+            for language in cutlass_i18n::languages() {
+                let mut view = ViewState::new();
+                let ctx = egui::Context::default();
+                let input = || egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let output = cutlass_i18n::within(*language, || {
+                    let mut first = ctx.run_ui(input(), |ui| show(&mut shell, ui, &mut view, None));
+                    first.textures_delta.clear();
+                    ctx.run_ui(input(), |ui| show(&mut shell, ui, &mut view, None))
+                });
+                let texts = texts_on_the_bar(&output, tokens::HEAD_HEIGHT);
+                let mut output = output;
+                output.textures_delta.clear();
+                let tag = language.tag();
+                for (index, (one, place)) in texts.iter().enumerate() {
+                    for (other, beside) in &texts[index + 1..] {
+                        assert!(
+                            !place.shrink(0.5).intersects(beside.shrink(0.5)),
+                            "{tag}: {one:?} {place:?} is on {other:?} {beside:?}"
+                        );
+                    }
+                }
+                let (shown, place) = texts
+                    .iter()
+                    .find(|(text, _)| text.starts_with(&name[..4]))
+                    .unwrap_or_else(|| panic!("{tag}: no name among {texts:?}"));
+                assert_eq!(shown.ends_with('…'), name == long, "{tag}: {shown}");
+                if name == "Trip" && tag == "en" {
+                    // With room for it, it is in the middle.
+                    let off = (place.center().x - size.x / 2.0).abs();
+                    assert!(off < 1.0, "{tag}: {place:?}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&temp);
+        }
     }
 
     #[test]

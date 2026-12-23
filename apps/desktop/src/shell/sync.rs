@@ -156,12 +156,14 @@ impl Shell {
         let mut lanes: Vec<TrackId> = (0..shifts.len())
             .map(|_| TrackId::new(self.fresh("track")))
             .collect();
+        let linkage = self.links_follow();
         let draft = self.session_draft()?;
         let cutlass_editor::SyncMoves {
             mut requests,
             left,
             trimmed,
-        } = cutlass_editor::sync_requests(draft, &anchor.id, &shifts, || {
+            ..
+        } = cutlass_editor::sync_requests(draft, linkage, &anchor.id, &shifts, || {
             lanes.pop().unwrap_or_else(|| TrackId::new("track-sync"))
         });
         stayed.extend(left.iter().map(|id| Stayed {
@@ -240,6 +242,16 @@ impl Shell {
         }
         self.set_notice(said);
         Ok(())
+    }
+}
+
+impl Shell {
+    /// How linked clips follow in the open project.
+    pub(super) fn links_follow(&self) -> cutlass_model::LinkageSettings {
+        self.session
+            .as_ref()
+            .map(cutlass_session::Session::linkage)
+            .unwrap_or_default()
     }
 }
 

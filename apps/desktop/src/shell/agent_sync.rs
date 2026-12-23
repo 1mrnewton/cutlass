@@ -9,7 +9,9 @@ use cutlass_agent::{SyncAsk, Synced, SyncedClip};
 use cutlass_editor::{
     MulticamPlan, SyncMoves, line_up_plan, multicam_angles, staying_clip, sync_requests,
 };
-use cutlass_model::{Draft, MaterialRef, SegmentId, SpeedMode, TrackId, TrackType};
+use cutlass_model::{
+    Draft, LinkageSettings, MaterialRef, SegmentId, SpeedMode, TrackId, TrackType,
+};
 use cutlass_speech::{LineUp, LineUpMiss, LineUpStage, Method, Take};
 
 use super::{Shell, ShellError, locate};
@@ -114,6 +116,7 @@ fn too_few(draft: &Draft, asked: &[SegmentId]) -> ShellError {
 /// when the job started. `lanes` are ids no track has.
 fn synced(
     draft: &Draft,
+    linkage: LinkageSettings,
     plan: &MulticamPlan,
     left_out: Vec<(SegmentId, String)>,
     up: &LineUp,
@@ -173,7 +176,7 @@ fn synced(
         .has_picture()
         .then(|| multicam_angles(plan, &placed))
         .flatten();
-    let (moves, not_moved) = moves(draft, plan, up, || {
+    let (moves, not_moved) = moves(draft, linkage, plan, up, || {
         lanes.pop().unwrap_or_else(|| TrackId::new("track-sync"))
     });
     Synced {
@@ -192,6 +195,7 @@ fn synced(
 /// those surely in step with the one that stays, and why the rest stay.
 fn moves(
     draft: &Draft,
+    linkage: LinkageSettings,
     plan: &MulticamPlan,
     up: &LineUp,
     fresh: impl FnMut() -> TrackId,
@@ -237,7 +241,7 @@ fn moves(
             shifts.push((id.clone(), shift));
         }
     }
-    let moves = sync_requests(draft, &anchor, &shifts, fresh);
+    let moves = sync_requests(draft, linkage, &anchor, &shifts, fresh);
     stay.extend(moves.left.iter().map(|id| {
         let why = "all of it was recorded before the timeline starts".to_owned();
         (id.clone(), why)
@@ -272,6 +276,7 @@ impl Shell {
             });
         }
         let left_out = left_out(&draft, &ask.clips, &plan);
+        let linkage = self.links_follow();
         self.refuse_busy()?;
         let lanes: Vec<TrackId> = (0..takes.len())
             .map(|_| TrackId::new(self.fresh("track")))
@@ -297,7 +302,7 @@ impl Shell {
                 &|| progress.cancelled(),
             );
             let found = match up {
-                Ok(up) => Some(Ok(synced(&draft, &plan, left_out, &up, lanes))),
+                Ok(up) => Some(Ok(synced(&draft, linkage, &plan, left_out, &up, lanes))),
                 Err(LineUpMiss::Cancelled) => None,
                 Err(miss) => Some(Err(miss.to_string())),
             };

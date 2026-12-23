@@ -973,7 +973,7 @@ mod tests {
     #[test]
     fn a_caption_with_words_and_no_font_file_takes_the_face() {
         let mut draft = session().draft().clone();
-        let mut title = cutlass_model::MaterialText::new("title");
+        let mut title = MaterialText::new("title");
         title.content = "hi".to_owned();
         draft.materials.texts.push(title);
         draft.materials.texts[0].font_path = "Kept.ttf".to_owned();

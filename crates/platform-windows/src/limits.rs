@@ -59,6 +59,31 @@ pub fn even_picture(width: u32, height: u32) -> Result<(), CodecError> {
     Ok(())
 }
 
+/// Widest padding a coded picture carries past what is shown: one HEVC
+/// coding tree unit.
+const PADDING: u32 = 64;
+
+/// The size to show of a decoded picture `coded` wide and high: what the
+/// decoder says is shown, or `before`, the size until now, while the coded
+/// picture is that size and no more than padding. A stream may change its
+/// size as it plays, so the new one is held to the caps like the first.
+pub fn shown_size(
+    before: (u32, u32),
+    coded: (u32, u32),
+    said: Option<(u32, u32)>,
+) -> Result<(u32, u32), CodecError> {
+    let pads = |before: u32, coded: u32| coded.checked_sub(before).is_some_and(|pad| pad < PADDING);
+    let (width, height) = said.unwrap_or(if pads(before.0, coded.0) && pads(before.1, coded.1) {
+        before
+    } else {
+        coded
+    });
+    let shown = (width.min(coded.0), height.min(coded.1));
+    // The last row or column of an odd size is left out of 4:2:0.
+    picture_ok(shown.0 & !1, shown.1 & !1)?;
+    Ok(shown)
+}
+
 /// A packet small enough to copy into a framework buffer.
 pub fn packet_ok(len: usize) -> Result<(), CodecError> {
     if len == 0 {
@@ -101,6 +126,32 @@ mod tests {
         assert!(picture_ok(1, 1).is_ok());
         assert!(picture_ok(MAX_EDGE, 1).is_ok());
         assert!(even_picture(2, 2).is_ok());
+    }
+
+    #[test]
+    fn a_stream_that_changes_size_is_shown_at_the_new_one() {
+        // The padding of a 1080-row picture stays hidden.
+        assert_eq!(
+            shown_size((1920, 1080), (1920, 1088), None),
+            Ok((1920, 1080))
+        );
+        // What the decoder says is shown wins.
+        assert_eq!(
+            shown_size((640, 360), (1920, 1088), Some((1920, 1080))),
+            Ok((1920, 1080))
+        );
+        // Larger, smaller and turned: never the old size cut from the new.
+        for coded in [(1280, 720), (320, 180), (360, 640)] {
+            assert_eq!(shown_size((640, 360), coded, None), Ok(coded));
+        }
+        // More than the buffer holds is not shown.
+        assert_eq!(
+            shown_size((640, 360), (640, 368), Some((4096, 4096))),
+            Ok((640, 368))
+        );
+        for coded in [(0, 0), (1, 1), (MAX_EDGE + 2, 16), (MAX_EDGE, MAX_EDGE)] {
+            assert!(shown_size((640, 360), coded, None).is_err(), "{coded:?}");
+        }
     }
 
     #[test]

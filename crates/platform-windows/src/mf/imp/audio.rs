@@ -29,7 +29,7 @@ use cutlass_decode::{
 use cutlass_encode::{AudioInput, Encoder, FrameInput, Packet as Encoded, PictureInput};
 
 use super::com::{self, Com, Hresult};
-use super::transform::Transform;
+use super::transform::{Taken, Transform};
 use super::video::{from_hns, to_hns};
 use crate::format::Guid;
 use crate::limits::{self, audio_ok};
@@ -180,9 +180,9 @@ impl Decoder for AudioDecoder {
 }
 
 impl AudioDecoder {
-    fn outputs(&self, samples: &[Com]) -> Result<Vec<Output>, CodecError> {
+    fn outputs(&self, samples: &[Taken]) -> Result<Vec<Output>, CodecError> {
         let mut out = Vec::with_capacity(samples.len());
-        for sample in samples {
+        for Taken { sample, .. } in samples {
             let bytes = com::sample_bytes(sample).map_err(|_| malformed())?;
             if bytes.is_empty() {
                 continue;
@@ -316,9 +316,9 @@ impl Encoder for AudioEncoder {
 }
 
 impl AudioEncoder {
-    fn packets(&mut self, samples: &[Com]) -> Result<Vec<Encoded>, CodecError> {
+    fn packets(&mut self, samples: &[Taken]) -> Result<Vec<Encoded>, CodecError> {
         let mut packets = Vec::with_capacity(samples.len());
-        for sample in samples {
+        for Taken { sample, .. } in samples {
             let data = com::sample_bytes(sample).map_err(|_| refused())?;
             if data.is_empty() {
                 continue;

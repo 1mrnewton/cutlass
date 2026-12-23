@@ -24,6 +24,7 @@ const MF_VERSION: u32 = 0x0002_0070;
 const MFSTARTUP_FULL: u32 = 0;
 
 pub const MF_E_NOTACCEPTING: Hresult = 0xC00D_36B5_u32 as i32;
+pub const MF_E_INVALIDMEDIATYPE: Hresult = 0xC00D_36B4_u32 as i32;
 pub const MF_E_NO_MORE_TYPES: Hresult = 0xC00D_36B9_u32 as i32;
 pub const MF_E_NO_EVENTS_AVAILABLE: Hresult = 0xC00D_3E80_u32 as i32;
 pub const MF_E_TRANSFORM_STREAM_CHANGE: Hresult = 0xC00D_6D61_u32 as i32;

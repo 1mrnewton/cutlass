@@ -199,6 +199,27 @@ fn a_frame_size_that_is_not_a_multiple_of_sixteen_is_cropped() {
     assert_eq!((info.width, info.height), (200, 120));
 }
 
+/// Each picture keeps its own size, the ones the decoder still held when
+/// the change came too.
+#[test]
+fn a_stream_that_changes_size_keeps_each_picture_whole() {
+    let mut decoder = open_decoder(&video_params(64, 48)).expect("decode open");
+    let mut packets = Vec::new();
+    for (start, (width, height)) in [(64, 48), (320, 240), (96, 80)].into_iter().enumerate() {
+        let mut encoder = open_encoder(&video_params(width, height)).expect("encode open");
+        for mut packet in encode(encoder.as_mut(), width, height, 3) {
+            packet.pts += start as i64 * 3;
+            packets.push(packet);
+        }
+    }
+    let sizes: Vec<_> = decode_all(decoder.as_mut(), &packets)
+        .iter()
+        .map(|picture| (picture.info().width, picture.info().height))
+        .collect();
+    let expected = [[(64, 48); 3], [(320, 240); 3], [(96, 80); 3]].concat();
+    assert_eq!(sizes, expected);
+}
+
 #[test]
 fn reset_starts_again_on_a_keyframe_with_the_config() {
     let mut encoder = open_encoder(&video_params(64, 48)).expect("encode open");

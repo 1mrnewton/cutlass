@@ -38,7 +38,7 @@ use cutlass_decode::{
 use cutlass_encode::{AudioInput, Encoder, FrameInput, FrameTime, PictureInput};
 
 use super::com::{self, Com, DeviceManager, Hresult};
-use super::transform::Transform;
+use super::transform::{Taken, Transform};
 use crate::format::Guid;
 use crate::limits::{self, even_picture};
 use crate::nal::{self, AvcConfig, Nal};
@@ -430,28 +430,28 @@ impl Decoder for VideoDecoder {
         )
         .map_err(|_| malformed())?;
         self.timescale = timescale;
-        let samples = match self.feed(&sample) {
+        let mut slots = vec![self.picture];
+        let samples = match self.feed(&sample, &mut slots) {
             Ok(samples) => samples,
             Err(_) if self.transform.hardware() && !self.produced => {
                 self.fall_back()?;
-                self.feed(&sample).map_err(|_| malformed())?
+                slots = vec![self.picture];
+                self.feed(&sample, &mut slots).map_err(|_| malformed())?
             }
             Err(_) => return Err(malformed()),
         };
         self.send_sets = false;
-        self.pictures(&samples)
+        self.pictures(&samples, &slots)
     }
 
     fn drain(&mut self) -> Result<Vec<Output>, CodecError> {
         com::enter()?;
-        let mut picture = self.picture;
-        let kind = self.kind;
+        let mut slots = vec![self.picture];
         let samples = self
             .transform
-            .drain(&mut |mft| choose_output(kind, mft, &mut picture))
+            .drain(&mut |mft| next_slot(mft, &mut slots))
             .map_err(|_| malformed())?;
-        self.picture = picture;
-        self.pictures(&samples)
+        self.pictures(&samples, &slots)
     }
 
     fn reset(&mut self) {
@@ -464,14 +464,10 @@ impl Decoder for VideoDecoder {
 }
 
 impl VideoDecoder {
-    fn feed(&mut self, sample: &Com) -> Result<Vec<Com>, Hresult> {
-        let mut picture = self.picture;
-        let kind = self.kind;
-        let samples = self
-            .transform
-            .feed(sample, &mut |mft| choose_output(kind, mft, &mut picture));
-        self.picture = picture;
-        samples
+    /// Hand one unit in. Each stream change adds its slot to `slots`.
+    fn feed(&mut self, sample: &Com, slots: &mut Vec<PictureSlot>) -> Result<Vec<Taken>, Hresult> {
+        self.transform
+            .feed(sample, &mut |mft| next_slot(mft, slots))
     }
 
     /// Swap a hardware decoder that refused its first unit for software.
@@ -507,17 +503,26 @@ impl VideoDecoder {
         Ok(data.to_vec())
     }
 
-    fn pictures(&mut self, samples: &[Com]) -> Result<Vec<Output>, CodecError> {
+    /// The pictures in `samples`, each read by the slot it came out under.
+    /// The last of `slots` holds from here on.
+    fn pictures(
+        &mut self,
+        samples: &[Taken],
+        slots: &[PictureSlot],
+    ) -> Result<Vec<Output>, CodecError> {
+        if let Some(last) = slots.last() {
+            self.picture = *last;
+        }
         let mut out = Vec::with_capacity(samples.len());
-        for sample in samples {
-            out.push(Output::Picture(self.picture(sample)?));
+        for taken in samples {
+            let slot = slots.get(taken.changes).ok_or_else(malformed)?;
+            out.push(Output::Picture(self.picture(&taken.sample, *slot)?));
         }
         self.produced |= !out.is_empty();
         Ok(out)
     }
 
-    fn picture(&self, sample: &Com) -> Result<PictureOutput, CodecError> {
-        let slot = self.picture;
+    fn picture(&self, sample: &Com, slot: PictureSlot) -> Result<PictureOutput, CodecError> {
         let planar = self.planar;
         let bytes = com::with_sample_bytes(sample, |bytes| {
             let layout = slot.layout(bytes.len())?;
@@ -601,14 +606,22 @@ fn build_decoder(
         picture.height,
     )?;
     com::set_input_type(transform.mft(), &input)?;
-    choose_output(kind, transform.mft(), picture)?;
+    choose_output(transform.mft(), picture)?;
     transform.start()?;
     Ok(transform)
 }
 
+/// Answer a stream change: the new type's slot goes at the end of `slots`.
+fn next_slot(mft: &Com, slots: &mut Vec<PictureSlot>) -> Result<(), Hresult> {
+    let mut picture = slots.last().copied().unwrap_or_default();
+    choose_output(mft, &mut picture)?;
+    slots.push(picture);
+    Ok(())
+}
+
 /// Pick NV12 out of the transform's output types and read where the
 /// picture sits in its buffer.
-fn choose_output(_kind: Kind, mft: &Com, picture: &mut PictureSlot) -> Result<(), Hresult> {
+fn choose_output(mft: &Com, picture: &mut PictureSlot) -> Result<(), Hresult> {
     let mut index = 0;
     let chosen = loop {
         let Some(kind) = com::output_available_type(mft, index)? else {
@@ -627,9 +640,11 @@ fn choose_output(_kind: Kind, mft: &Com, picture: &mut PictureSlot) -> Result<()
         .and_then(|stride| i32::try_from(stride).ok())
         .filter(|stride| *stride > 0)
         .map_or(columns as usize, |stride| stride as usize);
-    let (width, height) = com::get_blob::<16>(&current, &com::MF_MT_MINIMUM_DISPLAY_APERTURE)
-        .and_then(aperture)
-        .unwrap_or((picture.width.min(columns), picture.height.min(rows)));
+    let said =
+        com::get_blob::<16>(&current, &com::MF_MT_MINIMUM_DISPLAY_APERTURE).and_then(aperture);
+    let (width, height) =
+        limits::shown_size((picture.width, picture.height), (columns, rows), said)
+            .map_err(|_| com::MF_E_INVALIDMEDIATYPE)?;
     *picture = PictureSlot {
         width,
         height,
@@ -771,7 +786,7 @@ impl VideoEncoder {
         Ok(())
     }
 
-    fn feed(&mut self, sample: &Com) -> Result<Vec<Com>, Hresult> {
+    fn feed(&mut self, sample: &Com) -> Result<Vec<Taken>, Hresult> {
         let mut header = std::mem::take(&mut self.header);
         let kind = self.kind;
         let samples = self.transform.feed(sample, &mut |mft| {
@@ -781,10 +796,10 @@ impl VideoEncoder {
         samples
     }
 
-    fn packets(&mut self, samples: &[Com]) -> Result<Vec<Packet>, CodecError> {
+    fn packets(&mut self, samples: &[Taken]) -> Result<Vec<Packet>, CodecError> {
         let mut packets = Vec::with_capacity(samples.len());
-        for sample in samples {
-            if let Some(packet) = self.packet(sample)? {
+        for taken in samples {
+            if let Some(packet) = self.packet(&taken.sample)? {
                 packets.push(packet);
             }
         }

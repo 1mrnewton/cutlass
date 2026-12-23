@@ -187,7 +187,9 @@ pub fn held_address(path: &Path) -> Option<(String, String)> {
 
 /// Open the lock file at `path`, or make it; `None` when a link is there.
 /// The file is either made new or opened without being made, so a link that
-/// points at nothing makes no file where it points.
+/// points at nothing makes no file where it points. A file with a second name
+/// may be the user's own elsewhere, so this name is taken away from it, not
+/// written; only a plain file is opened, as reading a pipe would never end.
 fn open_lock(path: &Path) -> std::io::Result<Option<File>> {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
@@ -215,8 +217,23 @@ fn open_lock(path: &Path) -> std::io::Result<Option<File>> {
         if here.as_ref().is_ok_and(std::fs::Metadata::is_symlink) {
             return Ok(None);
         }
+        if here.as_ref().is_ok_and(|here| !here.is_file()) {
+            return Err(std::io::Error::other("it is not a file"));
+        }
         let opened = options.create_new(here.is_err()).open(path);
         match opened {
+            #[cfg(unix)]
+            Ok(file) if here.is_ok() && has_other_names(path) && tries < 8 => {
+                // While another process holds it, the file stays, and
+                // [`hold`] says who that is.
+                if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
+                    return Ok(Some(file));
+                }
+                if has_other_names(path) {
+                    std::fs::remove_file(path)?;
+                }
+                tries += 1;
+            }
             Err(error)
                 if matches!(error.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound)
                     && tries < 8 =>
@@ -228,6 +245,13 @@ fn open_lock(path: &Path) -> std::io::Result<Option<File>> {
             Ok(file) => return Ok((!path.symlink_metadata()?.is_symlink()).then_some(file)),
         }
     }
+}
+
+/// Whether the file at `path` is also somewhere else, under another name.
+#[cfg(unix)]
+fn has_other_names(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    path.symlink_metadata().is_ok_and(|file| file.nlink() > 1)
 }
 
 /// Take `.locked` in `path`. A folder that is already held is refused.
@@ -514,6 +538,32 @@ mod tests {
         let error = hold(&root).unwrap_err();
         assert!(matches!(error, StoreError::PathEscapes { .. }));
         assert!(!absent.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_is_a_second_name_of_a_file_elsewhere_leaves_it_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new();
+        let root = temp.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let mine = temp.path().join("mine");
+        fs::write(&mine, b"keep").unwrap();
+        fs::set_permissions(&mine, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::hard_link(&mine, root.join(".locked")).unwrap();
+        let held = hold(&root).unwrap();
+        assert_eq!(fs::read(&mine).unwrap(), b"keep");
+        let mode = fs::metadata(&mine).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+        // A name given to it while it is held, as a backup may, frees nothing.
+        fs::hard_link(root.join(".locked"), temp.path().join("backup")).unwrap();
+        assert!(matches!(hold(&root), Err(StoreError::Held { .. })));
+        drop(held);
+        drop(hold(&root).unwrap());
+        // Not a file at all.
+        fs::remove_file(root.join(".locked")).unwrap();
+        fs::create_dir(root.join(".locked")).unwrap();
+        assert!(matches!(hold(&root), Err(StoreError::Io { .. })));
     }
 
     #[test]

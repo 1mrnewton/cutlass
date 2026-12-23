@@ -37,6 +37,7 @@ cutlass-aac = { path = "../codecs/aac", version = "0.9.1" }
 cutlass-ac3 = { path = "../codecs/ac3", version = "0.9.1" }
 cutlass-alac = { path = "../codecs/alac", version = "0.9.1" }
 cutlass-flac = { path = "../codecs/flac", version = "0.9.1" }
+cutlass-glb = { path = "../glb", features = ["test-support"] }
 cutlass-gif = { path = "../codecs/gif", version = "0.9.1" }
 cutlass-h264 = { path = "../codecs/h264", version = "0.9.1" }
 cutlass-picture = { path = "../picture", version = "0.9.1" }

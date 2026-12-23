@@ -972,6 +972,7 @@ dependencies = [
  "cutlass-flac",
  "cutlass-flac-container",
  "cutlass-gif",
+ "cutlass-glb",
  "cutlass-gpu",
  "cutlass-h264",
  "cutlass-isobmff",

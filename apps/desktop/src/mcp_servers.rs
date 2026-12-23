@@ -10,6 +10,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(any(windows, test))]
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -125,6 +127,54 @@ impl McpWire for Wire {
     }
 }
 
+/// The endings of a program a command line on Windows starts without being
+/// told the ending, in the order it looks for them.
+#[cfg(any(windows, test))]
+const PROGRAM_ENDINGS: [&str; 3] = ["exe", "bat", "cmd"];
+
+/// The file `command` names on Windows, looked for as a command line there
+/// does: beside the folder it gives, or in each of `folders` in turn, by its
+/// own name with each of [`PROGRAM_ENDINGS`]. [`Command`] by itself adds only
+/// `.exe`, and `npx`, like most of what npm installs, is `npx.cmd`.
+/// `None` leaves the name to [`Command`]: one that has its ending already,
+/// or one that is not found.
+///
+/// Only the file is chosen here. [`Command`] sees that it is a script and
+/// quotes the arguments for it, or refuses those that cannot be quoted.
+#[cfg(any(windows, test))]
+fn program_file(
+    command: &str,
+    folders: impl IntoIterator<Item = PathBuf>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let has_ending = Path::new(command).extension().is_some_and(|ending| {
+        PROGRAM_ENDINGS
+            .iter()
+            .any(|known| ending.eq_ignore_ascii_case(known))
+    });
+    if has_ending {
+        return None;
+    }
+    let in_folder = |place: &Path| {
+        PROGRAM_ENDINGS.iter().find_map(|ending| {
+            let mut file = place.as_os_str().to_owned();
+            file.push(".");
+            file.push(ending);
+            let file = PathBuf::from(file);
+            is_file(&file).then_some(file)
+        })
+    };
+    if command.contains(['/', '\\', ':']) {
+        return in_folder(Path::new(command));
+    }
+    // A folder that is not absolute would depend on where Cutlass was
+    // started from.
+    folders
+        .into_iter()
+        .filter(|folder| folder.is_absolute())
+        .find_map(|folder| in_folder(&folder.join(command)))
+}
+
 /// A server program, one JSON message a line each way.
 pub struct Process {
     child: Child,
@@ -141,6 +191,17 @@ impl Process {
                 "the server has no program to start; name one in Settings › Assistant".to_owned(),
             ));
         }
+        #[cfg(windows)]
+        let mut program = {
+            let folders = std::env::var_os("PATH").unwrap_or_default();
+            program_file(
+                command.trim(),
+                std::env::split_paths(&folders),
+                Path::is_file,
+            )
+            .map_or_else(|| Command::new(command.trim()), Command::new)
+        };
+        #[cfg(not(windows))]
         let mut program = Command::new(command.trim());
         program
             .args(args)
@@ -412,6 +473,70 @@ done
         moved.mcp_servers[0].args.push("again".to_owned());
         client.transport_mut().configure(&moved.mcp_servers);
         assert!(client.transport().running().is_empty());
+    }
+
+    /// The lookup Windows needs, over folders that are not on this machine.
+    #[test]
+    fn a_bare_name_finds_the_script_npm_installs() {
+        use std::path::{Path, PathBuf};
+
+        let root = Path::new(if cfg!(windows) { "C:\\" } else { "/" });
+        let [tools, node, late] = ["tools", "node", "late"].map(|name| root.join(name));
+        let files = [
+            // npm puts a shell script with no ending beside the other.
+            node.join("npx"),
+            node.join("npx.cmd"),
+            node.join("node.exe"),
+            node.join("node.cmd"),
+            late.join("npx.exe"),
+            PathBuf::from("near").join("npx.cmd"),
+            late.join("tool-1.2.cmd"),
+        ];
+        let find = |command: &str| {
+            super::program_file(
+                command,
+                [
+                    PathBuf::new(),
+                    PathBuf::from("near"),
+                    tools.clone(),
+                    node.clone(),
+                    late.clone(),
+                ],
+                |file| files.iter().any(|there| there == file),
+            )
+        };
+        // The first folder that has it wins, and an .exe wins inside one.
+        assert_eq!(find("npx"), Some(node.join("npx.cmd")));
+        assert_eq!(find("node"), Some(node.join("node.exe")));
+        // A dot in a name is not an ending.
+        assert_eq!(find("tool-1.2"), Some(late.join("tool-1.2.cmd")));
+        // A name with its ending, or not there, is left as it was typed.
+        assert_eq!(find("npx.cmd"), None);
+        assert_eq!(find("NODE.EXE"), None);
+        assert_eq!(find("missing"), None);
+        // A path is looked for at its own place only.
+        let typed = node.join("npx");
+        assert_eq!(find(typed.to_str().unwrap()), Some(node.join("npx.cmd")));
+        let typed = tools.join("npx");
+        assert_eq!(find(typed.to_str().unwrap()), None);
+    }
+
+    /// On a real Windows the script is started by its bare name, and gets
+    /// arguments with a space and signs a command line acts on whole.
+    #[cfg(windows)]
+    #[test]
+    fn a_script_is_started_with_its_arguments_whole() {
+        let folder = std::env::temp_dir().join(format!("cutlass mcp {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let script = folder.join("say.cmd");
+        std::fs::write(&script, "@echo off\r\necho %1 %2\r\n").unwrap();
+        let typed = folder.join("say");
+        let args = ["two words".to_owned(), "a&b %PATH%".to_owned()];
+        let mut process = super::Process::start(typed.to_str().unwrap(), &args).unwrap();
+        let line = process.receive(std::time::Duration::from_secs(30)).unwrap();
+        drop(process);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(line, r#""two words" "a&b %PATH%""#);
     }
 
     #[test]

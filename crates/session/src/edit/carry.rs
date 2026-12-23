@@ -9,13 +9,16 @@
 //!
 //! A clip that follows can still end over one that stays where it is, as one
 //! that follows nothing does. The order of the main row is what was asked
-//! for, so the clip that follows goes to the nearest row with room, or to a
-//! new one, and keeps its time over its main clip.
+//! for, so the clip that follows goes to a row opened right over its own, and
+//! keeps its time over its main clip. It never goes to a row that was there
+//! for something else, as what is drawn over what would then change, now or
+//! at a later edit. It comes back to its own row, and the opened one goes,
+//! once an edit leaves room for it there.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cutlass_model::{
-    Draft, LinkageSettings, Micros, Segment, SegmentId, TimeRange, Track, TrackId, TrackType,
+    Draft, LinkageSettings, Micros, Segment, SegmentId, TimeRange, Track, TrackId,
 };
 
 use super::linkage::{self, Segments};
@@ -188,7 +191,7 @@ pub(super) fn follow_main(
             }
         }
     }
-    settle(draft, changed)
+    settle(draft, &before.segments, &changed)
 }
 
 /// Every main clip that moved, or that the request changed, those of the
@@ -343,96 +346,50 @@ fn shift(draft: &mut Draft, moves: &BTreeMap<SegmentId, Moved>) -> Result<(), Ed
     Ok(())
 }
 
-/// The times taken on a row, as spans that neither touch nor overlap.
-#[derive(Default)]
-struct Taken(BTreeMap<i64, i64>);
-
-impl Taken {
-    fn of<'a>(segments: impl Iterator<Item = &'a Segment>) -> Self {
-        let mut taken = Self::default();
-        for segment in segments {
-            taken.take(segment.target.start.0, segment.target.end().0);
-        }
-        taken
-    }
-
-    fn is_free(&self, start: i64, end: i64) -> bool {
-        let last = self.0.range(..end).next_back();
-        last.is_none_or(|(_, &until)| until <= start)
-    }
-
-    fn take(&mut self, mut start: i64, mut end: i64) {
-        while let Some((&from, &until)) = self.0.range(..=end).next_back() {
-            if until < start {
-                break;
-            }
-            self.0.remove(&from);
-            start = start.min(from);
-            end = end.max(until);
-        }
-        self.0.insert(start, end);
-    }
-}
-
-/// Clips that touch and moved by as much. They stay on one row, so a
-/// transition between two holds and captions stay together.
+/// Clips of one row that touch and moved by as much. They stay on one row,
+/// so a transition between two holds and captions stay together.
 struct Run {
     ids: Vec<SegmentId>,
     start: i64,
     end: i64,
-    class: u8,
+    /// The row it is on, counted up from the lowest of its stack.
+    from: usize,
+    /// 0 for clips that stayed, 1 for those the magnet pushed, 2 for those
+    /// of the clip the request moved.
+    rank: u8,
 }
 
-/// Hold the clips the edit `changed` against their rows. One that came to
-/// lie over another goes to a row with room. The clips that did not move
-/// stay, then those the magnet pushed, then those of the clip the request
-/// moved: `changed` holds that rank, 1 or 2, and how far each went.
-fn settle(draft: &mut Draft, mut changed: HashMap<SegmentId, (u8, i64)>) -> Result<(), EditError> {
-    let rows: Vec<TrackId> = draft.tracks.iter().map(|track| track.id.clone()).collect();
-    let mut taken: HashMap<TrackId, Taken> = HashMap::new();
-    for row in rows {
-        let Some(at) = draft.tracks.iter().position(|track| track.id == row) else {
-            continue;
-        };
-        let moved = move_out(&mut draft.tracks[at], &mut taken, &changed)?;
-        for (run, clips) in moved {
-            for id in &run.ids {
-                changed.remove(id);
-            }
-            let Some(at) = draft.tracks.iter().position(|track| track.id == row) else {
-                continue;
-            };
-            let to = match room(draft, &mut taken, at, &run) {
-                Some(to) => to,
-                None => {
-                    let track = Track {
-                        id: new_row_id(draft, &row),
-                        segments: Vec::new(),
-                        ..draft.tracks[at].clone()
-                    };
-                    draft.tracks.insert(at, track);
-                    at
-                }
-            };
-            let track = &mut draft.tracks[to];
-            let times = taken.entry(track.id.clone()).or_default();
-            times.take(run.start, run.end);
-            track.segments.extend(clips);
-            track.segments.sort_by_key(|segment| segment.target.start.0);
-        }
-    }
-    Ok(())
+/// The clips put on one row, by their start: the end of each, and where the
+/// clip was before the edit.
+type Level = BTreeMap<i64, (i64, Option<TimeRange>)>;
+
+fn over(level: &Level, start: i64, end: i64) -> impl Iterator<Item = &Option<TimeRange>> {
+    let clips = level.range(..end).rev();
+    clips
+        .take_while(move |(_, (until, _))| *until > start)
+        .map(|(_, (_, was))| was)
 }
 
-/// Take the runs of `changed` clips that lie over another clip off `track`.
-fn move_out(
-    track: &mut Track,
-    taken: &mut HashMap<TrackId, Taken>,
+/// Hold the clips the edit `changed` against their rows: it holds their
+/// rank, as in [`Run`], and how far each went. `was` has the clips as they
+/// were before the edit.
+///
+/// A row and the rows opened from it are one stack. Each of its clips goes
+/// to the lowest row of the stack with room, or to a new one on top, over
+/// each clip it was drawn over before. So one that comes to lie over
+/// another goes up, and comes back down when an edit makes the room.
+pub(super) fn settle(
+    draft: &mut Draft,
+    was: &Segments,
     changed: &HashMap<SegmentId, (u8, i64)>,
-) -> Result<Vec<(Run, Vec<Segment>)>, EditError> {
-    let mut any = false;
-    for segment in &track.segments {
-        if changed.contains_key(&segment.id) {
+) -> Result<(), EditError> {
+    let mut at = 0;
+    while at < draft.tracks.len() {
+        let rows = stack(&draft.tracks[at..]);
+        let stacked = &draft.tracks[at..at + rows];
+        let clips = || stacked.iter().flat_map(|track| &track.segments);
+        let mut any = false;
+        for segment in clips().filter(|segment| changed.contains_key(&segment.id)) {
             any = true;
             if segment.target.duration.0 <= 0 {
                 return Err(EditError::Range(
@@ -440,109 +397,206 @@ fn move_out(
                 ));
             }
         }
+        at += rows;
+        if any && (rows > 1 || overlaps(&stacked[0])) {
+            at += restack(draft, at - rows..at, was, changed);
+        }
     }
+    Ok(())
+}
+
+/// After an edit of many requests, let the clips on the rows it opened, those
+/// not in `rows`, back down to where there is room at the end of it.
+pub(super) fn tidy(draft: &mut Draft, rows: &BTreeSet<TrackId>) {
+    let new = |track: &Track| home(&track.id) != track.id.as_str() && !rows.contains(&track.id);
+    if !draft.tracks.iter().any(new) {
+        return;
+    }
+    let now = linkage::segments_of(draft);
+    let mut at = 0;
+    while at < draft.tracks.len() {
+        let rows = stack(&draft.tracks[at..]);
+        at += rows;
+        if draft.tracks[at - rows..at].iter().any(new) {
+            at += restack(draft, at - rows..at, &now, &HashMap::new());
+        }
+    }
+}
+
+/// How many of `tracks`, from the first, are one stack: opened from one row
+/// and with the same settings.
+fn stack(tracks: &[Track]) -> usize {
+    let Some(first) = tracks.first().filter(|track| !track.is_main()) else {
+        return 1;
+    };
+    let same = |track: &&Track| {
+        !track.is_main()
+            && home(&track.id) == home(&first.id)
+            && track.kind == first.kind
+            && track.flag == first.flag
+            && track.attribute == first.attribute
+            && track.translated_to == first.translated_to
+    };
+    tracks.iter().take_while(same).count()
+}
+
+fn overlaps(track: &Track) -> bool {
     let mut end = i64::MIN;
-    let over = track.segments.iter().any(|segment| {
+    track.segments.iter().any(|segment| {
         let over = segment.target.start.0 < end;
         end = end.max(segment.target.end().0);
         over
-    });
-    if !any || !over {
-        return Ok(Vec::new());
-    }
-    let still = |segment: &&Segment| !changed.contains_key(&segment.id);
-    let mut times = Taken::of(track.segments.iter().filter(still));
+    })
+}
+
+/// Lay out the stack at `rows` again, as [`settle`] says. Answers how many
+/// rows it opened.
+fn restack(
+    draft: &mut Draft,
+    rows: std::ops::Range<usize>,
+    was: &Segments,
+    changed: &HashMap<SegmentId, (u8, i64)>,
+) -> usize {
+    let (top, bottom) = (rows.start, rows.end);
     let mut runs: Vec<Run> = Vec::new();
-    // The run each kind of move is in now, as two can lie over each other.
-    let mut open: HashMap<(u8, i64), usize> = HashMap::new();
+    for (from, track) in draft.tracks[rows].iter().rev().enumerate() {
+        runs.extend(runs_of(track, from, changed));
+    }
+    // From the lowest row up, so what a clip was drawn over has its place
+    // before it. On one row the clips that stayed come first.
+    runs.sort_by_key(|run| (run.from, run.rank));
+    let mut levels: Vec<Level> = Vec::new();
+    let mut to: HashMap<SegmentId, usize> = HashMap::new();
+    let ends: HashMap<&SegmentId, &TimeRange> = (draft.tracks[top..bottom].iter())
+        .flat_map(|track| &track.segments)
+        .map(|segment| (&segment.id, &segment.target))
+        .collect();
+    for run in &runs {
+        let level = if run.from == 0 && run.rank == 0 {
+            0
+        } else {
+            let was_over = |level: &Level| {
+                run.ids.iter().any(|id| {
+                    let (Some(now), Some(old)) = (ends.get(id), was.get(id)) else {
+                        return false;
+                    };
+                    over(level, now.start.0, now.end().0)
+                        .flatten()
+                        .any(|under| meet(under, &old.target))
+                })
+            };
+            let floor = levels.iter().rposition(was_over).map_or(0, |at| at + 1);
+            let free = |level: &Level| over(level, run.start, run.end).next().is_none();
+            let room = levels[floor..].iter().position(free);
+            room.map_or(levels.len(), |at| floor + at)
+        };
+        if level >= levels.len() {
+            levels.resize_with(level + 1, Level::new);
+        }
+        for id in &run.ids {
+            if let Some(now) = ends.get(id) {
+                let old = was.get(id).map(|segment| segment.target.clone());
+                levels[level].insert(now.start.0, (now.end().0, old));
+            }
+            if level != run.from {
+                to.insert(id.clone(), level);
+            }
+        }
+    }
+    if to.is_empty() {
+        return 0;
+    }
+    let opened = levels.len().saturating_sub(bottom - top);
+    for _ in 0..opened {
+        let row = &draft.tracks[top];
+        let track = opened_from(row, new_row_id(draft, &row.id));
+        draft.tracks.insert(top, track);
+    }
+    let bottom = bottom + opened;
+    let mut lifted: Vec<(usize, Segment)> = Vec::new();
+    for track in &mut draft.tracks[top..bottom] {
+        for segment in std::mem::take(&mut track.segments) {
+            match to.get(&segment.id) {
+                Some(&level) => lifted.push((level, segment)),
+                None => track.segments.push(segment),
+            }
+        }
+    }
+    for (level, segment) in lifted {
+        draft.tracks[bottom - 1 - level].segments.push(segment);
+    }
+    for track in &mut draft.tracks[top..bottom] {
+        track.segments.sort_by_key(|segment| segment.target.start.0);
+    }
+    opened
+}
+
+/// Whether two clips were on screen at one time.
+fn meet(one: &TimeRange, other: &TimeRange) -> bool {
+    one.start < other.end() && other.start < one.end()
+}
+
+/// The clips of `track` in runs.
+fn runs_of(track: &Track, from: usize, changed: &HashMap<SegmentId, (u8, i64)>) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    // The run each distance is in now, as two can lie over each other.
+    let mut open: HashMap<Option<i64>, usize> = HashMap::new();
     for segment in &track.segments {
-        let Some(&(class, by)) = changed.get(&segment.id) else {
-            continue;
+        let (rank, by) = match changed.get(&segment.id) {
+            Some(&(rank, by)) => (rank, Some(by)),
+            None => (0, None),
         };
         let (start, end) = (segment.target.start.0, segment.target.end().0);
-        match open.get(&(class, by)).map(|&at| &mut runs[at]) {
+        match open.get(&by).map(|&at| &mut runs[at]) {
             Some(run) if run.end == start => {
                 run.ids.push(segment.id.clone());
                 run.end = end;
+                run.rank = run.rank.max(rank);
             }
             _ => {
-                open.insert((class, by), runs.len());
+                open.insert(by, runs.len());
                 runs.push(Run {
                     ids: vec![segment.id.clone()],
                     start,
                     end,
-                    class,
+                    from,
+                    rank,
                 });
             }
         }
     }
-    runs.sort_by_key(|run| run.class);
-    let mut out: Vec<(Run, Vec<Segment>)> = Vec::new();
-    let mut to: HashMap<SegmentId, usize> = HashMap::new();
-    for run in runs {
-        if times.is_free(run.start, run.end) {
-            times.take(run.start, run.end);
-            continue;
-        }
-        for id in &run.ids {
-            to.insert(id.clone(), out.len());
-        }
-        out.push((run, Vec::new()));
-    }
-    let mut stay = Vec::with_capacity(track.segments.len());
-    for segment in std::mem::take(&mut track.segments) {
-        match to.get(&segment.id) {
-            Some(&run) => out[run].1.push(segment),
-            None => stay.push(segment),
-        }
-    }
-    track.segments = stay;
-    taken.insert(track.id.clone(), times);
-    Ok(out)
+    runs
 }
 
-/// The nearest row like row `at` with room for `run`, over it first and then
-/// under it, on its side of the main row. Pictures and titles pass no row
-/// with a clip at that time, as they would then be drawn over it or under
-/// it; the rows of sounds have no such order.
-fn room(draft: &Draft, taken: &mut HashMap<TrackId, Taken>, at: usize, run: &Run) -> Option<usize> {
-    let like = &draft.tracks[at];
-    let ordered = like.kind != TrackType::Audio;
-    let mut first = |rows: &mut dyn Iterator<Item = usize>| {
-        for index in rows {
-            let track = &draft.tracks[index];
-            if track.is_main() {
-                return None;
-            }
-            let times = taken
-                .entry(track.id.clone())
-                .or_insert_with(|| Taken::of(track.segments.iter()));
-            let free = times.is_free(run.start, run.end);
-            if free
-                && track.kind == like.kind
-                && track.flag == like.flag
-                && track.attribute == like.attribute
-                && track.translated_to == like.translated_to
-            {
-                return Some(index);
-            }
-            if !free && ordered {
-                return None;
-            }
-        }
-        None
-    };
-    first(&mut (0..at).rev()).or_else(|| first(&mut (at + 1..draft.tracks.len())))
+/// An empty row with the settings of `track`.
+fn opened_from(track: &Track, id: TrackId) -> Track {
+    Track {
+        id,
+        kind: track.kind.clone(),
+        flag: track.flag,
+        attribute: track.attribute,
+        name: track.name.clone(),
+        is_default_name: track.is_default_name,
+        translated_to: track.translated_to.clone(),
+        segments: Vec::new(),
+        rest: track.rest.clone(),
+    }
+}
+
+/// The name of the row a stack began with: `id`, without the end that
+/// [`new_row_id`] gives.
+fn home(id: &TrackId) -> &str {
+    match id.as_str().rsplit_once("+row") {
+        Some((name, number)) if number.parse::<u64>().is_ok() => name,
+        _ => id.as_str(),
+    }
 }
 
 /// An id for a row opened next to `row` that no row has.
 fn new_row_id(draft: &Draft, row: &TrackId) -> TrackId {
     let ids: BTreeSet<&str> = draft.tracks.iter().map(|track| track.id.as_str()).collect();
     // A row opened next to one opened so is named after the first.
-    let name = match row.as_str().rsplit_once("+row") {
-        Some((name, number)) if number.parse::<u64>().is_ok() => name,
-        _ => row.as_str(),
-    };
+    let name = home(row);
     let mut number = 2_u64;
     loop {
         let id = format!("{name}+row{number}");

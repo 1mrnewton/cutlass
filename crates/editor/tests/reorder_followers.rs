@@ -356,29 +356,162 @@ fn a_rider_that_comes_to_lie_over_a_free_clip_goes_to_a_row_with_room() {
     assert_eq!(session.draft(), &before);
     session.redo().unwrap();
     assert_eq!(rows(&session), moved);
+}
 
-    // A row like it, right over it and free then, is used and none opened;
-    // one with a clip there is not passed.
-    for (length, row) in [(SECOND, "over2"), (STILL, "over+row2")] {
-        let mut draft = before.clone();
-        let at = draft
-            .tracks
-            .iter()
-            .position(|row| row.id.as_str() == "over");
-        let mut over = draft.tracks[at.unwrap()].clone();
-        over.id = "over2".into();
-        over.segments.clear();
-        draft.tracks.insert(at.unwrap(), over);
-        put(&mut draft, "over2", "z".to_owned(), 0, length);
-        let mut session = Session::open(draft.clone());
-        reorder(&mut session, "a", 2).unwrap();
-        check(&draft, session.draft());
-        let on = session.draft().tracks.iter().find(|track| {
-            let mut clips = track.segments.iter();
-            clips.any(|clip| clip.id.as_str() == "b1")
-        });
-        assert_eq!(on.unwrap().id.as_str(), row);
+#[test]
+fn a_rider_joins_no_other_row_as_what_covers_what_would_change() {
+    // `logo` is over all of `over`. With room on its row when `b1` has to
+    // give way, `b1` still goes under it, and stays under it when `logo`
+    // comes along later.
+    let clips = [
+        ("over", "free", 2_500_000, 2_500_000),
+        ("over", "b1", 5 * SECOND, SECOND),
+    ];
+    let mut draft = three(&clips, &[("b", "b1")]).draft().clone();
+    let at = draft
+        .tracks
+        .iter()
+        .position(|row| row.id.as_str() == "over");
+    let mut logos = draft.tracks[at.unwrap()].clone();
+    logos.id = "logos".into();
+    logos.segments.clear();
+    draft.tracks.insert(at.unwrap(), logos);
+    put(&mut draft, "logos", "logo".to_owned(), 0, SECOND);
+    let mut session = Session::open(draft.clone());
+    reorder(&mut session, "a", 2).unwrap();
+    check(&draft, session.draft());
+    let order = |session: &Session| -> Vec<String> {
+        rows(session).into_iter().map(|(row, _)| row).collect()
+    };
+    assert_eq!(order(&session), ["logos", "over+row2", "over", "main"]);
+    let slide = Request::Move {
+        segment_id: "logo".into(),
+        track_id: "logos".into(),
+        start: Micros(2 * SECOND),
+    };
+    session.apply(session.revision(), &[slide]).unwrap();
+    assert_eq!(order(&session), ["logos", "over+row2", "over", "main"]);
+}
+
+#[test]
+fn a_drop_and_the_drop_back_leave_the_project_as_it_was() {
+    for riders in ALL {
+        let mut session = project(20, riders);
+        let before = session.draft().clone();
+        for (from, to) in [(0, 19), (3, 11), (12, 2), (19, 0)] {
+            let id = format!("m{from}");
+            reorder(&mut session, &id, to).unwrap();
+            reorder(&mut session, &id, from).unwrap();
+            let after = session.draft();
+            assert_eq!(after.tracks, before.tracks, "{riders:?} {id} to {to}");
+            assert_eq!(after.relationships, before.relationships);
+        }
     }
+}
+
+/// How many clips of one row and the rows opened from it lie over each other
+/// at most, added up for every row but main.
+fn deepest(draft: &Draft) -> usize {
+    let mut first: BTreeMap<&str, Vec<&Segment>> = BTreeMap::new();
+    for track in draft.tracks.iter().filter(|track| !track.is_main()) {
+        let name = track.id.as_str().split("+row").next().unwrap();
+        first.entry(name).or_default().extend(&track.segments);
+    }
+    let deep = |clips: Vec<&Segment>| {
+        let at = |time: Micros| {
+            let on = |clip: &&&Segment| clip.target.start <= time && time < clip.target.end();
+            clips.iter().filter(on).count()
+        };
+        let most = clips.iter().map(|clip| at(clip.target.start)).max();
+        most.unwrap_or(0).max(1)
+    };
+    first.into_values().map(deep).sum()
+}
+
+/// The rows after each of two hundred drops, and the rows its overlaps need.
+fn after_two_hundred_drops(count: usize) -> Vec<(usize, usize)> {
+    // Overlays that run on over the next clip follow theirs too, but for one
+    // in twelve, which stays where it is.
+    let session = project(i64::try_from(count).unwrap(), Riders::Big);
+    let mut draft = session.draft().clone();
+    let links = &mut draft.relationships[0].id_to_id;
+    let over = draft.tracks.iter().filter(|track| !track.is_main());
+    for (n, clip) in over.flat_map(|track| &track.segments).enumerate() {
+        if n % 12 != 0 && links.iter().all(|pair| pair.dependent != clip.id) {
+            links.push(cutlass_model::LinkPair {
+                owner: format!("m{}", clip.target.start.0 / STILL).as_str().into(),
+                dependent: clip.id.clone(),
+            });
+        }
+    }
+    let there = clips(&draft).len();
+    let mut session = Session::open(draft);
+    let mut draw = 7_usize;
+    let mut next = || {
+        draw = draw.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 2_147_483_648;
+        draw / 65_536 % count
+    };
+    let mut after = Vec::new();
+    for _ in 0..200 {
+        reorder(&mut session, &format!("m{}", next()), next()).unwrap();
+        let draft = session.draft();
+        after.push((draft.tracks.len() - 1, deepest(draft)));
+    }
+    assert_eq!(clips(session.draft()).len(), there);
+    after
+}
+
+#[test]
+fn two_hundred_drops_open_only_the_rows_their_overlaps_need() {
+    let after = after_two_hundred_drops(60);
+    // A few more may be in use for a while, as captions that touch go
+    // together and a clip that stays is not moved.
+    let over = after.iter().filter(|(rows, need)| rows > &(need + 3));
+    assert_eq!(over.count(), 0, "rows and what was needed: {after:?}");
+    let last = after.last().unwrap();
+    assert!(last.0 <= last.1 + 1, "{last:?}");
+}
+
+#[test]
+fn rows_opened_on_the_way_are_gone_at_the_end_of_one_edit() {
+    // `b1` lands on `free` when `a` goes, and `free` goes next.
+    let clips = [
+        ("over", "free", 2_500_000, 2_500_000),
+        ("over", "b1", 5 * SECOND, SECOND),
+    ];
+    let mut session = three(&clips, &[("b", "b1")]);
+    let delete = |id: &str| Request::Remove {
+        segment_id: id.into(),
+    };
+    session
+        .apply(session.revision(), &[delete("a"), delete("free")])
+        .unwrap();
+    assert_eq!(
+        rows(&session),
+        [
+            shown("over", &[("b1", 2 * SECOND)]),
+            shown("main", &[("b", 0), ("c", STILL)]),
+        ]
+    );
+}
+
+#[test]
+fn a_rider_stays_when_its_own_clip_does_though_its_group_moves() {
+    // `c` comes in between `a` and `b`; `a`, in its group, stays at zero.
+    let mut session = three(&[("over", "a1", SECOND, SECOND)], &[("a", "a1")]);
+    let group = Request::SetGroup {
+        segment_ids: ["a", "c", "a1"].map(Into::into).to_vec(),
+        group_id: "g".into(),
+    };
+    session.apply(session.revision(), &[group]).unwrap();
+    reorder(&mut session, "c", 1).unwrap();
+    assert_eq!(
+        rows(&session),
+        [
+            shown("over", &[("a1", SECOND)]),
+            shown("main", &[("a", 0), ("c", STILL), ("b", 2 * STILL)]),
+        ]
+    );
 }
 
 #[test]
@@ -404,25 +537,6 @@ fn riders_that_touch_go_to_a_new_row_together() {
                 &[("b1", SECOND), ("b2", 2 * SECOND), ("c1", 3 * SECOND)]
             ),
             shown("text", &[("free", 2 * SECOND), ("c2", 5 * SECOND)]),
-        ]
-    );
-}
-
-#[test]
-fn a_rider_stays_when_its_own_clip_does_though_its_group_moves() {
-    // `c` comes in between `a` and `b`; `a`, in its group, stays at zero.
-    let mut session = three(&[("over", "a1", SECOND, SECOND)], &[("a", "a1")]);
-    let group = Request::SetGroup {
-        segment_ids: ["a", "c", "a1"].map(Into::into).to_vec(),
-        group_id: "g".into(),
-    };
-    session.apply(session.revision(), &[group]).unwrap();
-    reorder(&mut session, "c", 1).unwrap();
-    assert_eq!(
-        rows(&session),
-        [
-            shown("over", &[("a1", SECOND)]),
-            shown("main", &[("a", 0), ("c", STILL), ("b", 2 * STILL)]),
         ]
     );
 }

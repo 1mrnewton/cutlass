@@ -2018,6 +2018,7 @@ pub fn apply_all(
     let blended = transition::on_cuts(draft);
     let early = early_clips(draft);
     let nested = nest::depth(draft);
+    let rows = draft.tracks.iter().map(|track| track.id.clone()).collect();
     for request in requests {
         let before = carry::Before::of(draft);
         let named = name_record(draft, request);
@@ -2030,6 +2031,8 @@ pub fn apply_all(
     for id in early_clips(draft).difference(&early) {
         early::start_at_zero(draft, id, linkage)?;
     }
+    note_held_lanes(draft, &mut held);
+    carry::tidy(draft, &rows);
     // A blend whose two clips no longer meet goes with the edit that
     // parted them.
     transition::drop_parted(draft, &blended);

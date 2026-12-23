@@ -14,7 +14,7 @@ use cutlass_store::Folder;
 use crate::check::{broken, difference, unlike_when_read_back};
 use crate::rng::Rng;
 use crate::world::{World, start};
-use crate::{cuts, looks, suit};
+use crate::{cuts, looks, rest, suit};
 
 /// The longest one step may take in a debug build, on a machine with other
 /// work: far past any that is right, and short of one that never ends.
@@ -117,6 +117,8 @@ impl Run {
             let mut world = World::new(rng, draft, made);
             let mut requests = if world.rng.chance(60) {
                 cuts::edit(&mut world)
+            } else if world.rng.chance(15) {
+                vec![rest::edit(&mut world)]
             } else {
                 looks::edit(&mut world)
             };

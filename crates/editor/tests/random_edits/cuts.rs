@@ -471,7 +471,7 @@ fn nest(world: &mut World<'_>) -> Vec<Request> {
     }
 }
 
-fn mark(world: &mut World<'_>) -> Request {
+pub fn mark(world: &mut World<'_>) -> Request {
     let clip = world.clip();
     let mark = match world.rng.below(4) {
         0 => None,

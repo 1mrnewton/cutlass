@@ -29,6 +29,7 @@
 mod check;
 mod cuts;
 mod looks;
+mod rest;
 mod rng;
 mod run;
 mod suit;

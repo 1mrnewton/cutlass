@@ -176,12 +176,8 @@ pub(super) fn follow_pack_shift(
     if settings.enabled {
         ids.extend(following(draft, owner, settings));
     }
-    for id in ids {
-        if track_of(draft, &id).is_some_and(|index| draft.tracks[index].is_main()) {
-            continue;
-        }
-        shift_start(draft, &id, delta)?;
-    }
+    ids.retain(|id| track_of(draft, id).is_none_or(|index| !draft.tracks[index].is_main()));
+    shift_all(draft, &ids, delta)?;
     if settings.enabled {
         reap(draft, owner, settings)?;
     }
@@ -202,9 +198,7 @@ fn on_move(
             }
         }
     }
-    for id in ids {
-        shift_start(draft, &id, delta)?;
-    }
+    shift_all(draft, &ids, delta)?;
     reap(draft, &old.id, settings)
 }
 
@@ -480,6 +474,37 @@ fn shift_start(draft: &mut Draft, segment_id: &SegmentId, delta: i64) -> Result<
         .position(|existing| existing.target.start > moved.target.start)
         .unwrap_or(draft.tracks[track_index].segments.len());
     draft.tracks[track_index].segments.insert(index, moved);
+    Ok(())
+}
+
+/// Start each clip of `ids` `delta` later. They move together, so captions
+/// one right after another are not in each other's way.
+fn shift_all(draft: &mut Draft, ids: &BTreeSet<SegmentId>, delta: i64) -> Result<(), EditError> {
+    if delta == 0 {
+        return Ok(());
+    }
+    let mut rows = BTreeSet::new();
+    for id in ids {
+        let (track, index) = locate(draft, id)?;
+        ensure_unlocked(draft.tracks[track].attribute)?;
+        let start = &mut draft.tracks[track].segments[index].target.start;
+        *start = Micros(
+            start
+                .0
+                .checked_add(delta)
+                .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?,
+        );
+        rows.insert(track);
+    }
+    for track in rows {
+        let row = &draft.tracks[track];
+        for clip in row.segments.iter().filter(|clip| ids.contains(&clip.id)) {
+            ensure_clear(draft, track, clip, &clip.id)?;
+        }
+        draft.tracks[track]
+            .segments
+            .sort_by_key(|clip| clip.target.start);
+    }
     Ok(())
 }
 
@@ -824,6 +849,32 @@ mod tests {
             session.draft().relationships[0].id_to_id,
             vec![pair("a", "b")]
         );
+    }
+
+    #[test]
+    fn followers_one_after_another_make_room_for_each_other() {
+        let (mut session, main, over) = open();
+        let mut requests = vec![place(&main, "a", 0, 1_000_000)];
+        for (id, start) in [("b", 0), ("c", 200_000), ("d", 400_000)] {
+            requests.push(place(&over, id, start, 200_000));
+            requests.push(Request::Link {
+                owner: "a".into(),
+                dependent: id.into(),
+            });
+        }
+        session.apply(0, &requests).unwrap();
+        for start in [50_000, 0] {
+            let revision = session.revision();
+            let to = Request::Move {
+                segment_id: "a".into(),
+                track_id: main.clone(),
+                start: Micros(start),
+            };
+            session.apply(revision, &[to]).unwrap();
+            let clips = session.draft().tracks[1].segments.iter();
+            let starts: Vec<i64> = clips.map(|clip| clip.target.start.0).collect();
+            assert_eq!(starts, [0, 200_000, 400_000].map(|at| at + start));
+        }
     }
 
     #[test]

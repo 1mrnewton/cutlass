@@ -991,8 +991,25 @@ private struct PlayClock: View {
     let model: EditorModel
 
     var body: some View {
-        Text(clock(timeUs: model.playheadUs) + " / " + clock(timeUs: model.durationUs))
-            .font(.footnote.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.7))
+        let now = clock(timeUs: model.playheadUs)
+        let length = clock(timeUs: model.durationUs)
+        // On two lines where one would run under Play.
+        ViewThatFits(in: .horizontal) {
+            Text(now + " / " + length)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(now)
+                Text(length)
+            }
+            .minimumScaleFactor(0.5)
+        }
+        .lineLimit(1)
+        .font(.footnote.monospacedDigit())
+        .foregroundStyle(.white.opacity(0.7))
+        // Larger text than this would take the timeline's height: holding
+        // the clock shows it large instead, as on the system's own bars.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(now + " / " + length)
+        .accessibilityShowsLargeContentViewer { Text(now + " / " + length) }
     }
 }

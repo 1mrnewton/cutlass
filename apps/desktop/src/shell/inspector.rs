@@ -666,6 +666,7 @@ impl Shell {
         let sizes = super::FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         cutlass_editor::clip_keys(draft, segment_id, self.playhead, &sizes)
     }

@@ -1,8 +1,16 @@
 //! 3D models the shell cannot draw: only a GPU draws one, so an export that
 //! would show one on a machine without is refused before it starts, and the
 //! preview says why a model is not in its picture.
+//!
+//! And the selected model's own settings: how it is lit, which of its
+//! file's animations it plays, and its shadow. Each change is one request
+//! and one undo step.
 
-use cutlass_model::{Draft, SegmentId, TimeRange};
+use std::sync::Arc;
+
+use cutlass_eval::ModelMotion;
+use cutlass_model::{Draft, ModelAnimation, ModelLook, SegmentId, TimeRange};
+use cutlass_session::Request;
 
 use super::{Shell, ShellError};
 
@@ -70,7 +78,7 @@ impl Shell {
 
     /// Why a 3D model at the playhead is not in the preview, when one is
     /// not: there is no GPU to draw it, or its file is missing or was
-    /// refused. A file still being read says nothing.
+    /// refused. A file still being read is [`Self::model_loading`]'s.
     #[must_use]
     pub fn model_notice(&self) -> Option<String> {
         let draft = self.draft()?;
@@ -98,6 +106,103 @@ impl Shell {
             Some(format!("{name} is not shown: {problem}"))
         })
     }
+
+    /// That a 3D model at the playhead is still being read, while the
+    /// preview waits for it.
+    #[must_use]
+    pub fn model_loading(&self) -> Option<String> {
+        let draft = self.draft()?;
+        let at = TimeRange::new(self.sample_time().0, 1);
+        let mut reading = cutlass_eval::model_clips(draft, &at);
+        reading.retain(|clip| {
+            cutlass_eval::model_path(draft, clip)
+                .and_then(|stored| self.media_file(Some(&stored)))
+                .is_some_and(|file| cutlass_eval::model_reading(&file))
+        });
+        (!reading.is_empty()).then(|| format!("Loading {}\u{2026}", names(draft, &reading).1))
+    }
+
+    /// How the selected clip lights and plays its 3D model; `None` for a
+    /// clip that shows none.
+    #[must_use]
+    pub fn model_look(&self) -> Option<ModelLook> {
+        let draft = self.draft()?;
+        let segment = self.selected_segment()?;
+        cutlass_eval::shows_model(draft, segment).then(|| segment.model.clone().unwrap_or_default())
+    }
+
+    /// The animations in the selected model's file, in its order: none for
+    /// a file with none, and `None` while it is being read, which this
+    /// starts when nobody has.
+    #[must_use]
+    pub fn model_motions(&self) -> Option<Arc<[ModelMotion]>> {
+        let draft = self.draft()?;
+        self.model_look()?;
+        let stored = cutlass_eval::model_path(draft, self.selected()?)?;
+        cutlass_eval::model_motions(&self.media_file(Some(&stored))?)
+    }
+
+    /// Why the selected model's file does not show, when it is missing or
+    /// was refused.
+    #[must_use]
+    pub fn model_problem(&self) -> Option<String> {
+        let draft = self.draft()?;
+        self.model_look()?;
+        let stored = cutlass_eval::model_path(draft, self.selected()?)?;
+        match self.media_file(Some(&stored)) {
+            Some(file) => cutlass_eval::model_problem(&file),
+            None => Some("the file is missing".to_owned()),
+        }
+    }
+
+    /// Give the selected model `wanted`'s light, animation and shadow. What
+    /// is the same already is not asked for, so putting a setting back on
+    /// what it is makes no undo step.
+    pub fn set_model_look(&mut self, wanted: &ModelLook) -> Result<(), ShellError> {
+        let segment_id = self
+            .selected()
+            .cloned()
+            .ok_or_else(|| ShellError::Unavailable("nothing is selected".to_owned()))?;
+        self.refuse_locked(&segment_id)?;
+        let now = self.model_look().ok_or_else(|| {
+            ShellError::Unavailable("only a 3D model has these settings".to_owned())
+        })?;
+        let request = model_request(segment_id, &now, wanted);
+        request.map_or(Ok(()), |request| self.apply(request))
+    }
+}
+
+/// The request that takes the model clip `segment_id` from `now` to
+/// `wanted`, naming only what changes; `None` when nothing does.
+fn model_request(segment_id: SegmentId, now: &ModelLook, wanted: &ModelLook) -> Option<Request> {
+    // The first one by its number is the first one.
+    let played = |animation| match animation {
+        ModelAnimation::First => serde_json::Value::from(0),
+        ModelAnimation::Number(number) => number.into(),
+        ModelAnimation::Still => "none".into(),
+    };
+    let animation = Some(played(wanted.animation)).filter(|it| *it != played(now.animation));
+    let light = (now.light != wanted.light).then(|| wanted.light.clone());
+    let number = |now: f64, wanted: f64| (now != wanted).then_some(wanted);
+    let light_angle = number(now.light_angle, wanted.light_angle);
+    let light_height = number(now.light_height, wanted.light_height);
+    let repeats = (now.repeats != wanted.repeats).then_some(wanted.repeats);
+    let shadow = (now.shadow != wanted.shadow).then_some(wanted.shadow);
+    let changes = light.is_some()
+        || light_angle.is_some()
+        || light_height.is_some()
+        || animation.is_some()
+        || repeats.is_some()
+        || shadow.is_some();
+    changes.then_some(Request::SetModel {
+        segment_id,
+        light,
+        light_angle,
+        light_height,
+        animation,
+        repeats,
+        shadow,
+    })
 }
 
 #[cfg(test)]

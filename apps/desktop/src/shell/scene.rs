@@ -18,6 +18,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         let mut map = cutlass_editor::scene_map(draft, self.playhead, &sizes, view)?;
         // A camera lent from above is shown, but is not a clip here.
@@ -224,7 +225,8 @@ impl Shell {
             self.playhead_on(segment),
         )?;
         Some(ClipSpace {
-            on: clip.space.on,
+            // A 3D model stands in the scene whatever its clip says.
+            on: clip.space.on || cutlass_eval::shows_model(draft, segment),
             z: clip.space.z,
             tilt: clip.space.rotation_x,
             turn: clip.space.rotation_y,
@@ -430,7 +432,10 @@ impl Shell {
     fn stored_space(&self, segment_id: &SegmentId) -> Result<cutlass_model::Space, ShellError> {
         let draft = self.session_draft()?;
         let (segment, _) = super::locate(draft, segment_id).ok_or(ShellError::NoProject)?;
-        Ok(segment.clip.space.clone())
+        Ok(cutlass_model::Space {
+            on: segment.clip.space.on || cutlass_eval::shows_model(draft, segment),
+            ..segment.clip.space.clone()
+        })
     }
 }
 

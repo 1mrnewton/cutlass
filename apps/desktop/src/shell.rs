@@ -5099,6 +5099,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         let covers = cutlass_editor::camera_covers(before, draft, &sizes);
         if covers.is_empty() {
@@ -6129,6 +6130,7 @@ impl Shell {
     }
 
     /// The selected clip is a video or a composition, so Crop can inset it.
+    /// A 3D model has no edges to crop.
     #[must_use]
     pub fn crop_enabled(&self) -> bool {
         let Some(draft) = self.draft() else {
@@ -6137,7 +6139,7 @@ impl Shell {
         let Some(segment) = self.selected_segment() else {
             return false;
         };
-        stored_crop(draft, segment).is_some()
+        stored_crop(draft, segment).is_some() && !cutlass_eval::shows_model(draft, segment)
     }
 
     /// The selected picture is keeping less than the whole frame.
@@ -6989,10 +6991,11 @@ impl Shell {
         self.apply(request)
     }
 
-    /// The selected clip is a video, so Split scenes can cut it.
+    /// The selected clip is a video, so Split scenes can cut it. A 3D model
+    /// has no scenes.
     #[must_use]
     pub fn split_scenes_enabled(&self) -> bool {
-        self.selected_video().is_some()
+        self.selected_video().is_some_and(|video| !video.is_model())
     }
 
     /// Cut the selected video where its picture changes. One undo restores
@@ -7237,6 +7240,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         let (x, y) = cutlass_editor::stage_align(draft, &segment_id, self.playhead, &sizes, align)
             .ok_or_else(|| ShellError::Unavailable("the clip has no size to align".to_owned()))?;
@@ -7253,6 +7257,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         cutlass_editor::stage_pick(draft, self.playhead, (x, y), &sizes)
     }
@@ -7290,6 +7295,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         cutlass_editor::stage_box(draft, segment_id, self.playhead, &sizes)
     }
@@ -7305,6 +7311,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         let gesture = cutlass_editor::stage_gesture(draft, segment_id, self.playhead, &sizes)
             .ok_or_else(|| {
@@ -7389,6 +7396,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         cutlass_editor::clip_animations(draft, segment_id, &sizes)
     }
@@ -7932,7 +7940,8 @@ impl Shell {
     }
 
     /// The other picture clips the selected one can match, by name, in
-    /// timeline order.
+    /// timeline order. A 3D model is measured by nothing here, so it is not
+    /// one.
     pub fn match_choices(&self) -> Vec<(SegmentId, String)> {
         let Some(selected) = self.selected().cloned() else {
             return Vec::new();
@@ -7954,7 +7963,7 @@ impl Shell {
             .filter(|(_, segment)| {
                 matches!(
                     draft.materials.get(segment.material_id.as_str()),
-                    Some(MaterialRef::Video(_))
+                    Some(MaterialRef::Video(video)) if !video.is_model()
                 )
             })
             .map(|(_, segment)| {
@@ -8147,7 +8156,7 @@ impl Shell {
     /// The selected clip is a picture or a sound, so its fade can change.
     #[must_use]
     pub fn fade_enabled(&self) -> bool {
-        self.reverse_enabled()
+        self.reverse_enabled() && self.model_look().is_none()
     }
 
     /// Fade the selected clip in. `seconds` is the duration, and the fade-out
@@ -10937,16 +10946,30 @@ struct StageLive {
     guides: cutlass_editor::StageGuides,
 }
 
-/// Title sizes from the installed faces, for the shared stage rules.
+/// Title sizes from the installed faces and the bodies of the 3D models
+/// that are read, for the shared stage rules.
 struct FaceSizes<'a> {
     draft: &'a Draft,
     fonts: &'a dyn cutlass_eval::Fonts,
+    /// The project folder the models' files are in.
+    root: Option<&'a Path>,
 }
 
 impl cutlass_editor::TextSizes for FaceSizes<'_> {
     fn text_size(&self, segment: &Segment, time: Micros) -> Option<(f64, f64)> {
         let (width, height) = cutlass_eval::text_size_at(self.draft, self.fonts, segment, time)?;
         Some((f64::from(width), f64::from(height)))
+    }
+
+    fn model_body(&self, segment: &Segment, time: Micros) -> Option<cutlass_editor::ModelBody> {
+        let Some(MaterialRef::Video(video)) =
+            self.draft.materials.get(segment.material_id.as_str())
+        else {
+            return None;
+        };
+        let file = media_file(self.root, Some(&video.path))?;
+        let [low, high] = cutlass_eval::model_fills(self.draft, segment, time, &file)?;
+        Some(cutlass_editor::ModelBody { low, high })
     }
 }
 
@@ -10959,6 +10982,8 @@ pub(crate) fn camera_follow_up(faces: crate::face::Faces) -> cutlass_agent::Foll
         let sizes = FaceSizes {
             draft: after,
             fonts: &*face,
+            // A model is no backdrop, so none is asked for.
+            root: None,
         };
         cutlass_editor::camera_covers(&cutlass_editor::camera_shots(before), after, &sizes)
     })

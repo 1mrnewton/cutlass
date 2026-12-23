@@ -7,12 +7,13 @@
 ; folder.
 ;
 ; Defines from the script: VERSION, ARCH (x86_64 or aarch64, the processor
-; cutlass.exe is built for), SOURCE (the folder holding cutlass.exe and
-; cutlass.ico), OUTFILE.
+; cutlass.exe is built for), SOURCE (the folder holding cutlass.exe,
+; cutlass.ico, models and models.nsh, the script's DeleteModels), OUTFILE.
 
 Unicode true
 !include LogicLib.nsh
 !include x64.nsh
+!include "${SOURCE}\models.nsh"
 SetCompressor /SOLID lzma
 RequestExecutionLevel user
 
@@ -115,8 +116,9 @@ Section "Cutlass"
   Delete "$INSTDIR\cutlass.old*.exe"
   File "${SOURCE}\cutlass.ico"
   ; The models the app carries, as scripts/bundled_models.py lays them out.
-  ; An update replaces them whole.
-  RMDir /r "$INSTDIR\models"
+  ; An update replaces them. Only files Cutlass wrote are deleted, by name:
+  ; the folder picked may hold a models folder of the person's own.
+  !insertmacro DeleteModels
   File /r "${SOURCE}\models"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -163,7 +165,7 @@ Section "Uninstall"
   Delete "$INSTDIR\cutlass.old*.exe"
   Delete "$INSTDIR\cutlass.new.exe"
   Delete "$INSTDIR\cutlass.ico"
-  RMDir /r "$INSTDIR\models"
+  !insertmacro DeleteModels
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL}"

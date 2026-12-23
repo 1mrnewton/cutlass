@@ -53,6 +53,30 @@ def arch(binary: Path) -> str:
     return MACHINES[machine]
 
 
+# Model files that only earlier versions carried, as `folder/file`. One taken
+# out of `bundled_models.py` goes here, so that an update still removes it.
+FORMER_MODELS: tuple[str, ...] = ()
+
+
+def delete_models(models: Path) -> str:
+    """The `DeleteModels` macro for the installer: it deletes the files under
+    `models` and `FORMER_MODELS` by name, then the folders they leave empty.
+    A folder someone else put a file in stays, with that file."""
+    names = sorted({path.relative_to(models).as_posix() for path in models.rglob("*") if path.is_file()}
+                   | set(FORMER_MODELS))
+    for name in names:
+        # A quote or a $ would mean something else to NSIS.
+        if not all(letter.isascii() and (letter.isalnum() or letter in "/._-") for letter in name):
+            raise SystemExit(f"the model file {name} has a name the installer cannot take")
+    folders = {parent.as_posix() for name in names for parent in Path(name).parents} - {"."}
+    inside = [f'Delete "$INSTDIR\\models\\{name}"'.replace("/", "\\") for name in names]
+    # The deepest first. RMDir without /r takes only an empty folder.
+    inside += [f'RMDir "$INSTDIR\\models\\{name}"'.replace("/", "\\")
+               for name in sorted(folders, key=lambda name: (-name.count("/"), name))]
+    inside.append('RMDir "$INSTDIR\\models"')
+    return "\n".join(["!macro DeleteModels", *(f"  {line}" for line in inside), "!macroend", ""])
+
+
 def sign(path: Path) -> None:
     cert = os.environ.get("SIGNTOOL_CERT")
     if not cert:
@@ -82,6 +106,7 @@ def main() -> None:
         shutil.copy2(binary, stage / "cutlass.exe")
         shutil.copy2(ROOT / "apps" / "desktop" / "icons" / "windows.ico", stage / "cutlass.ico")
         bundled_models.make(stage / "models")
+        (stage / "models.nsh").write_text(delete_models(stage / "models"))
         sign(stage / "cutlass.exe")
         subprocess.run(
             [tool, "-V2", f"-DVERSION={version()}", f"-DARCH={built_for}", f"-DSOURCE={stage}",

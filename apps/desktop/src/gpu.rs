@@ -40,6 +40,8 @@ pub(crate) struct Preview {
     egui: Arc<RwLock<egui_wgpu::Renderer>>,
     canvas: Option<(Canvas, egui::TextureId)>,
     drawn: Option<Drawn>,
+    /// The draft whose picture is on the canvas.
+    draft: Option<String>,
     /// The layers on the canvas. Their pictures are shared with the clip
     /// caches, so a frame that brings the same ones is not drawn again.
     frame: Option<FrameLayers>,
@@ -56,6 +58,7 @@ impl Preview {
             egui: Arc::clone(&state.renderer),
             canvas: None,
             drawn: None,
+            draft: None,
             frame: None,
             effect_live: None,
             effect_still: None,
@@ -144,6 +147,13 @@ impl Preview {
         Some((*id, [width, height]))
     }
 
+    /// [`Self::current`] when it is a picture of `draft`.
+    pub(crate) fn current_of(&self, draft: &str) -> Option<(egui::TextureId, [u32; 2])> {
+        (self.draft.as_deref() == Some(draft))
+            .then(|| self.current())
+            .flatten()
+    }
+
     /// Draw the next frame even when its key matches, because what is on
     /// the canvas is not the picture that key asks for yet.
     pub(crate) fn forget(&mut self) {
@@ -197,6 +207,7 @@ impl Preview {
                 ),
             };
             self.canvas = Some((canvas, id));
+            self.draft = None;
             self.frame = None;
         }
         self.drawn = None;
@@ -211,6 +222,7 @@ impl Preview {
             self.renderer.draw_frame_scaled(canvas, &frame)?;
             self.frame = Some(frame);
         }
+        self.draft = Some(key.draft.clone());
         self.drawn = Some(key);
         Ok((*id, [size.0, size.1]))
     }

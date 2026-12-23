@@ -46,6 +46,8 @@ use cutlass_storage::Home;
 use cutlass_store::{Folder, Hold, StoreError};
 use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption_requests};
 
+#[cfg(test)]
+mod angle_tests;
 mod assistant;
 mod beats;
 mod bundled;
@@ -3028,6 +3030,7 @@ impl Shell {
             self.reveal_playhead();
             return;
         }
+        self.keep_sound();
         let gain_db = self.play_gain_db();
         let Some(session) = self.session.as_ref() else {
             self.playing = false;
@@ -3054,6 +3057,24 @@ impl Shell {
         }
         self.preroll();
         self.reveal_playhead();
+    }
+
+    /// When the draft was changed while playing in a way that cannot be
+    /// heard, as by switching the camera a multi-camera clip shows, tell
+    /// playback so, and its sound runs on instead of starting over. Every
+    /// way to edit comes through here: the window, undo and the assistant.
+    fn keep_sound(&mut self) {
+        let (Some(playing), Some(session)) = (self.transport.playing(), self.session.as_ref())
+        else {
+            return;
+        };
+        let (from, to) = (playing.revision, session.revision());
+        if from != to
+            && cutlass_eval::sounds_same(&playing.draft, session.draft())
+            && self.transport.adopt(from, session.draft(), to)
+        {
+            self.play_gain.carry(from, to);
+        }
     }
 
     #[cfg(test)]
@@ -3133,6 +3154,10 @@ impl Shell {
         let mut device = SoftwareDevice::new();
         let mut cache = preview_cache.borrow_mut();
         cache.set_patient(false);
+        // A camera just switched to is waited for with this project's
+        // picture on the canvas, or, when there is none yet, without.
+        let held = gpu.current_of(&key.draft);
+        cache.set_holding(held.is_some());
         let layers = cache
             .layers(
                 session,
@@ -3144,7 +3169,14 @@ impl Shell {
             )
             .map_err(|error| ShellError::Eval(error.to_string()))?;
         let stale = cache.take_stale();
+        let missing = cache.take_missing();
         drop(cache);
+        // The camera has no picture yet: the one before stays, playing or
+        // not, and the next repaint asks again.
+        if missing && let Some(held) = held {
+            self.preview_stale = true;
+            return Ok(Some(held));
+        }
         // A seek keeps the whole frame that was on the canvas until every
         // clip has the asked picture, so no clip shows a picture from
         // another time on the way. Playing and dragging show it moving.

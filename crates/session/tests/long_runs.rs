@@ -1004,3 +1004,50 @@ fn putting_materials_back_is_not_read_from_json_and_replaces_nothing() {
     );
     assert_eq!(session.draft(), &before);
 }
+
+/// Each material was found by copying the whole library, twice.
+#[test]
+fn ungrouping_many_clips_takes_no_longer_than_making_them_one() {
+    let mut draft = Draft::empty("D");
+    let count = 1_200;
+    for n in 0..count {
+        let id = format!("m{n}");
+        let mut film = MaterialVideo::new(id.as_str());
+        film.kind = "video".to_owned();
+        film.duration = Micros(1_000_000);
+        draft.materials.videos.push(film);
+        let mut clip = Segment::new(
+            format!("s{n}").as_str(),
+            id.as_str(),
+            TimeRange::new(n * 100_000, 100_000),
+        );
+        clip.source_range = Some(TimeRange::new(0, 100_000));
+        draft.tracks[0].segments.push(clip);
+    }
+    let mut session = Session::open(draft);
+    let all = (0..count)
+        .map(|n| format!("s{n}").as_str().into())
+        .collect();
+    let started = std::time::Instant::now();
+    apply(
+        &mut session,
+        &[Request::CreateCompound {
+            segment_ids: all,
+            segment_id: "nest".into(),
+            material_id: "inside".into(),
+        }],
+    )
+    .unwrap();
+    let made = started.elapsed();
+    let started = std::time::Instant::now();
+    let ungroup = Request::Ungroup {
+        segment_id: "nest".into(),
+    };
+    apply(&mut session, &[ungroup]).unwrap();
+    let ungrouped = started.elapsed();
+    assert_eq!(session.draft().tracks[0].segments.len(), count as usize);
+    assert!(
+        ungrouped < made * 8 + std::time::Duration::from_millis(500),
+        "{ungrouped:?} to ungroup, {made:?} to group"
+    );
+}

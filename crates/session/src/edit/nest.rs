@@ -9,8 +9,8 @@
 use std::collections::BTreeSet;
 
 use cutlass_model::{
-    Draft, MaterialDraft, MaterialId, MaterialRef, Materials, Micros, Segment, SegmentId,
-    TimeRange, Track, TrackFlag, TrackId, TrackType,
+    Draft, MaterialDraft, MaterialId, MaterialRef, Micros, Segment, SegmentId, TimeRange, Track,
+    TrackFlag, TrackId, TrackType,
 };
 
 use super::linkage::drop_pairs_where;
@@ -416,7 +416,7 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         if draft.materials.get(id).is_none() {
             continue;
         }
-        if one_material(&draft.materials, id) == one_material(&materials, id) {
+        if draft.materials.get(id) == materials.get(id) {
             materials.remove(id);
             continue;
         }
@@ -603,13 +603,6 @@ pub fn set_inside(
         }
     }
     Ok(())
-}
-
-/// The material `id` alone, written out, to compare two pools' copies.
-fn one_material(materials: &Materials, id: &str) -> Option<serde_json::Value> {
-    let mut one = materials.clone();
-    one.retain(|other| other == id);
-    serde_json::to_value(one).ok()
 }
 
 #[cfg(test)]
@@ -1085,6 +1078,9 @@ mod tests {
             .find(|track| track.kind == TrackType::Sticker)
             .unwrap();
         assert_eq!(ids(sticker), ids(&before.tracks[0]));
+        // Over it still, not hidden behind it.
+        assert_eq!(draft.tracks[0].kind, TrackType::Sticker);
+        assert!(draft.tracks[1].is_main());
     }
 
     #[test]

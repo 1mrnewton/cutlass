@@ -1,10 +1,15 @@
-//! The timeline strip's rows, scroll and drop spots, one object for each
+//! The timeline strip's rows, scroll and held clip, one object for each
 //! open strip.
+
+mod held;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cutlass_ffi::{Micros, PhoneClip, PhoneLane, SegmentId, TrackId, TrackType};
 
+pub use held::{Dropped, HeldLook, HeldStart, StripGrab, StripTick};
+
+use crate::snap::DragSnap;
 use crate::{Clip, Lane, LaneKind, RowGroup, lane_record};
 
 /// A row the strip draws: one lane, or every lane of a group on one line.
@@ -108,19 +113,25 @@ impl StripTouch {
 
     /// The rows for `lanes` with `focus` in focus, after an edit. A focus no
     /// lane holds draws as none.
+    ///
+    /// A drag goes on, but not once its clip has gone or its lane is locked:
+    /// `look` is then nil. When the lanes differ it loses its snapping, so
+    /// ask for that again and give it with the same number.
     pub fn set_lanes(&self, lanes: Vec<Lane>, focus: Option<RowGroup>) -> StripRows {
         let lanes = lanes.into_iter().map(phone_lane).collect();
         strip_rows(self.strip().set_lanes(lanes, focus.map(Into::into)))
     }
 
-    /// The rows for the same lanes with `focus` in focus.
+    /// The rows for the same lanes with `focus` in focus. While a clip is
+    /// held to move, and until it has landed, the focus stays as it was.
     pub fn set_focus(&self, focus: Option<RowGroup>) -> StripRows {
         strip_rows(self.strip().set_focus(focus.map(Into::into)))
     }
 
     /// The focus once `clip_id` is selected: nil with no clip or one no lane
     /// holds, kept for a main clip, and the clip's own group otherwise. The
-    /// rows follow once `set_focus` is given it.
+    /// rows follow once `set_focus` is given it. While a clip is held to
+    /// move, and until it has landed, it is the focus there is.
     pub fn focus_after(&self, clip_id: Option<String>) -> Option<RowGroup> {
         let clip = clip_id.map(SegmentId::new);
         self.strip().focus_after(clip.as_ref()).map(Into::into)
@@ -138,17 +149,74 @@ impl StripTouch {
         self.strip().scroll_to(y)
     }
 
+    /// A finger took hold of `clip_id` with the playhead at `playhead_us`.
+    /// Nil, and nothing is held, when the clip has gone, is locked, or is on
+    /// main and would be moved. Otherwise ask `Editor.drag_snap` for its
+    /// snapping, off the main thread, and pass that to `give_snap`.
+    pub fn begin(&self, clip_id: String, grab: StripGrab, playhead_us: i64) -> Option<HeldStart> {
+        self.strip()
+            .begin(&SegmentId::new(clip_id), grab.into(), Micros(playhead_us))
+            .map(Into::into)
+    }
+
+    /// The snapping asked for when drag `drag` began. Nil, and it is not
+    /// used, when that drag is over.
+    pub fn give_snap(&self, drag: u64, snap: Arc<DragSnap>, playhead_us: i64) -> Option<HeldLook> {
+        self.strip()
+            .give_snap(drag, Arc::clone(&snap.snap), Micros(playhead_us))
+            .map(Into::into)
+    }
+
+    /// The finger has gone `dx` right and `dy` down since it took the clip,
+    /// and is `x` into the strip. Nil when no clip is held.
+    pub fn drag(&self, dx: f64, dy: f64, x: f64, playhead_us: i64) -> Option<HeldLook> {
+        self.strip()
+            .drag(dx, dy, x, Micros(playhead_us))
+            .map(Into::into)
+    }
+
+    /// How the held clip shows when the playhead moved and the finger did
+    /// not. After `drop_held` it stays as it was left, until `landed`. Nil
+    /// when no clip is held.
+    pub fn look(&self, playhead_us: i64) -> Option<HeldLook> {
+        self.strip().look(Micros(playhead_us)).map(Into::into)
+    }
+
+    /// `seconds` have gone by since the last frame of sliding time. Seek to
+    /// `seek_us`, then ask `look` with the playhead that leaves.
+    pub fn tick(&self, seconds: f64, playhead_us: i64) -> StripTick {
+        self.strip().tick(seconds, Micros(playhead_us)).into()
+    }
+
+    /// The finger lifted after going `dx` right and `dy` down: what to
+    /// record. After anything but `Nothing`, call `landed` once the project
+    /// is read back, refused or not.
+    pub fn drop_held(&self, dx: f64, dy: f64, playhead_us: i64) -> Dropped {
+        self.strip().drop_held(dx, dy, Micros(playhead_us)).into()
+    }
+
+    /// The system took the touch away: the clip goes back and nothing is
+    /// recorded. A clip already let go still waits for `landed`.
+    pub fn cancel(&self) {
+        self.strip().cancel();
+    }
+
+    /// What drag `drag` recorded was read back, so its clip rests again.
+    /// False, and nothing changes, when that drag is not the one waited for.
+    ///
+    /// The rows were kept while a clip was held to move. After this or
+    /// `cancel`, set the focus to what `focus_after` gives.
+    pub fn landed(&self, drag: u64) -> bool {
+        self.strip().landed(drag)
+    }
+
     /// Where `clip_id`, taken from drawn row `from_row` and dragged down by
     /// `dy`, goes when it is let go.
     ///
     /// For the phones' own drag code, until holding a clip moves here too.
     pub fn drop_spot(&self, clip_id: String, from_row: u32, dy: f64) -> DropSpot {
         let clip = SegmentId::new(clip_id);
-        let spot = self.strip().drop_spot(&clip, place(from_row), dy);
-        DropSpot {
-            row: count(spot.row),
-            between: spot.between,
-        }
+        self.strip().drop_spot(&clip, place(from_row), dy).into()
     }
 
     /// The middle of the gap where a new lane at `lane` for `clip_id` opens,
@@ -157,6 +225,15 @@ impl StripTouch {
     /// For the phones' own drag code, until holding a clip moves here too.
     pub fn gap_y(&self, clip_id: String, lane: u32) -> f64 {
         self.strip().gap_y(&SegmentId::new(clip_id), place(lane))
+    }
+}
+
+impl From<cutlass_ffi::DropSpot> for DropSpot {
+    fn from(spot: cutlass_ffi::DropSpot) -> Self {
+        Self {
+            row: count(spot.row),
+            between: spot.between,
+        }
     }
 }
 
@@ -255,6 +332,8 @@ fn phone_clip(clip: Clip) -> PhoneClip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod held;
 
     fn clip(id: &str, start_us: i64, duration_us: i64) -> Clip {
         Clip {

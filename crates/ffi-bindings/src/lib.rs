@@ -3923,10 +3923,10 @@ mod tests {
         list_projects, list_templates, rename_project, save_as_template, start, use_template,
     };
 
-    struct Temp(PathBuf);
+    pub(crate) struct Temp(PathBuf);
 
     impl Temp {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let path =
@@ -3950,7 +3950,7 @@ mod tests {
                 .to_string()
         }
 
-        fn open(&self) -> Arc<Editor> {
+        pub(crate) fn open(&self) -> Arc<Editor> {
             Editor::open(self.root(), self.bundle(), self.project()).unwrap()
         }
     }

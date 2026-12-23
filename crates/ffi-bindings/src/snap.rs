@@ -1,5 +1,7 @@
 //! Live snapping for the phones' timeline drags.
 
+use std::sync::Arc;
+
 use cutlass_ffi::{Micros, SegmentId};
 
 use crate::{Editor, EditorError};
@@ -14,10 +16,11 @@ pub struct SnapLook {
 }
 
 /// One drag's snapping, taken when the drag starts. Asking it does not wait
-/// on the editor, so a phone asks on every finger move.
+/// on the editor, so a phone asks on every finger move, or gives it to its
+/// [`StripTouch`](crate::strip_touch::StripTouch).
 #[derive(uniffi::Object)]
 pub struct DragSnap {
-    snap: cutlass_ffi::DragSnap,
+    pub(crate) snap: Arc<cutlass_ffi::DragSnap>,
 }
 
 #[uniffi::export]
@@ -44,10 +47,12 @@ impl Editor {
         clip_id: String,
         edge: Option<bool>,
         snap_us: i64,
-    ) -> Result<std::sync::Arc<DragSnap>, EditorError> {
+    ) -> Result<Arc<DragSnap>, EditorError> {
         let snap = self
             .run(move |host| host.drag_snap(&SegmentId::new(clip_id), edge, Micros(snap_us)))?
             .map_err(EditorError::from)?;
-        Ok(std::sync::Arc::new(DragSnap { snap }))
+        Ok(Arc::new(DragSnap {
+            snap: Arc::new(snap),
+        }))
     }
 }

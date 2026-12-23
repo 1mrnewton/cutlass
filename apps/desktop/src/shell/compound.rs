@@ -180,24 +180,53 @@ impl Shell {
     }
 
     /// Leave the open compound clip. What changed inside is stored on it as
-    /// one undo step, and the compound clip is selected again.
+    /// one undo step, and the compound clip is selected again. When the
+    /// inside cannot be stored the window stays in it, with every edit of
+    /// the visit and its undo steps: they are nowhere else yet.
     pub fn close_compound(&mut self) -> Result<(), ShellError> {
         let outer = self
             .outer
             .pop()
             .ok_or_else(|| ShellError::Unavailable("no compound clip is open".to_owned()))?;
-        let inner = self.session.take().ok_or(ShellError::NoProject)?;
+        let Some(inner) = self.session.take() else {
+            self.outer.push(outer);
+            return Err(ShellError::NoProject);
+        };
         let inside = inner.draft().clone();
-        self.session = Some(outer.session);
-        self.saved = outer.saved;
-        self.swapped(outer.playhead);
-        if inside != outer.opened {
-            self.apply(Request::SetInside {
-                material_id: outer.material_id,
+        let (inner_saved, inner_playhead) = (self.saved, self.playhead);
+        let Outer {
+            session,
+            segment_id,
+            material_id,
+            opened,
+            playhead,
+            saved,
+        } = outer;
+        self.session = Some(session);
+        self.saved = saved;
+        self.swapped(playhead);
+        if inside != opened
+            && let Err(error) = self.apply(Request::SetInside {
+                material_id: material_id.clone(),
                 inside: Box::new(inside),
-            })?;
+            })
+        {
+            if let Some(session) = self.session.take() {
+                self.outer.push(Outer {
+                    session,
+                    segment_id,
+                    material_id,
+                    opened,
+                    playhead,
+                    saved,
+                });
+            }
+            self.session = Some(inner);
+            self.saved = inner_saved;
+            self.swapped(inner_playhead);
+            return Err(error);
         }
-        self.select(Some(outer.segment_id));
+        self.select(Some(segment_id));
         Ok(())
     }
 
@@ -534,6 +563,112 @@ mod tests {
                 .tracks
                 .iter()
                 .all(|track| { track.id.as_str() != cutlass_model::LENT_CAMERA_ROW })
+        );
+    }
+
+    /// An inside emptied to be built again, or cut shorter than where its
+    /// trimmed clip starts, was refused on the way out: every save failed
+    /// with "no project is open", and Back dropped the visit's edits.
+    #[test]
+    fn an_emptied_or_shortened_inside_still_saves_and_goes_back_with_its_edits() {
+        let temp = Temp::new();
+        let mut desktop = project(&temp);
+        desktop.select(Some(SegmentId::new("a")));
+        desktop.toggle_selected(SegmentId::new("b"));
+        desktop.create_compound().unwrap();
+        let compound = desktop.selected().cloned().unwrap();
+        let material_of = |draft: &Draft| draft.tracks[0].segments[0].material_id.clone();
+        let inside_clips = |draft: &Draft| {
+            let Some(MaterialRef::Draft(material)) =
+                draft.materials.get(material_of(draft).as_str())
+            else {
+                panic!("the project lost its compound clip");
+            };
+            material.draft.as_ref().unwrap().tracks[0].segments.len()
+        };
+        // Cut the compound clip to start 3 s into its inside, then cut
+        // the inside to 2 s: it no longer reaches where the clip starts.
+        desktop
+            .apply(cutlass_session::Request::Trim {
+                segment_id: compound.clone(),
+                edge: cutlass_session::TrimEdge::Start,
+                time: Micros(3_000_000),
+            })
+            .unwrap();
+        let trimmed = desktop.draft().unwrap().tracks[0].segments[0].clone();
+        assert_eq!(
+            trimmed.source_range,
+            Some(TimeRange::new(3_000_000, 1_000_000))
+        );
+        desktop.select(Some(compound.clone()));
+        desktop.open_compound().unwrap();
+        desktop.select(Some(SegmentId::new("b")));
+        desktop.remove_selected().unwrap();
+        desktop.save().unwrap();
+        assert!(!desktop.unsaved());
+        let saved = cutlass_store::open(&temp.path).unwrap().folder.draft;
+        assert_eq!(inside_clips(&saved), 1);
+        // Then everything: an empty inside, to build again.
+        desktop.select(Some(SegmentId::new("a")));
+        desktop.remove_selected().unwrap();
+        assert!(ids(&desktop).is_empty());
+        desktop.save().unwrap();
+        let saved = cutlass_store::open(&temp.path).unwrap().folder.draft;
+        assert_eq!(inside_clips(&saved), 0);
+        desktop.close_compound().unwrap();
+        assert_eq!(desktop.compound_depth(), 0);
+        assert_eq!(desktop.selected(), Some(&compound));
+        let draft = desktop.draft().unwrap();
+        assert_eq!(inside_clips(draft), 0);
+        // The clip keeps its place and its cut, with nothing to play.
+        assert_eq!(draft.tracks[0].segments[0], trimmed);
+        // Back is one undo step, and the inside is whole again.
+        desktop.undo().unwrap();
+        assert_eq!(inside_clips(desktop.draft().unwrap()), 2);
+        desktop.redo().unwrap();
+        desktop.save().unwrap();
+        drop(desktop);
+        // The saved project opens, and the emptied clip mixes as silence.
+        let mut reopened = shell();
+        reopened.open_folder(&temp.path).unwrap();
+        assert_eq!(inside_clips(reopened.draft().unwrap()), 0);
+        assert_eq!(reopened.draft().unwrap().tracks[0].segments[0], trimmed);
+        reopened.measure_mix(None, None).unwrap();
+    }
+
+    /// Back stores the inside on the project. When that is refused, the
+    /// window stays inside with the visit's edits and their undo steps.
+    #[test]
+    fn a_way_back_that_cannot_store_the_inside_keeps_the_visit() {
+        let temp = Temp::new();
+        let mut desktop = project(&temp);
+        desktop.select(Some(SegmentId::new("a")));
+        desktop.toggle_selected(SegmentId::new("b"));
+        desktop.create_compound().unwrap();
+        let compound = desktop.selected().cloned().unwrap();
+        desktop.open_compound().unwrap();
+        desktop.select(Some(SegmentId::new("b")));
+        desktop.remove_selected().unwrap();
+        desktop.seek(Micros(1_000_000));
+        // The project no longer has the material the inside belongs to.
+        let material = std::mem::replace(&mut desktop.outer[0].material_id, "gone".into());
+        assert!(desktop.close_compound().is_err());
+        assert_eq!(desktop.compound_depth(), 1);
+        assert_eq!(ids(&desktop), ["a"]);
+        assert_eq!(desktop.playhead(), Micros(1_000_000));
+        assert!(desktop.unsaved());
+        desktop.undo().unwrap();
+        assert_eq!(ids(&desktop), ["a", "b"]);
+        desktop.redo().unwrap();
+        desktop.outer[0].material_id = material;
+        desktop.close_compound().unwrap();
+        assert_eq!(desktop.compound_depth(), 0);
+        assert_eq!(desktop.selected(), Some(&compound));
+        assert_eq!(
+            desktop.draft().unwrap().tracks[0].segments[0]
+                .target
+                .duration,
+            Micros(2_000_000)
         );
     }
 

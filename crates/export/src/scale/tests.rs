@@ -58,7 +58,8 @@ fn a_picture_that_is_not_its_size_or_has_no_edge_is_refused() {
 }
 
 /// The time of one 1080p frame drawn at 4K. The plain scaler averages each
-/// of the eight million pixels; a repeated row is only a copy.
+/// of the eight million pixels; a repeated row is only a copy. On one
+/// thread, so that more cores do not hide the difference.
 #[test]
 fn growing_a_frame_takes_well_under_the_plain_scalers_time() {
     let src = noise(1920, 1080);
@@ -73,7 +74,11 @@ fn growing_a_frame_takes_well_under_the_plain_scalers_time() {
             .unwrap()
     };
     let before = fastest(&|| plain(1920, 1080, &src, 3840, 2160).unwrap());
-    let now = fastest(&|| scale_rgba(1920, 1080, &src, 3840, 2160).unwrap());
+    let one = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let now = one.install(|| fastest(&|| scale_rgba(1920, 1080, &src, 3840, 2160).unwrap()));
     assert!(now * 2 < before, "{now:?} against {before:?}");
 }
 

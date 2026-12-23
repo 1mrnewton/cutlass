@@ -1224,7 +1224,8 @@ pub fn effect_stack(
 #[must_use]
 pub fn recipe_effect_clips(draft: &Draft, range: &TimeRange) -> Vec<SegmentId> {
     let mut clips = Vec::new();
-    recipe_clips_in(draft, Some(range), &[], &mut clips);
+    let mut left = crate::nest::MAX_WALKED_COMPOUNDS;
+    recipe_clips_in(draft, Some(range), &[], &mut left, &mut clips);
     clips
 }
 
@@ -1232,6 +1233,7 @@ fn recipe_clips_in(
     draft: &Draft,
     range: Option<&TimeRange>,
     ancestors: &[DraftId],
+    left: &mut u32,
     clips: &mut Vec<SegmentId>,
 ) {
     let shown = draft
@@ -1251,9 +1253,10 @@ fn recipe_clips_in(
                 };
                 if segment.source_range.is_some()
                     && !crate::nest::skips_child(draft, child, ancestors)
+                    && crate::nest::take(left)
                 {
                     let chain = crate::nest::descend(ancestors, &draft.id);
-                    recipe_clips_in(child, None, &chain, clips);
+                    recipe_clips_in(child, None, &chain, left, clips);
                 }
             }
             Some(MaterialRef::Effect(_) | MaterialRef::VideoEffect(_) | MaterialRef::Plugin(_)) => {

@@ -25,6 +25,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use cutlass_codec::access::{ColorPrimaries, ColorRange, PixelFormat, Transfer};
 use cutlass_color::{Matrix, Signal, SignalCurve};
@@ -196,6 +197,9 @@ pub struct OpenClips {
     faces: HashMap<SegmentId, Arc<crate::retouch::Faced>>,
     /// Photos with their own work done, shared with the compounds' clips.
     worked: Arc<WorkedPhotos>,
+    /// Compounds this frame may still place, shared with the compounds'
+    /// clips.
+    compounds_left: Arc<AtomicU32>,
     /// These are a compound's clips: its parent's revisions are the ones
     /// `worked` follows.
     nested: bool,
@@ -229,6 +233,7 @@ impl OpenClips {
             reframes: HashMap::new(),
             faces: HashMap::new(),
             worked: Arc::default(),
+            compounds_left: Arc::new(AtomicU32::new(crate::nest::MAX_PLACED_COMPOUNDS)),
             nested: false,
             finder: None,
         }
@@ -517,6 +522,21 @@ impl OpenClips {
         }
     }
 
+    /// A new frame of the whole project: its compounds are counted anew.
+    pub(crate) fn start_frame(&self) {
+        self.compounds_left
+            .store(crate::nest::MAX_PLACED_COMPOUNDS, Ordering::Relaxed);
+    }
+
+    /// Count one more compound placed, and whether it may be.
+    pub(crate) fn place_compound(&self) -> bool {
+        self.compounds_left
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+    }
+
     /// Open files for the compound segment `id`.
     ///
     /// Each compound keeps its own child files. A second segment that stores
@@ -526,6 +546,7 @@ impl OpenClips {
         let patient = self.patient;
         let still_edge = self.still_edge;
         let worked = Arc::clone(&self.worked);
+        let compounds_left = Arc::clone(&self.compounds_left);
         if !self.nests.contains_key(id)
             && let Some(kept) = self.kept_nests.remove(id)
         {
@@ -541,6 +562,7 @@ impl OpenClips {
         child.set_still_edge(still_edge);
         child.nested = true;
         child.worked = worked;
+        child.compounds_left = compounds_left;
         child
     }
 

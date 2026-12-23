@@ -45,6 +45,19 @@ fn plain() -> Draft {
 }
 
 #[test]
+fn compounds_played_over_and_over_inside_each_other_are_not_listed_without_end() {
+    use crate::nest::tests::thrice;
+
+    assert_eq!(nested_clips(&thrice(5), None).len(), 243);
+    // 3.4 billion clips, if all were listed.
+    let deep = thrice(20);
+    let clips = nested_clips(&deep, None);
+    assert!(!clips.is_empty() && clips.len() <= MAX_WALKED_COMPOUNDS as usize);
+    let shown = crate::recipe_effect_clips(&deep, &TimeRange::new(0, 1_000));
+    assert!(shown.is_empty());
+}
+
+#[test]
 fn a_clip_in_groups_is_listed_with_its_own_draft() {
     let draft = grouped(grouped(plain(), "one"), "two");
     let clips = nested_clips(&draft, None);

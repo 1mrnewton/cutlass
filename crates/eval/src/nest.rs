@@ -5,7 +5,7 @@
 //! child's canvas. The parent then places that picture with the compound
 //! clip. A crop quad on the compound material is sampled from that picture
 //! first. An all-zero quad keeps the child picture. A cycle, a chain past
-//! [`MAX_COMPOUND_DEPTH`], or a material with
+//! [`MAX_COMPOUND_DEPTH`], one past [`MAX_PLACED_COMPOUNDS`], or a material with
 //! no inlined draft contributes no picture. A file path on the material is
 //! not opened, and `precompile_combination` does not replace the draft.
 //! A flat compound whose child has no camera row of its own is seen by the
@@ -37,6 +37,23 @@ use crate::media::{
 
 /// Compound drafts above this many ancestors are not drawn.
 pub(crate) const MAX_COMPOUND_DEPTH: usize = 32;
+
+/// Compounds placed in one frame, each time counted. A compound that plays
+/// the one inside it three times over makes three times the work at every
+/// level, so a small file twenty levels deep would never finish a frame.
+/// The ones past this are not drawn.
+pub(crate) const MAX_PLACED_COMPOUNDS: u32 = 1_000;
+
+/// Compounds one walk of a whole project goes into, or one window of its
+/// sound mixes, counted the same way.
+pub(crate) const MAX_WALKED_COMPOUNDS: u32 = 20_000;
+
+/// Take one from `left`, or say there is none.
+pub(crate) fn take(left: &mut u32) -> bool {
+    let any = *left > 0;
+    *left = left.saturating_sub(1);
+    any
+}
 
 pub(crate) struct NestedLayer {
     pub(crate) paint_layer: i32,
@@ -308,6 +325,9 @@ fn place_child<D: Device>(
     let Ok(mapped) = map_timeline(&map, time) else {
         return Ok(None);
     };
+    if !pass.clips.place_compound() {
+        return Ok(None);
+    }
     if segment.frameless {
         return grouped(draft, segment, child, (time, mapped), transform, pass, gpu);
     }
@@ -483,7 +503,7 @@ fn covers(start: i64, duration: i64, time: i64) -> bool {
 mod frameless_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use cutlass_engine::ReaderFactory;
     use cutlass_model::{
         Crop, Draft, DraftId, MaterialColorConfig, MaterialDraft, Micros, Segment, TimeRange,
@@ -891,6 +911,52 @@ mod tests {
         );
         solid(&mut parent, "0xFF0000FF");
         assert_eq!(pixels(&parent, 0), vec![0, 0, 255, 255]);
+    }
+
+    /// `levels` compounds, each playing the one inside it three times over
+    /// at once, with a red clip at the bottom: 3 to the power of `levels`
+    /// pictures of it.
+    pub(crate) fn thrice(levels: usize) -> Draft {
+        let mut draft = painted("bottom", &[("0xFFFF0000", 0, 1_000)]);
+        for level in 0..levels {
+            let mut outer = compound(
+                &format!("level-{level}"),
+                draft,
+                TimeRange::new(0, 1_000),
+                TimeRange::new(0, 1_000),
+            );
+            let clip = outer.tracks[0].segments[0].clone();
+            for copy in 1..3 {
+                let mut again = clip.clone();
+                again.id = format!("compound-{copy}").into();
+                outer.tracks[0].segments.push(again);
+            }
+            draft = outer;
+        }
+        draft
+    }
+
+    #[test]
+    fn compounds_played_over_and_over_inside_each_other_still_draw() {
+        assert_eq!(pixels(&thrice(5), 0), vec![255, 0, 0, 255]);
+        // Drawn in full, 20 levels are 3.4 billion pictures. The first few
+        // reach the bottom, and each frame starts the count again.
+        let deep = thrice(20);
+        let mut device = SoftwareDevice::new();
+        let media = ReaderFactory::new();
+        let mut clips = OpenClips::new();
+        for time in 0..3 {
+            let drawn = frame(
+                &Snapshot::new(&deep),
+                Micros(time),
+                &mut device,
+                &media,
+                &mut clips,
+                0,
+            )
+            .expect("frame");
+            assert_eq!(drawn.rgba, vec![255, 0, 0, 255], "{time}");
+        }
     }
 
     #[test]

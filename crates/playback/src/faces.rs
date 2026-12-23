@@ -22,6 +22,10 @@ use std::sync::{Mutex, OnceLock};
 
 use cutlass_eval::Fonts;
 
+mod window;
+
+pub use window::{Han, SharedFace};
+
 /// The most faces a scan keeps: more than a machine set up for design
 /// work has. Only a face's names are read until it is asked for.
 pub const MAX_FACES: usize = 4_096;
@@ -291,7 +295,17 @@ pub struct FaceTable {
     /// place in `faces`, best first.
     fallbacks: Vec<usize>,
     /// The fallback face found for a character, or that there is none.
-    found: Mutex<HashMap<(char, bool), Option<usize>>>,
+    found: Mutex<HashMap<(char, Asker), Option<usize>>>,
+}
+
+/// Who a character is looked for, since not everyone is given the same face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Asker {
+    /// A title, for an emoji or for anything else. Its faces are the
+    /// project's look, so nothing about the person's language is in it.
+    Title { emoji: bool },
+    /// The program's own window, with Han characters drawn as `han` says.
+    Window { han: Option<Han> },
 }
 
 impl FaceTable {
@@ -579,6 +593,85 @@ impl FaceTable {
         others
     }
 
+    /// The place of the face to draw `character` in, for one the text's own
+    /// face lacks.
+    fn find(&self, character: char, asker: Asker) -> Option<usize> {
+        let key = (character, asker);
+        if let Ok(found) = self.found.lock()
+            && let Some(known) = found.get(&key)
+        {
+            return *known;
+        }
+        let hit = match asker {
+            Asker::Title { emoji } => self.look(character, emoji, self.fallbacks.clone()),
+            Asker::Window { han } => self.look_for_window(character, han),
+        };
+        if let Ok(mut found) = self.found.lock()
+            && found.len() < MAX_REMEMBERED
+        {
+            found.insert(key, hit);
+        }
+        hit
+    }
+
+    /// Whether the face at `at` draws `character`. A face is asked through
+    /// its character map alone, and only the one that has the character
+    /// is read.
+    fn draws_at(&self, at: usize, character: char) -> bool {
+        self.faces.get(at).is_some_and(|face| face.has(character))
+            && self
+                .bytes_at(at)
+                .and_then(|bytes| cutlass_font::read(bytes).ok())
+                .is_some_and(|font| matches!(font.glyph_id(character), Ok(Some(_))))
+    }
+
+    /// Look for `character` in `fallbacks`, best first, and then in every
+    /// other face.
+    fn look(&self, character: char, emoji: bool, fallbacks: Vec<usize>) -> Option<usize> {
+        // Emoji faces first for an emoji, and last for anything else.
+        let is_emoji = |at: &usize| self.faces.get(*at).is_some_and(|face| face.emoji);
+        let (first, second): (Vec<usize>, Vec<usize>) =
+            fallbacks.iter().partition(|at| is_emoji(at) == emoji);
+        // And before those, the faces of the character's own language.
+        let leading = leading(character);
+        let leads = |at: &usize| {
+            self.faces.get(*at).is_some_and(|face| {
+                // A collection's first face is named with `#0` after the file.
+                let file = fold(face.name.strip_suffix("#0").unwrap_or(&face.name));
+                leading.iter().any(|name| fold(name) == file)
+            })
+        };
+        let (own, rest): (Vec<usize>, Vec<usize>) =
+            first.into_iter().chain(second).partition(|at| leads(at));
+        let draws = |at: &usize| self.draws_at(*at, character);
+        // The faces that hold a little of every script come after a face
+        // the machine has for the character's own script, which shapes
+        // it and has its signs to match; for a sign or a picture many
+        // scripts share they come first, as the plainest, and so they do
+        // for Latin, Greek and Cyrillic, where plain is what is wanted.
+        let (general, known): (Vec<usize>, Vec<usize>) = own
+            .into_iter()
+            .chain(rest)
+            .partition(|at| self.general(*at));
+        let own_script = !matches!(
+            &cutlass_text::script_tag(character),
+            b"Zyyy" | b"Zinh" | b"Zzzz" | b"Latn" | b"Grek" | b"Cyrl"
+        );
+        if own_script {
+            known
+                .into_iter()
+                .find(draws)
+                .or_else(|| self.elsewhere(character, emoji).into_iter().find(draws))
+                .or_else(|| general.into_iter().find(draws))
+        } else {
+            known
+                .into_iter()
+                .chain(general)
+                .find(draws)
+                .or_else(|| self.elsewhere(character, emoji).into_iter().find(draws))
+        }
+    }
+
     /// The axes the face `text` is set in varies along, each with where
     /// `text` has it: weight, width, slant and whatever else the face's
     /// maker gave it. None for a face that does not vary or that the
@@ -810,68 +903,8 @@ impl Fonts for FaceTable {
     }
 
     fn fallback(&self, character: char, emoji: bool) -> Option<&[u8]> {
-        let key = (character, emoji);
-        if let Ok(found) = self.found.lock()
-            && let Some(known) = found.get(&key)
-        {
-            return known.and_then(|at| self.bytes_at(at));
-        }
-        // Emoji faces first for an emoji, and last for anything else.
-        let is_emoji = |at: &usize| self.faces.get(*at).is_some_and(|face| face.emoji);
-        let (first, second): (Vec<usize>, Vec<usize>) =
-            self.fallbacks.iter().partition(|at| is_emoji(at) == emoji);
-        // And before those, the faces of the character's own language.
-        let leading = leading(character);
-        let leads = |at: &usize| {
-            self.faces.get(*at).is_some_and(|face| {
-                // A collection's first face is named with `#0` after the file.
-                let file = fold(face.name.strip_suffix("#0").unwrap_or(&face.name));
-                leading.iter().any(|name| fold(name) == file)
-            })
-        };
-        let (own, rest): (Vec<usize>, Vec<usize>) =
-            first.into_iter().chain(second).partition(|at| leads(at));
-        // A face is asked through its character map alone, and only the
-        // one that has the character is read.
-        let draws = |at: &usize| {
-            self.faces.get(*at).is_some_and(|face| face.has(character))
-                && self
-                    .bytes_at(*at)
-                    .and_then(|bytes| cutlass_font::read(bytes).ok())
-                    .is_some_and(|font| matches!(font.glyph_id(character), Ok(Some(_))))
-        };
-        // The faces that hold a little of every script come after a face
-        // the machine has for the character's own script, which shapes
-        // it and has its signs to match; for a sign or a picture many
-        // scripts share they come first, as the plainest, and so they do
-        // for Latin, Greek and Cyrillic, where plain is what is wanted.
-        let (general, known): (Vec<usize>, Vec<usize>) = own
-            .into_iter()
-            .chain(rest)
-            .partition(|at| self.general(*at));
-        let own_script = !matches!(
-            &cutlass_text::script_tag(character),
-            b"Zyyy" | b"Zinh" | b"Zzzz" | b"Latn" | b"Grek" | b"Cyrl"
-        );
-        let hit = if own_script {
-            known
-                .into_iter()
-                .find(draws)
-                .or_else(|| self.elsewhere(character, emoji).into_iter().find(draws))
-                .or_else(|| general.into_iter().find(draws))
-        } else {
-            known
-                .into_iter()
-                .chain(general)
-                .find(draws)
-                .or_else(|| self.elsewhere(character, emoji).into_iter().find(draws))
-        };
-        if let Ok(mut found) = self.found.lock()
-            && found.len() < MAX_REMEMBERED
-        {
-            found.insert(key, hit);
-        }
-        hit.and_then(|at| self.bytes_at(at))
+        self.find(character, Asker::Title { emoji })
+            .and_then(|at| self.bytes_at(at))
     }
 
     fn styled(&self, path: &str, bold: bool, italic: bool) -> Option<(&[u8], bool, bool)> {
@@ -1225,10 +1258,10 @@ mod tests {
     const SAMPLE: &[u8] = include_bytes!("../../font/fixtures/sample.ttf");
     const SAMPLE_TTC: &[u8] = include_bytes!("../../font/fixtures/sample.ttc");
 
-    struct Folder(PathBuf);
+    pub(super) struct Folder(pub(super) PathBuf);
 
     impl Folder {
-        fn new(tag: &str) -> Self {
+        pub(super) fn new(tag: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
                 "cutlass-faces-{tag}-{}-{:?}",
                 std::process::id(),
@@ -1268,23 +1301,23 @@ mod tests {
     /// The sample face made a member of a family: its family name, and
     /// whether it says it is bold or italic.
     fn styled_face(family: &str, bold: bool, italic: bool) -> Vec<u8> {
-        // Add a `name` and an `OS/2` table to the sample face.
-        let count = usize::from(u16::from_be_bytes([SAMPLE[4], SAMPLE[5]]));
+        named_face(SAMPLE, family, bold, italic)
+    }
+
+    /// `face` with a `name` and an `OS/2` table that say these.
+    pub(super) fn named_face(face: &[u8], family: &str, bold: bool, italic: bool) -> Vec<u8> {
+        let count = usize::from(u16::from_be_bytes([face[4], face[5]]));
         let mut tables: Vec<([u8; 4], Vec<u8>)> = (0..count)
             .map(|slot| {
                 let at = 12 + slot * 16;
                 let word = |from: usize| {
-                    u32::from_be_bytes([
-                        SAMPLE[from],
-                        SAMPLE[from + 1],
-                        SAMPLE[from + 2],
-                        SAMPLE[from + 3],
-                    ]) as usize
+                    u32::from_be_bytes([face[from], face[from + 1], face[from + 2], face[from + 3]])
+                        as usize
                 };
                 let (start, length) = (word(at + 8), word(at + 12));
                 let mut tag = [0; 4];
-                tag.copy_from_slice(&SAMPLE[at..at + 4]);
-                (tag, SAMPLE[start..start + length].to_vec())
+                tag.copy_from_slice(&face[at..at + 4]);
+                (tag, face[start..start + length].to_vec())
             })
             .filter(|(tag, _)| tag != b"name" && tag != b"OS/2")
             .collect();

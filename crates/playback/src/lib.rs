@@ -34,8 +34,8 @@ pub use apple::{
 };
 pub use cutlass_engine::{Thumb, ThumbKey, Thumbnails, Waveforms};
 pub use faces::{
-    AxisError, FaceTable, FontAxis, MAX_FACE_BYTES, MAX_FACES, PREFERRED_FACES, face_label,
-    matching_faces,
+    AxisError, FaceTable, FontAxis, Han, MAX_FACE_BYTES, MAX_FACES, PREFERRED_FACES, SharedFace,
+    face_label, matching_faces,
 };
 pub use film::{FilmCell, film_cells, media_file};
 pub use film_cache::{FILM_CACHE_BYTES, FilmCache};

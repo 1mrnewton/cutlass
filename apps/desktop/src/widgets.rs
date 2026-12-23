@@ -59,13 +59,18 @@ fn mark(ui: &mut Ui, label: &str, on: bool) -> bool {
     ui.add(ui::Button::new(label).on(on).tip(label)).clicked()
 }
 
+/// The place in the code that shows a dialog. It names the dialog's state,
+/// such as how far it is scrolled: the title will not do, since it is in the
+/// language of the window and may hold a number.
+type Site = &'static std::panic::Location<'static>;
+
 /// Dim the window and take the pointer, so nothing under a dialog reacts.
-fn scrim(ui: &mut Ui, title: &str) {
+fn scrim(ui: &mut Ui, site: Site) {
     let screen = ui.max_rect();
     ui::Surface::scrim().paint(ui.painter(), screen);
     let _ = ui.interact(
         screen,
-        egui::Id::unique(("scrim", title)),
+        egui::Id::unique(("scrim", site)),
         Sense::click_and_drag(),
     );
 }
@@ -74,6 +79,7 @@ fn scrim(ui: &mut Ui, title: &str) {
 /// and between the body and the dialog's foot.
 const SIZED_GAP: f32 = 14.0;
 
+#[track_caller]
 pub fn dialog<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
     dialog_sized(ui, title, "", 420.0, None, add)
 }
@@ -85,6 +91,7 @@ pub fn dialog<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> (R
 /// keeps its size from one page to the next. Either way the body scrolls
 /// past its height, and each `page` keeps its own place: a page opened
 /// from another that was scrolled down starts at its top.
+#[track_caller]
 pub fn dialog_sized<R>(
     ui: &mut Ui,
     title: &str,
@@ -93,7 +100,8 @@ pub fn dialog_sized<R>(
     height: Option<f32>,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, bool) {
-    scrim(ui, title);
+    let site = std::panic::Location::caller();
+    scrim(ui, site);
     let screen = ui.max_rect();
     let top = match height {
         Some(height) => (screen.center().y - height * 0.5).max(screen.top() + 16.0),
@@ -106,7 +114,9 @@ pub fn dialog_sized<R>(
     let mut closed = false;
     let inner = ui
         .scope_builder(
-            egui::UiBuilder::new().max_rect(Rect::from_min_size(origin, Vec2::new(width, room))),
+            egui::UiBuilder::new()
+                .ui_stack_info(ui::names_of(egui::Id::unique(("dialog", site, page))))
+                .max_rect(Rect::from_min_size(origin, Vec2::new(width, room))),
             |ui| {
                 let rect = ui.max_rect();
                 let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 40.0));
@@ -140,7 +150,7 @@ pub fn dialog_sized<R>(
                     ui.add_space(48.0);
                     room - 64.0
                 };
-                let inner = ui::Scroll::vertical(("dialog", title, page))
+                let inner = ui::Scroll::vertical(("dialog", site, page))
                     .max_height(body_height)
                     .auto_shrink([false, true])
                     .show(ui, add);
@@ -175,6 +185,7 @@ const SHEET_PAD: f32 = 32.0;
 
 /// A settings sheet: a centered title with the close dot on its left, a
 /// scrolling body, and a foot with Cancel and `confirm`. Escape cancels.
+#[track_caller]
 pub fn sheet<R>(
     ui: &mut Ui,
     title: &str,
@@ -182,11 +193,12 @@ pub fn sheet<R>(
     confirm: &str,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, SheetEnd) {
+    let site = std::panic::Location::caller();
     let screen = ui.max_rect();
-    scrim(ui, title);
+    scrim(ui, site);
     // The height the sheet took last frame centers it; the first frame
     // guesses.
-    let id = egui::Id::unique(("sheet", title));
+    let id = egui::Id::unique(("sheet", site));
     let last: f32 = ui.data(|data| data.get_temp(id)).unwrap_or(480.0);
     let width = width.min(screen.width() - 32.0);
     let room = (screen.height() - 32.0).max(SHEET_HEAD + SHEET_FOOT + 80.0);
@@ -200,7 +212,9 @@ pub fn sheet<R>(
     let mut end = SheetEnd::Open;
     let (inner, used) = ui
         .scope_builder(
-            egui::UiBuilder::new().max_rect(Rect::from_min_size(origin, Vec2::new(width, room))),
+            egui::UiBuilder::new()
+                .ui_stack_info(ui::names_of(egui::Id::unique(("sheet", site))))
+                .max_rect(Rect::from_min_size(origin, Vec2::new(width, room))),
             |ui| {
                 let rect = ui.max_rect();
                 let head = Rect::from_min_size(rect.min, Vec2::new(width, SHEET_HEAD));
@@ -251,7 +265,7 @@ pub fn sheet<R>(
                     )),
                     |ui| {
                         inner = Some(
-                            ui::Scroll::vertical(("sheet", title))
+                            ui::Scroll::vertical(("sheet", site))
                                 .max_height(scroll_room)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
@@ -606,6 +620,59 @@ mod tests {
         });
         assert!(has_color(&output, tokens::BUTTON));
         assert!(has_color(&output, tokens::ICON_BUTTON));
+    }
+
+    /// A dialog's title is in the language of the window, and one that is
+    /// open while that changes stays where it was scrolled to.
+    #[test]
+    fn a_dialog_keeps_its_place_when_its_title_changes() {
+        let ctx = egui::Context::default();
+        let first = std::cell::Cell::new(0.0);
+        let frame = |title: &str, page: &str, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(800.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = dialog_sized(ui, title, page, 420.0, Some(300.0), |ui| {
+                        first.set(ui.label("first").rect.top());
+                        for row in 0..60 {
+                            ui.label(format!("row {row}"));
+                        }
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            first.get()
+        };
+        let top = frame("Settings", "general", vec![]);
+        frame(
+            "Settings",
+            "general",
+            vec![
+                egui::Event::PointerMoved(egui::pos2(400.0, 300.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -200.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::default(),
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        let mut scrolled = top;
+        for _ in 0..60 {
+            scrolled = frame("Settings", "general", vec![]);
+        }
+        assert!(scrolled < top - 100.0, "{scrolled} from {top}");
+        assert_eq!(frame("Einstellungen", "general", vec![]), scrolled);
+        // Another page has a place of its own.
+        assert_eq!(frame("Einstellungen", "assistant", vec![]), top);
     }
 
     #[test]

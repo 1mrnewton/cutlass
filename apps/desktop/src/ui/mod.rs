@@ -7,6 +7,7 @@
 mod button;
 mod choice;
 mod field;
+mod names;
 mod scroll;
 mod slider;
 mod surface;
@@ -15,6 +16,7 @@ mod toggle;
 pub use button::{Button, ButtonKind};
 pub use choice::{Choice, Segmented};
 pub use field::{Field, FieldResponse};
+pub use names::{names_of, names_width, row_name};
 pub use scroll::Scroll;
 pub use slider::Slider;
 pub use surface::Surface;

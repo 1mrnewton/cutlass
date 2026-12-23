@@ -305,6 +305,8 @@ pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside
             fs::create_dir_all(&resources).map_err(|error| io(&resources, &error))?;
             let copy = free_file(&resources, &file_name.to_string_lossy());
             fs::copy(&source, &copy).map_err(|error| io(&copy, &error))?;
+            // A matte is named for its file's size and time: keep them.
+            crate::matte::keep_time(&source, &copy);
             let stored = copy.file_name().map_or_else(String::new, |name| {
                 format!(
                     "{}/{}",
@@ -316,6 +318,9 @@ pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside
             carried.push((path.clone(), stored.clone()));
             *path = stored;
         }
+        // The mattes its Remove BG clips are cut with come too, or the
+        // project shows their backgrounds and cannot be exported.
+        copied.extend(crate::matte::carry_mattes(template, project)?);
         Ok(())
     })();
     if let Err(error) = carried {

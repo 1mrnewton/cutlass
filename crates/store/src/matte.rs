@@ -75,6 +75,56 @@ pub fn remove_mattes_but(project: &Path, keep: &[PathBuf]) -> Result<usize, Stor
     remove_made_but(project, MATTE_DIR, keep)
 }
 
+/// Copy the finished matte videos of the project or template at `from`
+/// into the project at `to`, leaving any already there, and return the
+/// copies. A matte is named for its file's path inside the project, its
+/// size and its last change, so it cuts that file again in `to` when the
+/// file went there under the same path with its time kept
+/// ([`keep_time`]). One that fits no file there is never read, and goes
+/// with the next [`remove_mattes_but`]. A link is not followed.
+pub(crate) fn carry_mattes(from: &Path, to: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    let source = from.join(RESOURCES_DIR).join(MATTE_DIR);
+    let entries = match std::fs::read_dir(&source) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(io_error(&source, error)),
+    };
+    let to = to.canonicalize().map_err(|error| io_error(to, error))?;
+    let folder = to.join(RESOURCES_DIR).join(MATTE_DIR);
+    let mut copied = Vec::new();
+    for entry in entries.take(MAX_CARRIED).flatten() {
+        let path = entry.path();
+        let finished = path.extension().and_then(|ext| ext.to_str()) == Some("mp4");
+        if !finished || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let copy = folder.join(entry.file_name());
+        if copy.exists() {
+            continue;
+        }
+        std::fs::create_dir_all(&folder).map_err(|error| io_error(&folder, error))?;
+        stay_inside(&to, &folder)?;
+        std::fs::copy(&path, &copy).map_err(|error| io_error(&copy, error))?;
+        copied.push(copy);
+    }
+    Ok(copied)
+}
+
+/// The most matte videos one template brings into a project.
+const MAX_CARRIED: usize = 4096;
+
+/// Give the copy at `to` the last change time of `from`, where the system
+/// lets it. Files made from a source (mattes, cleaned sounds) are named
+/// for its size and that time, so a copy that keeps both keeps them.
+pub(crate) fn keep_time(from: &Path, to: &Path) {
+    let Ok(changed) = std::fs::metadata(from).and_then(|meta| meta.modified()) else {
+        return;
+    };
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(to) {
+        let _ = file.set_modified(changed);
+    }
+}
+
 /// Remove every video in `folder` of the project's resources but those in
 /// `keep`, and any a job left half written; how many went.
 pub(crate) fn remove_made_but(

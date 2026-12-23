@@ -124,3 +124,108 @@ fn only_the_mattes_kept_and_other_files_stay() {
         "no folder yet"
     );
 }
+
+/// A project with one photo in `Resources`, marked as a template slot,
+/// and the matte its Remove BG was cut with.
+fn project_with_a_matte(root: &Path) -> (PathBuf, TimeRange) {
+    use cutlass_model::{Draft, MaterialVideo, Micros, Segment, SlotTakes, TemplateMark};
+
+    let path = root.join("Cut out");
+    fs::create_dir_all(path.join("Resources")).unwrap();
+    fs::write(path.join("Resources").join("cat.png"), b"a cat").unwrap();
+    let mut draft = Draft::empty("cut-out");
+    draft.name = "Cut out".to_owned();
+    draft.duration = Micros(2_000_000);
+    let mut photo = MaterialVideo::new("v");
+    photo.kind = "photo".to_owned();
+    photo.path = "Resources/cat.png".to_owned();
+    draft.materials.videos.push(photo);
+    let mut segment = Segment::new("a", "v", TimeRange::new(0, 2_000_000));
+    segment.template_mark = Some(TemplateMark::slot(SlotTakes::Either));
+    draft.tracks[0].segments.push(segment);
+    crate::Folder::new(draft).save(&path).unwrap();
+    let held = TimeRange::new(0, 33_334);
+    let matte = matte_file(&path, &key_in(&path), &held).unwrap();
+    fs::write(matte, b"matte").unwrap();
+    (path, held)
+}
+
+/// The key of the matte that cuts `Resources/cat.png` in `project`.
+fn key_in(project: &Path) -> MatteKey {
+    MatteKey {
+        source: project.join("Resources").join("cat.png"),
+        model: "birefnet-lite-1024".into(),
+        rate: 30.0,
+        picks: String::new(),
+    }
+}
+
+#[test]
+fn a_project_made_from_a_template_has_the_mattes_its_clips_are_cut_with() {
+    let temp = Temp::new();
+    let (project, held) = project_with_a_matte(&temp.0);
+    let template =
+        crate::save_as_template(&project, &temp.0.join("Templates"), "Cut out", "").unwrap();
+    assert!(find_matte(&template, &key_in(&template), &held).is_some());
+    let used = crate::use_template(&template, &temp.0.join("Projects")).unwrap();
+    let (matte, range) = find_matte(&used, &key_in(&used), &held).expect("the matte came along");
+    assert_eq!(range, held);
+    assert_eq!(fs::read(matte).unwrap(), b"matte");
+    // The photo kept its time, which the matte's name is made from.
+    let changed = |project: &Path| {
+        fs::metadata(key_in(project).source)
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    assert_eq!(changed(&used), changed(&template));
+}
+
+#[test]
+fn a_template_put_in_a_project_brings_its_mattes_and_takes_them_back_out() {
+    let temp = Temp::new();
+    let (project, held) = project_with_a_matte(&temp.0);
+    let template =
+        crate::save_as_template(&project, &temp.0.join("Templates"), "Cut out", "").unwrap();
+    let other = temp.0.join("Other");
+    fs::create_dir_all(&other).unwrap();
+    let inside = crate::template_inside(&template, &other).unwrap();
+    let (matte, _) = find_matte(&other, &key_in(&other), &held).expect("the matte came along");
+    // A caller that does not place the template removes what was copied.
+    assert!(inside.copied.contains(&matte));
+    // Put in again, the matte already there is left as it is.
+    fs::write(&matte, b"kept").unwrap();
+    crate::template_inside(&template, &other).unwrap();
+    assert_eq!(fs::read(&matte).unwrap(), b"kept");
+}
+
+#[test]
+fn carrying_mattes_copies_only_finished_videos_and_follows_no_link() {
+    let temp = Temp::new();
+    let from = temp.0.join("from");
+    let to = temp.0.join("to");
+    let mattes = from.join("Resources").join("video_matte");
+    fs::create_dir_all(&mattes).unwrap();
+    fs::create_dir_all(&to).unwrap();
+    fs::write(temp.0.join("private.mp4"), b"private").unwrap();
+    fs::write(mattes.join("0123-0-10.mp4"), b"matte").unwrap();
+    fs::write(mattes.join("0123-0-20.part"), b"half").unwrap();
+    fs::write(mattes.join("notes.txt"), b"notes").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(temp.0.join("private.mp4"), mattes.join("link.mp4")).unwrap();
+    let copied = carry_mattes(&from, &to).unwrap();
+    let folder = to.canonicalize().unwrap().join("Resources/video_matte");
+    assert_eq!(copied, [folder.join("0123-0-10.mp4")]);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    // A template with no mattes brings none and makes no folder.
+    let bare = temp.0.join("bare");
+    fs::create_dir_all(&bare).unwrap();
+    assert!(carry_mattes(&to, &bare).is_ok_and(|copied| copied.len() == 1));
+    let empty = temp.0.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    assert_eq!(
+        carry_mattes(&temp.0.join("missing"), &empty).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    assert!(!empty.join("Resources").exists());
+}

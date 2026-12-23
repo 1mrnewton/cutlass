@@ -6,7 +6,7 @@
 //! constant stays a constant at a cut. A ratio that lands on an input frame
 //! copies that frame. The caller picks the mix rate.
 
-use cutlass_codec::access::Pcm;
+use cutlass_codec::access::{ChannelLayout, Pcm};
 
 use crate::Error;
 use crate::buffer::{Built, Input, as_i64, empty_like, scaled_rate};
@@ -184,6 +184,100 @@ fn accumulate(acc: &mut [f64; 8], input: &Input<'_>, center: f64, fc: f64, norm:
     weight
 }
 
+/// One channel resampled a piece at a time: the samples [`resample`] makes
+/// of the whole, with no more of it held than the kernel still reads.
+pub(crate) struct Resampler {
+    from: u32,
+    to: u32,
+    /// The whole input's frames, and the whole output's.
+    frames: usize,
+    made: u32,
+    /// The next output frame.
+    next: u32,
+    /// The input still read, from frame `first` on.
+    held: Vec<f32>,
+    first: usize,
+    layout: ChannelLayout,
+}
+
+impl Resampler {
+    /// For an input of `frames` frames.
+    pub(crate) fn new(from: u32, to: u32, frames: usize) -> Result<Self, Error> {
+        if from == 0 || to == 0 {
+            return Err(Error::Rate);
+        }
+        let count = u32::try_from(frames).map_err(|_| Error::TooLong)?;
+        Ok(Self {
+            from,
+            to,
+            frames,
+            made: scaled_rate(count, from, to)?,
+            next: 0,
+            held: Vec::new(),
+            first: 0,
+            layout: ChannelLayout::mono(),
+        })
+    }
+
+    /// The frames the whole input makes.
+    pub(crate) fn len(&self) -> usize {
+        usize::try_from(self.made).unwrap_or(usize::MAX)
+    }
+
+    /// Take the input's next `samples` and add to `out` every output frame
+    /// they finish.
+    pub(crate) fn push(&mut self, samples: &[f32], out: &mut Vec<f32>) -> Result<(), Error> {
+        if self.from == self.to {
+            out.extend_from_slice(samples);
+            return Ok(());
+        }
+        if samples.iter().any(|sample| !sample.is_finite()) {
+            return Err(Error::NonFinite);
+        }
+        self.held.extend_from_slice(samples);
+        let heard = self.first + self.held.len();
+        let input = Input::held(&self.held, self.first, self.frames, self.from, &self.layout);
+        let step = Step::Ratio {
+            source: self.from,
+            target: self.to,
+        };
+        let fc = step.cutoff();
+        let norm = i0_beta();
+        let half = RADIUS as f64;
+        while self.next < self.made {
+            let center = step.center(self.next);
+            let last = as_i64((center + half).floor()).ok_or(Error::TooLong)?;
+            if heard < self.frames && usize::try_from(last).is_ok_and(|last| last >= heard) {
+                break;
+            }
+            if let Some(frame) = step
+                .exact_frame(self.next)
+                .filter(|frame| *frame < self.frames)
+            {
+                out.push(input.sample(frame, 0));
+            } else {
+                let mut acc = [0.0_f64; 8];
+                let weight = accumulate(&mut acc, &input, center, fc, norm);
+                let value = if weight.abs() < 1.0e-20 {
+                    0.0
+                } else {
+                    acc[0] / weight
+                };
+                out.push(value as f32);
+            }
+            self.next += 1;
+        }
+        let from = as_i64((step.center(self.next) - half).floor()).ok_or(Error::TooLong)?;
+        let done = usize::try_from(from)
+            .unwrap_or(0)
+            .saturating_sub(self.first)
+            .min(self.held.len());
+        self.held.drain(..done);
+        self.first += done;
+        Ok(())
+    }
+}
+
 fn sinc(x: f64) -> f64 {
     if x.abs() < 1.0e-12 {
         1.0
@@ -219,7 +313,7 @@ fn bessel_i0(x: f64) -> f64 {
 mod tests {
     use cutlass_codec::access::{ChannelLayout, Pcm, SampleFormat};
 
-    use super::{RADIUS, resample};
+    use super::{RADIUS, Resampler, resample};
     use crate::Error;
 
     fn mono(samples: Vec<f32>, rate: u32) -> Pcm {
@@ -361,5 +455,44 @@ mod tests {
         };
         let output = resample(&input, 48_000).expect("resample");
         assert_eq!(output.as_i16(), input.as_i16());
+    }
+
+    #[test]
+    fn a_channel_resampled_in_pieces_is_the_whole_ones_samples_and_is_not_held() {
+        let input: Vec<f32> = (0..20_011_u32)
+            .map(|n| ((n * 7_919) % 1_000) as f32 / 1_000.0 - 0.5)
+            .collect();
+        for (from, to) in [
+            (44_100, 48_000),
+            (48_000, 44_100),
+            (8_000, 48_000),
+            (48_000, 8_000),
+            (96_000, 48_000),
+            (48_000, 48_000),
+        ] {
+            let whole = resample(&mono(input.clone(), from), to).expect("resample");
+            for size in [1, 480, 7_001, 20_011] {
+                let mut pieces = Resampler::new(from, to, input.len()).expect("resampler");
+                assert_eq!(pieces.len(), samples(&whole).len());
+                let mut out = Vec::new();
+                for piece in input.chunks(size) {
+                    pieces.push(piece, &mut out).expect("push");
+                    assert!(pieces.held.len() <= 2 * RADIUS as usize + 8, "{from} {to}");
+                }
+                assert!(out == samples(&whole), "{from} to {to} in pieces of {size}");
+            }
+        }
+        // Shorter than the kernel, and nothing at all.
+        let whole = resample(&mono(vec![0.5, -0.25, 1.0], 44_100), 48_000).expect("resample");
+        let mut pieces = Resampler::new(44_100, 48_000, 3).expect("resampler");
+        let mut out = Vec::new();
+        pieces.push(&[0.5], &mut out).expect("push");
+        assert!(out.is_empty());
+        pieces.push(&[-0.25, 1.0], &mut out).expect("push");
+        assert_eq!(out, samples(&whole));
+        assert_eq!(Resampler::new(44_100, 48_000, 0).expect("empty").len(), 0);
+        assert_eq!(Resampler::new(0, 48_000, 1).err(), Some(Error::Rate));
+        let mut pieces = Resampler::new(44_100, 48_000, 1).expect("resampler");
+        assert_eq!(pieces.push(&[f32::NAN], &mut out), Err(Error::NonFinite));
     }
 }

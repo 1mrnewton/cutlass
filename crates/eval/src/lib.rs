@@ -91,10 +91,11 @@ pub use matte::{
 pub use media::OpenClips;
 pub use model_rig::{ModelPanel, ModelRig, ModelRoom};
 pub use model_store::{
-    model_motions, model_problem, model_reading, read_model, read_model_motions,
+    has_model, model_motions, model_problem, model_reading, read_model, read_model_motions,
 };
 pub use model3d::{
-    ModelMotion, model_clips, model_fills, model_layer, model_name, model_path, shows_model,
+    ModelClip, ModelMotion, model_clips, model_fills, model_layer, model_name, model_path,
+    shows_model,
 };
 pub use nested::{Missing, NestedClip, nested_clips};
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};

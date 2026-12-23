@@ -439,7 +439,7 @@ fn the_models_of_a_range_are_named_compounds_and_transitions_too() {
     let named = |draft: &Draft, start: i64, length: i64| {
         model_clips(draft, &TimeRange::new(start, length))
             .iter()
-            .map(ToString::to_string)
+            .map(|clip| clip.id.to_string())
             .collect::<Vec<_>>()
     };
     assert_eq!(named(&draft, 0, 1_000_000), [""; 0]);
@@ -464,6 +464,88 @@ fn the_models_of_a_range_are_named_compounds_and_transitions_too() {
     // Hidden, it is shown nowhere.
     draft.tracks[0].attribute = TrackAttribute(TrackAttribute::HIDE);
     assert_eq!(named(&draft, 0, 9_000_000), [""; 0]);
+}
+
+/// `count` clips of a second end to end, each of its own material with a
+/// transition into the next.
+fn long_row(count: i64) -> Draft {
+    let mut draft = Draft::empty("D");
+    draft.tracks[0].segments.clear();
+    for at in 0..count {
+        let id = format!("film{at}");
+        draft.materials.videos.push(MaterialVideo::new(id.clone()));
+        let mut film = clip(&id, &id, at, 1);
+        let mix = format!("mix{at}");
+        film.extra_material_refs.push(mix.as_str().into());
+        draft.tracks[0].segments.push(film);
+        draft.materials.transitions.push(MaterialTransition {
+            id: mix.as_str().into(),
+            duration: Micros(600_000),
+            is_overlap: true,
+            ..MaterialTransition::default()
+        });
+    }
+    draft
+}
+
+/// The window asks at every repaint. Looking up each clip's transitions
+/// made this take seconds here; it is a few milliseconds at most.
+#[test]
+fn asking_which_models_show_stays_quick_in_a_long_project() {
+    const CLIPS: i64 = 4_000;
+    let plain = long_row(CLIPS);
+    let mut one = plain.clone();
+    let film = MaterialVideo::new("film2000");
+    let model = model_material("film2000", Path::new("/nowhere/a.glb"));
+    let at = one.materials.videos.iter().position(|it| it.id == film.id);
+    one.materials.videos[at.unwrap()] = model;
+    let time = |draft: &Draft, second: i64, wanted: usize| {
+        (0..5)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let clips = model_clips(draft, &TimeRange::new(second * 1_000_000 + 900_000, 1));
+                for clip in &clips {
+                    assert_eq!(model_path(draft, &clip.id).as_ref(), Some(&clip.path));
+                }
+                assert_eq!(clips.len(), wanted, "{second}");
+                started.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let slowest = [
+        time(&plain, 2_000, 0),
+        time(&one, 10, 0),
+        // Over the cut before it, in it, and in the clip after.
+        time(&one, 1_999, 1),
+        time(&one, 2_000, 1),
+        time(&one, 2_002, 0),
+    ]
+    .into_iter()
+    .max()
+    .unwrap();
+    assert!(slowest.as_millis() < 100, "{slowest:?}");
+}
+
+#[test]
+fn two_compounds_with_one_clip_id_name_both_their_files() {
+    let mut draft = Draft::empty("D");
+    draft.tracks[0].segments.clear();
+    for (at, name) in ["a", "b"].into_iter().enumerate() {
+        let mut inner = showing(Path::new(&format!("/nowhere/{name}.glb")), 1);
+        inner.id = name.into();
+        let material = format!("nest-{name}");
+        draft.materials.drafts.push(MaterialDraft {
+            id: material.as_str().into(),
+            draft: Some(Box::new(inner)),
+            ..MaterialDraft::default()
+        });
+        let outer = clip(&format!("outer-{name}"), &material, at as i64, 1);
+        draft.tracks[0].segments.push(outer);
+    }
+    let clips = model_clips(&draft, &TimeRange::new(0, 2_000_000));
+    let names: Vec<_> = clips.iter().map(ModelClip::name).collect();
+    assert_eq!(names, ["a.glb", "b.glb"]);
 }
 
 #[test]

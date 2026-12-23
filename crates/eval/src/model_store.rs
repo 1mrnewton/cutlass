@@ -477,7 +477,8 @@ impl State {
 }
 
 /// Whether `draft` or a compound in it has a 3D model.
-fn has_model(draft: &Draft) -> bool {
+#[must_use]
+pub fn has_model(draft: &Draft) -> bool {
     draft.materials.videos.iter().any(|video| video.is_model())
         || draft
             .materials

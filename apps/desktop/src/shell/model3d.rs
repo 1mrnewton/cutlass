@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use cutlass_eval::ModelMotion;
+use cutlass_eval::{ModelClip, ModelMotion};
 use cutlass_model::{Draft, ModelAnimation, ModelLook, SegmentId, TimeRange};
 use cutlass_session::Request;
 
@@ -19,10 +19,10 @@ const NAMED: usize = 3;
 
 /// The models `clips` of `draft` by their files' names, each once: the
 /// first few and a count of the rest.
-fn names(draft: &Draft, clips: &[SegmentId]) -> (usize, String) {
+fn names(clips: &[ModelClip]) -> (usize, String) {
     let mut names: Vec<String> = Vec::new();
     for clip in clips {
-        let name = cutlass_eval::model_name(draft, clip);
+        let name = clip.name();
         if !names.contains(&name) {
             names.push(name);
         }
@@ -40,8 +40,8 @@ fn names(draft: &Draft, clips: &[SegmentId]) -> (usize, String) {
 }
 
 /// "the 3D model car.glb is" or "the 3D models car.glb and van.glb are".
-fn are(draft: &Draft, clips: &[SegmentId]) -> String {
-    match names(draft, clips) {
+fn are(clips: &[ModelClip]) -> String {
+    match names(clips) {
         (1, name) => format!("the 3D model {name} is"),
         (_, names) => format!("the 3D models {names} are"),
     }
@@ -58,7 +58,7 @@ impl Shell {
         if self.export_renderer().is_some() {
             return Ok(());
         }
-        let mut clips: Vec<SegmentId> = Vec::new();
+        let mut clips: Vec<ModelClip> = Vec::new();
         for range in ranges {
             for clip in cutlass_eval::model_clips(draft, range) {
                 if !clips.contains(&clip) {
@@ -71,7 +71,7 @@ impl Shell {
         }
         Err(ShellError::Unavailable(format!(
             "{} drawn on a graphics processor (GPU), and none could be used on this machine: {}",
-            are(draft, &clips),
+            are(&clips),
             self.no_gpu_reason()
         )))
     }
@@ -93,17 +93,15 @@ impl Shell {
             return Some(format!(
                 "The preview cannot be drawn: {} drawn on a graphics processor (GPU), and this \
                  window has none.",
-                are(draft, &clips)
+                are(&clips)
             ));
         }
         clips.iter().find_map(|clip| {
-            let stored = cutlass_eval::model_path(draft, clip)?;
-            let problem = match self.media_file(Some(&stored)) {
+            let problem = match self.media_file(Some(&clip.path)) {
                 Some(file) => cutlass_eval::model_problem(&file)?,
                 None => "the file is missing".to_owned(),
             };
-            let name = cutlass_eval::model_name(draft, clip);
-            Some(format!("{name} is not shown: {problem}"))
+            Some(format!("{} is not shown: {problem}", clip.name()))
         })
     }
 
@@ -115,11 +113,10 @@ impl Shell {
         let at = TimeRange::new(self.sample_time().0, 1);
         let mut reading = cutlass_eval::model_clips(draft, &at);
         reading.retain(|clip| {
-            cutlass_eval::model_path(draft, clip)
-                .and_then(|stored| self.media_file(Some(&stored)))
+            self.media_file(Some(&clip.path))
                 .is_some_and(|file| cutlass_eval::model_reading(&file))
         });
-        (!reading.is_empty()).then(|| format!("Loading {}\u{2026}", names(draft, &reading).1))
+        (!reading.is_empty()).then(|| format!("Loading {}\u{2026}", names(&reading).1))
     }
 
     /// How the selected clip lights and plays its 3D model; `None` for a
@@ -404,31 +401,22 @@ mod tests {
 
     #[test]
     fn the_models_of_a_message_are_named_once_and_then_counted() {
-        let mut draft = draft();
         let mut clips = Vec::new();
         for n in 0..5 {
-            let id = format!("m{n}");
-            draft.materials.videos.push(MaterialVideo {
-                path: format!("{id}.glb"),
-                ..MaterialVideo::new(id.clone())
-            });
             for copy in ["a", "b"] {
-                let clip = SegmentId::new(format!("{id}{copy}"));
-                draft.tracks[0].segments.push(Segment::new(
-                    clip.clone(),
-                    id.as_str(),
-                    TimeRange::new(0, 1),
-                ));
-                clips.push(clip);
+                clips.push(cutlass_eval::ModelClip {
+                    id: SegmentId::new(format!("m{n}{copy}")),
+                    path: format!("Resources/m{n}.glb"),
+                });
             }
         }
-        assert_eq!(super::are(&draft, &clips[..2]), "the 3D model m0.glb is");
+        assert_eq!(super::are(&clips[..2]), "the 3D model m0.glb is");
         assert_eq!(
-            super::are(&draft, &clips[..4]),
+            super::are(&clips[..4]),
             "the 3D models m0.glb and m1.glb are"
         );
         assert_eq!(
-            super::are(&draft, &clips),
+            super::are(&clips),
             "the 3D models m0.glb, m1.glb, m2.glb and 2 more are"
         );
     }

@@ -9,6 +9,7 @@
 //! apply. A model lasts as long as its clip: past the animation's end it
 //! starts over, or with the clip's loop off holds the last pose.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use cutlass_glb::{Model, Play, Pose};
@@ -22,6 +23,7 @@ use cutlass_picture::{PictureSource, Sample};
 use crate::gpu::{GpuLayer, GpuSource, ModelFrame};
 use crate::media::{OpenClips, model_transform, model_view};
 use crate::model_rig::{ModelRig, ModelRoom};
+use crate::model_store::has_model;
 
 /// The 3D model `segment` of `draft` shows, when it shows one.
 pub(crate) fn model_video<'a>(draft: &'a Draft, segment: &Segment) -> Option<&'a MaterialVideo> {
@@ -318,56 +320,130 @@ pub(crate) fn undrawable(draft: &Draft, time: Micros) -> Option<SegmentId> {
         .map(|(_, _, segment)| segment.id.clone())
 }
 
-/// The 3D model clips of `draft` a film of `range` shows, by id, a
-/// compound's own in its place: what only a GPU draws, so a caller with
-/// none can say which clips stand in the way.
+/// A clip that shows a 3D model, here or in a compound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelClip {
+    pub id: SegmentId,
+    /// The model's file as the draft the clip is in stores it.
+    pub path: String,
+}
+
+impl ModelClip {
+    fn of(draft: &Draft, segment: &Segment) -> Option<Self> {
+        model_video(draft, segment).map(|video| Self {
+            id: segment.id.clone(),
+            path: video.path.clone(),
+        })
+    }
+
+    /// What the person who added the model calls it: its file's name, or
+    /// the clip's id when the path has none.
+    #[must_use]
+    pub fn name(&self) -> String {
+        std::path::Path::new(&self.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map_or_else(|| self.id.to_string(), str::to_owned)
+    }
+}
+
+/// The 3D model clips of `draft` a film of `range` shows, a compound's own
+/// in its place: what only a GPU draws, so a caller with none can say which
+/// clips stand in the way.
 ///
 /// A hidden clip and one on a hidden row are not shown. A clip is shown as
 /// well where a transition reaches past its own ends. A compound shown in
 /// `range` names every model it shows anywhere.
+///
+/// The window asks at every repaint, so this looks once at each clip and
+/// closely only at the models in `range` or beside it.
 #[must_use]
-pub fn model_clips(draft: &Draft, range: &TimeRange) -> Vec<SegmentId> {
+pub fn model_clips(draft: &Draft, range: &TimeRange) -> Vec<ModelClip> {
     let mut clips = Vec::new();
+    if !has_model(draft) {
+        return clips;
+    }
+    let videos = &draft.materials.videos;
+    let models: HashSet<&str> = videos
+        .iter()
+        .filter(|video| video.is_model())
+        .map(|video| video.id.as_str())
+        .collect();
     for (row, track) in draft.tracks.iter().enumerate() {
+        if models.is_empty() || track.attribute.contains(TrackAttribute::HIDE) {
+            continue;
+        }
+        let Some((first, last)) = spread(track, range) else {
+            continue;
+        };
         for (place, segment) in track.segments.iter().enumerate() {
-            let Some(span) = crate::transition::drawn_span(draft, row, place) else {
-                continue;
-            };
-            if shows_model(draft, segment)
-                && segment.visible
-                && !track.attribute.contains(TrackAttribute::HIDE)
-                && span.overlaps(range).unwrap_or(false)
+            let own = &segment.target;
+            if !segment.visible
+                || !models.contains(segment.material_id.as_str())
+                || own.start.0 > last
+                || own.start.0.saturating_add(own.duration.0) < first
             {
-                clips.push(segment.id.clone());
+                continue;
+            }
+            let shown = own.overlaps(range).unwrap_or(false)
+                || crate::transition::drawn_span(draft, row, place)
+                    .is_some_and(|span| span.overlaps(range).unwrap_or(false));
+            if shown {
+                clips.extend(ModelClip::of(draft, segment));
             }
         }
     }
     for clip in crate::nested::drawn_clips(draft, Some(range)) {
-        if shows_model(clip.draft, clip.segment) && !clips.contains(&clip.segment.id) {
-            clips.push(clip.segment.id.clone());
+        if let Some(found) = ModelClip::of(clip.draft, clip.segment)
+            && !clips.contains(&found)
+        {
+            clips.push(found);
         }
     }
     clips
 }
 
-/// What the person who added clip `id`'s 3D model calls it: its file's
-/// name, or the clip's id for one that is no model of `draft`'s.
+/// Where the first clip of `track` that plays in `range` starts and the
+/// last one ends. A transition shows a clip past its own ends only over the
+/// clip it meets there, so one that does not even touch this is not drawn
+/// in `range`.
+fn spread(track: &cutlass_model::Track, range: &TimeRange) -> Option<(i64, i64)> {
+    track
+        .segments
+        .iter()
+        .map(|segment| &segment.target)
+        .filter(|target| target.overlaps(range).unwrap_or(false))
+        .map(|target| {
+            (
+                target.start.0,
+                target.start.0.saturating_add(target.duration.0),
+            )
+        })
+        .reduce(|(first, last), (start, end)| (first.min(start), last.max(end)))
+}
+
+/// What the person who added clip `id`'s 3D model calls it, as
+/// [`ModelClip::name`] has it, or the clip's id for one that is no model of
+/// `draft`'s.
 #[must_use]
 pub fn model_name(draft: &Draft, id: &SegmentId) -> String {
-    model_path(draft, id)
-        .and_then(|stored| {
-            std::path::Path::new(&stored)
-                .file_name()?
-                .to_str()
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| id.to_string())
+    model_path(draft, id).map_or_else(
+        || id.to_string(),
+        |path| {
+            let id = id.clone();
+            ModelClip { id, path }.name()
+        },
+    )
 }
 
 /// The file of clip `id`'s 3D model as `draft` or the compound it is in
 /// stores it. `None` for one that is no model.
 #[must_use]
 pub fn model_path(draft: &Draft, id: &SegmentId) -> Option<String> {
+    let mut own = draft.tracks.iter().flat_map(|track| &track.segments);
+    if let Some(segment) = own.find(|segment| segment.id == *id) {
+        return model_video(draft, segment).map(|video| video.path.clone());
+    }
     crate::nested::nested_clips(draft, None)
         .iter()
         .find(|clip| clip.segment.id == *id)

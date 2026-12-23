@@ -166,14 +166,14 @@ pub fn same_software_pixels(
 /// so it is said before any of it is written.
 fn drawn_without_gpu(draft: &Draft, range: &TimeRange) -> Result<(), ExportError> {
     match cutlass_eval::model_clips(draft, range).first() {
-        Some(clip) => Err(no_gpu(draft, clip)),
+        Some(clip) => Err(no_gpu(clip.name())),
         None => Ok(()),
     }
 }
 
-fn no_gpu(draft: &Draft, clip: &SegmentId) -> ExportError {
+fn no_gpu(name: String) -> ExportError {
     ExportError::Model {
-        name: cutlass_eval::model_name(draft, clip),
+        name,
         reason: "this computer gave none".to_owned(),
     }
 }
@@ -1014,7 +1014,7 @@ fn map_eval<E: std::fmt::Display>(draft: &Draft, error: EvalError<E>) -> ExportE
         EvalError::Canvas => ExportError::Canvas,
         EvalError::Wait => ExportError::Wait,
         EvalError::Compose(error) => ExportError::Picture(error.to_string()),
-        EvalError::Model(clip) => no_gpu(draft, &clip),
+        EvalError::Model(clip) => no_gpu(cutlass_eval::model_name(draft, &clip)),
     }
 }
 

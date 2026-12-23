@@ -182,6 +182,40 @@ fn a_picture_past_every_level_asks_for_no_more_memory_than_real_ones() {
     // Twice that.
     assert!(refused(largest, 3, 14, 16));
     assert!(refused(eight_k, 3, 10, 16));
+    // The parser asks: 7680×4320 at 10-bit 4:4:4.
+    let named = |refs| {
+        let mut w = Writer::new();
+        w.bits(244, 8);
+        w.bits(0, 8);
+        w.bits(62, 8);
+        w.ue(0);
+        w.ue(3);
+        w.bit(false);
+        w.ue(2);
+        w.ue(2);
+        w.bit(false);
+        w.bit(false);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(refs);
+        w.bit(false);
+        w.ue(479);
+        w.ue(269);
+        w.bit(true);
+        w.bit(true);
+        w.bit(false);
+        w.bit(false);
+        w.trailing();
+        parse_sps(&w.bytes).map(|sps| sps.max_num_ref_frames)
+    };
+    assert_eq!(named(5), Ok(5));
+    assert_eq!(
+        named(16),
+        Err(CodecError::Limit {
+            what: "reference frames"
+        })
+    );
 }
 
 fn stream(rbsp: &[u8], mbs: u32) -> Vec<u8> {

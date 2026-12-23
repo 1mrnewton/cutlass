@@ -31,6 +31,7 @@ mod lottie;
 mod mask_art;
 mod matte;
 mod media;
+mod media_files;
 mod nest;
 mod nested;
 mod reframe;
@@ -86,6 +87,7 @@ pub use matte::{
     subject_matting,
 };
 pub use media::{FailedOpen, OpenClips};
+pub use media_files::{MediaFile, media_files};
 pub use nested::{Missing, NestedClip, nested_clips};
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
 pub use relight::{RELIGHT_MODEL, RelightAsk, missing_depths, relight_ask};

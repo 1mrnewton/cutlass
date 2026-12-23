@@ -54,6 +54,9 @@ pub enum MulticamMiss {
     TooFew,
     /// None of those has a picture.
     NoPicture,
+    /// One of the picked clips is a multi-camera clip already, whose angles
+    /// were chosen when it was made.
+    HasAngles,
 }
 
 impl std::fmt::Display for MulticamMiss {
@@ -63,6 +66,9 @@ impl std::fmt::Display for MulticamMiss {
                 "pick two or more clips of the same moment, at normal speed and played forwards"
             }
             Self::NoPicture => "one of the clips must be a video",
+            Self::HasAngles => {
+                "a multi-camera clip takes no more cameras; pick all the recordings themselves and make another"
+            }
         })
     }
 }
@@ -139,6 +145,7 @@ fn take_of(draft: &Draft, row: usize, track: &Track, segment: &Segment) -> Optio
         row,
         path,
         range,
+        silent: is_silent(draft, track, segment),
     })
 }
 
@@ -181,7 +188,6 @@ fn links(draft: &Draft) -> impl Iterator<Item = &LinkPair> {
 /// Whether `pair` is a picture and the sound extracted from it, which still
 /// plays the same part of it the same way, so it can go back in.
 fn takes_back(draft: &Draft, pair: &LinkPair) -> bool {
-        silent: is_silent(draft, track, segment),
     let find = |id: &SegmentId| {
         draft
             .tracks
@@ -254,7 +260,21 @@ pub fn line_up_plan(draft: &Draft, selection: &[SegmentId]) -> Result<MulticamPl
         }
     }
     if takes.len() < 2 {
-        return Err(MulticamMiss::TooFew);
+        let has_angles = |id: &SegmentId| {
+            let mut clips = draft.tracks.iter().flat_map(|track| &track.segments);
+            clips.any(|clip| {
+                clip.id == *id
+                    && matches!(
+                        draft.materials.get(clip.material_id.as_str()),
+                        Some(MaterialRef::Draft(material)) if material.multicam.is_some()
+                    )
+            })
+        };
+        return Err(if left_out.iter().any(has_angles) {
+            MulticamMiss::HasAngles
+        } else {
+            MulticamMiss::TooFew
+        });
     }
     let main = draft.tracks.iter().position(Track::is_main).unwrap_or(0);
     takes.sort_by_key(|(start, take)| (!take.picture, take.row.abs_diff(main), take.row, *start));
@@ -362,6 +382,8 @@ pub fn multicam_angles(plan: &MulticamPlan, placed: &[PlacedTake]) -> Option<Pla
             }
         })
         .collect();
+    // One that is silent on the timeline is not chosen for its file's sound.
+    let loudness = |one: usize| placed[one].loudness.filter(|_| !takes[one].silent);
     let sounding: Vec<i64> = members
         .iter()
         .map(|group| {
@@ -382,8 +404,6 @@ pub fn multicam_angles(plan: &MulticamPlan, placed: &[PlacedTake]) -> Option<Pla
         else {
             continue;
         };
-    // One that is silent on the timeline is not chosen for its file's sound.
-    let loudness = |one: usize| placed[one].loudness.filter(|_| !takes[one].silent);
         let rank = (
             sounding[index] >= longest / 2,
             !takes[group[0]].picture,
@@ -511,6 +531,26 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_beside_a_multi_camera_clip_is_told_how_to_get_in() {
+        let mut draft = draft();
+        draft.materials.drafts.push(MaterialDraft {
+            id: "cam".into(),
+            draft: Some(Box::new(Draft::empty("inside"))),
+            multicam: Some(Multicam::default()),
+            ..MaterialDraft::default()
+        });
+        let made = clip("made", "cam", 100, 10);
+        draft.tracks[0].segments.push(made);
+        assert_eq!(
+            multicam_plan(&draft, &ids(&["made", "a1"])),
+            Err(MulticamMiss::HasAngles)
+        );
+        // With two others the clip is made of those.
+        let plan = multicam_plan(&draft, &ids(&["made", "a1", "r1"])).unwrap();
+        assert_eq!(plan.left_out, ids(&["made"]));
+    }
+
+    #[test]
     fn a_clip_that_cannot_keep_step_is_left_out() {
         let mut draft = draft();
         draft.materials.videos[0].kind = "photo".to_owned();
@@ -626,7 +666,6 @@ mod tests {
         let made = multicam_angles(&plan, &[at(0), at(0), at(0)]).unwrap();
         assert_eq!(made.sound.as_deref(), Some("angle-1"));
     }
-}
 
     #[test]
     fn a_camera_that_is_silent_on_the_timeline_is_not_the_one_heard() {
@@ -671,3 +710,4 @@ mod tests {
         session.apply(1, &[mute]).unwrap();
         assert_eq!(sound(session.draft()).as_deref(), Some("angle-2"));
     }
+}

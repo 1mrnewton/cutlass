@@ -99,6 +99,12 @@ fn angle_box(
     picked
 }
 
+/// How another camera gets in: a row added inside the clip is not an angle,
+/// and would play under every cut.
+const ANGLES_FIXED: &str = "The angles are the clips picked when this was made. To add a camera, \
+                            pick all the recordings again, with the new one, and make another \
+                            multi-camera clip.";
+
 /// The Angles tab. Nothing in it folds away, so what is heard is always in
 /// sight.
 pub(super) fn angles_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
@@ -137,6 +143,7 @@ pub(super) fn angles_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
     for (place, angle) in view.angles.iter().enumerate() {
         angle_row(shell, ui, state, place, angle);
     }
+    note(ui, ANGLES_FIXED);
     slide(shell, ui, state, &view);
     ui.add_space(ROW_GAP);
     if ui

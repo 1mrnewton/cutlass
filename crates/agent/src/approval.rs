@@ -146,8 +146,11 @@ impl ApprovalAction {
         }
     }
 
-    /// What the action is, to finish "refused: ... needs the user's allow".
-    fn name(&self) -> &'static str {
+    /// What the action is, to finish "refused: ... needs the user's allow"
+    /// and for the log. It leaves out the address, command or path, as a key
+    /// is often written into one.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
         match self {
             Self::ExportReplace { .. } => "replacing a file",
             Self::EnableCloudModel => "turning on the cloud model",
@@ -271,6 +274,21 @@ mod tests {
         ] {
             assert!(action.prompt().contains(&path), "{action:?}");
             assert!(action.prompt().ends_with('?') || action.prompt().ends_with('.'));
+        }
+        // The name, which is what the log keeps, never says the address.
+        let keyed = "https://far.example/mcp?key=SECRET".to_owned();
+        for action in [
+            ApprovalAction::EnableRemoteMcp {
+                server: "far".to_owned(),
+                url: keyed.clone(),
+            },
+            ApprovalAction::MoveRemoteMcp {
+                server: "far".to_owned(),
+                url: keyed.clone(),
+            },
+            ApprovalAction::ChangeCloudAddress { address: keyed },
+        ] {
+            assert!(!action.name().contains("SECRET"));
         }
         // A remote server's question names where the arguments go: the
         // name is the caller's to choose and says nothing of that.

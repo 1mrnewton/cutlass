@@ -84,6 +84,15 @@ English; `apply` clears it from the other languages when it next writes them.
 - Do not use terms (`-brand`), other messages (`{ menu-save }`) or functions in a
   message: a language that lacks the other one could not fall back to English.
 
+### Leave room for longer words
+
+Other languages often need a third more room than English, so no width is made
+to fit an English word. In a dialog of the desktop, `choice_row` and
+`choices_row` widen the column of names to the longest one and put choices that
+do not fit in a second line; `ui::Check::wrap` does that for a check box, and
+`ui::Button::width_of` tells how wide a column of buttons has to be. Look at the
+result in [`en-XA`](#see-what-is-not-translated).
+
 ## What the tests hold you to
 
 The tests of `tools/i18n` read the code of the desktop and of every crate that

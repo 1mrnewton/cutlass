@@ -232,6 +232,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    /// The control the keyboard is on.
+    fn focused(harness: &egui_kittest::Harness<'_, (Shell, ViewState)>) -> Option<egui::Id> {
+        harness.ctx.memory(|memory| memory.focused())
+    }
+
+    #[test]
+    fn the_first_tab_goes_to_a_dialog_opened_with_nothing_focused_and_stays() {
+        let (temp, shell, view, _) = stage("first-tab");
+        let mut harness = driven(shell, view);
+        // Every stop of the window with no dialog up.
+        let mut under = std::collections::HashSet::new();
+        for _ in 0..80 {
+            harness.key_press(egui::Key::Tab);
+            harness.run_steps(2);
+            under.extend(focused(&harness));
+        }
+        assert!(under.len() > 20, "{}", under.len());
+        let _ = std::fs::remove_dir_all(&temp);
+        for (name, open) in DIALOGS {
+            let (temp, mut shell, mut view, _) = stage(&format!("first-tab-{name}"));
+            open(&mut shell, &mut view);
+            let mut harness = driven(shell, view);
+            assert_eq!(focused(&harness), None);
+            for shift in [false, false, false, true, true, true, true] {
+                let modifiers = egui::Modifiers {
+                    shift,
+                    ..egui::Modifiers::NONE
+                };
+                harness.key_press_modifiers(modifiers, egui::Key::Tab);
+                harness.run_steps(2);
+                let at = focused(&harness);
+                assert!(
+                    at.is_some_and(|id| !under.contains(&id)),
+                    "{name}: a stop is under the dialog: {at:?}"
+                );
+            }
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+    }
+
+    #[test]
+    fn escape_closes_export_and_leaves_the_project_open() {
+        let (temp, shell, mut view, _) = stage("escape-export");
+        view.export_open = true;
+        let mut harness = driven(shell, view);
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        let (shell, view) = harness.state();
+        assert!(!view.export_open, "Escape leaves Export up");
+        assert!(shell.draft().is_some());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     type Open = fn(&mut Shell, &mut ViewState);
 
     /// Every dialog a test can put up without a download or a second clip.

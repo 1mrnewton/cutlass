@@ -1532,19 +1532,60 @@ where
             Ok(invocation) => self.invoke(invocation),
             Err(error) => Err(error),
         };
-        match result {
-            Ok(content) => ToolOutcome {
-                content: within_limit(content),
-                is_error: false,
-                picture: self.looked.take(),
-            },
-            Err(error) => ToolOutcome {
-                content: within_limit(error.to_string()),
-                is_error: true,
-                picture: None,
-            },
-        }
+        outcome_of(result, self.looked.take())
     }
+}
+
+/// What a caller hears of `result`, with the picture it made, if any.
+fn outcome_of(result: Result<String, ToolError>, picture: Option<Picture>) -> ToolOutcome {
+    match result {
+        Ok(content) => ToolOutcome {
+            content: within_limit(content),
+            is_error: false,
+            picture,
+        },
+        Err(error) => ToolOutcome {
+            content: within_limit(error.to_string()),
+            is_error: true,
+            picture: None,
+        },
+    }
+}
+
+/// Whether the tool `name` only waits on another program: it reads and
+/// writes nothing of the draft or the window, and may take minutes. A host
+/// with a window runs it with [`run_outside`], off the window's thread.
+#[must_use]
+pub fn is_outside(name: &str) -> bool {
+    matches!(name, "sandbox.run" | "mcp.call")
+}
+
+/// Run `call`, one that [`is_outside`], as a [`Registry`] holding these
+/// parts would.
+pub fn run_outside(
+    call: &ToolCall,
+    settings: &Settings,
+    sandbox: &mut impl Sandbox,
+    mcp: &mut McpClient<impl McpTransport>,
+) -> ToolOutcome {
+    let arguments = call.arguments.trim();
+    let parsed = match call.name.as_str() {
+        "sandbox.run" => Ok(parse_sandbox(arguments)),
+        "mcp.call" => parse_mcp(arguments),
+        other => Err(ToolError::Unknown(other.to_owned())),
+    };
+    let result = parsed.and_then(|invocation| match invocation {
+        Invocation::SandboxRun { source, input_json } => sandbox
+            .run(&source, &input_json)
+            .map_err(ToolError::Sandbox),
+        Invocation::McpCall {
+            server,
+            tool,
+            arguments,
+        } => call_mcp(mcp, settings, &server, &tool, &arguments),
+        _ => Err(ToolError::Unknown(call.name.clone())),
+    });
+    outcome_of(result, None)
 }
 
 /// The longest text one tool call answers with. A longer one would fill a
@@ -5919,6 +5960,54 @@ mod tests {
             )]
         );
         assert!(registry.approver.actions.is_empty());
+    }
+
+    #[test]
+    fn an_outside_call_answers_as_the_registry_does() {
+        let temp = Temp::new();
+        let mut initial = Settings::default();
+        initial
+            .mcp_servers
+            .push(server("on", true, McpServer::STDIO, "tool", ""));
+        initial
+            .mcp_servers
+            .push(server("off", false, McpServer::STDIO, "other", ""));
+        cutlass_settings::save(&temp.file(), 0, &initial).unwrap();
+        let mut registry = open(&temp, Gate::refuse());
+        for (name, arguments, fails) in [
+            (
+                "sandbox.run",
+                r#"{"source":"input","input":{"a":1}}"#,
+                false,
+            ),
+            ("mcp.call", "on\nping\n{}", false),
+            ("mcp.call", "off\nping\n{}", true),
+            ("mcp.call", "nobody\nping\n{}", true),
+            ("mcp.call", "on", true),
+        ] {
+            assert!(super::is_outside(name));
+            let call = ToolCall {
+                id: "1".to_owned(),
+                name: name.to_owned(),
+                arguments: arguments.to_owned(),
+            };
+            let there = registry.run_tool(&call);
+            let here =
+                super::run_outside(&call, &initial, &mut registry.sandbox, &mut registry.mcp);
+            assert_eq!(here.content, there.content);
+            assert_eq!(here.is_error, there.is_error);
+            assert_eq!(here.is_error, fails, "{arguments}: {}", here.content);
+        }
+        // Nothing else runs this way: it would miss the draft and the asks.
+        for name in TOOL_NAMES.iter().copied() {
+            let call = ToolCall {
+                id: "1".to_owned(),
+                name: name.to_owned(),
+                arguments: String::new(),
+            };
+            let ran = super::run_outside(&call, &initial, &mut registry.sandbox, &mut registry.mcp);
+            assert!(super::is_outside(name) || ran.is_error, "{name}");
+        }
     }
 
     #[test]

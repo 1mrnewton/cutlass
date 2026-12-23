@@ -76,7 +76,8 @@ pub use tools::{
     Catalog, Cuts, EXPORT_SIDES, Export, ExportAsk, Frame, HearAsk, Invocation, Media, MediaInfo,
     Packages, Player, RESULT_LIMIT, Registry, SayAsk, SelectAsk, SelectEdge, Selected, SoundAsk,
     Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
-    assistant_approvals, catalog_answer, pending_approvals, tool_definitions,
+    assistant_approvals, catalog_answer, is_outside, pending_approvals, run_outside,
+    tool_definitions,
 };
 pub use translate::{
     Line as CaptionLine, MAX_LINE as MAX_TRANSLATED_LINE, TRANSLATE_BATCH, TRANSLATE_PROMPT,

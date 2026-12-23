@@ -1083,6 +1083,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-files"
+version = "0.9.1"
+
+[[package]]
 name = "cutlass-flac"
 version = "0.9.1"
 dependencies = [
@@ -1612,6 +1616,7 @@ dependencies = [
 name = "cutlass-store"
 version = "0.9.1"
 dependencies = [
+ "cutlass-files",
  "cutlass-model",
  "cutlass-motion",
  "serde",

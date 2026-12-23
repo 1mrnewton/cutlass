@@ -729,7 +729,7 @@ pub(crate) fn write_bytes(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
     }
-    crate::atomic::write_atomic(path, bytes).map_err(|error| io_error(path, error))
+    crate::atomic::write_atomic_under(root, path, bytes).map_err(|error| io_error(path, error))
 }
 
 /// A single path component. `.`, `..`, a separator, or a null byte cannot be joined.

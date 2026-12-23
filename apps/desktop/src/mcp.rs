@@ -1690,6 +1690,46 @@ mod tests {
         assert!(!project.0.join("refused.mp4").exists());
     }
 
+    /// 16:9 at 480 is 853 across, an odd edge H.264 cannot code: the
+    /// export writes 852 rather than being refused.
+    #[test]
+    fn a_wide_project_exports_at_480() {
+        let project = Project::new("export-480");
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        let color = cutlass_model::MaterialColorConfig {
+            id: "color".into(),
+            is_color_clip: true,
+            solid_color: "0xFF336699".to_owned(),
+            ..cutlass_model::MaterialColorConfig::default()
+        };
+        draft.materials.material_colors.push(color);
+        let range = cutlass_model::TimeRange::new(0, 66_000);
+        draft.tracks[0]
+            .segments
+            .push(cutlass_model::Segment::new("blue", "color", range));
+        draft.duration = cutlass_model::Micros(66_000);
+        cutlass_store::Folder::new(draft).save(&project.0).unwrap();
+        let movie = project.0.join("small.mp4");
+        let input = lines(&[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"export_start","arguments":{
+                    "input": format!("new {} size=480", movie.display())}}}),
+        ]);
+        let mut output = Vec::new();
+        serve(
+            Some(&project.0),
+            std::io::Cursor::new(input.into_bytes()),
+            &mut output,
+        )
+        .unwrap();
+        let answers = answers(output);
+        assert_eq!(answers[1]["result"]["isError"], false, "{}", answers[1]);
+        assert_eq!(file_size(&movie), (852, 480));
+    }
+
     /// A one-second 1 kHz sine at full scale, 48 kHz mono 16-bit.
     fn write_sine(path: &std::path::Path) {
         let rate = 48_000_u32;

@@ -210,3 +210,31 @@ fn a_speed_curve_never_takes_the_id_of_another_material() {
     );
     apply(&mut session, &[curve("curve")]).unwrap();
 }
+
+#[test]
+fn reversing_a_shape_makes_no_video_of_the_shapes_id() {
+    let mut session = session();
+    apply(
+        &mut session,
+        &[Request::AddShape {
+            track_id: "shapes".into(),
+            segment_id: "box".into(),
+            material_id: "box-shape".into(),
+            start: Micros(0),
+            duration: Micros(1_000_000),
+            kind: cutlass_model::ShapeKind::Rectangle,
+        }],
+    )
+    .unwrap();
+    let before = session.draft().clone();
+    let reversed = apply(
+        &mut session,
+        &[Request::SetReverse {
+            segment_id: "box".into(),
+            reverse: true,
+            path: "/nowhere/back.mp4".to_owned(),
+        }],
+    );
+    assert!(matches!(reversed, Err(EditError::NotVideo)), "{reversed:?}");
+    assert_eq!(session.draft(), &before);
+}

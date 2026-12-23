@@ -138,10 +138,22 @@ pub use cutlass_editor::{TransitionOffer, transition_offers};
 /// What a job that writes a movie, a sound or a GIF is called.
 pub const EXPORT_JOB: &str = "Export";
 
-/// How long a notice shows, its fade in and out included.
+/// How long a short notice shows, its fade in and out included.
 pub const NOTICE_SHOWN: Duration = Duration::from_millis(2_160);
 
-/// How long a notice takes to fade out at the end of [`NOTICE_SHOWN`].
+/// How long `text` shows as a notice: [`NOTICE_SHOWN`] up to about six
+/// words, and from there the time it takes to read, 60 ms a letter, to
+/// twelve seconds at most.
+#[must_use]
+pub fn notice_shown(text: &str) -> Duration {
+    const GLANCE: usize = 36;
+    const LONGEST: Duration = Duration::from_secs(12);
+    let more = text.chars().count().saturating_sub(GLANCE);
+    let reading = Duration::from_millis(60 * u64::try_from(more).unwrap_or(u64::MAX / 60));
+    NOTICE_SHOWN.saturating_add(reading).min(LONGEST)
+}
+
+/// How long a notice takes to fade out at the end of [`notice_shown`].
 pub const NOTICE_FADE: Duration = Duration::from_millis(160);
 
 /// The shortest time between two automatic writes of the project.
@@ -1048,7 +1060,7 @@ pub struct Shell {
     /// undo step. Set only around one place call.
     gap_lane: Option<Request>,
     notice: String,
-    /// When the notice was set; it fades out [`NOTICE_SHOWN`] later.
+    /// When the notice was set; it fades out [`notice_shown`] later.
     notice_since: Instant,
     /// The preview canvas shows black under the picture, or nothing.
     preview_black: bool,
@@ -1117,6 +1129,7 @@ pub struct Shell {
     agent_export: Option<assistant::AgentExport>,
     /// Work running off the window thread, and the project it was started in.
     job: Option<RunningJob>,
+    failed_job: Option<FailedJob>,
     /// The movie the last export wrote.
     exported: Option<PathBuf>,
     /// Bumped when the cover file is written or removed.
@@ -1297,6 +1310,7 @@ impl Shell {
             agent_exports: 0,
             agent_export: None,
             job: None,
+            failed_job: None,
             exported: None,
             cover_version: 0,
             cover_strip: None,
@@ -1898,6 +1912,7 @@ impl Shell {
         self.close_media();
         self.close_proxies();
         self.waiting_imports.clear();
+        self.failed_job.take_if(|failed| !failed.anywhere);
         self.lanes_cache.replace(None);
         self.bars_cache.replace(None);
         self.card_waves.clear();
@@ -6686,6 +6701,7 @@ impl Shell {
         self.refuse_busy()?;
         let job = crate::jobs::Job::start(label, work)
             .map_err(|_| ShellError::Unavailable(format!("{label} could not start")))?;
+        self.failed_job.take_if(|failed| failed.label == label);
         self.job = Some(RunningJob {
             job,
             project: self.path.clone(),
@@ -6758,7 +6774,7 @@ impl Shell {
         let label = running.job.view().label;
         let elapsed = running.job.elapsed();
         let lands_here = running.anywhere || running.project == self.path;
-        let stopping = running.stopping;
+        let (stopping, anywhere) = (running.stopping, running.anywhere);
         self.job = None;
         // Another clip may still lack its matte.
         self.matte_swept = None;
@@ -6783,6 +6799,15 @@ impl Shell {
         }
         if let Err(error) = result {
             self.notice_error(&error);
+            // Whoever left it running may not be looking when it fails. One
+            // dropped because its project closed did not fail.
+            if lands_here {
+                self.failed_job = Some(FailedJob {
+                    label,
+                    reason: error.to_string(),
+                    anywhere,
+                });
+            }
         }
         if stopping {
             self.waiting_imports.clear();
@@ -9132,7 +9157,7 @@ impl Shell {
 
     /// Drop the notice once it has faded out.
     pub fn expire_notice(&mut self) {
-        if self.notice_age() >= NOTICE_SHOWN {
+        if self.notice_age() >= notice_shown(&self.notice) {
             self.notice.clear();
         }
     }
@@ -9738,6 +9763,20 @@ impl Shell {
                 cutlass_decode::PixelFormat::Rgba8,
             ))
             .is_ok()
+    }
+
+    /// The last job that failed: what it was and why, until it is closed,
+    /// a job of its name starts again, or its project closes.
+    #[must_use]
+    pub fn failed_job(&self) -> Option<(&str, &str)> {
+        self.failed_job
+            .as_ref()
+            .map(|failed| (failed.label.as_str(), failed.reason.as_str()))
+    }
+
+    /// The user has read why the last job failed.
+    pub fn forget_failed_job(&mut self) {
+        self.failed_job = None;
     }
 
     /// The movie the last export wrote, until the next export starts.
@@ -10589,6 +10628,14 @@ pub fn reveal(path: &Path) -> Result<(), ShellError> {
         .spawn()
         .map(drop)
         .map_err(|error| ShellError::Io(format!("the folder could not be shown: {error}")))
+}
+
+/// A job that failed, kept for the window to show.
+struct FailedJob {
+    label: String,
+    reason: String,
+    /// It was the app's own and not its project's.
+    anywhere: bool,
 }
 
 /// A job in flight, the project it started in, and whether it was asked
@@ -21189,6 +21236,81 @@ mod tests {
         assert!(desktop.job().is_some());
         go.send(()).unwrap();
         land(&mut desktop);
+    }
+
+    #[test]
+    fn a_failed_job_is_kept_until_it_is_closed_or_tried_again() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let fail = |desktop: &mut Shell, label: &str, app: bool| {
+            let landing = |_: &crate::jobs::Progress| -> super::Landing {
+                Box::new(|_: &mut Shell| Err(ShellError::Io("the disk is full".to_owned())))
+            };
+            if app {
+                desktop.start_app_job(label, landing).unwrap();
+            } else {
+                desktop.start_job(label, landing).unwrap();
+            }
+        };
+        fail(&mut desktop, "Import", false);
+        land(&mut desktop);
+        let reason = ShellError::Io("the disk is full".to_owned()).to_string();
+        assert_eq!(desktop.failed_job(), Some(("Import", reason.as_str())));
+        assert_eq!(desktop.notice(), reason);
+        // It stands long after the notice has gone.
+        desktop.notice_since = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .unwrap();
+        desktop.expire_notice();
+        assert_eq!(desktop.notice(), "");
+        assert!(desktop.failed_job().is_some());
+        desktop.forget_failed_job();
+        assert_eq!(desktop.failed_job(), None);
+        // Another try forgets the last one's failure; another job does not.
+        fail(&mut desktop, "Import", false);
+        land(&mut desktop);
+        let fine = |desktop: &mut Shell, label: &str| {
+            desktop
+                .start_job(label, |_| Box::new(|_: &mut Shell| Ok(())))
+                .unwrap();
+        };
+        fine(&mut desktop, "Sync");
+        assert!(desktop.failed_job().is_some());
+        land(&mut desktop);
+        fine(&mut desktop, "Import");
+        assert_eq!(desktop.failed_job(), None);
+        land(&mut desktop);
+        // A project's failure goes with it, and an export's does not.
+        fail(&mut desktop, "Import", false);
+        land(&mut desktop);
+        desktop.close_project().unwrap();
+        assert_eq!(desktop.failed_job(), None);
+        fail(&mut desktop, super::EXPORT_JOB, true);
+        land(&mut desktop);
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.close_project().unwrap();
+        assert!(desktop.failed_job().is_some());
+        // One that was cancelled did not fail.
+        fail(&mut desktop, super::EXPORT_JOB, true);
+        desktop.cancel_job();
+        land(&mut desktop);
+        assert_eq!(desktop.failed_job(), None);
+    }
+
+    #[test]
+    fn a_long_notice_shows_for_as_long_as_it_takes_to_read() {
+        use super::{NOTICE_SHOWN, notice_shown};
+        assert_eq!(notice_shown(""), NOTICE_SHOWN);
+        assert_eq!(notice_shown("the edit was refused"), NOTICE_SHOWN);
+        let reason = "the movie file could not be written: No space left on device (os error 28)";
+        let shown = notice_shown(reason).as_secs_f32();
+        assert!((4.0..5.0).contains(&shown), "{shown}");
+        assert_eq!(
+            notice_shown(&"long ".repeat(1_000)),
+            std::time::Duration::from_secs(12)
+        );
     }
 
     #[test]

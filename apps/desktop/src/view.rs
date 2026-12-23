@@ -547,6 +547,7 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         }
         panel(ui, full);
         preview_panel(shell, ui, view, full);
+        paint_notice(shell, ui, full.center().x, full.top() + 24.0);
         job_strip(shell, ui, full);
         shortcuts(shell, ui, view);
         if shell.playing() || shell.preview_pending() {
@@ -703,7 +704,11 @@ fn dropped_files(shell: &mut Shell, ui: &Ui, templates: &std::path::Path) {
 fn job_strip(shell: &mut Shell, ui: &Ui, full: Rect) {
     const WIDTH: f32 = 340.0;
     let Some(job) = shell.job() else {
-        exported_strip(shell, ui, full, WIDTH);
+        if shell.failed_job().is_some() {
+            failed_strip(shell, ui, full, WIDTH);
+        } else {
+            exported_strip(shell, ui, full, WIDTH);
+        }
         return;
     };
     let top_left = Pos2::new(full.center().x - WIDTH / 2.0, full.bottom() - 72.0);
@@ -748,6 +753,33 @@ pub(crate) fn spoken_duration(left: std::time::Duration) -> String {
     } else {
         format!("{} min", seconds.div_ceil(60))
     }
+}
+
+/// The last job that failed and why, until it is closed: whoever left it
+/// running reads it on coming back. It grows upward with its reason.
+fn failed_strip(shell: &mut Shell, ui: &Ui, full: Rect, width: f32) {
+    let Some((label, reason)) = shell.failed_job() else {
+        return;
+    };
+    let (title, reason) = (format!("{label} failed"), reason.to_owned());
+    egui::Area::new(ui.scope_id().with("failed"))
+        .order(egui::Order::Foreground)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(Pos2::new(full.center().x, full.bottom() - 20.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(width);
+                ui.horizontal(|ui| {
+                    ui.label(title);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(ui::Button::new("Close")).clicked() {
+                            shell.forget_failed_job();
+                        }
+                    });
+                });
+                ui.add(egui::Label::new(RichText::new(reason).color(tokens::MUTED)).wrap());
+            });
+        });
 }
 
 /// The movie the last export wrote, with a way to its folder.
@@ -7699,6 +7731,9 @@ const TOOLS_RIGHT: &[Option<(&str, &str)>] = &[
     Some(("zoomIn", "Zoom in")),
 ];
 
+/// The widest line of a notice; a longer one goes on under it.
+const NOTICE_WIDTH: f32 = 520.0;
+
 /// The notice as a toast that fades in, holds, then fades out and goes.
 fn paint_notice(shell: &mut Shell, ui: &Ui, center_x: f32, top: f32) {
     shell.expire_notice();
@@ -7706,8 +7741,9 @@ fn paint_notice(shell: &mut Shell, ui: &Ui, center_x: f32, top: f32) {
         return;
     }
     let age = shell.notice_age();
-    let alpha = notice_alpha(age);
-    let left = crate::shell::NOTICE_SHOWN.saturating_sub(age);
+    let shown = crate::shell::notice_shown(shell.notice());
+    let alpha = notice_alpha(age, shown);
+    let left = shown.saturating_sub(age);
     if alpha < 1.0 {
         ui.ctx().request_repaint();
     } else {
@@ -7715,15 +7751,21 @@ fn paint_notice(shell: &mut Shell, ui: &Ui, center_x: f32, top: f32) {
             .request_repaint_after(left.saturating_sub(crate::shell::NOTICE_FADE));
     }
     let ink = Color32::from_rgb(0x14, 0x14, 0x14).gamma_multiply(alpha);
+    let widest = (ui.ctx().content_rect().width() - 48.0).clamp(80.0, NOTICE_WIDTH);
     let galley = ui.ctx().fonts_mut(|fonts| {
-        fonts.layout_no_wrap(shell.notice().to_owned(), FontId::proportional(12.0), ink)
+        fonts.layout(
+            shell.notice().to_owned(),
+            FontId::proportional(12.0),
+            ink,
+            widest,
+        )
     });
     let size = galley.size() + Vec2::new(24.0, 12.0);
     let rect = Rect::from_min_size(Pos2::new(center_x - size.x / 2.0, top), size);
     let painter = notice_painter(ui.ctx());
     painter.rect_filled(
         rect,
-        CornerRadius::same(99),
+        CornerRadius::same(14),
         Color32::WHITE.gamma_multiply(alpha),
     );
     painter.galley(
@@ -7746,12 +7788,12 @@ fn notice_layer() -> egui::LayerId {
     egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("notice-toast"))
 }
 
-/// How opaque a notice is `age` after it was set: a quick fade in, a hold,
-/// and [`crate::shell::NOTICE_FADE`] out at the end.
-fn notice_alpha(age: std::time::Duration) -> f32 {
+/// How opaque a notice that shows for `shown` is `age` after it was set: a
+/// quick fade in, a hold, and [`crate::shell::NOTICE_FADE`] out at the end.
+fn notice_alpha(age: std::time::Duration, shown: std::time::Duration) -> f32 {
     const FADE_IN: f32 = 0.04;
     let age = age.as_secs_f32();
-    let shown = crate::shell::NOTICE_SHOWN.as_secs_f32();
+    let shown = shown.as_secs_f32();
     let fade = crate::shell::NOTICE_FADE.as_secs_f32();
     let rising = if age < FADE_IN { age / FADE_IN } else { 1.0 };
     let falling = ((shown - age) / fade).clamp(0.0, 1.0);
@@ -15390,7 +15432,12 @@ mod tests {
 
     #[test]
     fn a_notice_fades_in_holds_and_fades_out() {
-        let at = |ms| notice_alpha(std::time::Duration::from_millis(ms));
+        let at = |ms| {
+            notice_alpha(
+                std::time::Duration::from_millis(ms),
+                crate::shell::NOTICE_SHOWN,
+            )
+        };
         assert_eq!(at(0), 0.0);
         assert_eq!(at(100), 1.0);
         assert_eq!(at(1_900), 1.0);
@@ -22492,6 +22539,86 @@ mod tests {
         // The box now shows the cover, under the word.
         let output = frame(&mut shell, &mut view, Vec::new());
         assert!(text_pos(&output, "Cover").is_some());
+    }
+
+    /// A failed export says why until it is closed, on the editor, over a
+    /// full-screen preview and on the projects page; a notice wraps inside
+    /// the window, and shows over a full-screen preview too.
+    #[test]
+    fn a_failed_export_stays_on_screen_and_its_notice_fits() {
+        const REASON: &str = "the movie file could not be written: No space left on device \
+            (os error 28), and the folder it was going to is on a disk with 12 MB free";
+        let (mut shell, temp) = blue_project("failed-export");
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
+        let pass = |shell: &mut Shell, view: &mut ViewState, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(shell, ui, view, None));
+            output.textures_delta.clear();
+            output
+        };
+        pass(&mut shell, &mut view, Vec::new());
+        shell
+            .start_app_job(crate::shell::EXPORT_JOB, |_| {
+                Box::new(|_: &mut Shell| Err(ShellError::Unavailable(REASON.to_owned())))
+            })
+            .unwrap();
+        while shell.poll_job() {
+            std::thread::yield_now();
+        }
+        // The notice is the higher of the two places the reason is in.
+        let toast = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == REASON => {
+                        Some(Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.top().total_cmp(&b.top()))
+        };
+        for full in [false, true] {
+            view.preview_full = full;
+            pass(&mut shell, &mut view, Vec::new());
+            let output = pass(&mut shell, &mut view, Vec::new());
+            let at = toast(&output).expect("the notice is painted");
+            assert!(screen.contains_rect(at), "full screen {full}: {at:?}");
+            assert!(at.height() > 20.0, "on two lines: {at:?}");
+            assert!(painted_text(&output).contains("Export failed"));
+        }
+        // The notice goes; the strip stays, inside the window.
+        shell.set_notice("");
+        view.preview_full = false;
+        return_to_projects(&mut shell, &mut view);
+        pass(&mut shell, &mut view, Vec::new());
+        let output = pass(&mut shell, &mut view, Vec::new());
+        assert!(painted_text(&output).contains("Export failed"));
+        let reason = text_pos(&output, REASON).unwrap();
+        assert!(screen.contains(reason), "{reason:?}");
+        let close = text_pos(&output, "Close").unwrap() + Vec2::splat(4.0);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos: close,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            pass(
+                &mut shell,
+                &mut view,
+                vec![egui::Event::PointerMoved(close), press],
+            );
+        }
+        let output = pass(&mut shell, &mut view, Vec::new());
+        assert!(!painted_text(&output).contains("Export failed"));
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]

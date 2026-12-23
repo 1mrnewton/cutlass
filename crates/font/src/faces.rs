@@ -366,8 +366,11 @@ pub fn single_face(bytes: &[u8], index: u32) -> Result<Vec<u8>, FontError> {
     Ok(out)
 }
 
+/// A table's tag, checksum and bytes.
+type Table<'a> = (Tag, u32, &'a [u8]);
+
 /// The tables of the face whose directory is at `at`, in its order.
-fn tables_of(bytes: &[u8], at: usize) -> Result<Vec<(Tag, u32, &[u8])>, FontError> {
+fn tables_of(bytes: &[u8], at: usize) -> Result<Vec<Table<'_>>, FontError> {
     let directory = Directory::parse(bytes, at)?;
     let tables = directory.tables.iter().enumerate();
     tables

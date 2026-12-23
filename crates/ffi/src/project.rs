@@ -93,6 +93,12 @@ impl Project {
         Ok(())
     }
 
+    /// The wait [`Self::settle`] does, to do on another thread.
+    #[must_use]
+    pub fn settling(&self) -> crate::writer::Settling {
+        self.writer.settling()
+    }
+
     /// Canonical project root.
     #[must_use]
     pub fn root(&self) -> &Path {

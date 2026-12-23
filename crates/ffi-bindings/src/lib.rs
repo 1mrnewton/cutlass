@@ -3868,9 +3868,11 @@ impl Editor {
     /// Wait until every save is on the disk, and answer the last one that
     /// failed, if none has been told of it. For a screen that lets go of
     /// the project: after its last save there is no other to answer. Call
-    /// it off the main thread.
+    /// it off the main thread. The wait is on the caller's thread, not the
+    /// editor's: a slow disk holds up no seek, edit or frame.
     pub fn settle(&self) -> Result<(), EditorError> {
-        self.run(|host| host.settle())?.map_err(EditorError::from)
+        let saves = self.run(|host| host.settling())?;
+        saves.settle().map_err(EditorError::from)
     }
 }
 
@@ -4087,8 +4089,8 @@ fn lane_kind(kind: cutlass_ffi::TrackType) -> LaneKind {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, mpsc};
 
     use super::{
         Editor, LaneKind, create_project, delete_project, delete_template, duplicate_project,
@@ -4717,6 +4719,69 @@ mod tests {
         std::fs::rename(&aside, &project).unwrap();
         let lanes = temp.open().lanes().unwrap();
         assert_eq!(lanes.iter().map(|lane| lane.clips.len()).sum::<usize>(), 1);
+    }
+
+    /// A named pipe where a save's first file is written holds the write
+    /// until someone reads it, as a nearly full phone holds one.
+    #[cfg(unix)]
+    #[test]
+    fn waiting_for_a_slow_save_does_not_hold_the_editor() {
+        use std::io::Read as _;
+        use std::time::Duration;
+
+        let temp = Temp::new();
+        let editor = temp.open();
+        editor.save().unwrap();
+        editor.settle().unwrap();
+        let timelines = PathBuf::from(temp.project()).join("Timelines");
+        let main = std::fs::read_dir(&timelines)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let pipe = main.path().join(".draft_info.json.saving");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        editor
+            .add_text("slow".to_owned(), String::new(), 0)
+            .unwrap();
+        editor.save().unwrap();
+        let (told, settled) = mpsc::channel();
+        let waiting = Arc::clone(&editor);
+        let waiter = std::thread::spawn(move || {
+            let _ = told.send(waiting.settle());
+        });
+        assert!(
+            settled.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the save is still being written"
+        );
+        // The editor answers and takes edits meanwhile.
+        let (answered, answer) = mpsc::channel();
+        let asking = Arc::clone(&editor);
+        let asker = std::thread::spawn(move || {
+            let _ = answered.send(asking.add_text("meanwhile".to_owned(), String::new(), 0));
+        });
+        let free = answer.recv_timeout(Duration::from_secs(20));
+        // Let the write go on, whatever was found, so nothing is left waiting.
+        let mut read = Vec::new();
+        std::fs::File::open(&pipe)
+            .unwrap()
+            .read_to_end(&mut read)
+            .unwrap();
+        waiter.join().unwrap();
+        asker.join().unwrap();
+        assert!(
+            free.is_ok_and(|added| added.is_ok()),
+            "the editor waited for the disk"
+        );
+        assert!(!read.is_empty());
+        // How the write ends is the system's: Linux refuses to flush a
+        // pipe, a Mac does not. Either way the one who waited is answered.
+        assert!(settled.recv_timeout(Duration::from_secs(20)).is_ok());
     }
 
     #[test]

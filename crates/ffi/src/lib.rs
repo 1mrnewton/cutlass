@@ -221,6 +221,7 @@ pub use voice::{
     download_voice_model, make_speech, set_voice_choice, voice_choice, voice_model, voice_sample,
     voices,
 };
+pub use writer::Settling;
 pub use writer::settle_all as settle_saves;
 
 use std::path::{Path, PathBuf};
@@ -432,6 +433,13 @@ impl PhoneHost {
     /// Wait until every save is on the disk.
     pub fn settle(&self) -> Result<(), FfiError> {
         self.project.settle()
+    }
+
+    /// The wait [`Self::settle`] does, for a caller that must not hold the
+    /// host while the disk is slow.
+    #[must_use]
+    pub fn settling(&self) -> Settling {
+        self.project.settling()
     }
 
     /// A path inside the project folder. A path that leaves it is refused.

@@ -61,7 +61,8 @@ import UIKit
 /// - `readings`: a value on screen stays as read when many more are read, and
 ///   one let go is read again when it is shown again.
 /// - `targets`: each button of the row under the picture is 44 points or more
-///   each way, and none lies over another.
+///   each way, none lies over another, and Play stays in the middle. Upright,
+///   on a phone 402 points wide or more.
 /// - `largetext`: the clock and Play stay apart, and in Basic the sliders'
 ///   names and values are shown whole. Launch it also with
 ///   `-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityXL`.
@@ -325,6 +326,8 @@ enum ScreenBench {
                 expect(button.frame.width > 43.9 && button.frame.height > 43.9, "\(button.name) is 44 by 44")
             }
             apart(parts)
+            let middle = parts.first { $0.name == "Play" }?.frame.midX ?? 0
+            expect(abs(middle - (top?.window.bounds.midX ?? 0)) < 0.6, "Play is in the middle: \(middle)")
             await picture("targets-\(count)")
         }
     }
@@ -348,8 +351,12 @@ enum ScreenBench {
         dump()
         let heights = hands.heights()
         say("picture \(Int(heights.preview)), strip \(Int(heights.strip))")
+        // The rows' text grows up to this size.
+        let size = UITraitCollection(preferredContentSizeCategory: min(
+            UIApplication.shared.preferredContentSizeCategory, .accessibilityMedium))
+        let font = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: size)
         for words in ["Scale", "Rotate", "Move blur", "100%"] {
-            let needed = (words as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .footnote)])
+            let needed = (words as NSString).size(withAttributes: [.font: font])
             let element = find { $0.accessibilityLabel == words && !$0.accessibilityTraits.contains(.adjustable) }
             let width = element.flatMap { element in top.map { place(element, in: $0.window).width } } ?? 0
             expect(width >= needed.width - 1, "\(words) is \(Int(width)) wide and needs \(Int(needed.width))")

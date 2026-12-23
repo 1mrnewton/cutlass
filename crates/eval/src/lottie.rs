@@ -29,6 +29,11 @@ pub(crate) const MAX_RASTER_EDGE: f64 = 2_048.0;
 /// walks edges once per row instead of once per pixel.
 const MAX_GPU_COST: u64 = 1 << 31;
 
+/// Above this many pixels of canvases for the groups of one frame, half a
+/// gigabyte, the frame is drawn on the CPU too: the GPU holds them all at
+/// once, and the CPU one inside another, each no larger than its group.
+const MAX_GPU_CANVAS_PIXELS: u64 = 1 << 27;
+
 pub(crate) struct LottieLayer {
     pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
@@ -74,7 +79,10 @@ impl PlacedLottie {
         } else {
             None
         };
-        if kept.is_none() && self.scene.gpu_cost() > MAX_GPU_COST {
+        if kept.is_none()
+            && (self.scene.gpu_cost() > MAX_GPU_COST
+                || self.scene.gpu_canvas_pixels() > MAX_GPU_CANVAS_PIXELS)
+        {
             return None;
         }
         let placement = Placement {

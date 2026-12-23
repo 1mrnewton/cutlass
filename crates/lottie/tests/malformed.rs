@@ -322,6 +322,71 @@ fn a_dash_pattern_is_counted_for_each_line_it_cuts() {
     assert_eq!(frame(&text), Err(LottieError::Limit("points in a frame")));
 }
 
+/// The first frame at 1920 by 1080, where a full canvas is 2 million
+/// pixels.
+fn large(text: &str) -> Result<cutlass_lottie::Scene, LottieError> {
+    Animation::parse(text.as_bytes())?.scene(0.0, 1_920, 1_080)
+}
+
+const COVER: &str = r#"{"ty":"rc","p":{"k":[32,32]},"s":{"k":[64,64]}}"#;
+const RED: &str = r#"{"ty":"fl","c":{"k":[1,0,0,1]}}"#;
+
+#[test]
+fn masks_are_counted_by_the_pixels_they_cover() {
+    let mask = r#"{"mode":"a","pt":{"k":{"c":true,"v":[]}},"o":{"k":100}}"#;
+    let file = |masks: usize| {
+        header(&format!(
+            r#"[{{"ty":4,"ip":0,"op":30,"ks":{{}},"masksProperties":[{}],"shapes":[{COVER},{RED}]}}]"#,
+            vec![mask; masks].join(",")
+        ))
+    };
+    assert_eq!(large(&file(100)).expect("scene").items.len(), 1);
+    assert_eq!(
+        large(&file(2_000)),
+        Err(LottieError::Limit("groups and masks in a frame"))
+    );
+    // On a small canvas they are little work.
+    assert!(frame(&file(2_000)).is_ok());
+}
+
+#[test]
+fn groups_are_counted_by_the_pixels_they_are_drawn_on() {
+    let file = |groups: usize| {
+        let layer = r#"{"ty":0,"refId":"in","ip":0,"op":30,"ks":{"o":{"k":50}}}"#;
+        format!(
+            r#"{{"w":64,"h":64,"fr":30,"ip":0,"op":30,"assets":[{{"id":"in","layers":[
+                {{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{COVER},{RED}]}}]}}],"layers":[{}]}}"#,
+            vec![layer; groups].join(",")
+        )
+    };
+    assert_eq!(large(&file(100)).expect("scene").items.len(), 100);
+    assert_eq!(
+        large(&file(600)),
+        Err(LottieError::Limit("groups and masks in a frame"))
+    );
+    assert!(frame(&file(600)).is_ok());
+}
+
+#[test]
+fn fills_over_the_whole_canvas_are_counted() {
+    let file = |fills: usize| shape_layer(&format!("{COVER},{}", vec![RED; fills].join(",")));
+    assert_eq!(large(&file(200)).expect("scene").items.len(), 200);
+    assert_eq!(
+        large(&file(1_100)),
+        Err(LottieError::Limit("large fills in a frame"))
+    );
+}
+
+#[test]
+fn the_gpu_is_told_how_large_the_canvases_of_groups_are() {
+    let text = header(&format!(
+        r#"[{{"ty":4,"ip":0,"op":30,"ks":{{"o":{{"k":50}}}},"shapes":[{COVER},{RED}]}},
+            {{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{COVER},{RED}]}}]"#
+    ));
+    // One group of the two layers.
+    assert_eq!(frame(&text).expect("scene").gpu_canvas_pixels(), 64 * 64);
+}
+
 #[test]
 fn a_parent_loop_draws_without_hanging() {
     let text = header(

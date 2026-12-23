@@ -19,7 +19,7 @@ use crate::limits::{Budget, Limits, MAX_COPIES};
 
 use crate::scene::{
     Bounds, Edge, Expansion, Fill, FillRule, Gradient, GradientKind, Group, Item, Mask, MaskMode,
-    Matte, MatteMode, Paint, Scene, Stop,
+    Matte, MatteMode, Paint, Scene, Stop, touched,
 };
 use crate::shape::{
     Cap, DashPart, GradientStyle, Item as ShapeItem, Join, PaintItem, PaintStyle, StarShape,
@@ -164,6 +164,7 @@ fn layers(
                     MatteKind::Luma => MatteMode::Luma,
                     MatteKind::LumaInverted => MatteMode::LumaInverted,
                 };
+                context.budget.group(pixels(&drawn), 1)?;
                 drawn = vec![Item::Group(Group {
                     opacity: 1.0,
                     masks: Vec::new(),
@@ -175,6 +176,11 @@ fn layers(
         out.extend(drawn);
     }
     Ok(out)
+}
+
+/// How many pixels a canvas for `items` has.
+fn pixels(items: &[Item]) -> u64 {
+    touched(items).map_or(0, Bounds::area)
 }
 
 /// One layer's items, wrapped in a group when it needs one. `None` when it
@@ -251,6 +257,11 @@ fn layer_items(
         return Ok(None);
     }
     if opacity < 1.0 || !masks.is_empty() {
+        let covers = masks
+            .iter()
+            .map(|mask| 1 + usize::from(mask.expansion.is_some()))
+            .sum();
+        context.budget.group(pixels(&items), covers)?;
         items = vec![Item::Group(Group {
             opacity: opacity as f32,
             masks,
@@ -594,6 +605,12 @@ fn draw_paint(
         return Ok(());
     }
     let paint_to_out = to_out.then(pending.to_layer);
+    if let PaintStyle::Gradient(gradient) = &paint_item.style {
+        // A colour stop and an opacity stop, each looked up in the other's.
+        context
+            .budget
+            .points(gradient.count.min(MAX_STOPS).saturating_mul(8))?;
+    }
     let Some(paint) = paint_of(&paint_item.style, time, paint_to_out, opacity) else {
         return Ok(());
     };
@@ -613,7 +630,7 @@ fn draw_paint(
                     to_out.then(entry.to_layer),
                 )?);
             }
-            push_fill(context, edges, rule, paint, out);
+            push_fill(context, edges, rule, paint, out)?;
         }
         Some(style) => {
             let width = style.width.scalar(time, 1.0);
@@ -650,20 +667,21 @@ fn draw_paint(
                     dashes,
                 )?);
             }
-            push_fill(context, edges, FillRule::NonZero, paint, out);
+            push_fill(context, edges, FillRule::NonZero, paint, out)?;
         }
     }
     Ok(())
 }
 
 fn push_fill(
-    context: &Context<'_>,
+    context: &mut Context<'_>,
     edges: Vec<Edge>,
     rule: FillRule,
     paint: Paint,
     out: &mut Vec<Item>,
-) {
+) -> Result<(), LottieError> {
     if let Some(bounds) = Bounds::of(&edges, context.width, context.height) {
+        context.budget.fill(bounds.area())?;
         out.push(Item::Fill(Fill {
             edges,
             rule,
@@ -671,6 +689,7 @@ fn push_fill(
             bounds,
         }));
     }
+    Ok(())
 }
 
 fn fill_item(
@@ -682,8 +701,7 @@ fn fill_item(
     out: &mut Vec<Item>,
 ) -> Result<(), LottieError> {
     let edges = contour_edges(context, contours, to_out)?;
-    push_fill(context, edges, rule, paint, out);
-    Ok(())
+    push_fill(context, edges, rule, paint, out)
 }
 
 /// Closed polygons as edges, each closed back to its start. Level edges
@@ -819,13 +837,12 @@ fn ramp(stops: &[(f64, Vec<f64>)], at: f64) -> Option<Vec<f64>> {
     if at <= first.0 {
         return Some(first.1.clone());
     }
-    for pair in stops.windows(2) {
-        let (a, b) = (&pair[0], &pair[1]);
-        if at <= b.0 {
-            let span = b.0 - a.0;
-            let t = if span > 0.0 { (at - a.0) / span } else { 1.0 };
-            return Some(a.1.iter().zip(&b.1).map(|(x, y)| x + (y - x) * t).collect());
-        }
+    // The first stop at or past `at`.
+    let past = stops.partition_point(|stop| stop.0 < at);
+    if let (Some(a), Some(b)) = (stops.get(past.wrapping_sub(1)), stops.get(past)) {
+        let span = b.0 - a.0;
+        let t = if span > 0.0 { (at - a.0) / span } else { 1.0 };
+        return Some(a.1.iter().zip(&b.1).map(|(x, y)| x + (y - x) * t).collect());
     }
     stops.last().map(|last| last.1.clone())
 }

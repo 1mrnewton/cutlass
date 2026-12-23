@@ -42,6 +42,12 @@ pub(crate) const PATH_COST: usize = 3;
 /// stroke's pieces, and those of the curves a trim measures. Several times
 /// [`MAX_FRAME_EDGES`], as a point need not leave an edge.
 pub const MAX_FRAME_POINTS: usize = 1 << 23;
+/// Pixels the groups of one frame are drawn on. A group's canvas is as
+/// large as what is in it, and each of its masks and its matte is as much
+/// again. This is 256 of them over all of a 2,048 square.
+pub const MAX_FRAME_CANVAS_PIXELS: u64 = 1 << 30;
+/// Pixels in the boxes of one frame's fills and strokes.
+pub const MAX_FRAME_FILL_PIXELS: u64 = 1 << 31;
 /// Line edges in one frame.
 pub const MAX_FRAME_EDGES: usize = 1 << 20;
 
@@ -93,6 +99,8 @@ pub(crate) struct Budget {
     shapes: usize,
     curves: usize,
     points: usize,
+    canvas_pixels: u64,
+    fill_pixels: u64,
 }
 
 impl Budget {
@@ -128,6 +136,26 @@ impl Budget {
     pub(crate) fn points(&mut self, count: usize) -> Result<(), LottieError> {
         self.points = self.points.saturating_add(count);
         check(self.points <= MAX_FRAME_POINTS, "points in a frame")
+    }
+
+    /// A group whose items touch `pixels`, drawn with `covers` masks and
+    /// mattes over it.
+    pub(crate) fn group(&mut self, pixels: u64, covers: usize) -> Result<(), LottieError> {
+        self.canvas_pixels = self
+            .canvas_pixels
+            .saturating_add(pixels.saturating_mul(1 + covers as u64));
+        check(
+            self.canvas_pixels <= MAX_FRAME_CANVAS_PIXELS,
+            "groups and masks in a frame",
+        )
+    }
+
+    pub(crate) fn fill(&mut self, pixels: u64) -> Result<(), LottieError> {
+        self.fill_pixels = self.fill_pixels.saturating_add(pixels);
+        check(
+            self.fill_pixels <= MAX_FRAME_FILL_PIXELS,
+            "large fills in a frame",
+        )
     }
 
     pub(crate) fn edges(&mut self, count: usize) -> Result<(), LottieError> {

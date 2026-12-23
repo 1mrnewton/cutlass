@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cutlass_model::{Draft, Micros};
 
+use crate::card::read_card;
 use crate::folder::DRAFT_FILE;
 use crate::{Folder, StoreError};
 
@@ -43,21 +44,20 @@ pub fn listed_project(path: &Path) -> Option<ListedProject> {
     if !path.is_dir() {
         return None;
     }
-    let folder = Folder::read(path).ok()?;
+    let (draft, as_template) = read_card(path)?;
     let modified = saved_at(path).unwrap_or(UNIX_EPOCH);
-    let as_template = folder.opens_as_template();
-    let name = if folder.draft.name.is_empty() {
+    let name = if draft.name.is_empty() {
         path.file_name()?.to_string_lossy().into_owned()
     } else {
-        folder.draft.name
+        draft.name
     };
     Some(ListedProject {
         path: path.to_path_buf(),
         name,
-        duration: folder.draft.duration,
+        duration: draft.duration,
         modified,
-        width: folder.draft.canvas_config.width,
-        height: folder.draft.canvas_config.height,
+        width: draft.canvas_config.width,
+        height: draft.canvas_config.height,
         as_template,
     })
 }

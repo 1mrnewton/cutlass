@@ -21,6 +21,7 @@ use cutlass_model::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::card::read_card;
 use crate::folder::read_existing;
 use crate::json::parse_struct;
 use crate::projects::{claim_folder, copy_tree, unix_millis};
@@ -240,13 +241,13 @@ pub fn save_as_template_with(
 #[must_use]
 pub fn listed_template(path: &Path) -> Option<ListedTemplate> {
     let info = read_info(path).ok()?;
-    let folder = Folder::read(path).ok()?;
+    let (draft, _) = read_card(path)?;
     let modified = fs::metadata(path.join(TEMPLATE_FILE))
         .and_then(|metadata| metadata.modified())
         .unwrap_or(UNIX_EPOCH);
     // What it plays, whether or not the file's length was kept up to date.
-    let duration = folder.draft.duration.max(template_length(&folder.draft));
-    let slots = template_slots(&folder.draft);
+    let duration = draft.duration.max(template_length(&draft));
+    let slots = template_slots(&draft);
     Some(ListedTemplate {
         path: path.to_path_buf(),
         name: info.name,
@@ -254,9 +255,9 @@ pub fn listed_template(path: &Path) -> Option<ListedTemplate> {
         duration,
         slots: template_places(&slots).len(),
         clips: slots.len(),
-        summary: TemplateSummary::of(&folder.draft),
-        width: folder.draft.canvas_config.width,
-        height: folder.draft.canvas_config.height,
+        summary: TemplateSummary::of(&draft),
+        width: draft.canvas_config.width,
+        height: draft.canvas_config.height,
         cover: info.cover.clamp(Micros(0), duration.max(Micros(0))),
         modified,
     })

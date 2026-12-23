@@ -14,6 +14,7 @@ mod atomic;
 mod author_paths;
 mod backup;
 mod bundle;
+mod card;
 mod enhance;
 mod faces;
 mod folder;

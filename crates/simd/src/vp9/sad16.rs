@@ -21,7 +21,7 @@ fn fits(s: &[u16], stride: usize, w: usize, h: usize) -> bool {
         && h > 0
         && h <= 64
         && stride >= w
-        && (h - 1) * stride + w <= s.len()
+        && super::rows_fit(s.len(), 0, stride, w, h)
 }
 
 /// The SAD of the `w`×`h` blocks at the start of `a` and `b` (rows `sa`

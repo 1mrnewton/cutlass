@@ -194,7 +194,11 @@ pub struct History {
     redo: Vec<Step>,
     open: Option<OpenHistory>,
     recording: bool,
-    steps: Vec<RecordedStep>,
+    /// The last recorded step alone: each holds two whole drafts, and a
+    /// long session records one for every drag.
+    last_recorded: Option<RecordedStep>,
+    /// How many were recorded.
+    recorded: usize,
 }
 
 impl Default for History {
@@ -205,7 +209,8 @@ impl Default for History {
             redo: Vec::new(),
             open: None,
             recording: false,
-            steps: Vec::new(),
+            last_recorded: None,
+            recorded: 0,
         }
     }
 }
@@ -448,7 +453,8 @@ impl History {
         if *open.draft != *draft {
             // The step and the record of it hold the one draft.
             let before = open.draft;
-            self.steps.push(RecordedStep {
+            self.recorded = self.recorded.saturating_add(1);
+            self.last_recorded = Some(RecordedStep {
                 before: Arc::clone(&before),
                 after: Arc::new(draft.clone()),
             });
@@ -468,7 +474,7 @@ impl History {
         }
         self.open = None;
         self.recording = false;
-        if let Some(last) = self.steps.last_mut() {
+        if let Some(last) = &mut self.last_recorded {
             last.after = Arc::new(draft.clone());
         }
         Ok(())
@@ -488,17 +494,17 @@ impl History {
 
     #[must_use]
     pub fn recorded_steps(&self) -> usize {
-        self.steps.len()
+        self.recorded
     }
 
     #[must_use]
     pub fn recorded_before(&self) -> Option<&Draft> {
-        self.steps.last().map(|step| &*step.before)
+        self.last_recorded.as_ref().map(|step| &*step.before)
     }
 
     #[must_use]
     pub fn recorded_after(&self) -> Option<&Draft> {
-        self.steps.last().map(|step| &*step.after)
+        self.last_recorded.as_ref().map(|step| &*step.after)
     }
 }
 
@@ -670,10 +676,27 @@ mod tests {
         recorded.commit(&named("after")).unwrap();
         assert!(Arc::ptr_eq(
             drafted(&recorded.undo[0]),
-            &recorded.steps[0].before
+            &recorded.last_recorded.as_ref().unwrap().before
         ));
         assert_eq!(recorded.recorded_before().unwrap().name, "before");
         assert_eq!(recorded.recorded_after().unwrap().name, "after");
+    }
+
+    #[test]
+    fn a_long_session_holds_the_last_recorded_step_alone() {
+        let mut history = History::default();
+        let mut afters = Vec::new();
+        for step in 0..300 {
+            history.begin(&named(&step.to_string())).unwrap();
+            history.commit(&named(&format!("{step} done"))).unwrap();
+            let last = history.last_recorded.as_ref().unwrap();
+            afters.push(Arc::downgrade(&last.after));
+        }
+        let held = afters.iter().filter(|draft| draft.strong_count() > 0);
+        assert_eq!(held.count(), 1);
+        assert_eq!(history.recorded_steps(), 300);
+        assert_eq!(history.recorded_before().unwrap().name, "299");
+        assert_eq!(history.recorded_after().unwrap().name, "299 done");
     }
 
     fn place(id: &str, start: i64) -> Request {

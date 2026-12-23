@@ -216,7 +216,7 @@ pub fn set_voice_choice(home: &Home, voice: &str, speed: f32) -> Result<(), FfiE
         Err(cutlass_settings::SettingsError::Missing { .. }) => {
             (0, cutlass_settings::Settings::default())
         }
-        Err(error) => return Err(refused(format!("the settings do not read: {error:?}"))),
+        Err(error) => return Err(refused(format!("the settings do not read: {error}"))),
     };
     voice.clone_into(&mut settings.voice.voice);
     settings.voice.speed = speed.clamp(SPEECH_SLOWEST, SPEECH_FASTEST);
@@ -226,7 +226,7 @@ pub fn set_voice_choice(home: &Home, voice: &str, speed: f32) -> Result<(), FfiE
     }
     cutlass_settings::save(&path, generation, &settings)
         .map(drop)
-        .map_err(|error| refused(format!("the settings were not saved: {error:?}")))
+        .map_err(|error| refused(format!("the settings were not saved: {error}")))
 }
 
 /// Where made speech is kept between uses, as on the desktop.

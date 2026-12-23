@@ -932,6 +932,7 @@ dependencies = [
  "cutlass-encode",
  "cutlass-engine",
  "cutlass-generated",
+ "cutlass-glb",
  "cutlass-gpu",
  "cutlass-jpeg",
  "cutlass-logger",
@@ -1522,6 +1523,7 @@ dependencies = [
  "cutlass-effects",
  "cutlass-encode",
  "cutlass-eval",
+ "cutlass-glb",
  "cutlass-gpu",
  "cutlass-lottie",
  "cutlass-model",
@@ -1534,6 +1536,7 @@ dependencies = [
  "cutlass-store",
  "naga",
  "pollster",
+ "serde_json",
  "wgpu",
 ]
 

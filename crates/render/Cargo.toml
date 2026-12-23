@@ -12,11 +12,14 @@ cutlass-eval = { path = "../eval", version = "0.9.1" }
 cutlass-decode = { path = "../decode", version = "0.9.1" }
 cutlass-gpu = { path = "../gpu", version = "0.9.1" }
 cutlass-lottie = { path = "../lottie", version = "0.9.1" }
+cutlass-glb = { path = "../glb", version = "0.9.1" }
 cutlass-model = { path = "../model", version = "0.9.1" }
 wgpu = "30.0.1"
 pollster = "1.0"
 
 [dev-dependencies]
+cutlass-glb = { path = "../glb", features = ["test-support"] }
+serde_json = "1.0.154"
 naga = { version = "30.0.1", features = ["wgsl-in"] }
 cutlass-decode = { path = "../decode", version = "0.9.1" }
 cutlass-encode = { path = "../encode", version = "0.9.1" }

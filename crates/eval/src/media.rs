@@ -882,6 +882,19 @@ pub(crate) fn picture_transform(
     canvas_h: u32,
     camera: Option<CameraAt>,
 ) -> Option<PictureTransform> {
+    clip_transform(clip, uniform, (canvas_w, canvas_h), camera, false)
+}
+
+/// [`picture_transform`], or with `model` the one of a 3D model's clip,
+/// which is in 3D even at rest and whatever the clip says: a model has a
+/// depth of its own for the camera to see.
+fn clip_transform(
+    clip: &Clip,
+    uniform: &UniformScale,
+    (canvas_w, canvas_h): (u32, u32),
+    camera: Option<CameraAt>,
+    model: bool,
+) -> Option<PictureTransform> {
     let (mut scale_x, mut scale_y) = if uniform.on {
         (uniform.value, uniform.value)
     } else {
@@ -917,7 +930,7 @@ pub(crate) fn picture_transform(
     let dx = clip.transform.x * f64::from(canvas_w) / 2.0;
     let dy = clip.transform.y * f64::from(canvas_h) / 2.0;
     let opacity = opacity_byte(clip.alpha)?;
-    let space = clip.space.on.then(|| {
+    let space = (clip.space.on || model).then(|| {
         let (sin_x, cos_x) = sin_cos(clip.space.rotation_x.rem_euclid(360.0));
         let (sin_y, cos_y) = sin_cos(clip.space.rotation_y.rem_euclid(360.0));
         let half = f64::from(canvas_w) / 2.0;
@@ -937,7 +950,8 @@ pub(crate) fn picture_transform(
     // At depth 0 with no tilt the default camera sees the clip as it is
     // flat, unless it is thick, bent or waved.
     let space = space.filter(|depth| {
-        depth.solid.is_solid()
+        model
+            || depth.solid.is_solid()
             || !(depth.camera.default || depth.own_lens.is_some())
             || depth.z != 0.0
             || depth.sin_x != 0.0
@@ -1000,10 +1014,34 @@ pub(crate) fn posed_transform(
 ) -> Option<PictureTransform> {
     let at = cutlass_model::camera_at(draft, time);
     let transform = picture_transform(clip, uniform, canvas_w, canvas_h, at)?;
-    Some(match draft.group_pose {
-        Some(pose) => transform.posed(pose, group_camera(pose, at, (canvas_w, canvas_h))),
+    Some(in_group(draft, at, (canvas_w, canvas_h), transform))
+}
+
+/// [`posed_transform`] for the clip of a 3D model, which always has a depth.
+pub(crate) fn model_transform(
+    draft: &Draft,
+    time: Micros,
+    clip: &Clip,
+    uniform: &UniformScale,
+    canvas: (u32, u32),
+) -> Option<PictureTransform> {
+    let at = cutlass_model::camera_at(draft, time);
+    let transform = clip_transform(clip, uniform, canvas, at, true)?;
+    Some(in_group(draft, at, canvas, transform))
+}
+
+/// `transform` as the frameless compound `draft` is drawn in places it, if
+/// it is in one.
+fn in_group(
+    draft: &Draft,
+    at: Option<CameraAt>,
+    canvas: (u32, u32),
+    transform: PictureTransform,
+) -> PictureTransform {
+    match draft.group_pose {
+        Some(pose) => transform.posed(pose, group_camera(pose, at, canvas)),
         None => transform,
-    })
+    }
 }
 
 /// The camera that sees a flat clip in a frameless compound placed by
@@ -2584,6 +2622,82 @@ impl Card {
     }
 }
 
+/// How much of the picture a 3D model's clip is placed by the model fills,
+/// along the side it fills the most, before it is turned.
+const MODEL_FILL: f64 = 0.8;
+
+/// How a camera sees the 3D model of a clip placed by `transform`, from
+/// [`model_transform`]. The middle of `bounds`, the model's box at rest, is
+/// the middle of a card `picture` in shape, and the box fills
+/// [`MODEL_FILL`] of that card: its height by its height, and the larger of
+/// its width and depth by its width, so a long model keeps its size as it
+/// turns. Everything that moves, sizes, turns and flips the card does the
+/// same to the model, and each point of the model on the card is drawn
+/// where [`Card::seen`] draws the card's. Its depth is sized by the mean of
+/// the clip's two scales, as a frameless compound's is.
+///
+/// `None` for a clip scaled to nothing, or numbers too large to hold.
+pub(crate) fn model_view(
+    transform: PictureTransform,
+    picture: (u32, u32),
+    bounds: &cutlass_glb::Bounds,
+    canvas: (u32, u32),
+) -> Option<crate::gpu::ModelView> {
+    let depth = transform.space?;
+    let card = Card::of(transform, depth, picture, canvas)?;
+    let (pw, ph) = (f64::from(picture.0), f64::from(picture.1));
+    let (min, max) = (bounds.min.map(f64::from), bounds.max.map(f64::from));
+    let size = [0, 1, 2].map(|axis| max[axis] - min[axis]);
+    let middle = [0, 1, 2].map(|axis| (max[axis] + min[axis]) / 2.0);
+    // Pixels of the card at scale 1 to a unit of the model. A side with no
+    // size asks for nothing.
+    let fits = [
+        (card.ku.abs() * pw, size[0].max(size[2])),
+        (card.kv.abs() * ph, size[1]),
+    ];
+    let unit = fits
+        .into_iter()
+        .filter(|&(_, side)| side > 0.0)
+        .map(|(card, side)| card * MODEL_FILL / side)
+        .reduce(f64::min)
+        .unwrap_or(1.0);
+
+    // The way the card faces, before a compound turns it.
+    let mean = (transform.scale_x * transform.scale_y).sqrt();
+    if !(mean.is_finite() && mean > 0.0) {
+        return None;
+    }
+    let [a, b, _] = transform.card(Some(depth), (0.0, 0.0));
+    let front = cross(a, b).map(|part| part / mean);
+    let front = transform.pose.map_or(front, |pose| pose.turn(front));
+
+    // The model's axes in the camera's frame. A flipped card runs its
+    // picture backwards; the picture's v is down and the model's y up.
+    let camera = card.camera;
+    let sized = |axis: [f64; 3], size: f64| camera.turned(axis).map(|part| part * size);
+    let axes = [
+        sized(card.a, unit * card.ku.signum()),
+        sized(card.b, -unit * card.kv.signum()),
+        sized(front, unit),
+    ];
+    // The card's middle, from its pivot.
+    let (x, y) = (card.ku * pw / 2.0 + card.cu, card.kv * ph / 2.0 + card.cv);
+    let at = camera.sees([0, 1, 2].map(|row| card.t[row] + x * card.a[row] + y * card.b[row]));
+    let view = crate::gpu::ModelView {
+        to_camera: [0, 1, 2].map(|row| {
+            let [a, b, n] = axes.map(|axis| axis[row]);
+            let moved = a * middle[0] + b * middle[1] + n * middle[2];
+            [a, b, n, at[row] - moved]
+        }),
+        turn: camera.view,
+        focal: camera.focal,
+        shift: camera.shift,
+        canvas,
+    };
+    let numbers = view.to_camera.iter().flatten().chain(&view.shift);
+    (numbers.copied().all(f64::is_finite) && view.focal.is_finite()).then_some(view)
+}
+
 /// Canvas pixel center to placed-picture pixels for a clip drawn flat.
 pub(crate) fn flat_place(
     transform: PictureTransform,
@@ -3869,6 +3983,9 @@ fn stamp(canvas_w: u32, canvas_h: u32, draw_w: u32, draw_h: u32, pixels: &[u8]) 
     }
     Some(canvas)
 }
+
+#[cfg(test)]
+mod model_tests;
 
 #[cfg(test)]
 mod tests {

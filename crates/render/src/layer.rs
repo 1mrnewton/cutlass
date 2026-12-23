@@ -247,6 +247,13 @@ pub enum Layer<'a> {
         scene: &'a cutlass_lottie::Scene,
         placement: Placement,
     },
+    /// A 3D model drawn as its camera sees it on a canvas the size of this
+    /// one, then laid over it. Refused with [`RenderError::Model`] on a
+    /// device that cannot draw one.
+    Model {
+        frame: &'a cutlass_eval::ModelFrame,
+        opacity: f64,
+    },
 }
 
 /// A layer's textures once uploaded: three views (the same one three times
@@ -590,6 +597,7 @@ fn upload(
             size: (width, height),
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            samples: 1,
         },
     );
     write(queue, &texture, width, height, bytes, texel);

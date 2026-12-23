@@ -35,6 +35,8 @@ mod guard;
 mod keep;
 mod layer;
 mod mix;
+mod model;
+mod model_store;
 mod on_use;
 mod package;
 mod picture;
@@ -99,6 +101,8 @@ pub enum RenderError {
     Bytes { expected: usize, actual: usize },
     /// The canvas could not be read back.
     Readback(String),
+    /// This device cannot draw 3D models, or not this one.
+    Model(String),
 }
 
 impl fmt::Display for RenderError {
@@ -112,6 +116,7 @@ impl fmt::Display for RenderError {
                 write!(formatter, "layer has {actual} bytes, expected {expected}")
             }
             Self::Readback(reason) => write!(formatter, "could not read the canvas: {reason}"),
+            Self::Model(reason) => write!(formatter, "could not draw the 3D model: {reason}"),
         }
     }
 }
@@ -137,6 +142,10 @@ pub struct Renderer {
     mix: on_use::OnUse<mix::Mix>,
     transition: on_use::OnUse<transition::Transition>,
     vector: on_use::OnUse<vector::Vector>,
+    /// The mesh pass, or why this device cannot run it.
+    model: on_use::OnUse<Result<model::Meshes, String>>,
+    /// The buffers and textures of the models drawn lately.
+    models: model_store::Store,
     show: on_use::OnUse<show::Show>,
     import: Option<SurfaceImport>,
     pool: std::sync::Arc<pool::Pool>,
@@ -259,6 +268,12 @@ impl Renderer {
                 vector::Vector::new(&device, std::sync::Arc::clone(&pool))
             })
         };
+        let model = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::guarded("model", move || {
+                model::Meshes::new(&device, std::sync::Arc::clone(&pool))
+            })
+        };
         let show = {
             let device = device.clone();
             on_use::OnUse::new("show", move || show::Show::new(&device))
@@ -281,6 +296,8 @@ impl Renderer {
             mix,
             transition,
             vector,
+            model,
+            models: model_store::Store::new(model_store::MAX_BYTES),
             show,
             import: None,
             pool,
@@ -306,6 +323,7 @@ impl Renderer {
         let _ = self.glass.ready();
         let _ = self.blurs.ready();
         let _ = self.vector.ready();
+        let _ = self.model.ready();
         let _ = self.transition.ready();
         let _ = self.relights.ready();
         let _ = self.retouches.ready();
@@ -333,6 +351,7 @@ impl Renderer {
             (self.mix.name(), self.mix.took()),
             (self.transition.name(), self.transition.took()),
             (self.vector.name(), self.vector.took()),
+            (self.model.name(), self.model.took()),
             (self.show.name(), self.show.took()),
         ]
         .into_iter()
@@ -441,8 +460,15 @@ impl Renderer {
         self.pool.begin();
         self.draw_into(&mut encoder, canvas.view(), canvas.size(), layers, full)?;
         self.submit(encoder.finish());
-        self.pool.recycle();
+        self.end_frame();
         Ok(())
+    }
+
+    /// After a frame's commands are sent: its working textures go back, and
+    /// what was kept of models that are gone is let go.
+    fn end_frame(&self) {
+        self.pool.recycle();
+        self.models.sweep();
     }
 
     /// Clear `target` and draw `layers` into it. A nested layer is drawn
@@ -718,6 +744,38 @@ impl Renderer {
                         queue,
                         &uploaded,
                         fit(*placement),
+                    ));
+                }
+                Layer::Model { frame, opacity } => {
+                    let meshes = match self.model.ready() {
+                        Some(Ok(meshes)) => meshes,
+                        Some(Err(reason)) => return Err(RenderError::Model(reason.clone())),
+                        None => {
+                            return Err(RenderError::Model(
+                                "drawing 3D models stopped the app before, so it is turned off"
+                                    .to_owned(),
+                            ));
+                        }
+                    };
+                    let kept = self.models.of(&frame.model, || {
+                        meshes.upload(
+                            device,
+                            queue,
+                            &|commands| self.submit(commands),
+                            &frame.model,
+                        )
+                    })?;
+                    let view = blur::scratch(&self.pool, device, size);
+                    meshes.draw(device, queue, encoder, frame, &kept, (&view, size))?;
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &canvas_picture(view, size),
+                        Placement {
+                            opacity: *opacity,
+                            ..Placement::canvas(size.0, size.1)
+                        },
                     ));
                 }
                 Layer::Colour { colour, seed, mask } => {
@@ -1280,6 +1338,14 @@ impl Renderer {
     #[must_use]
     pub fn texture_bytes(&self) -> u64 {
         self.pool.texture_bytes()
+    }
+
+    /// Bytes of the buffers and textures kept for the 3D models drawn
+    /// lately. A model's go at the end of the first frame drawn after the
+    /// last [`std::sync::Arc`] of it is dropped.
+    #[must_use]
+    pub fn model_bytes(&self) -> u64 {
+        self.models.bytes()
     }
 }
 

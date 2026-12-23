@@ -150,6 +150,8 @@ pub struct Renderer {
     model: on_use::OnUse<Result<model::Meshes, String>>,
     /// The buffers and textures of the models drawn lately.
     models: model_store::Store,
+    /// Held while a thread sends a model to the GPU ahead of its frame.
+    sending: std::sync::Mutex<()>,
     show: on_use::OnUse<show::Show>,
     import: Option<SurfaceImport>,
     pool: std::sync::Arc<pool::Pool>,
@@ -302,6 +304,7 @@ impl Renderer {
             vector,
             model,
             models: model_store::Store::new(model_store::MAX_BYTES),
+            sending: std::sync::Mutex::new(()),
             show,
             import: None,
             pool,
@@ -776,13 +779,14 @@ impl Renderer {
                         }
                     };
                     let kept = self.models.of(&frame.model, || {
-                        meshes.upload(
-                            device,
-                            queue,
-                            &|commands| self.submit(commands),
-                            &frame.model,
-                        )
+                        meshes.upload(device, queue, &frame.model)
                     })?;
+                    if let Some(copies) = kept.take_copies() {
+                        model::watched(device, || self.submit(copies)).map_err(|reason| {
+                            self.models.refuse(&frame.model, reason.clone());
+                            RenderError::Model(reason)
+                        })?;
+                    }
                     let room = meshes.rooms.of(
                         device,
                         &|commands| self.submit(commands),
@@ -1355,6 +1359,42 @@ impl Renderer {
         surface.configure(&self.device, config);
     }
 
+    /// Whether a frame with `model` draws without sending the model to the
+    /// GPU first, which for a large one takes many frames' time: packing
+    /// its points alone is a tenth of a second. If not, it is sent now on a
+    /// thread of its own, and this says so once it is there. Also `true`
+    /// for a model the GPU refused, since the frame says why.
+    ///
+    /// Ask before each frame that draws the model, or will soon: what was
+    /// asked for is kept until that frame.
+    #[must_use]
+    pub fn model_ready(self: &std::sync::Arc<Self>, model: &std::sync::Arc<cutlass_glb::Model>) -> bool {
+        if self.model.settled() && !matches!(self.model.ready(), Some(Ok(_))) {
+            return true;
+        }
+        let ready = match self.models.stand(model) {
+            model_store::Stand::Ready => return true,
+            model_store::Stand::Coming => return false,
+            model_store::Stand::Wanted(ready) => ready,
+        };
+        let mut sending = Sending {
+            renderer: std::sync::Arc::clone(self),
+            model: Some(std::sync::Arc::clone(model)),
+            kept: None,
+        };
+        let started = std::thread::Builder::new()
+            .name("cutlass-gpu-model".to_owned())
+            .spawn(move || sending.send());
+        // With no thread the frame sends it itself.
+        ready || started.is_err()
+    }
+
+    /// Whether [`Self::model_ready`] is having `model` sent to the GPU.
+    #[must_use]
+    pub fn model_coming(&self, model: &std::sync::Arc<cutlass_glb::Model>) -> bool {
+        self.models.coming(model)
+    }
+
     /// Bytes of the working textures kept from the last frame for the
     /// next: the pictures its layers, effects and blurs drew into.
     /// Canvases are the caller's and are not counted.
@@ -1369,6 +1409,34 @@ impl Renderer {
     #[must_use]
     pub fn model_bytes(&self) -> u64 {
         self.models.bytes()
+    }
+}
+
+/// One model on its way to the GPU. Dropped, however its thread ends, it
+/// says what came of that.
+struct Sending {
+    renderer: std::sync::Arc<Renderer>,
+    model: Option<std::sync::Arc<cutlass_glb::Model>>,
+    kept: Option<Result<model_store::Kept, RenderError>>,
+}
+
+impl Sending {
+    fn send(&mut self) {
+        let Renderer { device, queue, .. } = &*self.renderer;
+        // That there are no pipelines is for the frame to say.
+        if let (Some(Ok(meshes)), Some(model)) = (self.renderer.model.ready(), &self.model) {
+            // One at a time: each takes as much memory again as it goes.
+            let _turn = self.renderer.sending.lock();
+            self.kept = Some(meshes.upload(device, queue, model));
+        }
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        if let Some(model) = self.model.take() {
+            self.renderer.models.arrived(model, self.kept.take());
+        }
     }
 }
 

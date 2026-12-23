@@ -880,6 +880,93 @@ fn a_refused_model_is_not_sent_again_at_the_next_frame() {
     assert_eq!(tried.get(), 3);
 }
 
+/// Ask as a preview does at each frame, until the model is there.
+fn arrive(renderer: &Arc<Renderer>, model: &Arc<Model>) {
+    let started = std::time::Instant::now();
+    while !renderer.model_ready(model) {
+        assert!(started.elapsed().as_secs() < 60, "it never came");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Packing a large model on the thread that draws froze the window for as
+/// long.
+#[test]
+fn a_model_asked_for_ahead_is_sent_by_another_thread_and_drawn_the_same() {
+    let Some(renderer) = renderer() else { return };
+    let renderer = Arc::new(renderer);
+    let picture: Vec<u8> = (0..300 * 200 * 4_u32).map(|at| (at % 251) as u8).collect();
+    let model = || textured((300, 200), &picture, None, json!({}));
+    let wanted = front(&renderer, &model());
+    let model = model();
+    assert_eq!(renderer.models.uploads(), 1);
+    assert!(!renderer.model_ready(&model), "the frame is not to wait");
+    arrive(&renderer, &model);
+    assert!(!renderer.model_coming(&model));
+    assert_eq!(renderer.models.uploads(), 2);
+    let got = front(&renderer, &model);
+    assert_eq!(renderer.models.uploads(), 2, "the frame sent nothing");
+    assert_eq!(got.rgba, wanted.rgba);
+
+    // One nobody waits for any more does not stay.
+    let gone = read(&cube(json!({})));
+    assert!(!renderer.model_ready(&gone));
+    let left = Arc::downgrade(&gone);
+    drop(gone);
+    while left.strong_count() > 0 {
+        std::thread::yield_now();
+    }
+    let started = std::time::Instant::now();
+    while renderer.models.entries() > 1 {
+        assert!(started.elapsed().as_secs() < 60, "it stays");
+        std::thread::yield_now();
+    }
+}
+
+/// Where two models are more than there is room for, each sent ahead must
+/// not push out the other, or no frame would ever have both.
+#[test]
+fn models_asked_for_together_stay_until_their_frame() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    renderer.models = model_store::Store::new(1);
+    let renderer = Arc::new(renderer);
+    let models = [0.2, 0.5].map(|red| read(&cube(plain([red, 0.0, 0.0, 1.0]))));
+    for _ in 0..2_000 {
+        let ready = models.each_ref().map(|model| renderer.model_ready(model));
+        // Meanwhile the preview draws the rest.
+        draw(&renderer, Vec::new());
+        if ready == [true; 2] {
+            let uploads = renderer.models.uploads();
+            assert!(uploads <= 4, "{uploads}");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("they never came together");
+}
+
+#[test]
+fn a_model_refused_ahead_of_its_frame_is_the_frames_to_explain() {
+    let store = model_store::Store::new(1);
+    let model = read(&cube(json!({})));
+    assert_eq!(store.stand(&model), model_store::Stand::Wanted(false));
+    assert_eq!(store.stand(&model), model_store::Stand::Coming);
+    assert!(store.coming(&model));
+    let refused = Err(RenderError::Model("too large".to_owned()));
+    store.arrived(Arc::clone(&model), Some(refused));
+    assert_eq!(store.stand(&model), model_store::Stand::Ready);
+    let error = store.of(&model, || panic!("it was tried")).unwrap_err();
+    assert!(matches!(error, RenderError::Model(reason) if reason == "too large"));
+    // A thread that died says so too, and is not started at each frame.
+    let other = read(&cube(json!({})));
+    assert_eq!(store.stand(&other), model_store::Stand::Wanted(false));
+    store.arrived(Arc::clone(&other), None);
+    assert_eq!(store.stand(&other), model_store::Stand::Ready);
+    assert!(store.of(&other, || panic!("it was tried")).is_err());
+}
+
 #[test]
 fn a_copy_that_was_changed_is_a_model_of_its_own() {
     let Some(renderer) = renderer() else { return };

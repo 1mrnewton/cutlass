@@ -130,8 +130,8 @@ impl Shell {
         })
     }
 
-    /// That a 3D model at the playhead is still being read, or the GPU made
-    /// ready for the first one, while the preview waits for it.
+    /// That a 3D model at the playhead is still being read or sent to the
+    /// GPU, or the GPU made ready for the first one, while the preview waits for it.
     #[must_use]
     pub fn model_loading(&self) -> Option<String> {
         let draft = self.draft()?;
@@ -141,10 +141,19 @@ impl Shell {
         reading.retain(|clip| {
             self.media_file(Some(&clip.path)).is_some_and(|file| {
                 cutlass_eval::model_reading(&file)
+                    || self.model_coming(&file)
                     || held && cutlass_eval::model_problem(&file).is_none()
             })
         });
         (!reading.is_empty()).then(|| format!("Loading {}\u{2026}", names(&reading).1))
+    }
+
+    /// Whether the model in `file` is read and on its way to the GPU.
+    fn model_coming(&self, file: &std::path::Path) -> bool {
+        let Some(gpu) = self.gpu.as_ref() else {
+            return false;
+        };
+        cutlass_eval::held_model(file).is_some_and(|model| gpu.model_coming(&model))
     }
 
     /// How the selected clip lights and plays its 3D model; `None` for a
@@ -467,6 +476,11 @@ mod tests {
         opened.ok()
     }
 
+    /// The model's file by its full name, as the preview asks for it.
+    fn car(temp: &Temp) -> std::path::PathBuf {
+        temp.path.join("car.glb").canonicalize().unwrap()
+    }
+
     /// Draw the preview as the window does until it has all it waits for.
     fn settle(desktop: &mut Shell) {
         for _ in 0..12_000 {
@@ -487,7 +501,7 @@ mod tests {
         let temp = Temp::new();
         let mut desktop = open(&temp);
         // Held, so the file is not what the preview waits for.
-        let _model = cutlass_eval::read_model(&temp.path.join("car.glb")).unwrap();
+        let _model = cutlass_eval::read_model(&car(&temp)).unwrap();
         desktop.attach_gpu(&state);
         desktop.seek(Micros(150_000));
         desktop.preview_texture().unwrap().expect("a frame");
@@ -496,6 +510,26 @@ mod tests {
             desktop.model_loading().as_deref(),
             Some("Loading car.glb\u{2026}")
         );
+        let without = desktop.gpu.as_ref().unwrap().read().unwrap();
+        settle(&mut desktop);
+        assert_eq!(desktop.model_loading(), None);
+        let with = desktop.gpu.as_ref().unwrap().read().unwrap();
+        assert!(without != with, "the model is drawn");
+    }
+
+    /// Packing a large model for the GPU takes many frames' time.
+    #[test]
+    fn a_model_that_is_read_is_sent_to_the_gpu_off_the_windows_thread() {
+        let Some(state) = window_gpu() else { return };
+        let temp = Temp::new();
+        let mut desktop = open(&temp);
+        let _model = cutlass_eval::read_model(&car(&temp)).unwrap();
+        desktop.attach_gpu(&state);
+        // Read, and the shaders built: only the model itself is missing.
+        desktop.gpu.as_ref().unwrap().renderer().warm_models();
+        desktop.seek(Micros(150_000));
+        desktop.preview_texture().unwrap().expect("a frame");
+        assert!(desktop.preview_pending());
         let without = desktop.gpu.as_ref().unwrap().read().unwrap();
         settle(&mut desktop);
         assert_eq!(desktop.model_loading(), None);

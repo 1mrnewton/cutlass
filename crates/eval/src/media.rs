@@ -310,6 +310,12 @@ impl OpenClips {
         self.models.hold(held);
     }
 
+    /// Leave out of a frame each 3D model that `gate` says the GPU has not
+    /// got yet, as [`Self::hold_models`] does all of them.
+    pub fn set_model_gate(&mut self, gate: Option<crate::ModelGate>) {
+        self.models.set_gate(gate);
+    }
+
     /// Whether any clip showed an earlier picture than the one asked for
     /// since the last call. A caller redraws until this is false.
     pub fn take_stale(&mut self) -> bool {

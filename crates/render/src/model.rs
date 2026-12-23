@@ -25,7 +25,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use cutlass_eval::{ModelFrame, ModelView};
 use cutlass_glb::{
@@ -54,6 +54,8 @@ const SAMPLES: u32 = 4;
 /// Bytes of a vertex: a place in floats, a normal in shorts, two sets of
 /// texture coordinates in floats, and a colour and a tangent in shorts.
 const VERTEX: u64 = 12 + 8 + 16 + 8 + 8;
+/// The most bytes of a texture handed to the GPU in one piece.
+const PIECE: usize = 8 << 20;
 /// Bytes in the shader's `View`, `Part` and `Look`.
 const VIEW: u64 = 8 * 16;
 const PART: u64 = 10 * 16;
@@ -505,24 +507,23 @@ impl Meshes {
         }
     }
 
-    /// Put `model` on the GPU. The commands that make its textures' smaller
-    /// copies go to the GPU at once, through `submit`: were they part of the
-    /// frame, a frame that fails would leave a kept model without them.
+    /// Put `model` on the GPU, on any thread. The commands that make its
+    /// textures' smaller copies are left in [`Kept::copies`] for the first
+    /// frame that draws it, which sends them by themselves: were they part
+    /// of the frame, one that fails would leave a kept model without them.
     pub(crate) fn upload(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        submit: &dyn Fn(wgpu::CommandBuffer),
         model: &Model,
     ) -> Result<Kept, RenderError> {
-        watched(device, || self.kept(device, queue, submit, model)).map_err(RenderError::Model)?
+        watched(device, || self.kept(device, queue, model)).map_err(RenderError::Model)?
     }
 
     fn kept(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        submit: &dyn Fn(wgpu::CommandBuffer),
         model: &Model,
     ) -> Result<Kept, RenderError> {
         let Packed {
@@ -625,7 +626,6 @@ impl Meshes {
             }));
         }
         bytes += LOOK * materials.len() as u64;
-        submit(encoder.finish());
         Ok(Kept {
             vertices,
             indices,
@@ -633,6 +633,7 @@ impl Meshes {
             still,
             materials,
             bytes,
+            copies: Mutex::new(Some(encoder.finish())),
         })
     }
 
@@ -670,7 +671,14 @@ impl Meshes {
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        layer::write(queue, &texture, width, height, rgba, 4);
+        // The queue is locked while a piece is copied, and another thread may
+        // have a frame to send.
+        let row = width as usize * 4;
+        let rows = (PIECE / row).max(1);
+        for (top, piece) in (0..height).step_by(rows).zip(rgba.chunks(row * rows)) {
+            let tall = (piece.len() / row) as u32;
+            layer::write_rows(queue, &texture, top, (width, tall), piece, 4);
+        }
         let level = |base_mip_level| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 base_mip_level,

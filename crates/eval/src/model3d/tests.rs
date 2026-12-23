@@ -409,6 +409,49 @@ fn a_preview_whose_gpu_is_not_ready_draws_the_rest_until_it_is() {
 }
 
 #[test]
+fn a_model_the_gpu_has_not_got_yet_is_left_out_and_asked_for_ahead_of_time() {
+    use std::sync::Mutex;
+    let folder = Folder::new();
+    let path = folder.file("a.glb", &slider());
+    let model = crate::read_model(&path).unwrap();
+    let draft = showing(&path, 2);
+    let outer = crate::nested::grouped(draft.clone(), "outer");
+    for draft in [draft, outer] {
+        let mut clips = OpenClips::new();
+        clips.set_patient(false);
+        let (asked, open) = (Arc::new(Mutex::new(0)), Arc::new(Mutex::new(false)));
+        clips.set_model_gate(Some(Arc::new({
+            let (asked, open, id) = (Arc::clone(&asked), Arc::clone(&open), model.id());
+            move |model| {
+                assert_eq!(model.id(), id);
+                *asked.lock().unwrap() += 1;
+                *open.lock().unwrap()
+            }
+        })));
+        // Before the clip plays the gate sees it, and nothing is missing.
+        let media = cutlass_engine::ReaderFactory::default();
+        clips.preroll(&media, &draft, 0, Micros(500_000), Micros(2_000_000));
+        assert_eq!(*asked.lock().unwrap(), 1);
+        assert!(!clips.take_stale());
+        assert!(models(&drawn_with(&mut clips, &draft, 2_500_000, 0)).is_empty());
+        assert!(clips.take_stale(), "it is asked for again");
+        *open.lock().unwrap() = true;
+        assert_eq!(
+            models(&drawn_with(&mut clips, &draft, 2_500_000, 0)).len(),
+            1
+        );
+        assert!(!clips.take_stale());
+        // An export has it whatever a preview's gate says.
+        *open.lock().unwrap() = false;
+        clips.set_patient(true);
+        assert_eq!(
+            models(&drawn_with(&mut clips, &draft, 2_500_000, 0)).len(),
+            1
+        );
+    }
+}
+
+#[test]
 fn a_missing_or_broken_file_leaves_the_clip_off_the_frame() {
     let folder = Folder::new();
     let mut whole = slider();

@@ -31,7 +31,7 @@ const TEXEL: u32 = 16;
 const KEPT_ROW: u32 = 4096;
 const FRAME_ROW: u32 = 1024;
 /// The most bytes handed to the GPU in one piece.
-const PIECE: usize = 64 << 20;
+const PIECE: usize = 8 << 20;
 
 /// Where one part's own lists are in [`Still`].
 #[derive(Clone, Debug, Default)]

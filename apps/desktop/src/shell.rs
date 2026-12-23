@@ -3136,6 +3136,7 @@ impl Shell {
         let mut cache = preview_cache.borrow_mut();
         cache.set_patient(false);
         cache.hold_models(cutlass_eval::has_model(session.draft()) && gpu.hold_models());
+        cache.set_model_gate(Some(gpu.model_gate()));
         let layers = cache
             .layers(
                 session,

@@ -96,6 +96,18 @@ impl Preview {
         self.models_held
     }
 
+    /// Which models a frame may have: those the GPU has. The others are sent
+    /// to it meanwhile, off the window's thread.
+    pub(crate) fn model_gate(&self) -> cutlass_eval::ModelGate {
+        let renderer = Arc::clone(&self.renderer);
+        Arc::new(move |model| renderer.model_ready(model))
+    }
+
+    /// Whether `model` is on its way to the GPU.
+    pub(crate) fn model_coming(&self, model: &Arc<cutlass_glb::Model>) -> bool {
+        self.renderer.model_coming(model)
+    }
+
     /// Draw `recipe` at `time` over `scene` on the card canvas egui shows.
     pub(crate) fn effect_frame(
         &mut self,

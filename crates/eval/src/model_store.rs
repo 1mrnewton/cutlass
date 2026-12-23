@@ -51,6 +51,11 @@ impl Stamp {
     }
 }
 
+/// Whether a preview's GPU has a model, so that a frame with it draws at
+/// once. One that has not gets it meanwhile, off the thread that draws, and
+/// the frame does without. Asked for each model of each frame.
+pub type ModelGate = Arc<dyn Fn(&Arc<Model>) -> bool + Send + Sync>;
+
 type Made = Result<Arc<Model>, String>;
 
 /// One reading of a file, held by everyone who waits for it.
@@ -287,7 +292,8 @@ pub fn model_reading(path: &Path) -> bool {
 
 /// The 3D model at `path` while somebody holds it. Never reads the file, so
 /// it can be asked for as often as a window is drawn.
-pub(crate) fn held_model(path: &Path) -> Option<Arc<Model>> {
+#[must_use]
+pub fn held_model(path: &Path) -> Option<Arc<Model>> {
     match locked(store()).files.get(path) {
         Some((_, Entry::Read(model))) => model.upgrade(),
         _ => None,
@@ -374,6 +380,8 @@ struct State {
     waiting: bool,
     /// See [`Models::hold`].
     held: bool,
+    /// See [`Models::set_gate`].
+    gate: Option<ModelGate>,
 }
 
 impl Models {
@@ -384,7 +392,7 @@ impl Models {
         let job = {
             let mut state = locked(&self.state);
             match state.find(path, patient)? {
-                Ok(Ok(_)) if state.held && !patient => {
+                Ok(Ok(model)) if !patient && !state.lets(&model) => {
                     state.waiting = true;
                     return None;
                 }
@@ -410,6 +418,12 @@ impl Models {
         locked(&self.state).held = held;
     }
 
+    /// Give a caller that does not wait only the models `gate` lets by, the
+    /// others as if they were still being read.
+    pub(crate) fn set_gate(&self, gate: Option<ModelGate>) {
+        locked(&self.state).gate = gate;
+    }
+
     /// Whether a model was asked for and was not here yet, since the last
     /// call.
     pub(crate) fn take_waiting(&self) -> bool {
@@ -417,7 +431,8 @@ impl Models {
     }
 
     /// Starts reading the models `draft`, in the project folder `root`,
-    /// draws between `from` and `until`, its compounds' too.
+    /// draws between `from` and `until`, its compounds' too, and those that
+    /// are read are shown to the gate, so that the GPU has them in time.
     pub(crate) fn preroll(&self, root: Option<&Path>, draft: &Draft, from: Micros, until: Micros) {
         if !has_model(draft) {
             return;
@@ -427,7 +442,10 @@ impl Models {
             let path = crate::model3d::model_video(clip.draft, clip.segment)
                 .and_then(|video| crate::media::stored_file(root, &video.path));
             if let Some(path) = path {
-                let _ = locked(&self.state).find(&path, false);
+                let mut state = locked(&self.state);
+                if let Some(Ok(Ok(model))) = state.find(&path, false) {
+                    state.lets(&model);
+                }
             }
         }
     }
@@ -450,6 +468,11 @@ impl Models {
 }
 
 impl State {
+    /// Whether a caller that does not wait may have `model` now.
+    fn lets(&self, model: &Arc<Model>) -> bool {
+        !self.held && self.gate.as_ref().is_none_or(|gate| gate(model))
+    }
+
     /// What the file at `path` gave, or who is reading it. `None` when
     /// there is no such file, which is looked for again each time.
     fn find(&mut self, path: &Path, wait: bool) -> Option<Result<Made, Arc<Job>>> {

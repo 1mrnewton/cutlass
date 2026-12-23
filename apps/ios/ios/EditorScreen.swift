@@ -452,7 +452,7 @@ struct EditorScreen: View {
             .frame(width: 36, height: 4)
             .frame(maxWidth: .infinity, minHeight: 14)
             .background(Color(white: 0.09))
-            .contentShape(Rectangle().inset(by: -6))
+            .contentShape(GripArea())
             .gesture(
                 DragGesture(minimumDistance: 2, coordinateSpace: .global)
                     .onChanged { drag in
@@ -476,6 +476,15 @@ struct EditorScreen: View {
                 resizePreview(to: previewShown + step)
                 Self.keptPreviewHeight = previewHeight
             }
+    }
+
+    /// Where a finger takes the grip: the grip and a little of the strip
+    /// under it. Never above it, where the buttons of the row over it end: a
+    /// tap low on Undo was the grip's, and two of them its double tap.
+    private struct GripArea: Shape {
+        func path(in rect: CGRect) -> Path {
+            Path(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 6))
+        }
     }
 
     /// Give the preview `height`, kept so neither it nor the timeline gets

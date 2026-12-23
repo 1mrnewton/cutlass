@@ -528,7 +528,14 @@ impl VideoDecoder {
     fn pictures(&mut self, samples: &[Com]) -> Result<Vec<Output>, CodecError> {
         let mut out = Vec::with_capacity(samples.len());
         for sample in samples {
-            out.push(Output::Picture(self.picture(sample)?));
+            match self.picture(sample) {
+                Ok(picture) => out.push(Output::Picture(picture)),
+                Err(error) => {
+                    // A lost device may first show when its picture is read.
+                    self.failed = self.transform.hardware();
+                    return Err(error);
+                }
+            }
         }
         if !out.is_empty() {
             self.produced = true;

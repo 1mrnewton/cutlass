@@ -149,6 +149,12 @@ impl Mixer {
         state.start(None);
     }
 
+    /// All of the playing job is mixed.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        lock(&self.shared.state).ended
+    }
+
     /// Frames streamed for the playing job.
     #[must_use]
     pub fn mixed(&self) -> u64 {

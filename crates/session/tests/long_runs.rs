@@ -682,3 +682,54 @@ fn a_copys_blend_stays_when_the_clips_own_is_changed_or_taken_off() {
     assert!(clip(session.draft(), "a").extra_material_refs.is_empty());
     assert_eq!(blend_of(&session, "b").duration, Micros(200_000));
 }
+
+#[test]
+fn a_split_clips_other_half_keeps_its_camera_tracking() {
+    let mut session = session();
+    let square = |time: i64, x: f64| {
+        serde_json::json!({
+            "time": time,
+            "corners": [[x - 0.2, 0.2], [x + 0.2, 0.2], [x + 0.2, -0.2], [x - 0.2, -0.2]],
+        })
+    };
+    let path = serde_json::json!({
+        "mode": "object",
+        "samples": [square(0, 0.0), square(1_000_000, 0.05), square(2_000_000, 0.1)],
+    });
+    apply(
+        &mut session,
+        &[
+            place("over", "a", "film", 0, 2_000_000),
+            Request::LockObject {
+                segment_id: "a".into(),
+                lock_id: "lock".into(),
+                anchor: Micros(0),
+                path: serde_json::from_value(path).unwrap(),
+                picture: (1.0, 1.0),
+                with: cutlass_model::LockWith::default(),
+                canvas_id: "backdrop".into(),
+            },
+            Request::Split {
+                segment_id: "a".into(),
+                at: Micros(1_000_000),
+                right_id: "b".into(),
+            },
+            Request::Unlock {
+                segment_id: "b".into(),
+            },
+        ],
+    )
+    .unwrap();
+    let draft = session.draft();
+    assert!(
+        !clip(draft, "b")
+            .extra_material_refs
+            .contains(&"lock".into())
+    );
+    assert!(
+        clip(draft, "a")
+            .extra_material_refs
+            .contains(&"lock".into())
+    );
+    assert!(draft.materials.get("lock").is_some());
+}

@@ -7,10 +7,11 @@
 #![cfg(test)]
 
 use std::hint::black_box;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cutlass_editor::{MoveGesture, Pointer, TimelineScale, plan_move, plan_move_between};
-use cutlass_ffi::{Drag, DragSnap, RowGroup, SnapLook, Spot, StripTouch, phone_lanes};
+use cutlass_ffi::{Drag, DragSnap, Grab, RowGroup, SnapLook, Spot, StripTouch, phone_lanes};
 use cutlass_model::{
     Draft, MaterialAudio, MaterialId, MaterialSpeed, MaterialText, MaterialVideo, Micros,
     RawMaterial, Segment, SegmentId, TimeRange, Track, TrackFlag, TrackType,
@@ -20,6 +21,10 @@ const CLIPS: usize = 1_000;
 const ROWS: usize = 4;
 const LENGTH: i64 = 1_000_000;
 const SNAP: Micros = Micros(100_000);
+/// 60 points a second.
+const PIXEL_SIZE: f64 = 60.0 / 1_000_000.0;
+/// On its own row, and in the gap under it, where it opens one.
+const DOWN: [(f64, &str); 2] = [(0.0, "on a row"), (24.0, "in a gap")];
 
 /// Text, an overlay, main and sound, with the clips shared out between them
 /// and `refs` materials of its own on every clip.
@@ -135,6 +140,28 @@ fn move_and_land(snap: &DragSnap, step: usize, spot: Spot) {
     black_box(snap.landing(drag, spot).unwrap());
 }
 
+/// A strip on `draft` with the overlays open and a clip held by `grab`, its
+/// snapping come. An overlay is moved; a main clip is trimmed, as everything
+/// behind it is pushed.
+fn holding(draft: &Draft, grab: Grab) -> StripTouch {
+    let id = SegmentId::new(if grab == Grab::Move { "1-125" } else { "2-125" });
+    let mut strip = StripTouch::new();
+    strip.set_view(390.0, 300.0, PIXEL_SIZE);
+    strip.set_lanes(phone_lanes(draft), Some(RowGroup::Overlays));
+    let begun = strip.begin(&id, grab, Micros(9_000_000)).unwrap();
+    let snap = DragSnap::new(draft, &id, grab.edge(), begun.snap).unwrap();
+    let given = strip.give_snap(begun.look.drag, Arc::new(snap), Micros(9_000_000));
+    assert!(given.is_some());
+    strip
+}
+
+/// All a phone asks for on one finger move: the snap, the landing and its
+/// line, and the look. `dy` is the row under the finger.
+fn drag(strip: &mut StripTouch, step: usize, dy: f64) {
+    let dx = step as f64 * 2.3 - 200.0;
+    black_box(strip.drag(dx, dy, 200.0, Micros(9_000_000)).unwrap());
+}
+
 /// `draft` with every overlay clip on one of `rows` rows, so they are drawn
 /// on one line.
 fn with_overlays_on(mut draft: Draft, rows: usize) -> Draft {
@@ -187,6 +214,22 @@ fn a_finger_move_does_not_search_the_whole_project_again() {
             assert!(
                 fastest < Duration::from_millis(10),
                 "{edge:?} {spot:?}: {fastest:?}"
+            );
+        }
+    }
+}
+
+/// The same for the whole call, on the main thread inside a frame.
+#[test]
+fn a_whole_drag_call_does_not_search_the_project_again() {
+    let draft = with_effects(large(3));
+    for grab in [Grab::Move, Grab::TrimStart, Grab::TrimEnd] {
+        let mut strip = holding(&draft, grab);
+        for (dy, what) in DOWN {
+            let (_, fastest) = timed(9, |step| drag(&mut strip, step, dy));
+            assert!(
+                fastest < Duration::from_millis(10),
+                "{grab:?} {what}: {fastest:?}"
             );
         }
     }
@@ -295,6 +338,18 @@ fn the_time_a_finger_move_takes_on_a_large_project() {
                     black_box::<SnapLook>(snap.at(finger(step), playhead));
                 }),
             );
+        }
+        for (dy, what) in DOWN {
+            let mut strip = holding(&draft, Grab::Move);
+            let what = format!("drag, a move {what}");
+            line(refs, &what, timed(201, |step| drag(&mut strip, step, dy)));
+        }
+        for (grab, what) in [
+            (Grab::TrimStart, "drag, a start trim"),
+            (Grab::TrimEnd, "drag, an end trim"),
+        ] {
+            let mut strip = holding(&draft, grab);
+            line(refs, what, timed(201, |step| drag(&mut strip, step, 0.0)));
         }
         let snap = DragSnap::new(&draft, &id, None, SNAP).unwrap();
         for (spot, what) in [

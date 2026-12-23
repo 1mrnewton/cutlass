@@ -45,9 +45,10 @@ pub const MAX_WALKED_BLOCKS: usize = 16 * 1024;
 /// Cluster headers a seek walks to build an index when the file has no Cues.
 pub const MAX_CLUSTER_SCAN: u32 = 4_000_000;
 
-/// Elements inside one Cluster that are not blocks and are skipped in a row
-/// (Void, CRC-32, an unknown ID). A file of nothing but those still ends.
-pub const MAX_SKIPPED_IN_A_ROW: u32 = 1_000_000;
+/// Elements that are not blocks (Void, CRC-32, an unknown ID, a child of a
+/// BlockGroup) one seek passes in all of its walks together. A walk past it
+/// ends as at the end of the file.
+pub const MAX_SEEK_SKIPS: u32 = 1_000_000;
 
 /// Header-stripping bytes kept per track (ContentCompSettings).
 pub const MAX_STRIPPED_HEADER: usize = 4 * 1024;

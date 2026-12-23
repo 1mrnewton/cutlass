@@ -654,6 +654,49 @@ fn second_seek_heads_are_read_once_and_only_so_many_bytes_of_them() {
     }
 }
 
+#[test]
+fn a_seek_that_finds_no_keyframe_passes_a_run_of_voids_once() {
+    // Seventeen empty Clusters a cue point each, then a Cluster of nothing
+    // but Voids, or one block of another track with as many Voids behind it.
+    let voids = [0xEC, 0x80].repeat(1_500_000);
+    let mut other = element(ids::BLOCK, &block_head(2, 0, 0));
+    other.extend_from_slice(&voids);
+    for sea in [voids, element(ids::BLOCK_GROUP, &other)] {
+        let empty = cluster(0, &[]);
+        let build = |at: u64| {
+            let points: Vec<_> = (0..17)
+                .map(|index| (index + 1, 1, at + index * empty.len() as u64))
+                .collect();
+            [
+                info(1_000_000, None),
+                tracks(&[h264(), mp3()]),
+                cues(&points),
+            ]
+        };
+        let mut at = 0;
+        let mut children = loop {
+            let head = build(at);
+            let found = head.iter().map(|part| part.len() as u64).sum();
+            if found == at {
+                break head.to_vec();
+            }
+            at = found;
+        };
+        children.extend(vec![empty; 17]);
+        children.push(cluster(0, std::slice::from_ref(&sea)));
+        let mut demux = open(file("matroska", &children)).expect("open");
+        let before = demux.consumed();
+        let sought = demux.seek(SeekTo {
+            track: 1,
+            time: 100,
+            end: None,
+        });
+        assert!(sought.is_err());
+        let read = demux.consumed() - before;
+        assert!(read < 2 * sea.len() as u64, "{read} bytes read");
+    }
+}
+
 /// One Cluster of an Opus track with a 20 ms DefaultDuration and an AAC
 /// track, each ending in a block with DiscardPadding: the Opus one has no
 /// BlockDuration, the AAC one has the played part as its BlockDuration.

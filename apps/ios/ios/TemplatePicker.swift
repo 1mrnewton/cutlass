@@ -294,6 +294,7 @@ extension EditorModel {
             }
             edit { try $0.fillTemplatePlaces(clipId: clip, files: files) } then: { reasons in
                 if let first = reasons.first { self.say(first) }
+                self.sweepMattes()
             } read: {
                 for file in read.values {
                     try? FileManager.default.removeItem(at: file.deletingLastPathComponent())

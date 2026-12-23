@@ -15,7 +15,9 @@ extension EditorModel {
 
     func fillTemplateSlot(_ clip: String, _ slot: String, with url: URL) {
         let path = url.path(percentEncoded: false)
-        edit { try $0.fillTemplateSlot(clipId: clip, slotId: slot, path: path) }
+        edit { try $0.fillTemplateSlot(clipId: clip, slotId: slot, path: path) } then: {
+            self.sweepMattes()
+        }
     }
 
     func setTemplateText(_ clip: String, _ text: String, _ words: String) {

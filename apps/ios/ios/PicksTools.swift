@@ -147,6 +147,46 @@ extension EditorModel {
         picks.ask = nil
     }
 
+    /// The banner's name for [`sweepMattes`].
+    static let cutTool = "Remove BG"
+
+    /// After new media goes in a template's places, make the mattes its
+    /// Remove BG clips lack, in the background with the banner's share and
+    /// Stop: a clip inside a template has no Remove BG panel to make one
+    /// from, and without it the place shows its background. Nothing is
+    /// downloaded for it: without the model it waits for the export,
+    /// which asks.
+    func sweepMattes() {
+        guard let editor, ai == nil, aiAsk == nil, !exporting else { return }
+        Task.detached(priority: .utility) {
+            guard let due = try? editor.mattesDue(forExport: false),
+                  due.count > 0, due.needs.isEmpty
+            else { return }
+            await MainActor.run {
+                guard self.ai == nil, self.aiAsk == nil, !self.exporting else { return }
+                self.ai = AIWork(
+                    tool: Self.cutTool, clip: "", stage: "Removing backgrounds", fraction: 0)
+                let listener = self.picksListener()
+                self.aiListener = listener
+                StayAwake.keep("mattes", true)
+                Task.detached(priority: .utility) {
+                    let swept = Result {
+                        try editor.sweepMattes(forExport: false, progress: listener)
+                    }
+                    await MainActor.run {
+                        StayAwake.keep("mattes", false)
+                        self.ai = nil
+                        self.aiListener = nil
+                        switch swept {
+                        case .success: self.reload()
+                        case let .failure(error): if !listener.stopped { self.show(error) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func picksListener() -> AIListener {
         AIListener { [weak self] stage, fraction in
             Task { @MainActor in

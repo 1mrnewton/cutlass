@@ -1,0 +1,15 @@
+Loading {}…
+The model's animation is set to None, so it has no speed.
+The preview cannot be drawn: {} drawn on a graphics processor (GPU), and this window has none.
+This frozen model holds one moment, so it has no speed.
+This model has no animation, so it has no speed.
+nothing is selected
+only a 3D model has these settings
+the 3D model {name} is
+the 3D models {names} are
+the file is missing
+{name} cannot be shown: {found}
+{} and {last}
+{} drawn on a graphics processor (GPU), and none could be used on this machine: {}
+{} is not shown: {problem}
+{} more

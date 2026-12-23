@@ -1,0 +1,27 @@
+# Keeps the translations in `crates/i18n/locales`: finds what is missing or
+# out of date, hands it out as sheets, and checks and files what comes back.
+# `crates/i18n/README.md` explains each command:
+#
+#     cargo run -p i18n -- check
+[package]
+name = "i18n"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Checks the app's translations and moves them in and out of sheets."
+
+[dependencies]
+cutlass-i18n = { path = "../../crates/i18n", version = "0.9.1" }
+fluent-syntax = "0.12"
+# The plural rules Fluent itself uses, so a sheet asks for the forms that
+# will be looked up.
+intl_pluralrules = "7.0.2"
+# Read the app's Rust for the messages it uses and the words written into it.
+# Only this tool has them; both were already built for the derive macros.
+proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
+syn = { version = "3.0.9", default-features = false, features = ["full", "parsing", "printing", "visit"] }
+unic-langid = "0.9"
+
+[lints]
+workspace = true

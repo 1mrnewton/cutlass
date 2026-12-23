@@ -191,7 +191,7 @@ impl Faces {
         }
         font.keep(&self.folder)?;
         cutlass_logger::info!("added the font {} from {}", font.name, path.display());
-        let table = Arc::new(found(self.folder.clone()));
+        let table = Arc::new(found(self.folder.clone()).sharing(&table));
         let name = table
             .file_name(&font.name)
             .ok_or_else(|| FontFileError::NotAFont(path.to_owned()))?;
@@ -377,6 +377,65 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&first, &again));
         // Whatever the system has, the default is one of its faces.
         assert_eq!(first.name().is_empty(), first.names().is_empty());
+    }
+
+    /// The window's face for Traditional Chinese is 55 MB on a Mac.
+    #[test]
+    fn a_font_that_is_added_does_not_have_the_others_read_again() {
+        use cutlass_eval::Fonts;
+        const SAMPLE: &[u8] = include_bytes!("../../../crates/font/fixtures/sample.ttf");
+        const OTHER: &[u8] = include_bytes!("../../../crates/font/fixtures/han.ttf");
+        let folder = std::env::temp_dir().join(format!("cutlass-added-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let own = folder.join("Fonts");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (one, two) = (folder.join("Zz One.ttf"), folder.join("Zz Two.ttf"));
+        std::fs::write(&one, SAMPLE).unwrap();
+        std::fs::write(&two, OTHER).unwrap();
+        let faces = super::Faces::kept_in(own);
+        assert_eq!(faces.add(&one, true).unwrap(), "Zz One.ttf");
+        let before = faces.now();
+        let read = before.face("Zz One.ttf").unwrap().as_ptr();
+        assert_eq!(faces.add(&two, true).unwrap(), "Zz Two.ttf");
+        let after = faces.now();
+        assert!(!std::sync::Arc::ptr_eq(&before, &after));
+        assert_eq!(after.face("Zz One.ttf").unwrap().as_ptr(), read);
+        assert!(after.face("Zz Two.ttf").is_some());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// For `/usr/bin/time -l`: the window in `CUTLASS_LANGUAGE_TAG` while
+    /// `CUTLASS_ADDED` fonts are added one after another.
+    #[test]
+    #[ignore = "a measurement"]
+    fn fonts_added_while_the_window_draws() {
+        const SAMPLE: &[u8] = include_bytes!("../../../crates/font/fixtures/sample.ttf");
+        let tag = std::env::var("CUTLASS_LANGUAGE_TAG").unwrap_or_else(|_| "zh-TW".to_owned());
+        let added = std::env::var("CUTLASS_ADDED").map_or(3, |many| many.parse().unwrap());
+        let folder = std::env::temp_dir().join(format!("cutlass-adding-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let faces = super::Faces::kept_in(folder.join("Fonts"));
+        let ctx = egui::Context::default();
+        crate::view::install_fonts(&ctx);
+        let mut window = crate::ui_fonts::WindowFonts::default();
+        cutlass_i18n::within(cutlass_i18n::Language::from_tag(&tag).unwrap(), || {
+            for index in 0..=added {
+                if index > 0 {
+                    let path = folder.join(format!("Zz {index}.ttf"));
+                    std::fs::write(&path, SAMPLE).unwrap();
+                    faces.add(&path, true).unwrap();
+                }
+                let from = std::time::Instant::now();
+                window.follow(&faces.now(), &ctx);
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.label(cutlass_i18n::t!("settings-language"));
+                });
+                output.textures_delta.clear();
+                eprintln!("{index} added: a frame of {:?}", from.elapsed());
+            }
+        });
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// How long the scan takes and what it finds, on this machine.

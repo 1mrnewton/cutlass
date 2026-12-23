@@ -1,0 +1,95 @@
+# The word this language uses for each editing term. What a term means is in
+# locales/en/glossary.txt.
+
+# The project
+
+project = प्रोजेक्ट
+media = मीडिया
+library = लाइब्रेरी
+timeline = टाइमलाइन
+clip = क्लिप
+track = ट्रैक
+main track = मुख्य ट्रैक
+playhead = प्लेहेड
+preview = प्रीव्यू
+canvas = कैनवस
+cover = कवर
+template = टेम्पलेट
+compound clip = कंपाउंड क्लिप
+multi-camera clip = मल्टी-कैमरा क्लिप
+angle = एंगल
+export = एक्सपोर्ट करना
+import = इंपोर्ट करना
+
+# Editing on the timeline
+
+split = स्प्लिट करना
+trim = ट्रिम करना
+crop = क्रॉप करना
+ripple delete = रिपल डिलीट
+slip = स्लिप
+freeze frame = फ़्रीज़ फ़्रेम
+marker = मार्कर
+mark in = इन पॉइंट
+mark out = आउट पॉइंट
+snap = स्नैप
+magnet = मैग्नेट
+linkage = लिंकेज
+group = ग्रुप करना
+ungroup = अनग्रुप करना
+undo = अनडू करना
+redo = रीडू करना
+
+# The picture
+
+keyframe = कीफ़्रेम
+transition = ट्रांज़िशन
+effect = इफ़ेक्ट
+filter = फ़िल्टर
+adjustment = एडजस्टमेंट
+overlay = ओवरले
+opacity = ओपैसिटी
+blend mode = ब्लेंड मोड
+mask = मास्क
+matte = मैट
+chroma key = क्रोमा की
+cutout = कटआउट
+stabilize = स्टेबलाइज़ करना
+tracking = ट्रैकिंग
+motion blur = मोशन ब्लर
+aspect ratio = आस्पेक्ट रेशियो
+reframe = रीफ़्रेम करना
+frame = फ़्रेम
+frame rate = फ़्रेम रेट
+speed curve = स्पीड कर्व
+reverse = रिवर्स करना
+LUT = LUT
+stroke = आउटलाइन
+letterbox = लेटरबॉक्स
+still = स्टिल
+
+# Words on the picture
+
+title = टाइटल
+caption = कैप्शन
+sticker = स्टिकर
+text style = टेक्स्ट स्टाइल
+
+# Sound
+
+volume = वॉल्यूम
+fade = फ़ेड
+mute = म्यूट करना
+solo = सोलो
+beat = बीट
+voiceover = वॉइसओवर
+loudness = लाउडनेस
+limiter = लिमिटर
+
+# Files and speed
+
+proxy = प्रॉक्सी
+render = रेंडर करना
+bitrate = बिटरेट
+codec = कोडेक
+resolution = रिज़ॉल्यूशन

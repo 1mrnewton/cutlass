@@ -1,0 +1,9 @@
+; nothing is heard now
+; the cut that showed it shows {} now
+; {cuts} cuts show {} instead
+; {name} is heard now
+Each row here is one angle. A clip moved to a new row stays with its angle; deleting it takes that angle out of every cut
+The clip moved off its row stays with {}, as each row is an angle
+{} had no room on the row of its angle, so it plays over every cut
+{} has no clip left, so it is not an angle any more
+{} have no clip left, so they are not angles any more

@@ -35,6 +35,7 @@ cutlass-vision = { path = "../../crates/vision", version = "0.9.1" }
 cutlass-picks = { path = "../../crates/picks", version = "0.9.1" }
 cutlass-ai = { path = "../../crates/ai", version = "0.9.1" }
 cutlass-font = { path = "../../crates/font", version = "0.9.1" }
+cutlass-i18n = { path = "../../crates/i18n", version = "0.9.1" }
 cutlass-icons = { path = "../../crates/icons", version = "0.9.1" }
 cutlass-agent = { path = "../../crates/agent", version = "0.9.1", features = ["script"] }
 cutlass-settings = { path = "../../crates/settings", version = "0.9.1" }
@@ -103,6 +104,8 @@ egui-winit = { version = "0.37", default-features = false, features = [
     "arboard",
     "bytemuck",
 ] }
+# The languages the user's system is set to, the preferred one first.
+sys-locale = "0.3.2"
 rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
 cutlass-model = { version = "0.9.1", path = "../../crates/model" }
 egui = "0.37"
@@ -131,3 +134,32 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 cutlass-color = { path = "../../crates/color", version = "0.9.1" }
 cutlass-motion = { path = "../../crates/motion", version = "0.9.1" }
 cutlass-glb = { path = "../../crates/glb", version = "0.9.1", features = ["test-support"] }
+
+# The menu bar's test reads the menus and a window from AppKit itself. Both are in the build
+# through muda.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "bitflags",
+    "NSApplication",
+    "NSButton",
+    "NSControl",
+    "NSEvent",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSView",
+    "NSViewController",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSGeometry",
+    "NSString",
+    "NSThread",
+] }
+
+[[test]]
+name = "menu_bar"
+harness = false

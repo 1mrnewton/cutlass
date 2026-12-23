@@ -1,0 +1,16 @@
+4 times
+6 times
+Backward
+Blend
+Blur
+Both
+Direction
+Forward
+Motion blur
+Once
+Processing {:.1}%
+Speed
+Twice
+motion blur blend
+motion blur length
+{key} pending

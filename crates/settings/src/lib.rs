@@ -1,6 +1,6 @@
-//! The user's settings: shortcuts, panels, playback preferences, hardware
-//! codecs, model choice, sandbox choice, MCP servers, skill folders, and
-//! the update check.
+//! The user's settings: the app's language, shortcuts, panels, playback
+//! preferences, hardware codecs, model choice, sandbox choice, MCP servers,
+//! skill folders, and the update check.
 //!
 //! Hardware decode and hardware encode are on.
 //! The local model switch is on. The cloud model switch is off. The local
@@ -44,12 +44,18 @@ fn default_stdio() -> String {
     McpServer::STDIO.to_owned()
 }
 
-/// Shortcuts, panels, playback, models, servers, and skill folders.
+/// The app's language, shortcuts, panels, playback, models, servers, and
+/// skill folders.
 ///
 /// A field this file does not name stays in [`Settings::rest`] and does not
 /// clear the fields it does name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
+    /// The language the app is shown in, a tag such as `pt-BR`; empty to
+    /// follow the system. A tag this version has no language for is kept,
+    /// and follows the system.
+    #[serde(default)]
+    pub language: String,
     #[serde(default)]
     pub shortcuts: Vec<Shortcut>,
     #[serde(default)]
@@ -94,6 +100,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: String::new(),
             shortcuts: Vec::new(),
             panels: Vec::new(),
             playback: Playback::default(),
@@ -763,6 +770,27 @@ mod tests {
         assert!(server.url.is_empty());
         assert_eq!(McpServer::default().kind, McpServer::STDIO);
         assert!(!McpServer::default().enabled);
+    }
+
+    #[test]
+    fn the_language_follows_the_system_until_one_is_chosen_and_an_unknown_one_is_kept() {
+        assert_eq!(Settings::default().language, "");
+        // A file from before there was a choice.
+        let old: Settings =
+            serde_json::from_str(r#"{"step_cap":12,"speech":{"language":"fr"}}"#).unwrap();
+        assert_eq!(old.language, "");
+        assert_eq!((old.step_cap, old.speech.language.as_str()), (12, "fr"));
+        for tag in ["ja", "pt-BR", "xx-Future"] {
+            let settings: Settings =
+                serde_json::from_value(serde_json::json!({ "language": tag })).unwrap();
+            assert_eq!(settings.language, tag);
+            assert!(settings.rest.is_empty());
+            let written = serde_json::to_value(&settings).unwrap();
+            assert_eq!(written["language"], tag);
+            let read: Settings = serde_json::from_value(written).unwrap();
+            assert_eq!(read, settings);
+        }
+        assert!(serde_json::from_str::<Settings>(r#"{"language":7}"#).is_err());
     }
 
     #[test]

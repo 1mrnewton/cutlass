@@ -8,10 +8,12 @@ use egui::{
 };
 
 use cutlass_editor::ruler_ticks;
+use cutlass_i18n::t;
 use cutlass_model::{FrameRate, Micros, SegmentId, TrackId};
 use cutlass_session::TrimEdge;
 
 use crate::dialogs::{Dialogs, Finished, Picker};
+use crate::direction::{island, island_here, upright};
 use crate::icons;
 use crate::shell::{ExportRequest, ListedProject, MovePreview, Shell, ShellError};
 use crate::tokens;
@@ -548,7 +550,7 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
             set_full_screen(ui, view, false);
         }
         panel(ui, full);
-        preview_panel(shell, ui, view, full);
+        island(ui, full, |ui| preview_panel(shell, ui, view, full));
         job_strip(shell, ui, full);
         shortcuts(shell, ui, view);
         if shell.playing() || shell.preview_pending() {
@@ -813,10 +815,10 @@ fn projects_home(
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(menu), |ui| {
         ui.horizontal_centered(|ui| {
-            ui.menu_button(RichText::new("File").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-file")).color(tokens::FAINT), |ui| {
                 file_menu(shell, ui, view, parent);
             });
-            ui.menu_button(RichText::new("Help").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-help")).color(tokens::FAINT), |ui| {
                 help_menu(shell, ui, view, parent);
             });
         });
@@ -1154,6 +1156,7 @@ fn sizes(shell: &Shell, window: Vec2) -> Sizes {
 fn style(ui: &mut Ui) {
     ui.ctx().set_theme(egui::ThemePreference::Dark);
     install_fonts(ui.ctx());
+    crate::direction::install(ui.ctx());
     ui.style_mut().interaction.selectable_labels = false;
     ui.ctx().global_style_mut(install_style);
     ui.ctx().style_mut_of(egui::Theme::Dark, install_style);
@@ -1231,18 +1234,13 @@ fn project_bar(
     window_buttons(shell, ui, bar);
     // On macOS the menus live in the system's menu bar; the window's own
     // are the fallback when that could not be built, and elsewhere.
-    if !view.system_menus {
-        menus(shell, ui, view, bar, parent);
-    }
-    ui.painter().text(
-        bar.center(),
-        Align2::CENTER_CENTER,
-        shell.project_name(),
-        FontId::proportional(14.0),
-        tokens::TEXT,
-    );
+    let menus_end = if view.system_menus {
+        bar.left() + MENUS_LEFT
+    } else {
+        menus(shell, ui, view, bar, parent)
+    };
     let export = Rect::from_min_size(
-        bar.right_center() - Vec2::new(CAPTION_WIDTH + 12.0 + 72.0, 13.0),
+        bar.right_center() - Vec2::new(caption_width() + 12.0 + 72.0, 13.0),
         Vec2::new(72.0, 26.0),
     );
     let response = ui
@@ -1257,6 +1255,12 @@ fn project_bar(
     let toggle = Rect::from_min_size(
         export.left_center() - Vec2::new(12.0 + 84.0, 13.0),
         Vec2::new(84.0, 26.0),
+    );
+    name_in_bar(
+        ui.painter(),
+        bar,
+        menus_end..=toggle.left(),
+        shell.project_name(),
     );
     let open = view.assistant.open;
     let response = ui
@@ -1278,6 +1282,30 @@ fn project_bar(
     }
 }
 
+/// Paint the project's name in the middle of the bar, or beside it where that
+/// is taken: it stays in the `room` between the menus, whose words are longer
+/// in some languages, and the buttons, and is cut short when it has to be.
+fn name_in_bar(
+    painter: &egui::Painter,
+    bar: Rect,
+    room: std::ops::RangeInclusive<f32>,
+    name: String,
+) {
+    const GAP: f32 = 16.0;
+    let (left, right) = (room.start() + GAP, room.end() - GAP);
+    if right <= left {
+        return;
+    }
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(name, FontId::proportional(14.0), tokens::TEXT);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(right - left);
+    let galley = painter.layout_job(job);
+    let half = galley.size() / 2.0;
+    let middle = bar.center().x.min(right - half.x).max(left + half.x);
+    let at = Pos2::new(middle - half.x, bar.center().y - half.y);
+    painter.galley(at, galley, tokens::TEXT);
+}
+
 /// Where the window's own menus start on the bar: past the system's window
 /// buttons on macOS, near the left edge elsewhere.
 #[cfg(target_os = "macos")]
@@ -1285,11 +1313,39 @@ const MENUS_LEFT: f32 = 78.0;
 #[cfg(not(target_os = "macos"))]
 const MENUS_LEFT: f32 = 8.0;
 
-/// What the window buttons take from the right end of the bar.
+/// What the window buttons take from the right end of the bar, as it is laid
+/// out.
 #[cfg(target_os = "macos")]
-const CAPTION_WIDTH: f32 = 0.0;
+fn caption_width() -> f32 {
+    caption_room(buttons_at_right(), cutlass_i18n::current().rtl())
+}
+
+/// macOS puts its buttons by the system's language and not by Cutlass's. They
+/// are at the end of the bar where the two run different ways: at the left in a
+/// window that is turned over, or at the right in one that is not.
+#[cfg(target_os = "macos")]
+fn caption_room(buttons_at_right: bool, turned_over: bool) -> f32 {
+    if buttons_at_right == turned_over {
+        0.0
+    } else {
+        MENUS_LEFT
+    }
+}
+
+/// Whether macOS has put the window's buttons at its right end.
+#[cfg(target_os = "macos")]
+fn buttons_at_right() -> bool {
+    static SIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // Without a window yet the answer is not kept.
+    SIDE.get().copied().unwrap_or_else(|| {
+        cutlass_platform_apple::window_buttons_at_right()
+            .is_some_and(|side| *SIDE.get_or_init(|| side))
+    })
+}
 #[cfg(not(target_os = "macos"))]
-const CAPTION_WIDTH: f32 = 3.0 * tokens::CAPTION_BUTTON;
+fn caption_width() -> f32 {
+    3.0 * tokens::CAPTION_BUTTON
+}
 
 #[cfg(not(target_os = "macos"))]
 #[derive(Clone, Copy, PartialEq)]
@@ -1325,7 +1381,7 @@ fn window_buttons(shell: &mut Shell, ui: &mut Ui, bar: Rect) {
     let size = Vec2::new(tokens::CAPTION_BUTTON, bar.height());
     let buttons = [Caption::Minimize, Caption::Maximize, Caption::Close];
     for (index, caption) in buttons.into_iter().enumerate() {
-        let left = bar.right() - CAPTION_WIDTH + index as f32 * size.x;
+        let left = bar.right() - caption_width() + index as f32 * size.x;
         let rect = Rect::from_min_size(Pos2::new(left, bar.top()), size);
         let response = ui.interact(
             rect,
@@ -1450,64 +1506,81 @@ fn paint_caption_glyph(
     }
 }
 
+/// The window's own menus. Gives where they end on the bar.
 fn menus(
     shell: &mut Shell,
     ui: &mut Ui,
     view: &mut ViewState,
     bar: Rect,
     parent: Option<&eframe::Frame>,
-) {
+) -> f32 {
     let menu = Rect::from_min_size(
         bar.min + Vec2::new(MENUS_LEFT, 0.0),
         Vec2::new(400.0, bar.height()),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(menu), |ui| {
         ui.horizontal_centered(|ui| {
-            if ui.add(ui::Button::ghost("Projects")).clicked() {
+            if ui.add(ui::Button::ghost(t!("menu-projects"))).clicked() {
                 return_to_projects(shell, view);
             }
-            ui.menu_button(RichText::new("File").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-file")).color(tokens::FAINT), |ui| {
                 file_menu(shell, ui, view, parent);
             });
-            ui.menu_button(RichText::new("Edit").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-edit")).color(tokens::FAINT), |ui| {
                 edit_menu(shell, ui);
-                menu_items(shell, ui, view, parent, "Edit", &["undo", "redo"]);
+                menu_items(shell, ui, view, parent, "edit", &["undo", "redo"]);
             });
-            for title in ["Clip", "Playback"] {
-                ui.menu_button(RichText::new(title).color(tokens::FAINT), |ui| {
-                    menu_items(shell, ui, view, parent, title, &[]);
-                });
+            for menu in ["clip", "playback"]
+                .into_iter()
+                .filter_map(crate::menubar::menu)
+            {
+                ui.menu_button(
+                    RichText::new(menu.title.text()).color(tokens::FAINT),
+                    |ui| {
+                        menu_items(shell, ui, view, parent, menu.id, &[]);
+                    },
+                );
             }
-            ui.menu_button(RichText::new("Help").color(tokens::FAINT), |ui| {
+            let help = ui.menu_button(RichText::new(t!("menu-help")).color(tokens::FAINT), |ui| {
                 help_menu(shell, ui, view, parent);
             });
-        });
-    });
+            help.response.rect.right()
+        })
+        .inner
+    })
+    .inner
 }
 
 fn file_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option<&eframe::Frame>) {
-    if ui.button("Open…").clicked() {
+    if ui.button(t!("menu-open")).clicked() {
         ui.close();
         view.dialogs.open_project(parent);
     }
-    if menu_row(ui, "Settings…", shell.settings().keys_for("settings"), true).clicked() {
+    if menu_row(
+        ui,
+        t!("menu-settings"),
+        shell.settings().keys_for("settings"),
+        true,
+    )
+    .clicked()
+    {
         ui.close();
         view.settings_open = true;
     }
     if shell.draft().is_none() {
         return;
     }
-    if ui.button("Save").clicked() {
+    if ui.button(t!("menu-save")).clicked() {
         ui.close();
         if let Err(error) = shell.save() {
             shell.notice_error(&error);
         }
     }
-    if ui.button("Import…").clicked() {
+    if ui.button(t!("menu-import")).clicked() {
         ui.close();
         view.dialogs.import(parent);
     }
-    if ui.button("Import captions…").clicked() {
+    if ui.button(t!("menu-import-captions")).clicked() {
         ui.close();
         view.dialogs.captions(parent);
     }
@@ -1557,20 +1630,17 @@ fn menu_row(ui: &mut Ui, label: &str, chord: &str, enabled: bool) -> egui::Respo
     response
 }
 
-/// The items of the menu bar's `title` menu, but those in `skip`, each
+/// The items of the menu bar's menu `id`, but those in `skip`, each
 /// running its command. A separator stays between groups.
 fn menu_items(
     shell: &mut Shell,
     ui: &mut Ui,
     view: &mut ViewState,
     parent: Option<&eframe::Frame>,
-    title: &str,
+    id: &str,
     skip: &[&str],
 ) {
-    let Some(menu) = crate::menubar::MENUS
-        .iter()
-        .find(|menu| menu.title == title)
-    else {
+    let Some(menu) = crate::menubar::menu(id) else {
         return;
     };
     let mut chosen = None;
@@ -1581,7 +1651,7 @@ fn menu_items(
             Some(item) => {
                 drawn = true;
                 let chord = shell.settings().keys_for(item.id).to_owned();
-                if menu_row(ui, item.label, &chord, true).clicked() {
+                if menu_row(ui, item.label.text(), &chord, true).clicked() {
                     ui.close();
                     chosen = Some(item.id);
                 }
@@ -1720,15 +1790,15 @@ pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe:
 }
 
 fn help_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option<&eframe::Frame>) {
-    if ui.button("Check for updates…").clicked() {
+    if ui.button(t!("menu-check-for-updates")).clicked() {
         ui.close();
         shell.check_for_updates();
     }
-    if ui.button("Licenses").clicked() {
+    if ui.button(t!("menu-licenses")).clicked() {
         ui.close();
         view.licenses = Some(cutlass_licenses::notices());
     }
-    if ui.button("Export log…").clicked() {
+    if ui.button(t!("menu-export-log")).clicked() {
         ui.close();
         view.dialogs.save_log(parent);
     }
@@ -1928,13 +1998,13 @@ fn settings_keys(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
         };
         view.recording = None;
         if let Some(displaced) = shell.set_shortcut(action, &chord) {
-            shell.set_notice(format!(
-                "{} took {} from {}",
-                cutlass_settings::action_label(action),
+            shell.set_notice(t!(
+                "settings-shortcut-took",
+                action = action_name(action),
                 // In words: a notice is text, and the fonts lack a Mac's
                 // key symbols.
-                cutlass_settings::keys_words(&chord, MAC),
-                cutlass_settings::action_label(&displaced)
+                keys = cutlass_settings::keys_words(&chord, MAC),
+                other = action_name(&displaced)
             ));
         }
         return;
@@ -1948,6 +2018,19 @@ fn settings_keys(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
     }
 }
 
+/// An action's name in the language of the window, or the action itself when
+/// a newer version bound it and this one does not know it.
+fn action_name(action: &str) -> &str {
+    if cutlass_settings::ACTIONS
+        .iter()
+        .any(|(known, _)| *known == action)
+    {
+        cutlass_i18n::text(&format!("action-{}", action.replace('_', "-")))
+    } else {
+        action
+    }
+}
+
 const MAC: bool = cfg!(target_os = "macos");
 
 /// The Settings dialog: wide enough for a name, a field and a button on
@@ -1956,8 +2039,8 @@ const SETTINGS_WIDTH: f32 = 540.0;
 const SETTINGS_HEIGHT: f32 = 700.0;
 /// The space between the dialog's edge and its rows, on each side.
 const SETTINGS_PAD: f32 = 20.0;
-/// On the Shortcuts page, the width of the button that shows an action's
-/// keys, and of the room kept after it for Clear.
+/// On the Shortcuts page, the least width of the button that shows an
+/// action's keys, and of the room kept after it for Clear.
 const SHORTCUT_KEYS: f32 = 120.0;
 const SHORTCUT_CLEAR: f32 = 52.0;
 
@@ -1981,223 +2064,287 @@ fn settings_window(
     };
     let ((), closed) = widgets::dialog_sized(
         ui,
-        "Settings",
+        t!("settings-title"),
         page,
         SETTINGS_WIDTH,
         Some(SETTINGS_HEIGHT),
         |ui| {
             ui.horizontal(|ui| {
-            ui.add_space(SETTINGS_PAD);
-            ui.vertical(|ui| {
-                // Every row ends at the same edge: a field or a line of
-                // words takes what its row has left and no more.
-                ui.set_width(SETTINGS_WIDTH - 2.0 * SETTINGS_PAD);
-                ui::Segmented::show(ui, |ui| {
-                    for (tab, name) in [
-                        (SettingsTab::General, "General"),
-                        (SettingsTab::Assistant, "Assistant"),
-                        (SettingsTab::Shortcuts, "Shortcuts"),
-                    ] {
-                        if ui
-                            .add(ui::Choice::new(view.settings_tab == tab, name))
-                            .clicked()
-                        {
-                            view.settings_tab = tab;
-                        }
-                    }
-                });
-                match view.settings_tab {
-                    SettingsTab::General => {
-                        settings_heading(ui, "Playback");
-                        ui.add(ui::Check::new(&mut settings.playback.loop_playback, "Loop at the end"));
-                        ui.add(ui::Check::new(
-                            &mut settings.playback.scrub_audio,
-                            "Play sound while the playhead is dragged",
-                        ));
-                        // One row: off, or the resolution a new project's
-                        // proxies are drawn at.
-                        choices_row(ui, "Proxies", |ui| {
-                            let playback = &mut settings.playback;
-                            let hint = "A new project makes a smaller copy of each clip larger than this for the viewer. Each project keeps its own choice in its settings.";
+                ui.add_space(SETTINGS_PAD);
+                ui.vertical(|ui| {
+                    // Every row ends at the same edge: a field or a line of
+                    // words takes what its row has left and no more.
+                    ui.set_width(SETTINGS_WIDTH - 2.0 * SETTINGS_PAD);
+                    ui::Segmented::show(ui, |ui| {
+                        for (tab, name) in [
+                            (SettingsTab::General, t!("settings-tab-general")),
+                            (SettingsTab::Assistant, t!("settings-tab-assistant")),
+                            (SettingsTab::Shortcuts, t!("settings-tab-shortcuts")),
+                        ] {
                             if ui
-                                .add(ui::Choice::new(!playback.proxies, "Off"))
-                                .on_hover_text(hint)
+                                .add(ui::Choice::new(view.settings_tab == tab, name))
                                 .clicked()
                             {
-                                playback.proxies = false;
+                                view.settings_tab = tab;
                             }
-                            for value in cutlass_export::PROXY_SIDES {
-                                let chosen = playback.proxies
-                                    && cutlass_export::proxy_side(playback.proxy_side) == value;
+                        }
+                    });
+                    match view.settings_tab {
+                        SettingsTab::General => {
+                            language_setting(ui, &mut settings.language, shell.window_faces());
+                            settings_heading(ui, t!("settings-playback"));
+                            ui.add(
+                                ui::Check::new(
+                                    &mut settings.playback.loop_playback,
+                                    t!("settings-loop"),
+                                )
+                                .wrap(),
+                            );
+                            ui.add(
+                                ui::Check::new(
+                                    &mut settings.playback.scrub_audio,
+                                    t!("settings-scrub-audio"),
+                                )
+                                .wrap(),
+                            );
+                            // One row: off, or the resolution a new project's
+                            // proxies are drawn at.
+                            choices_row(ui, t!("settings-proxies"), |ui| {
+                                let playback = &mut settings.playback;
+                                let hint = t!("settings-proxies-hint");
                                 if ui
-                                    .add(ui::Choice::new(chosen, format!("{value}p")))
+                                    .add(ui::Choice::new(
+                                        !playback.proxies,
+                                        t!("settings-proxies-off"),
+                                    ))
                                     .on_hover_text(hint)
                                     .clicked()
                                 {
-                                    playback.proxies = true;
-                                    playback.proxy_side = value;
+                                    playback.proxies = false;
                                 }
-                            }
-                        });
-                        choices_row(ui, "Preview", |ui| {
-                            let quality = &mut settings.playback.preview_quality;
-                            for (value, name, _) in PREVIEW_QUALITIES {
-                                if ui.add(ui::Choice::new(*quality == value, name)).clicked() {
-                                    *quality = value;
-                                }
-                            }
-                        });
-                        choices_row(ui, "A seek", |ui| {
-                            let seek = &mut settings.playback.seek_during_playback;
-                            for (value, name) in [
-                                (
-                                    cutlass_settings::SeekDuringPlayback::KeepPlaying,
-                                    "keeps playing",
-                                ),
-                                (cutlass_settings::SeekDuringPlayback::Pause, "pauses"),
-                            ] {
-                                if ui.add(ui::Choice::new(*seek == value, name)).clicked() {
-                                    *seek = value;
-                                }
-                            }
-                        });
-                        settings_heading(ui, "Panels");
-                        for (id, name) in
-                            [(PANEL_LIBRARY, "Library"), (PANEL_INSPECTOR, "Inspector")]
-                        {
-                            let mut open = settings.panel_open(id);
-                            if ui.add(ui::Check::new(&mut open, name)).changed() {
-                                settings.set_panel_open(id, open);
-                            }
-                        }
-                        settings_heading(ui, "Import");
-                        let mut copy = !settings.import.link;
-                        if ui
-                            .add(ui::Check::new(&mut copy, "Copy imported files into the project"))
-                            .changed()
-                        {
-                            settings.import.link = !copy;
-                        }
-                        settings_note(ui, "Off, the project points at each file where it is.");
-                        speech_settings(ui, &mut settings.speech);
-                        settings_heading(ui, "Hardware codecs");
-                        ui.add(ui::Check::new(
-                            &mut settings.hardware.decode,
-                            "Decode with the system codecs",
-                        ));
-                        ui.add(ui::Check::new(
-                            &mut settings.hardware.encode,
-                            "Encode with the system codecs",
-                        ));
-                        settings_note(ui, "These take effect when Cutlass opens again.");
-                        settings_heading(ui, "Updates");
-                        ui.add(ui::Check::new(&mut settings.updates.check, "Check for updates"));
-                        settings_note(
-                            ui,
-                            &format!(
-                                "Cutlass {} looks for a new release once a day. Off, it never asks.",
-                                crate::shell::RUNNING_VERSION
-                            ),
-                        );
-                    }
-                    SettingsTab::Assistant => {
-                        let notes = view.notes.get_or_insert_with(|| shell.assistant_notes());
-                        let provider = settings.model.cloud_provider.clone();
-                        let key = view.cloud_key.get_or_insert_with(|| {
-                            crate::cloud::key(&crate::cloud::keys_file(), &provider)
-                        });
-                        let (notes_changed, key_changed) = assistant_settings(
-                            ui,
-                            &mut settings,
-                            &mut view.server_args,
-                            notes,
-                            key,
-                            &mut view.local_models,
-                            &mut add_folder,
-                        );
-                        if key_changed
-                            && let Err(error) =
-                                crate::cloud::set_key(&crate::cloud::keys_file(), &provider, key)
-                        {
-                            cutlass_logger::warn!("{error}");
-                        }
-                        if settings.model.cloud_provider != provider {
-                            // The other provider's key, if one was kept.
-                            view.cloud_key = None;
-                        }
-                        if notes_changed && let Err(error) = shell.set_assistant_notes(notes) {
-                            cutlass_logger::warn!("assistant notes: {error}");
-                        }
-                    }
-                    SettingsTab::Shortcuts => {
-                        ui.add_space(8.0);
-                        reset = ui.add(ui::Button::new("Reset shortcuts")).clicked();
-                        ui.add_space(4.0);
-                        for (action, label) in cutlass_settings::ACTIONS {
-                            let keys = settings.keys_for(action);
-                            // Bound keys are drawn as the menus draw them,
-                            // over a button with no words of its own.
-                            let shown = if view.recording == Some(*action) {
-                                "Press keys…"
-                            } else if keys.is_empty() {
-                                "None"
-                            } else {
-                                ""
-                            };
-                            // The keys line up in a column at the right
-                            // edge, with room kept for Clear on every row.
-                            row_with_trail(
-                                ui,
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(*label).color(tokens::MUTED),
-                                        )
-                                        .truncate(),
-                                    );
-                                },
-                                |ui| {
-                                    let (slot, _) = ui.allocate_exact_size(
-                                        Vec2::new(SHORTCUT_CLEAR, 20.0),
-                                        Sense::hover(),
-                                    );
-                                    if !keys.is_empty()
-                                        && ui
-                                            .put(slot, ui::Button::new("Clear").text_size(12.0))
-                                            .clicked()
+                                for value in cutlass_export::PROXY_SIDES {
+                                    let chosen = playback.proxies
+                                        && cutlass_export::proxy_side(playback.proxy_side) == value;
+                                    if ui
+                                        .add(ui::Choice::new(chosen, format!("{value}p")))
+                                        .on_hover_text(hint)
+                                        .clicked()
                                     {
-                                        clear = Some(*action);
+                                        playback.proxies = true;
+                                        playback.proxy_side = value;
                                     }
-                                    let button = ui
-                                        .add(
-                                            ui::Button::new(shown)
-                                                .min_size(Vec2::new(SHORTCUT_KEYS, 20.0)),
-                                        )
-                                        .on_hover_text("Click, then press the new keys");
-                                    if shown.is_empty() {
-                                        let drawn = crate::menu::shortcut_for(keys);
-                                        let width = crate::menu::keys_width(ui.ctx(), &drawn);
-                                        crate::menu::paint_keys(
-                                            ui.ctx(),
-                                            ui.painter(),
-                                            Pos2::new(
-                                                button.rect.center().x + width * 0.5,
-                                                button.rect.center().y,
-                                            ),
-                                            &drawn,
-                                            tokens::TEXT,
-                                        );
+                                }
+                            });
+                            choices_row(ui, t!("settings-preview"), |ui| {
+                                let quality = &mut settings.playback.preview_quality;
+                                for (value, name) in [
+                                    (
+                                        cutlass_settings::PreviewQuality::Full,
+                                        t!("settings-quality-full"),
+                                    ),
+                                    (
+                                        cutlass_settings::PreviewQuality::High,
+                                        t!("settings-quality-high"),
+                                    ),
+                                    (
+                                        cutlass_settings::PreviewQuality::Medium,
+                                        t!("settings-quality-medium"),
+                                    ),
+                                    (
+                                        cutlass_settings::PreviewQuality::Low,
+                                        t!("settings-quality-low"),
+                                    ),
+                                ] {
+                                    if ui.add(ui::Choice::new(*quality == value, name)).clicked() {
+                                        *quality = value;
                                     }
-                                    if button.clicked() {
-                                        record = Some(*action);
+                                }
+                            });
+                            choices_row(ui, t!("settings-seek"), |ui| {
+                                let seek = &mut settings.playback.seek_during_playback;
+                                for (value, name) in [
+                                    (
+                                        cutlass_settings::SeekDuringPlayback::KeepPlaying,
+                                        t!("settings-seek-plays"),
+                                    ),
+                                    (
+                                        cutlass_settings::SeekDuringPlayback::Pause,
+                                        t!("settings-seek-pauses"),
+                                    ),
+                                ] {
+                                    if ui.add(ui::Choice::new(*seek == value, name)).clicked() {
+                                        *seek = value;
                                     }
-                                },
+                                }
+                            });
+                            settings_heading(ui, t!("settings-panels"));
+                            for (id, name) in [
+                                (PANEL_LIBRARY, t!("settings-panel-library")),
+                                (PANEL_INSPECTOR, t!("settings-panel-inspector")),
+                            ] {
+                                let mut open = settings.panel_open(id);
+                                if ui.add(ui::Check::new(&mut open, name).wrap()).changed() {
+                                    settings.set_panel_open(id, open);
+                                }
+                            }
+                            settings_heading(ui, t!("settings-import"));
+                            let mut copy = !settings.import.link;
+                            if ui
+                                .add(ui::Check::new(&mut copy, t!("settings-import-copy")).wrap())
+                                .changed()
+                            {
+                                settings.import.link = !copy;
+                            }
+                            settings_note(ui, t!("settings-import-note"));
+                            speech_settings(ui, &mut settings.speech);
+                            settings_heading(ui, t!("settings-hardware"));
+                            ui.add(
+                                ui::Check::new(
+                                    &mut settings.hardware.decode,
+                                    t!("settings-hardware-decode"),
+                                )
+                                .wrap(),
+                            );
+                            ui.add(
+                                ui::Check::new(
+                                    &mut settings.hardware.encode,
+                                    t!("settings-hardware-encode"),
+                                )
+                                .wrap(),
+                            );
+                            settings_note(ui, t!("settings-hardware-note"));
+                            settings_heading(ui, t!("settings-updates"));
+                            ui.add(
+                                ui::Check::new(
+                                    &mut settings.updates.check,
+                                    t!("settings-updates-check"),
+                                )
+                                .wrap(),
+                            );
+                            settings_note(
+                                ui,
+                                &t!(
+                                    "settings-updates-note",
+                                    version = crate::shell::RUNNING_VERSION
+                                ),
                             );
                         }
+                        SettingsTab::Assistant => {
+                            let notes = view.notes.get_or_insert_with(|| shell.assistant_notes());
+                            let provider = settings.model.cloud_provider.clone();
+                            let key = view.cloud_key.get_or_insert_with(|| {
+                                crate::cloud::key(&crate::cloud::keys_file(), &provider)
+                            });
+                            let (notes_changed, key_changed) = assistant_settings(
+                                ui,
+                                &mut settings,
+                                &mut view.server_args,
+                                notes,
+                                key,
+                                &mut view.local_models,
+                                &mut add_folder,
+                            );
+                            if key_changed
+                                && let Err(error) = crate::cloud::set_key(
+                                    &crate::cloud::keys_file(),
+                                    &provider,
+                                    key,
+                                )
+                            {
+                                cutlass_logger::warn!("{error}");
+                            }
+                            if settings.model.cloud_provider != provider {
+                                // The other provider's key, if one was kept.
+                                view.cloud_key = None;
+                            }
+                            if notes_changed && let Err(error) = shell.set_assistant_notes(notes) {
+                                cutlass_logger::warn!("assistant notes: {error}");
+                            }
+                        }
+                        SettingsTab::Shortcuts => {
+                            ui.add_space(8.0);
+                            reset = ui
+                                .add(ui::Button::new(t!("settings-shortcuts-reset")))
+                                .clicked();
+                            ui.add_space(4.0);
+                            // The two columns hold their longest words.
+                            let clear_name = t!("settings-shortcut-clear");
+                            let clear_width =
+                                ui::Button::width_of(ui, clear_name, 12.0).max(SHORTCUT_CLEAR);
+                            let keys_width =
+                                [t!("settings-shortcut-press"), t!("settings-shortcut-none")]
+                                    .into_iter()
+                                    .map(|words| ui::Button::width_of(ui, words, tokens::TYPE_SIZE))
+                                    .fold(SHORTCUT_KEYS, f32::max);
+                            for (action, _) in cutlass_settings::ACTIONS {
+                                let keys = settings.keys_for(action);
+                                // Bound keys are drawn as the menus draw them,
+                                // over a button with no words of its own.
+                                let shown = if view.recording == Some(*action) {
+                                    t!("settings-shortcut-press")
+                                } else if keys.is_empty() {
+                                    t!("settings-shortcut-none")
+                                } else {
+                                    ""
+                                };
+                                // The keys line up in a column at the right
+                                // edge, with room kept for Clear on every row.
+                                row_with_trail(
+                                    ui,
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(action_name(action))
+                                                    .color(tokens::MUTED),
+                                            )
+                                            .wrap(),
+                                        );
+                                    },
+                                    |ui| {
+                                        let (slot, _) = ui.allocate_exact_size(
+                                            Vec2::new(clear_width, 20.0),
+                                            Sense::hover(),
+                                        );
+                                        if !keys.is_empty()
+                                            && ui
+                                                .put(
+                                                    slot,
+                                                    ui::Button::new(clear_name).text_size(12.0),
+                                                )
+                                                .clicked()
+                                        {
+                                            clear = Some(*action);
+                                        }
+                                        let button = ui
+                                            .add(
+                                                ui::Button::new(shown)
+                                                    .min_size(Vec2::new(keys_width, 20.0)),
+                                            )
+                                            .on_hover_text(t!("settings-shortcut-hint"));
+                                        if shown.is_empty() {
+                                            let drawn = crate::menu::shortcut_for(keys);
+                                            let width = crate::menu::keys_width(ui.ctx(), &drawn);
+                                            crate::menu::paint_keys(
+                                                ui.ctx(),
+                                                ui.painter(),
+                                                Pos2::new(
+                                                    button.rect.center().x + width * 0.5,
+                                                    button.rect.center().y,
+                                                ),
+                                                &drawn,
+                                                tokens::TEXT,
+                                            );
+                                        }
+                                        if button.clicked() {
+                                            record = Some(*action);
+                                        }
+                                    },
+                                );
+                            }
+                        }
                     }
-                }
+                });
             });
-        });
         },
     );
     if let Some(action) = clear {
@@ -2424,15 +2571,15 @@ fn assistant_settings(
     add_folder: &mut bool,
 ) -> (bool, bool) {
     use cutlass_settings::McpServer;
-    settings_heading(ui, "Model");
-    ui.add(ui::Check::new(&mut settings.model.local, "Local model"));
+    settings_heading(ui, t!("settings-model"));
+    ui.add(ui::Check::new(&mut settings.model.local, t!("settings-model-local")).wrap());
     if settings.model.local {
-        choice_row(ui, "Address", |ui| {
+        choice_row(ui, t!("settings-model-address"), |ui| {
             ui::Field::new(&mut settings.model.local_url)
                 .hint(cutlass_settings::DEFAULT_LOCAL_URL)
                 .show(ui);
         });
-        choice_row(ui, "Model", |ui| {
+        choice_row(ui, t!("settings-model-name"), |ui| {
             row_with_trail(
                 ui,
                 |ui| {
@@ -2442,7 +2589,7 @@ fn assistant_settings(
                 },
                 |ui| {
                     if ui
-                        .add(ui::Button::new("Find models").text_size(12.0))
+                        .add(ui::Button::new(t!("settings-model-find")).text_size(12.0))
                         .clicked()
                     {
                         *local_models = Some(find_local_models(&settings.model.local_url));
@@ -2454,7 +2601,8 @@ fn assistant_settings(
             Some(Ok(models)) if models.is_empty() => {
                 settings_hint(
                     ui,
-                    "The server has no models yet. With Ollama, run: ollama pull qwen3",
+                    // i18n: not shown: a command to type, the same in every language.
+                    &t!("settings-model-none", command = "ollama pull qwen3"),
                 );
             }
             Some(Ok(models)) => {
@@ -2473,43 +2621,26 @@ fn assistant_settings(
             Some(Err(error)) => settings_hint(ui, error.as_str()),
             None => {}
         }
-        settings_hint(
-            ui,
-            "A chat server on this computer, such as Ollama or llama.cpp.",
-        );
+        settings_hint(ui, t!("settings-model-local-hint"));
         ui.add_space(SETTINGS_GAP);
     }
-    ui.add(ui::Check::new(
-        &mut settings.model.cloud,
-        "Cloud model (sends messages off this computer)",
-    ));
+    ui.add(ui::Check::new(&mut settings.model.cloud, t!("settings-model-cloud")).wrap());
     let key_changed = cloud_settings(ui, &mut settings.model, key);
-    settings_heading(ui, "Code");
-    ui.add(ui::Check::new(
-        &mut settings.sandbox.local,
-        "Run code on this computer",
-    ));
+    settings_heading(ui, t!("settings-code"));
+    ui.add(ui::Check::new(&mut settings.sandbox.local, t!("settings-code-local")).wrap());
     // No Cutlass service runs code yet, so the switch cannot be turned on
     // here; one already on can still be turned off.
     ui.add_enabled(
         settings.sandbox.online,
-        ui::Check::new(&mut settings.sandbox.online, "Run code online"),
+        ui::Check::new(&mut settings.sandbox.online, t!("settings-code-online")).wrap(),
     );
-    settings_hint(
-        ui,
-        "Running code online needs a Cutlass account, which is not available yet. Scripts run on this computer.",
-    );
-    settings_heading(ui, "Memory");
-    ui.add(ui::Check::new(
-        &mut settings.memory,
-        "Remember across conversations",
-    ));
+    settings_hint(ui, t!("settings-code-note"));
+    settings_heading(ui, t!("settings-memory"));
+    ui.add(ui::Check::new(&mut settings.memory, t!("settings-memory-on")).wrap());
     let mut notes_changed = false;
     if settings.memory {
         notes_changed = ui::Field::multiline(notes, 4)
-            .hint(
-                "Notes the assistant reads at the start of every chat, such as how you like titles",
-            )
+            .hint(t!("settings-memory-hint"))
             .show(ui)
             .response
             .changed();
@@ -2520,18 +2651,18 @@ fn assistant_settings(
             |ui| {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "Kept on this computer, with each project's chat. Sent to a model only as part of the chat.",
-                        )
-                        .size(11.0)
-                        .color(tokens::FAINT),
+                        RichText::new(t!("settings-memory-note"))
+                            .size(11.0)
+                            .color(tokens::FAINT),
                     )
                     .wrap(),
                 );
             },
             |ui| {
                 forget = !notes.is_empty()
-                    && ui.add(ui::Button::new("Forget").text_size(12.0)).clicked();
+                    && ui
+                        .add(ui::Button::new(t!("settings-forget")).text_size(12.0))
+                        .clicked();
             },
         );
         if forget {
@@ -2539,11 +2670,12 @@ fn assistant_settings(
             notes_changed = true;
         }
     }
-    settings_heading(ui, "Turns");
-    choice_row(ui, "Steps a turn", |ui| {
-        ui.add(egui::DragValue::new(&mut settings.step_cap).range(1..=1000));
+    settings_heading(ui, t!("settings-turns"));
+    choice_row(ui, t!("settings-turns-steps"), |ui| {
+        let steps = egui::DragValue::new(&mut settings.step_cap).range(1..=1000);
+        island_here(ui, |ui| ui.add(steps));
     });
-    settings_heading(ui, "MCP servers");
+    settings_heading(ui, t!("settings-servers"));
     let mut remove = None;
     for (index, server) in settings.mcp_servers.iter_mut().enumerate() {
         ui.push_id(("server", index), |ui| {
@@ -2552,18 +2684,24 @@ fn assistant_settings(
                 ui,
                 |ui| {
                     ui.add(ui::Check::new(&mut server.enabled, ""));
-                    ui::Field::new(&mut server.name).hint("Name").show(ui);
+                    ui::Field::new(&mut server.name)
+                        .hint(t!("settings-server-name"))
+                        .show(ui);
                 },
                 |ui| {
-                    if ui.add(ui::Button::new("Remove").text_size(12.0)).clicked() {
+                    if ui
+                        .add(ui::Button::new(t!("settings-remove")).text_size(12.0))
+                        .clicked()
+                    {
                         remove = Some(index);
                     }
                     // This end of the row is laid from the right, so the
                     // last choice comes first.
                     ui::Segmented::show(ui, |ui| {
-                        for (kind, name) in
-                            [(McpServer::REMOTE, "URL"), (McpServer::STDIO, "Program")]
-                        {
+                        for (kind, name) in [
+                            (McpServer::REMOTE, t!("settings-server-url")),
+                            (McpServer::STDIO, t!("settings-server-program")),
+                        ] {
                             if ui.add(ui::Choice::new(server.kind == kind, name)).clicked() {
                                 kind.clone_into(&mut server.kind);
                             }
@@ -2578,14 +2716,14 @@ fn assistant_settings(
                     // The program and its arguments share the row.
                     let program = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
                     ui::Field::new(&mut server.command)
-                        .hint("Program")
+                        .hint(t!("settings-server-program"))
                         .width(program)
                         .show(ui);
                     let args = server_args
                         .entry(index)
                         .or_insert_with(|| server.args.join(" "));
                     if ui::Field::new(args)
-                        .hint("Arguments")
+                        .hint(t!("settings-server-arguments"))
                         .show(ui)
                         .response
                         .changed()
@@ -2601,10 +2739,10 @@ fn assistant_settings(
         settings.mcp_servers.remove(index);
         server_args.clear();
     }
-    if ui.add(ui::Button::new("Add server")).clicked() {
+    if ui.add(ui::Button::new(t!("settings-server-add"))).clicked() {
         settings.mcp_servers.push(McpServer::default());
     }
-    settings_heading(ui, "Skill folders");
+    settings_heading(ui, t!("settings-skills"));
     let mut remove = None;
     for (index, folder) in settings.skill_folders.iter().enumerate() {
         // A long path is cut short, whole under the pointer, so Remove
@@ -2618,7 +2756,10 @@ fn assistant_settings(
                 .on_hover_text(&folder.path);
             },
             |ui| {
-                if ui.add(ui::Button::new("Remove").text_size(12.0)).clicked() {
+                if ui
+                    .add(ui::Button::new(t!("settings-remove")).text_size(12.0))
+                    .clicked()
+                {
                     remove = Some(index);
                 }
             },
@@ -2627,8 +2768,61 @@ fn assistant_settings(
     if let Some(index) = remove {
         settings.skill_folders.remove(index);
     }
-    *add_folder = ui.add(ui::Button::new("Add folder…")).clicked();
+    *add_folder = ui.add(ui::Button::new(t!("settings-skill-add"))).clicked();
     (notes_changed, key_changed)
+}
+
+/// The language the app is shown in: the system's, or one chosen by its own
+/// name, which reads the same whatever the app is in now.
+///
+/// A language that no face of `faces` draws says so, and can be picked all
+/// the same: a font may be added for it later.
+fn language_setting(
+    ui: &mut Ui,
+    setting: &mut String,
+    faces: &std::sync::Arc<crate::face::FaceTable>,
+) {
+    use crate::ui_fonts::label;
+    let chosen = crate::language::chosen(setting);
+    let system = t!(
+        "settings-language-system",
+        language = crate::language::system().name()
+    );
+    ui.add_space(10.0);
+    choice_row(ui, t!("settings-language"), |ui| {
+        let list = egui::ComboBox::from_id_salt("app-language")
+            .selected_text(chosen.map_or(system.as_str().into(), |language| label(language, faces)))
+            .height(420.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .add(ui::Choice::new(chosen.is_none(), system.as_str()).wide())
+                    .clicked()
+                {
+                    setting.clear();
+                }
+                for language in cutlass_i18n::languages() {
+                    let name = label(*language, faces);
+                    let choice = ui::Choice::new(chosen == Some(*language), name.as_ref()).wide();
+                    let mut choice = ui.add(choice);
+                    if name != language.name() {
+                        choice = choice.on_hover_text(t!("settings-language-no-font-hint"));
+                    }
+                    if choice.clicked() {
+                        language.tag().clone_into(setting);
+                    }
+                }
+            });
+        if list.response.hovered() || list.response.has_focus() {
+            crate::ui_fonts::read_ahead(faces, ui.ctx());
+        }
+        name_list(ui, &list.response, t!("settings-language"));
+    });
+}
+
+/// Tells a screen reader the name of a list, which its row only paints.
+fn name_list(ui: &Ui, list: &egui::Response, name: &str) {
+    ui.ctx()
+        .accesskit_node_builder(list.id, |node| node.set_label(name));
 }
 
 /// The cloud model's service, name and key, while it is on. True when the
@@ -2642,11 +2836,12 @@ fn cloud_settings(
     if !model.cloud {
         return false;
     }
-    choice_row(ui, "Service", |ui| {
+    choice_row(ui, t!("settings-cloud-service"), |ui| {
         ui::Segmented::show(ui, |ui| {
             for (provider, name) in [
+                // i18n: not shown: a name, the same in every language.
                 (ModelChoice::CLAUDE, "Claude"),
-                (ModelChoice::OPENAI, "Chat completions"),
+                (ModelChoice::OPENAI, t!("settings-cloud-chat")),
             ] {
                 if ui
                     .add(ui::Choice::new(model.cloud_provider == provider, name))
@@ -2664,13 +2859,13 @@ fn cloud_settings(
         });
     });
     if model.cloud_provider == ModelChoice::OPENAI {
-        choice_row(ui, "Address", |ui| {
+        choice_row(ui, t!("settings-model-address"), |ui| {
             ui::Field::new(&mut model.cloud_url)
                 .hint(cutlass_settings::OPENAI_CHAT_URL)
                 .show(ui);
         });
     }
-    choice_row(ui, "Model", |ui| {
+    choice_row(ui, t!("settings-model-name"), |ui| {
         ui::Field::new(&mut model.cloud_name)
             .hint(if model.cloud_provider == ModelChoice::CLAUDE {
                 cutlass_settings::DEFAULT_CLOUD_NAME
@@ -2680,22 +2875,25 @@ fn cloud_settings(
             .show(ui);
     });
     let mut changed = false;
-    choice_row(ui, "Key", |ui| {
+    choice_row(ui, t!("settings-cloud-key"), |ui| {
         let mut forget = false;
         let has_key = !key.is_empty();
         row_with_trail(
             ui,
             |ui| {
                 changed = ui::Field::new(key)
-                    .hint("Paste your API key")
-                    .name("API key")
+                    .hint(t!("settings-cloud-key-hint"))
+                    .name(t!("settings-cloud-key-name"))
                     .secret()
                     .show(ui)
                     .response
                     .changed();
             },
             |ui| {
-                forget = has_key && ui.add(ui::Button::new("Forget").text_size(12.0)).clicked();
+                forget = has_key
+                    && ui
+                        .add(ui::Button::new(t!("settings-forget")).text_size(12.0))
+                        .clicked();
             },
         );
         if forget {
@@ -2703,10 +2901,7 @@ fn cloud_settings(
             changed = true;
         }
     });
-    settings_hint(
-        ui,
-        "Your own key, kept in its own file on this computer and sent only to this service. It is not a setting and the assistant never sees it.",
-    );
+    settings_hint(ui, t!("settings-cloud-note"));
     ui.add_space(SETTINGS_GAP);
     changed
 }
@@ -2721,9 +2916,6 @@ fn find_local_models(url: &str) -> Result<Vec<String>, String> {
 
 /// The space between two groups of rows on a Settings page.
 const SETTINGS_GAP: f32 = 6.0;
-
-/// The width of the name a [`choice_row`] starts with, and the gap after.
-const ROW_NAME: f32 = 84.0;
 
 fn settings_heading(ui: &mut Ui, text: &str) {
     ui.add_space(14.0);
@@ -2741,11 +2933,11 @@ fn settings_hint(ui: &mut Ui, text: &str) {
 /// The speech model captions and the assistant's hearing use, and, for a
 /// model that hears more than one, the language spoken.
 fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
-    use cutlass_speech::model::{MODELS, chosen};
+    use cutlass_speech::model::{Kind, MODELS, chosen};
 
-    settings_heading(ui, "Speech");
+    settings_heading(ui, t!("settings-speech"));
     let model = chosen(&speech.model);
-    choices_row(ui, "Model", |ui| {
+    choices_row(ui, t!("settings-speech-model"), |ui| {
         for choice in MODELS {
             if ui
                 .add(ui::Choice::new(choice == model, choice.short))
@@ -2763,16 +2955,19 @@ fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
             .languages
             .iter()
             .find(|(code, _)| *code == speech.language)
-            .map_or("Tell from the speech", |(_, name)| name);
-        choice_row(ui, "Language", |ui| {
-            egui::ComboBox::from_id_salt("speech-language")
+            .map_or(t!("settings-speech-detect"), |(_, name)| name);
+        choice_row(ui, t!("settings-speech-language"), |ui| {
+            let list = egui::ComboBox::from_id_salt("speech-language")
                 .selected_text(named)
                 .height(320.0)
                 .show_ui(ui, |ui| {
                     if ui
                         .add(
-                            ui::Choice::new(speech.language.is_empty(), "Tell from the speech")
-                                .wide(),
+                            ui::Choice::new(
+                                speech.language.is_empty(),
+                                t!("settings-speech-detect"),
+                            )
+                            .wide(),
                         )
                         .clicked()
                     {
@@ -2787,15 +2982,19 @@ fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
                         }
                     }
                 });
+            name_list(ui, &list.response, t!("settings-speech-language"));
         });
     }
     settings_note(
         ui,
-        &format!(
-            "{} {:.1} GB, downloaded the first time it is needed, under the {}.",
-            model.note,
-            model.bytes() as f64 / 1e9,
-            model.license
+        &t!(
+            "settings-speech-note",
+            about = match model.kind {
+                Kind::Parakeet => t!("settings-speech-parakeet"),
+                Kind::Whisper => t!("settings-speech-whisper"),
+            },
+            size = cutlass_i18n::decimal(model.bytes() as f64 / 1e9, 1),
+            license = model.license
         ),
     );
 }
@@ -2807,7 +3006,7 @@ fn settings_note(ui: &mut Ui, text: &str) {
 /// `add`, indented to start where the fields of the [`choice_row`]s do.
 fn under_fields(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.add_space(ROW_NAME);
+        ui.add_space(ui::names_width(ui));
         ui.vertical(add);
     });
 }
@@ -2829,13 +3028,13 @@ fn edit_menu(shell: &mut Shell, ui: &mut Ui) {
     let (undo, redo) = (shell.can_undo(), shell.can_redo());
     let keys = |action| shell.settings().keys_for(action).to_owned();
     let (undo_keys, redo_keys) = (keys("undo"), keys("redo"));
-    if menu_row(ui, "Undo", &undo_keys, undo).clicked() {
+    if menu_row(ui, t!("action-undo"), &undo_keys, undo).clicked() {
         ui.close();
         if let Err(error) = shell.undo() {
             shell.notice_error(&error);
         }
     }
-    if menu_row(ui, "Redo", &redo_keys, redo).clicked() {
+    if menu_row(ui, t!("action-redo"), &redo_keys, redo).clicked() {
         ui.close();
         if let Err(error) = shell.redo() {
             shell.notice_error(&error);
@@ -2864,7 +3063,7 @@ fn regions(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, row: Rect, size
         Vec2::new(sizes.preview, row.height()),
     );
     panel(ui, preview);
-    preview_panel(shell, ui, view, preview);
+    island(ui, preview, |ui| preview_panel(shell, ui, view, preview));
     shell.chrome.preview = true;
     if sizes.inspector <= 0.0 {
         return;
@@ -3884,7 +4083,7 @@ fn library_action(
             })
         }
         _ => {
-            shell.set_notice(format!("{} is not built yet", item.label));
+            shell.set_notice(t!("menu-not-built", name = item.label.text()));
             Ok(())
         }
     };
@@ -4248,12 +4447,15 @@ const PROXY_CLOCK_ROOM: f32 = 16.0;
 fn paint_proxy_clock(painter: &egui::Painter, center: Pos2, seconds: f64) {
     const RADIUS: f32 = 5.5;
     let stroke = egui::Stroke::new(1.2, tokens::MUTED);
-    painter.circle_stroke(center, RADIUS, stroke);
     let turn = (seconds / 2.0).fract() as f32 * std::f32::consts::TAU;
-    for (angle, reach) in [(turn, RADIUS - 1.8), (turn / 12.0, RADIUS - 3.0)] {
-        let hand = Vec2::new(angle.sin(), -angle.cos()) * reach;
-        painter.line_segment([center, center + hand], stroke);
-    }
+    let face = Rect::from_center_size(center, Vec2::splat(2.0 * RADIUS));
+    upright(painter, face, |painter| {
+        painter.circle_stroke(center, RADIUS, stroke);
+        for (angle, reach) in [(turn, RADIUS - 1.8), (turn / 12.0, RADIUS - 3.0)] {
+            let hand = Vec2::new(angle.sin(), -angle.cos()) * reach;
+            painter.line_segment([center, center + hand], stroke);
+        }
+    });
 }
 
 /// The badge before the name of a file that plays its proxy. Returns the
@@ -4563,14 +4765,17 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
         }
         CardLook::Shape(kind) => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
-            paint_shape_mark(painter, rect, *kind);
+            upright(painter, rect, |painter| {
+                paint_shape_mark(painter, rect, *kind);
+            });
         }
         CardLook::Camera(preset) => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
-            match card_hovered_for(painter.ctx(), &card.id) {
+            let hovered = card_hovered_for(painter.ctx(), &card.id);
+            upright(painter, rect, |painter| match hovered {
                 Some(elapsed) => paint_camera_peek(painter, rect, preset, elapsed),
                 None => paint_camera_mark(painter, rect, preset),
-            }
+            });
         }
         CardLook::Pen => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
@@ -4627,7 +4832,9 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
                 under_picture: false,
                 muted: false,
             };
-            paint_wave(painter, &wave, rect.left(), rect, rect, WaveColors::AUDIO);
+            upright(painter, rect, |painter| {
+                paint_wave(painter, &wave, rect.left(), rect, rect, WaveColors::AUDIO);
+            });
         }
     }
     let small = FontId::proportional(11.0);
@@ -6522,14 +6729,13 @@ fn quality_button(shell: &mut Shell, ui: &mut Ui, rect: Rect) {
                 }
                 if value == current {
                     let c = Pos2::new(row.left() + 16.0, row.center().y - 8.0);
-                    ui.painter().add(egui::Shape::line(
-                        vec![
-                            c + Vec2::new(-5.0, 0.0),
-                            c + Vec2::new(-1.5, 3.5),
-                            c + Vec2::new(5.0, -4.0),
-                        ],
+                    let points = [(-5.0, 0.0), (-1.5, 3.5), (5.0, -4.0)];
+                    ui::tick(
+                        ui.painter(),
+                        c,
+                        points,
                         egui::Stroke::new(2.0, tokens::ACCENT),
-                    ));
+                    );
                 }
                 ui.painter().text(
                     Pos2::new(row.left() + 32.0, row.center().y - 8.0),
@@ -6942,15 +7148,20 @@ fn fact_field(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         fact_label(ui, label);
-        let response = ui.add(
+        let letters = crate::direction::Letters {
+            font: FontId::proportional(FACT_SIZE),
+            ..crate::direction::Letters::body(ui, tokens::TEXT)
+        };
+        let width = ui.available_width();
+        let response = crate::direction::edit(ui, text, &letters, |text| {
             egui::TextEdit::singleline(text)
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::symmetric(0, 7))
                 .hint_text(RichText::new(hint).color(tokens::FAINT))
                 .text_color(tokens::TEXT)
                 .font(FontId::proportional(FACT_SIZE))
-                .desired_width(ui.available_width()),
-        );
+                .desired_width(width)
+        });
         if commits(ui, &response) {
             edited = Some(text.clone());
         }
@@ -7019,7 +7230,22 @@ fn timeline_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Re
         toolbar.bottom(),
         egui::Stroke::new(1.0, tokens::GAP),
     );
-    let body = Rect::from_min_max(toolbar.left_bottom(), rect.max);
+    let lanes = Rect::from_min_max(toolbar.left_bottom(), rect.max);
+    // Time runs from left to right in every language.
+    island(ui, lanes, |ui| lanes_and_meter(shell, ui, view, lanes));
+    let handle = Rect::from_min_size(
+        Pos2::new(rect.min.x, rect.min.y - tokens::SPLIT),
+        Vec2::new(rect.width(), tokens::SPLIT),
+    );
+    let window_height = ui.ctx().content_rect().height();
+    drag_gap(ui, handle, |delta| {
+        shell.drag_timeline(delta.y, window_height)
+    });
+}
+
+/// What is under the toolbar: the ruler, the lanes and the level meter, with
+/// the menus asked for on them.
+fn lanes_and_meter(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, body: Rect) {
     let meter = Rect::from_min_max(
         Pos2::new(body.right() - tokens::METER_WIDTH, body.top()),
         body.max,
@@ -7030,14 +7256,6 @@ fn timeline_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Re
     paint_clip_menu(shell, ui, view);
     paint_gap_menu(shell, ui);
     paint_track_menu(shell, ui, view);
-    let handle = Rect::from_min_size(
-        Pos2::new(rect.min.x, rect.min.y - tokens::SPLIT),
-        Vec2::new(rect.width(), tokens::SPLIT),
-    );
-    let window_height = ui.ctx().content_rect().height();
-    drag_gap(ui, handle, |delta| {
-        shell.drag_timeline(delta.y, window_height)
-    });
 }
 
 fn paint_toolbar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect) {
@@ -8426,7 +8644,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         shell.close_clip_menu();
         let result = match item.id {
             _ if !item.built => {
-                shell.set_notice(format!("{} is not built yet", item.label));
+                shell.set_notice(t!("menu-not-built", name = item.label.text()));
                 Ok(())
             }
             "copy" => shell.copy_selected(),
@@ -8946,13 +9164,9 @@ fn release_library_drop(
     ui.data_mut(|data| data.insert_temp(library_bar_id(), bar.is_some()));
     if let Some((rect, kind, name)) = bar {
         let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("library-bar"));
-        let painter = ui
-            .ctx()
-            .layer_painter(layer)
-            .with_clip_rect(Rect::from_x_y_ranges(
-                lanes_left..=tracks.right(),
-                tracks.y_range(),
-            ));
+        let painter = crate::direction::painter_over(ui.ctx(), layer).with_clip_rect(
+            Rect::from_x_y_ranges(lanes_left..=tracks.right(), tracks.y_range()),
+        );
         paint_drop_bar(&painter, rect, &kind, &name);
     }
     if !ui.input(|input| input.pointer.any_released()) {
@@ -9086,7 +9300,8 @@ fn paint_library_ghost(shell: &mut Shell, ui: &Ui) {
     });
     let rect = Rect::from_center_size(pos, card_face(file));
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("library-ghost"));
-    paint_card_face(&ui.ctx().layer_painter(layer), rect, &card);
+    let painter = crate::direction::painter_at_pointer(ui.ctx(), layer);
+    paint_card_face(&painter, rect, &card);
 }
 
 /// Whether this frame carries a library drag over the lanes as a clip bar.
@@ -11236,10 +11451,8 @@ fn paint_floating_clip(
     rect: Rect,
     lanes_left: f32,
 ) {
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("floating-clip"),
-    ));
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("floating-clip"));
+    let painter = crate::direction::painter_over(ui.ctx(), layer);
     // The whole track sheet, not this lane's band: the clip can be carried
     // into the band above main, onto main, or under it.
     let sheet = ui
@@ -12110,22 +12323,13 @@ fn short_folder(path: &std::path::Path) -> String {
 /// A choice row whose options sit in one well.
 fn choices_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     choice_row(ui, label, |ui| {
-        ui::Segmented::show(ui, add);
+        ui::Segmented::wrapped(ui, add);
     });
 }
 
 fn choice_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        // As tall as a well of choices, so the name sits on its middle.
-        let tall = tokens::CHOICE_HEIGHT + 2.0 * f32::from(tokens::SEGMENT_PAD);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ROW_NAME, tall), Sense::hover());
-        ui.painter().text(
-            rect.left_center(),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(12.0),
-            tokens::MUTED,
-        );
+        ui::row_name(ui, label);
         add(ui);
     });
 }
@@ -12431,6 +12635,61 @@ mod tests {
         let mut kept: Vec<i64> = textures.shown.keys().map(|key| key.time.0).collect();
         kept.sort_unstable();
         assert_eq!(kept, [0, 6, 7]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_bar_keeps_clear_of_the_macs_buttons_on_either_side() {
+        assert_eq!(caption_room(false, false), 0.0, "an English Mac and window");
+        assert_eq!(caption_room(false, true), MENUS_LEFT, "an Arabic window");
+        assert_eq!(caption_room(true, false), MENUS_LEFT, "an Arabic Mac");
+        assert_eq!(caption_room(true, true), 0.0, "both in Arabic");
+    }
+
+    #[test]
+    fn a_proxy_clock_runs_clockwise_in_every_language() {
+        // Half a second on, the long hand points at three, and then goes down.
+        let hands = |tag: &str, time: f64| -> Vec<Vec2> {
+            let language = cutlass_i18n::Language::from_tag(tag).unwrap();
+            cutlass_i18n::within(language, || {
+                let ctx = egui::Context::default();
+                crate::direction::install(&ctx);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))),
+                    time: Some(time),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let card = BinCard {
+                        id: "movie".to_owned(),
+                        name: "movie.mp4".to_owned(),
+                        meta: String::new(),
+                        on_timeline: false,
+                        look: CardLook::Swatch,
+                    };
+                    let place = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(120.0));
+                    let making = crate::shell::ProxyState::Making(None);
+                    paint_bin_card(ui, place, 90.0, &card, false, making);
+                });
+                output.textures_delta.clear();
+                let hands = output.shapes.iter().filter_map(|one| match one.shape {
+                    egui::Shape::LineSegment { points, .. } => Some(points[1] - points[0]),
+                    _ => None,
+                });
+                hands.collect()
+            })
+        };
+        for time in [0.5, 0.7] {
+            let english = hands("en", time);
+            assert_eq!(english.len(), 2, "a long hand and a short one");
+            assert!(english[0].x > 1.0, "{english:?}");
+            for (english, arabic) in english.iter().zip(hands("ar", time)) {
+                assert!(
+                    (*english - arabic).length() < 0.01,
+                    "{english:?} {arabic:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -14617,6 +14876,87 @@ mod tests {
         }
         drop(shell);
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// The texts painted in the top `height` of a window, with where they are.
+    fn texts_on_the_bar(output: &egui::FullOutput, height: f32) -> Vec<(String, Rect)> {
+        fn add(shape: &egui::Shape, height: f32, found: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    let place = text.galley.rect.translate(text.pos.to_vec2());
+                    if place.center().y < height && !text.galley.text().is_empty() {
+                        let row = text.galley.rows[0].row.text();
+                        found.push((row, place));
+                    }
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| add(shape, height, found));
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            add(&clipped.shape, height, &mut found);
+        }
+        found
+    }
+
+    #[test]
+    fn a_projects_name_keeps_clear_of_the_menus_in_every_language() {
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        let size = Vec2::new(tokens::MIN_WINDOW_WIDTH, tokens::MIN_WINDOW_HEIGHT);
+        let long = "Summer holiday in Greece 2026, the second cut with new music, \
+                    all the titles in five languages and a longer end";
+        for (at, name) in ["Trip", "Summer holiday in Greece 2026", long]
+            .into_iter()
+            .enumerate()
+        {
+            let temp =
+                std::env::temp_dir().join(format!("cutlass-bar-{}-{at}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&temp);
+            let mut draft = cutlass_model::Draft::empty("draft");
+            draft.name = name.to_owned();
+            cutlass_store::Folder::new(draft).save(&temp).unwrap();
+            shell.open_folder(&temp).unwrap();
+            for language in cutlass_i18n::languages() {
+                let mut view = ViewState::new();
+                let ctx = egui::Context::default();
+                let input = || egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let output = cutlass_i18n::within(*language, || {
+                    let mut first = ctx.run_ui(input(), |ui| show(&mut shell, ui, &mut view, None));
+                    first.textures_delta.clear();
+                    ctx.run_ui(input(), |ui| show(&mut shell, ui, &mut view, None))
+                });
+                let texts = texts_on_the_bar(&output, tokens::HEAD_HEIGHT);
+                let mut output = output;
+                output.textures_delta.clear();
+                let tag = language.tag();
+                for (index, (one, place)) in texts.iter().enumerate() {
+                    for (other, beside) in &texts[index + 1..] {
+                        assert!(
+                            !place.shrink(0.5).intersects(beside.shrink(0.5)),
+                            "{tag}: {one:?} {place:?} is on {other:?} {beside:?}"
+                        );
+                    }
+                }
+                let (shown, place) = texts
+                    .iter()
+                    .find(|(text, _)| text.starts_with(&name[..4]))
+                    .unwrap_or_else(|| panic!("{tag}: no name among {texts:?}"));
+                assert_eq!(shown.ends_with('…'), name == long, "{tag}: {shown}");
+                if name == "Trip" && tag == "en" {
+                    // With room for it, it is in the middle.
+                    let off = (place.center().x - size.x / 2.0).abs();
+                    assert!(off < 1.0, "{tag}: {place:?}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&temp);
+        }
     }
 
     #[test]
@@ -23328,6 +23668,9 @@ mod tests {
             .unwrap();
         shell.offer_update(offer);
         let mut view = ViewState::new();
+        // No projects, not the ones of whoever runs the test.
+        view.projects_root =
+            Some(std::env::temp_dir().join(format!("cutlass-offer-{}", std::process::id())));
         let ctx = egui::Context::default();
         let run = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
@@ -23354,6 +23697,25 @@ mod tests {
         assert!(shell.job().is_none(), "nothing downloads");
 
         view.settings_open = true;
+        run(&mut shell, &mut view, Vec::new());
+        // The switch is at the end of the page, so the page is scrolled down.
+        run(
+            &mut shell,
+            &mut view,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(640.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -1000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::default(),
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        for _ in 0..30 {
+            run(&mut shell, &mut view, Vec::new());
+        }
         let painted = painted_text(&run(&mut shell, &mut view, Vec::new()));
         assert!(painted.contains("Check for updates"), "{painted}");
     }
@@ -24706,6 +25068,357 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    /// What a dialog drew: its words and its filled boxes, each cut to the
+    /// part that is seen. The dialog is drawn last, from its title on.
+    fn drawn_in_dialog(
+        harness: &egui_kittest::Harness<'_, (Shell, ViewState)>,
+        title: &str,
+    ) -> (Vec<(String, Rect)>, Vec<Rect>) {
+        fn collect(
+            shape: &egui::Shape,
+            clip: Rect,
+            words: &mut Vec<(String, Rect)>,
+            boxes: &mut Vec<Rect>,
+            title: &str,
+            open: &mut bool,
+        ) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, clip, words, boxes, title, open);
+                    }
+                }
+                // Its title is what is drawn first of all in these words.
+                egui::Shape::Text(text) if !*open && text.galley.text() == title => {
+                    *open = true;
+                    words.clear();
+                    boxes.clear();
+                }
+                egui::Shape::Text(text) => {
+                    let seen = text.visual_bounding_rect().intersect(clip);
+                    if seen.is_positive() && !text.galley.text().is_empty() {
+                        words.push((text.galley.text().to_owned(), seen));
+                    }
+                }
+                egui::Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => {
+                    let seen = rect.rect.intersect(clip);
+                    if seen.is_positive() {
+                        boxes.push(seen);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (mut words, mut boxes, mut open) = (Vec::new(), Vec::new(), false);
+        for clipped in &harness.output().shapes {
+            collect(
+                &clipped.shape,
+                clipped.clip_rect,
+                &mut words,
+                &mut boxes,
+                title,
+                &mut open,
+            );
+        }
+        assert!(open, "no dialog says {title}");
+        (words, boxes)
+    }
+
+    /// Every page of Settings in the stretched language, from its top to its
+    /// foot, with all it can hold and with its fields empty: each row ends
+    /// inside the dialog, no words lie on others, and nothing is left in
+    /// plain English but names, addresses, keys and what the user typed.
+    #[test]
+    fn the_settings_pages_hold_longer_words_and_no_plain_english() {
+        let stretched = cutlass_i18n::Language::from_tag("en-XA").unwrap();
+        cutlass_i18n::within(stretched, settings_fit_full_and_empty);
+    }
+
+    /// The same pages in the real words of every language, drawn in the
+    /// faces this computer has. A language it has no font for is skipped,
+    /// and the test says so.
+    #[test]
+    fn the_settings_pages_fit_in_every_language_this_computer_can_draw() {
+        let table = crate::face::installed();
+        let (drawn, lacking): (Vec<cutlass_i18n::Language>, Vec<_>) = cutlass_i18n::languages()
+            .iter()
+            .copied()
+            .partition(|language| crate::ui_fonts::draws(*language, &table));
+        for language in lacking {
+            eprintln!("skipped {}: no font here draws it", language.tag());
+        }
+        let fitted = drawn.len();
+        // Each page is drawn many times over, so a few go at once.
+        std::thread::scope(|scope| {
+            for some in drawn.chunks(fitted.div_ceil(4).max(1)) {
+                scope.spawn(move || {
+                    for language in some {
+                        cutlass_i18n::within(*language, settings_fit_full_and_empty);
+                    }
+                });
+            }
+        });
+        // The window's own faces draw these many on any computer.
+        assert!(fitted >= 8, "{fitted}");
+    }
+
+    fn settings_fit_full_and_empty() {
+        let mut full = full_settings();
+        // The model that hears more than one language has a row more.
+        full.speech.model = cutlass_speech::model::WHISPER.id.to_owned();
+        settings_fit(
+            full,
+            "Titles in sentence case.",
+            "sk-not-a-real-key",
+            vec!["qwen3.8:27b".to_owned(), "gemma4:latest".to_owned()],
+            "full",
+        );
+        let mut empty = Settings::default();
+        empty.model.local = true;
+        empty.model.cloud = true;
+        empty.memory = true;
+        empty.mcp_servers = vec![
+            cutlass_settings::McpServer {
+                kind: cutlass_settings::McpServer::STDIO.to_owned(),
+                ..cutlass_settings::McpServer::default()
+            },
+            cutlass_settings::McpServer {
+                kind: cutlass_settings::McpServer::REMOTE.to_owned(),
+                ..cutlass_settings::McpServer::default()
+            },
+        ];
+        settings_fit(empty, "", "", Vec::new(), "empty");
+    }
+
+    fn settings_fit(
+        mut settings: Settings,
+        notes: &str,
+        key: &str,
+        models: Vec<String>,
+        name: &str,
+    ) {
+        let tag = cutlass_i18n::current().tag();
+        settings.ensure_default_shortcuts();
+        // One command with no keys says so.
+        settings.bind("play", "");
+        // What stays as it is: names of models, services and licenses are in
+        // messages of their own or here, and the rest is the user's.
+        let mut plain: Vec<String> = [
+            "Claude",
+            "https://…",
+            "200",
+            cutlass_settings::DEFAULT_LOCAL_URL,
+            cutlass_settings::DEFAULT_LOCAL_NAME,
+            cutlass_settings::DEFAULT_CLOUD_NAME,
+            cutlass_settings::OPENAI_CHAT_URL,
+            "/usr/local/bin/imagent",
+            "--stdio --quiet",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        plain.extend([notes.to_owned(), settings.model.cloud_name.clone()]);
+        plain.push("•".repeat(key.len()));
+        plain.push(settings.step_cap.to_string());
+        plain.extend(models.iter().cloned());
+        plain.extend(
+            cutlass_speech::model::MODELS
+                .iter()
+                .map(|model| model.short.to_owned()),
+        );
+        plain.extend(cutlass_export::PROXY_SIDES.map(|side| format!("{side}p")));
+        for server in &settings.mcp_servers {
+            plain.extend([server.name.clone(), server.url.clone()]);
+        }
+        plain.extend(settings.skill_folders.iter().map(|one| one.path.clone()));
+        let is_key = |words: &str| {
+            ["Ctrl", "Alt", "Shift"].contains(&words)
+                || cutlass_settings::ACTIONS.iter().any(|(action, _)| {
+                    let keys = cutlass_settings::default_keys(action).unwrap_or("");
+                    crate::menu::shortcut_for(keys).trim_start_matches(['⌃', '⌥', '⇧', '⌘'])
+                        == words
+                })
+        };
+
+        let temp = std::env::temp_dir().join(format!(
+            "cutlass-settings-fit-{tag}-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, settings);
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        view.settings_open = true;
+        view.notes = Some(notes.to_owned());
+        view.cloud_key = Some(key.to_owned());
+        view.local_models = Some(Ok(models));
+        // A command waiting for its keys, on the Shortcuts page.
+        view.recording = Some("frame_back");
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let window = Vec2::new(1280.0, 800.0);
+        let builder = egui_kittest::Harness::builder().with_size(window);
+        let builder = if keep.is_some() {
+            builder.wgpu()
+        } else {
+            builder
+        };
+        let mut fonts = crate::ui_fonts::WindowFonts::default();
+        let mut harness = builder.build_ui_state(
+            |ui, (shell, view): &mut (Shell, ViewState)| {
+                fonts.follow(shell.window_faces(), ui.ctx());
+                show(shell, ui, view, None);
+            },
+            (shell, view),
+        );
+        let left = (window.x - SETTINGS_WIDTH) * 0.5 + SETTINGS_PAD;
+        let right = (window.x + SETTINGS_WIDTH) * 0.5 - SETTINGS_PAD;
+        for (tab, page, last) in [
+            (
+                SettingsTab::General,
+                "general",
+                t!(
+                    "settings-updates-note",
+                    version = crate::shell::RUNNING_VERSION
+                ),
+            ),
+            (
+                SettingsTab::Assistant,
+                "assistant",
+                t!("settings-skill-add").to_owned(),
+            ),
+            (
+                SettingsTab::Shortcuts,
+                "shortcuts",
+                t!("action-settings").to_owned(),
+            ),
+        ] {
+            harness.state_mut().1.settings_tab = tab;
+            harness.run_steps(4);
+            let mut seen = Vec::new();
+            for part in 1..=9 {
+                let (words, boxes) = drawn_in_dialog(&harness, t!("settings-title"));
+                if let Some(dir) = &keep {
+                    let image = window_image(&mut harness);
+                    std::fs::create_dir_all(dir).unwrap();
+                    image
+                        .save(dir.join(format!("settings-{tag}-{name}-{page}-{part}.png")))
+                        .unwrap();
+                }
+                assert!(words.len() > 5, "{page} {part}: {words:?}");
+                for (text, rect) in &words {
+                    let bracketed = text.starts_with('[') && text.ends_with(']');
+                    assert!(
+                        tag != "en-XA" || bracketed || plain.contains(text) || is_key(text),
+                        "plain words on the {page} page: {text}"
+                    );
+                    // A letter's ink may stand a point outside its place.
+                    assert!(
+                        rect.left() >= left - 1.5 && rect.right() <= right + 1.5,
+                        "{tag}: {text} at {rect:?} is not within {left}..{right}"
+                    );
+                }
+                for (at, (text, rect)) in words.iter().enumerate() {
+                    for (other, beside) in &words[at + 1..] {
+                        let shared = rect.shrink(0.5).intersect(beside.shrink(0.5));
+                        assert!(
+                            !shared.is_positive(),
+                            "{tag}: {text} at {rect:?} lies on {other} at {beside:?}"
+                        );
+                    }
+                }
+                // The scroll bar is in the space at the right.
+                for rect in boxes.iter().filter(|rect| rect.width() > 14.0) {
+                    assert!(
+                        rect.left() >= left - 0.5 && rect.right() <= right + 0.5,
+                        "{tag}: a box at {rect:?} on the {page} page is not within {left}..{right}"
+                    );
+                }
+                let end = seen == words;
+                seen = words;
+                if end {
+                    break;
+                }
+                harness.hover_at(egui::pos2(left - 12.0, 400.0));
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -420.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::default(),
+                    source: egui::MouseWheelSource::Wheel,
+                });
+                harness.run_steps(4);
+            }
+            assert!(
+                seen.iter().any(|(text, _)| *text == last),
+                "{tag}: the foot of the {page} page was not reached: {seen:?}"
+            );
+        }
+        // The words shown over a row are the page's too.
+        let over = harness.state().0.settings().keys_for("settings").to_owned();
+        assert!(!over.is_empty());
+        let (words, _) = drawn_in_dialog(&harness, t!("settings-title"));
+        let row = words
+            .iter()
+            .find(|(text, _)| text == t!("action-settings"))
+            .map(|(_, rect)| rect.center().y)
+            .unwrap();
+        // On the side of the button the row is on.
+        let beside = if cutlass_i18n::current().rtl() {
+            clear_button(&words, row).right() + 40.0
+        } else {
+            clear_button(&words, row).left() - 40.0
+        };
+        harness.hover_at(egui::pos2(beside, row));
+        harness.run_steps(8);
+        let (words, _) = drawn_in_dialog(&harness, t!("settings-title"));
+        assert!(
+            words
+                .iter()
+                .any(|(text, _)| text == t!("settings-shortcut-hint")),
+            "{words:?}"
+        );
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Where the words of the Clear button on the row at `y` are.
+    fn clear_button(words: &[(String, Rect)], y: f32) -> Rect {
+        words
+            .iter()
+            .find(|(text, rect)| {
+                text == t!("settings-shortcut-clear") && (rect.center().y - y).abs() < 8.0
+            })
+            .map(|(_, rect)| *rect)
+            .unwrap()
+    }
+
+    /// The notice that a command took another's keys names both in the
+    /// language of the window, and one only a newer version knows by itself.
+    #[test]
+    fn the_notice_of_taken_keys_names_both_commands() {
+        let took = || {
+            t!(
+                "settings-shortcut-took",
+                action = action_name("split"),
+                keys = "Cmd+J",
+                other = action_name("shuttle_back")
+            )
+        };
+        assert_eq!(took(), "Split at the playhead took Cmd+J from Shuttle back");
+        assert_eq!(action_name("from_the_future"), "from_the_future");
+        let stretched = cutlass_i18n::Language::from_tag("en-XA").unwrap();
+        let said = cutlass_i18n::within(stretched, took);
+        assert!(said.contains("Cmd+J"), "{said}");
+        assert!(
+            !said.contains("Split") && !said.contains("Shuttle"),
+            "{said}"
+        );
+    }
+
     /// The inspector's tabs sit in a header band that stays put while the
     /// body under it scrolls, painted by the real renderer. With
     /// `CUTLASS_RENDER_DIR` set the pictures are kept there to look at.
@@ -25469,6 +26182,149 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&temp);
         assert!(over.is_empty(), "{over:#?}");
+    }
+
+    /// Its first frame open would wait for the fonts of every script.
+    #[test]
+    fn the_list_of_languages_has_its_fonts_read_when_the_pointer_comes_to_it() {
+        let ctx = egui::Context::default();
+        let faces = std::sync::Arc::new(crate::face::FaceTable::default());
+        let mut setting = String::new();
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 200.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| language_setting(ui, &mut setting, &faces));
+            output.textures_delta.clear();
+            crate::ui_fonts::are_read_ahead(&ctx)
+        };
+        assert!(!frame(Vec::new()));
+        assert!(!frame(vec![egui::Event::PointerMoved(Pos2::new(
+            490.0, 190.0
+        ))]));
+        let places = (0..40).map(|at| Pos2::new(at as f32 * 12.0, 24.0));
+        let mut over = places.map(|at| frame(vec![egui::Event::PointerMoved(at)]));
+        assert!(over.any(|read| read));
+    }
+
+    /// The rows of the menus that a saved colour, a saved title style and a
+    /// template open are in the window's language like every other menu.
+    #[test]
+    fn the_menus_of_saved_presets_and_templates_follow_the_language() {
+        /// What a right click where `place` says brings to the window.
+        fn opened(
+            shell: &mut Shell,
+            view: &mut ViewState,
+            place: impl Fn(&egui::FullOutput) -> Option<Pos2>,
+        ) -> Vec<String> {
+            let ctx = egui::Context::default();
+            let mut frame = |events: Vec<egui::Event>| {
+                let size = Vec2::new(1600.0, 2400.0);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| show(shell, ui, view, None));
+                output.textures_delta.clear();
+                output
+            };
+            for _ in 0..3 {
+                let _ = frame(Vec::new());
+            }
+            let before = frame(Vec::new());
+            let pos = place(&before).expect("something to click");
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = frame(vec![egui::Event::PointerMoved(pos)]);
+            let _ = frame(vec![press(true)]);
+            let _ = frame(vec![press(false)]);
+            let _ = frame(Vec::new());
+            let mut after = galleys(&frame(Vec::new()));
+            let before = galleys(&before);
+            after.retain(|line| !before.contains(line));
+            after
+        }
+        /// The last tile of a title's styles, which is the saved one.
+        fn last_tile(output: &egui::FullOutput) -> Option<Pos2> {
+            let mut tiles = output.shapes.iter().filter_map(|clipped| {
+                let egui::Shape::Rect(tile) = &clipped.shape else {
+                    return None;
+                };
+                let is_tile = tile.rect.size() == Vec2::splat(36.0) && tile.fill == tokens::RAISED;
+                is_tile.then(|| tile.rect.center())
+            });
+            tiles.next_back()
+        }
+        let temp = std::env::temp_dir().join(format!("cutlass-menu-words-{}", std::process::id()));
+        let page = |tab, page| {
+            let mut view = ViewState::new();
+            view.inspector.focus(inspector::Focus {
+                tab,
+                page,
+                section: None,
+            });
+            view
+        };
+
+        let mut shell = text_inspector_shell(&temp);
+        shell.keep_presets_file(temp.join("looks.json"));
+        shell.select(Some(SegmentId::new("words")));
+        shell.save_text_preset().unwrap();
+        let mut view = page(0, 0);
+        let style = cutlass_i18n::within(cutlass_i18n::Language::from_tag("de").unwrap(), || {
+            opened(&mut shell, &mut view, last_tile)
+        });
+        assert!(
+            style.iter().any(|line| line == "Preset löschen"),
+            "{style:?}"
+        );
+
+        let mut draft = cutlass_model::Draft::empty("draft");
+        let movie = cutlass_model::MaterialVideo::new("movie");
+        draft.materials.videos.push(movie);
+        let time = cutlass_model::TimeRange::new(0, 2_000_000);
+        let mut clip = cutlass_model::Segment::new("a", "movie", time);
+        let takes = cutlass_model::SlotTakes::Either;
+        clip.template_mark = Some(cutlass_model::TemplateMark::slot(takes));
+        draft.tracks[0].segments.push(clip);
+        let project = temp.join("Projects").join("Trip");
+        cutlass_store::Folder::new(draft).save(&project).unwrap();
+        shell.open_folder(&project).unwrap();
+        shell.keep_grades_file(temp.join("colour.json"));
+        shell.select(Some(SegmentId::new("a")));
+        shell
+            .set_adjust(cutlass_effects::AdjustKey::Contrast, 0.5)
+            .unwrap();
+        shell.save_grade_preset().unwrap();
+        let mut view = page(4, 0);
+        let colour = cutlass_i18n::within(cutlass_i18n::Language::from_tag("de").unwrap(), || {
+            opened(&mut shell, &mut view, |output| {
+                Some(text_pos(output, "Preset 1")? + Vec2::new(4.0, 6.0))
+            })
+        });
+        assert!(colour.iter().any(|line| line == "Löschen"), "{colour:?}");
+
+        shell
+            .save_as_template(&temp.join("Templates"), "Beach", "")
+            .unwrap();
+        shell.close_project().unwrap();
+        let mut view = ViewState::new();
+        view.projects_root = Some(temp.join("Projects"));
+        view.template.tab = template::HomeTab::Templates;
+        let card = cutlass_i18n::within(cutlass_i18n::Language::from_tag("de").unwrap(), || {
+            opened(&mut shell, &mut view, |output| {
+                Some(text_pos(output, "Beach")? - Vec2::new(0.0, 30.0))
+            })
+        });
+        assert!(card.iter().any(|line| line == "Exportieren…"), "{card:?}");
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     /// The text and caption inspector painted by the real renderer: the

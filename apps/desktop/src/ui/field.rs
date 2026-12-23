@@ -12,7 +12,7 @@ use egui::{
     Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, vec2,
 };
 
-use crate::{icons, tokens};
+use crate::{direction, icons, tokens};
 
 /// What sits before the text.
 #[derive(Clone, Debug, PartialEq)]
@@ -338,27 +338,35 @@ impl<'t> Field<'t> {
             content.add_space(lead_gap);
         }
 
-        let font = FontId::proportional(self.text_size);
-        let mut edit = if single {
-            TextEdit::singleline(&mut *self.text)
-        } else {
-            TextEdit::multiline(&mut *self.text).desired_rows(self.rows.unwrap_or(1))
+        let letters = direction::Letters {
+            font: FontId::proportional(self.text_size),
+            ink,
+            lines: !single,
+            hidden: self.secret,
         };
-        edit = edit
-            .id(id)
-            .font(font)
-            .text_color(ink)
-            .frame(egui::Frame::NONE)
-            .margin(egui::Margin::ZERO)
-            .desired_width(content.available_width())
-            .password(self.secret);
-        if let Some(limit) = self.limit {
-            edit = edit.char_limit(limit);
-        }
-        if let Some(hint) = &self.hint {
-            edit = edit.hint_text(RichText::new(hint).color(tokens::FAINT));
-        }
-        let response = content.add(edit);
+        let width = content.available_width();
+        let response = direction::edit(&mut content, self.text, &letters, |text| {
+            let mut edit = if single {
+                TextEdit::singleline(text)
+            } else {
+                TextEdit::multiline(text).desired_rows(self.rows.unwrap_or(1))
+            };
+            edit = edit
+                .id(id)
+                .font(letters.font.clone())
+                .text_color(ink)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .desired_width(width)
+                .password(self.secret);
+            if let Some(limit) = self.limit {
+                edit = edit.char_limit(limit);
+            }
+            if let Some(hint) = &self.hint {
+                edit = edit.hint_text(RichText::new(hint).color(tokens::FAINT));
+            }
+            edit
+        });
         let name = self
             .name
             .clone()

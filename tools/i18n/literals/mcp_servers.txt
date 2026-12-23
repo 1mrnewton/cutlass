@@ -1,0 +1,15 @@
+Accept
+Content-Type
+MCP-Protocol-Version
+Mcp-Session-Id
+application/json, text/event-stream
+could not read {command}: {error}
+the server has no program to start; name one in Settings › Assistant
+the server's address must start with https:// (or http:// for one on this machine), not {url}
+{command} did not start: {error}
+{command} started without its pipes
+{} answered {}: {}
+{} closed
+{} did not answer within {} seconds
+{} sent no answer
+{} stopped listening: {error}

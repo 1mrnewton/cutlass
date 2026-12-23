@@ -1,0 +1,22 @@
+Download the voice model
+Downloading the voice model
+Loading the voice model
+Making line {} of {count}
+Making the speech
+Text to speech
+Text to speech
+The speech is on the timeline
+The voice model is ready
+no speech job {id}
+path={} duration_us={duration}
+pick a text or caption clip with words to say
+the sample is not sound
+the speech is not sound
+the speech was not made: {other}
+the voice model did not download: {message}
+the voice model is not on this machine
+the voice model is not on this machine; the window offers its download
+there are no words to say
+there is no voice {voice}; the voices are {}
+voice sample
+{n} lines of speech are on the timeline

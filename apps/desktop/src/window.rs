@@ -85,6 +85,11 @@ pub fn run() -> eframe::Result {
         Box::new(move |creation| {
             let file = Shell::settings_path();
             let loaded = crate::load_settings_file(&file);
+            // Before anything has words: a notice made below, the menu bar
+            // and the first frame are all in the user's language.
+            crate::direction::install(&creation.egui_ctx);
+            let mut language = crate::language::Follower::default();
+            language.follow(&loaded.settings.language, &creation.egui_ctx);
             let (decoders, encoders) = crate::register_codecs_with(&loaded.settings.hardware);
             let mut shell = Shell::new(decoders, encoders, loaded.settings);
             shell.keep_settings_file(file, loaded.generation);
@@ -122,10 +127,14 @@ pub fn run() -> eframe::Result {
             }
             // Before the first frame, so no frame is laid out without them.
             crate::view::install_fonts(&creation.egui_ctx);
+            let mut fonts = crate::ui_fonts::WindowFonts::default();
+            fonts.follow(shell.window_faces(), &creation.egui_ctx);
             Ok(Box::new(DesktopWindow {
                 shell,
                 view: ViewState::new(),
                 last_time: None,
+                language,
+                fonts,
                 #[cfg(target_os = "macos")]
                 menu_bar: None,
             }))
@@ -189,6 +198,8 @@ struct DesktopWindow {
     shell: Shell,
     view: ViewState,
     last_time: Option<f64>,
+    language: crate::language::Follower,
+    fonts: crate::ui_fonts::WindowFonts,
     /// The system menu bar, kept for as long as the window is up.
     #[cfg(target_os = "macos")]
     menu_bar: Option<crate::menubar::Native>,
@@ -208,6 +219,18 @@ impl eframe::App for DesktopWindow {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let language = self
+            .language
+            .follow(&self.shell.settings().language, ui.ctx());
+        self.fonts.follow(self.shell.window_faces(), ui.ctx());
+        #[cfg(target_os = "macos")]
+        if language.is_some()
+            && let Some(bar) = self.menu_bar.as_mut()
+        {
+            bar.rename();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = language;
         let now = ui.input(|input| input.time);
         advance_if_playing(&mut self.shell, &mut self.last_time, now);
         // Documents Finder opened with the app: a project folder opens and
@@ -250,6 +273,11 @@ impl eframe::App for DesktopWindow {
             }
         }
         show(&mut self.shell, ui, &mut self.view, Some(frame));
+        // Picked in Settings, or set by the assistant, while this frame was
+        // drawn: the next one is in the new language.
+        if !self.language.follows(&self.shell.settings().language) {
+            ui.ctx().request_repaint();
+        }
         if let Some(wait) = self.shell.autosave() {
             ui.ctx().request_repaint_after(wait);
         }

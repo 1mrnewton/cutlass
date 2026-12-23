@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Ui, Vec2};
 
+use cutlass_i18n::t;
 use cutlass_model::{SlotFit, SlotTakes, TemplateMark};
 use cutlass_store::ListedTemplate;
 
@@ -374,7 +375,7 @@ pub(super) fn templates_page(
                 chosen = Some(template.path.clone());
             }
             card.context_menu(|ui| {
-                if ui.button("Export…").clicked() {
+                if ui.button(t!("menu-export")).clicked() {
                     asks = Some(FileAsk::Export {
                         template: template.path.clone(),
                         name: template.name.clone(),
@@ -612,7 +613,8 @@ pub(super) fn slot_strip(shell: &mut Shell, ui: &Ui, template: &TemplateClip, cl
             .show(ui, |ui| {
                 ui.set_max_width(room);
                 // Many slots wrap onto more rows.
-                ui.horizontal_wrapped(|ui| {
+                // The slots stand in the order they play in.
+                let slots = |ui: &mut Ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(STRIP_GAP);
                     if ui
                         .add(
@@ -629,7 +631,8 @@ pub(super) fn slot_strip(shell: &mut Shell, ui: &Ui, template: &TemplateClip, cl
                             ask = Some(slot.slot.segment_id.clone());
                         }
                     }
-                });
+                };
+                crate::direction::island_here(ui, |ui| ui.horizontal_wrapped(slots));
             });
     });
     if hide {

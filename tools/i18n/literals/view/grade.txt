@@ -1,0 +1,20 @@
+All
+Blue (B)
+Brightness
+Green (G)
+Highlights
+Hue
+Intensity
+Lightness
+Luma
+Middle grey
+Offset
+Primary
+Red (R)
+Reset color
+Reset {name}
+Reset {name}
+Saturation
+Shadows
+Shift every tone at once.
+Wheels

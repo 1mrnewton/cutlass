@@ -1755,7 +1755,9 @@ fn description(name: &str) -> &'static str {
              into the settings settings.get shows (null removes a key; a key settings.get does \
              not show is refused). mcp_servers, skill_folders and shortcuts merge by entry: send \
              only the entries to add or change, each with its name, path or action, and \
-             {\"name\":\"x\",\"remove\":true} to take one out. Turning on the cloud model, the \
+             {\"name\":\"x\",\"remove\":true} to take one out. language is the language the \
+             app itself is shown in: a tag such as ja, or empty to follow the system (the \
+             language heard in a video is speech.language). Turning on the cloud model, the \
              online sandbox or a remote MCP server, changing a server's address or the cloud \
              service, adding a program as a local server, adding a skill folder, or raising \
              step_cap asks the user first."
@@ -2039,7 +2041,7 @@ fn parse_settings_set(current: &Settings, arguments: &str) -> Result<Invocation,
     let mut value = serde_json::to_value(current)
         .map_err(|error| ToolError::BadArguments(error.to_string()))?;
     merge_settings(&mut value, &set.changes)?;
-    let settings: Settings = serde_json::from_value(value).map_err(|error| {
+    let mut settings: Settings = serde_json::from_value(value).map_err(|error| {
         ToolError::BadArguments(format!("those settings do not read back: {error}"))
     })?;
     if let Some(key) = unknown_setting(current, &settings) {
@@ -2056,10 +2058,37 @@ fn parse_settings_set(current: &Settings, arguments: &str) -> Result<Invocation,
             settings.step_cap
         )));
     }
+    // One the file already holds, perhaps from a newer version, may stay.
+    if settings.language != current.language {
+        settings.language = app_language(&settings.language)?;
+    }
     Ok(Invocation::SettingsSet {
         expected: set.expected_generation,
         settings: Box::new(settings),
     })
+}
+
+/// `tag` as the app writes it, or empty to follow the system. A tag the app
+/// has no language for is refused with the ones it has.
+fn app_language(tag: &str) -> Result<String, ToolError> {
+    if tag.is_empty() {
+        return Ok(String::new());
+    }
+    let languages = cutlass_i18n::languages();
+    if let Some(known) = languages
+        .iter()
+        .find(|language| language.tag().eq_ignore_ascii_case(tag))
+    {
+        return Ok(known.tag().to_owned());
+    }
+    let known: Vec<String> = languages
+        .iter()
+        .map(|language| format!("{} ({})", language.tag(), language.name()))
+        .collect();
+    Err(ToolError::BadArguments(format!(
+        "language {tag:?} is not one the app has; it is empty to follow the system, or one of {}",
+        known.join(", ")
+    )))
 }
 
 /// The rounds a turn may be given, as the Settings window offers them.
@@ -6345,6 +6374,78 @@ mod tests {
         assert!(!kept.is_error, "{}", kept.content);
         assert_eq!(registry.settings.generation(), 1);
         assert!(registry.settings.settings().rest.is_empty());
+    }
+
+    #[test]
+    fn settings_set_takes_a_language_the_app_has_and_names_them_when_it_does_not() {
+        let temp = Temp::new();
+        let mut registry = open(&temp, Gate::refuse());
+        let set = |registry: &mut TestRegistry, changes: &str| {
+            let generation = registry.settings.generation();
+            ToolSink::run_tool(
+                registry,
+                &ToolCall {
+                    id: "s".to_owned(),
+                    name: "settings.set".to_owned(),
+                    arguments: format!(
+                        r#"{{"expected_generation":{generation},"changes":{changes}}}"#
+                    ),
+                },
+            )
+        };
+        // Any case is read, and written as the app writes it. Empty, or the
+        // key taken out, follows the system.
+        for (changes, kept) in [
+            (r#"{"language":"ja"}"#, "ja"),
+            (r#"{"language":""}"#, ""),
+            (r#"{"language":"PT-br"}"#, "pt-BR"),
+            (r#"{"language":null}"#, ""),
+            (r#"{"language":"de"}"#, "de"),
+        ] {
+            let done = set(&mut registry, changes);
+            assert!(!done.is_error, "{changes}: {}", done.content);
+            assert_eq!(registry.settings.settings().language, kept, "{changes}");
+        }
+        let before = registry.settings.generation();
+        for wrong in ["xx", "Japanese", "en-XA", " ", "ja\u{0}"] {
+            let changes = serde_json::json!({ "language": wrong }).to_string();
+            let refused = set(&mut registry, &changes);
+            assert!(refused.is_error, "{wrong:?}");
+            for named in [
+                format!("{wrong:?}").as_str(),
+                "follow the system",
+                "en (English)",
+                "ja (日本語)",
+                "zh-TW",
+            ] {
+                assert!(refused.content.contains(named), "{}", refused.content);
+            }
+        }
+        assert!(set(&mut registry, r#"{"language":7}"#).is_error);
+        assert_eq!(registry.settings.generation(), before, "nothing is written");
+        assert_eq!(registry.settings.settings().language, "de");
+    }
+
+    #[test]
+    fn settings_set_leaves_a_language_from_a_newer_version_alone() {
+        let temp = Temp::new();
+        let newer = Settings {
+            language: "tlh".to_owned(),
+            ..Settings::default()
+        };
+        cutlass_settings::save(&temp.file(), 0, &newer).unwrap();
+        let mut registry = open(&temp, Gate::refuse());
+        let done = ToolSink::run_tool(
+            &mut registry,
+            &ToolCall {
+                id: "s".to_owned(),
+                name: "settings.set".to_owned(),
+                arguments: r#"{"expected_generation":1,"changes":{"step_cap":9}}"#.to_owned(),
+            },
+        );
+        assert!(!done.is_error, "{}", done.content);
+        assert_eq!(registry.settings.settings().step_cap, 9);
+        assert_eq!(registry.settings.settings().language, "tlh");
     }
 
     #[test]

@@ -1,0 +1,31 @@
+; the earlier turns of this conversation are no longer sent to you, so read the project rather than rely on them
+Anthropic
+Both models are off
+Both models are off.
+Both models are off. Turn on the local model, or the cloud model with your own key, in Settings › Assistant.
+Name the cloud model in Settings › Assistant first.
+Name the local model in Settings › Assistant first: Translate uses the assistant's model.
+OpenAI
+Stopped.
+The assistant finished without saying anything. Ask again, or try another model.
+The cloud model
+The cloud model has no key yet. Paste yours in Settings › Assistant, or turn the cloud model off to translate on this machine.
+The conversation kept for this project could not be read. It is left as it is, and what is said now is not kept.
+The conversation kept for this project could not be read. It was set aside, and a new one starts here.
+The local model runner has no {name}. Download it there (for Ollama, ollama pull {name}), or pick one it has with Find models in Settings › Assistant.
+The project changed after that turn, so it was not taken back. Undo steps back through the edits.
+The project changed, so the assistant stopped. What it had already changed stays in the project it was asked in.
+The turn was not taken back: {error}
+Took back the turn's edits. Undo brings them back.
+Translate uses the assistant's model, and both are off. Turn on the local model (such as Ollama) or the cloud model with your own key in Settings › Assistant.
+Translated by {} in the cloud: the captions' words are sent to {} with your key and leave this computer.
+Translated by {} on this machine. The captions stay on this computer.
+stopped before it ran
+the assistant did not start: {error}
+the assistant ended without an answer
+the user said no: {}
+the user stopped the turn
+{error}. Pick a model the server has with Find models in Settings › Assistant.
+{name} in the cloud: what you ask leaves this computer
+{seen}; the user took back the edits of your last turn
+{} on this machine

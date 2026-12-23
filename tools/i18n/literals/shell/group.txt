@@ -1,0 +1,12 @@
+Copied attributes
+Grouped {count} clips
+Pasted attributes
+Pasted attributes on {n} clips
+Ungrouped
+Ungrouped {n} groups
+no attributes are copied
+nothing is selected
+pick one clip to copy attributes from
+pick two or more clips to group
+the clip is not on the timeline
+these clips have nothing the copied attributes fit

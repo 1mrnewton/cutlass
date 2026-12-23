@@ -1,0 +1,15 @@
+Cancelled 1 proxy
+Cancelled {n} proxies
+Could not make the proxy: {error}
+Making 1 proxy
+Making {n} proxies
+Proxy
+The proxies are ready
+The proxy is ready
+a movie {side}p or smaller needs no proxy
+a proxy is not drawn at {side}p
+only a movie can have a proxy
+only a movie can have a proxy
+the movie's size or length could not be read
+the proxy stopped unexpectedly
+the proxy was stopped

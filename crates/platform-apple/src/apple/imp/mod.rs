@@ -15,6 +15,8 @@ mod surface;
 mod sys;
 mod thread;
 mod video;
+#[cfg(target_os = "macos")]
+mod window;
 
 use cutlass_decode::{CodecId, DecodeFactory};
 use cutlass_encode::EncodeFactory;
@@ -30,6 +32,8 @@ pub use open::{listen_for_opened_files, take_opened_files, wake_on_opened_files}
 pub use queue::{OutputQueue, QueueError, StreamSink};
 pub use thread::run_at_interface_priority;
 pub use video::{release_buffer, to_cpu, with_pixel_buffer};
+#[cfg(target_os = "macos")]
+pub use window::window_buttons_at_right;
 
 pub fn register_decoders(factory: &mut DecodeFactory) {
     register_decoders_with(factory, true);

@@ -1,0 +1,20 @@
+A shadow on the ground under the model
+Animation
+Animation
+Ground shadow
+Light angle
+Light height
+Loop
+Model
+None
+None
+Reading the model…
+Reset {}
+Start the animation over when it ends; off, its last pose holds
+The file cannot be shown: {problem}.
+This light is the same from every side, so it has no angle or height.
+This model has no animation.
+model-light {id}
+{name} in degrees
+{name} light
+{name} light

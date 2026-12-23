@@ -245,7 +245,9 @@ fn body(shell: &mut Shell, ui: &mut Ui, dialog: &mut CoverDialog, pick_image: &m
     if dialog.local {
         local_row(ui, dialog, pick_image);
     } else {
-        strip(shell, ui, dialog, canvas_w / canvas_h);
+        crate::direction::island_here(ui, |ui| {
+            strip(shell, ui, dialog, canvas_w / canvas_h);
+        });
     }
 }
 

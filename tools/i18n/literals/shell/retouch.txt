@@ -1,0 +1,13 @@
+Download the face detector
+Downloading the model
+Finding faces
+Finding faces
+Loading the face detector
+Retouch
+The face detector is ready
+faces {:?}
+only a video or photo clip can be retouched
+save the project before retouching a clip
+the clip's faces could not be found: {reason}
+the face detector did not download: {message}
+the face detector is not on this machine

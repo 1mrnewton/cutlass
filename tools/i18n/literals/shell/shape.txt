@@ -1,0 +1,2 @@
+nothing is selected
+the selected clip is not a shape

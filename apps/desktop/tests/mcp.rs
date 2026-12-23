@@ -90,6 +90,78 @@ fn serving(home: &Home, project: &Path) -> Child {
     child
 }
 
+/// Ask a `cutlass mcp` of its own for `calls` in turn, close it, and give the
+/// texts of its answers.
+fn answers(home: &Home, project: &Path, calls: &[(&str, serde_json::Value)]) -> Vec<String> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cutlass"))
+        .arg("mcp")
+        .arg(project)
+        .env("HOME", &home.0)
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("CUTLASS_LANGUAGE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("cutlass mcp");
+    let mut stdin = child.stdin.take().expect("stdin");
+    for (id, (name, arguments)) in (1..).zip(calls) {
+        let ask = serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":arguments}});
+        stdin.write_all(format!("{ask}\n").as_bytes()).expect("ask");
+    }
+    drop(stdin);
+    let output = child.wait_with_output().expect("the answers");
+    assert!(output.status.success(), "{}", output.status);
+    String::from_utf8(output.stdout)
+        .expect("text")
+        .lines()
+        .map(|line| {
+            let answer: serde_json::Value = serde_json::from_str(line).expect("JSON");
+            let text = answer["result"]["content"][0]["text"].as_str();
+            text.unwrap_or_else(|| panic!("no text in {answer}"))
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn the_language_set_over_mcp_is_kept_and_its_own_answers_stay_english() {
+    let (home, project) = Home::new("language");
+    let get = ("settings_get", serde_json::json!({}));
+    let search = ("catalog_search", serde_json::json!({"input": "blur"}));
+    let first = answers(&home, &project, &[get.clone(), search.clone()]);
+    let known = "effect recipe/motion-blur Motion Blur ";
+    assert!(first[1].contains(known), "{}", first[1]);
+    let generation = |settings: &str| -> u64 {
+        let after = settings.split("generation").nth(1).expect("a generation");
+        let digits: String = after
+            .chars()
+            .skip_while(|one| !one.is_ascii_digit())
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().expect("a number")
+    };
+    let set = |language: &str, generation: u64| {
+        let arguments = serde_json::json!({
+            "expected_generation": generation,
+            "changes": { "language": language },
+        });
+        ("settings_set", arguments)
+    };
+    let now = generation(&first[0]);
+    let said = answers(&home, &project, &[set("klingon", now), set("JA", now)]);
+    assert!(
+        said[0].contains("ja") && said[0].contains("日本語"),
+        "{said:?}"
+    );
+
+    // Another process, as after a restart.
+    let later = answers(&home, &project, &[get, search]);
+    assert!(later[0].contains(r#""language":"ja""#), "{}", later[0]);
+    assert_eq!(later[1], first[1], "the assistant's search is English");
+}
+
 /// Send `signal` to `child` and wait for it to end.
 fn stopped_by(child: &mut Child, signal: &str) -> ExitStatus {
     let sent = Command::new("kill")

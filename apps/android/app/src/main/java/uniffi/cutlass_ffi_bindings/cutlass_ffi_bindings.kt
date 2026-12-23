@@ -959,6 +959,14 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_project_glow(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_languages(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_set_language(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_text(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_texts(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_media_length(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_limiter_ceilings(
@@ -2566,6 +2574,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_project_glow(`width`: Int,`height`: Int,`rgba`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_languages(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_set_language(`setting`: RustBuffer.ByValue,`systemTags`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_text(`id`: RustBuffer.ByValue,`args`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_texts(`ids`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_media_length(`lengthUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_limiter_ceilings(uniffi_out_err: UniffiRustCallStatus, 
@@ -3010,6 +3026,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_project_glow() and 0xFFFF) != 24094) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_languages() and 0xFFFF) != 61937) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_set_language() and 0xFFFF) != 43092) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_text() and 0xFFFF) != 34679) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_texts() and 0xFFFF) != 39635) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_media_length() and 0xFFFF) != 1690) {
@@ -15535,6 +15563,61 @@ public object FfiConverterTypeAnimationPreset: FfiConverterRustBuffer<AnimationP
 
 
 /**
+ * A language the app has.
+ */
+data class AppLanguage (
+    /**
+     * What a setting keeps, such as `pt-BR`.
+     */
+    var `tag`: kotlin.String
+    , 
+    /**
+     * Its name in the language itself, never translated.
+     */
+    var `name`: kotlin.String
+    , 
+    /**
+     * Whether its screens run from right to left.
+     */
+    var `rightToLeft`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAppLanguage: FfiConverterRustBuffer<AppLanguage> {
+    override fun read(buf: ByteBuffer): AppLanguage {
+        return AppLanguage(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AppLanguage) = (
+            FfiConverterString.allocationSize(value.`tag`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterBoolean.allocationSize(value.`rightToLeft`)
+    )
+
+    override fun write(value: AppLanguage, buf: ByteBuffer) {
+            FfiConverterString.write(value.`tag`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterBoolean.write(value.`rightToLeft`, buf)
+    }
+}
+
+
+
+/**
  * A drawn background the picker offers.
  */
 data class BackgroundDesign (
@@ -21365,6 +21448,47 @@ public object FfiConverterTypeTemplateWords: FfiConverterRustBuffer<TemplateWord
 
 
 /**
+ * A variable of a message, by the name it has there without the `$`.
+ */
+data class TextArg (
+    var `name`: kotlin.String
+    , 
+    var `value`: TextValue
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTextArg: FfiConverterRustBuffer<TextArg> {
+    override fun read(buf: ByteBuffer): TextArg {
+        return TextArg(
+            FfiConverterString.read(buf),
+            FfiConverterTypeTextValue.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TextArg) = (
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterTypeTextValue.allocationSize(value.`value`)
+    )
+
+    override fun write(value: TextArg, buf: ByteBuffer) {
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterTypeTextValue.write(value.`value`, buf)
+    }
+}
+
+
+
+/**
  * What a text clip says, the face it says it in, and how it looks.
  */
 data class TextInfo (
@@ -24930,6 +25054,117 @@ public object FfiConverterTypeTextStyleChange : FfiConverterRustBuffer<TextStyle
 
 
 /**
+ * What fills a variable of a message. A count is a number, not its digits:
+ * the number picks the plural.
+ */
+sealed class TextValue {
+    
+    data class Words(
+        val `words`: kotlin.String) : TextValue()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Whole(
+        val `number`: kotlin.Long) : TextValue()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Decimal(
+        val `number`: kotlin.Double) : TextValue()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTextValue : FfiConverterRustBuffer<TextValue>{
+    override fun read(buf: ByteBuffer): TextValue {
+        return when(buf.getInt()) {
+            1 -> TextValue.Words(
+                FfiConverterString.read(buf),
+                )
+            2 -> TextValue.Whole(
+                FfiConverterLong.read(buf),
+                )
+            3 -> TextValue.Decimal(
+                FfiConverterDouble.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: TextValue): ULong = when(value) {
+        is TextValue.Words -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`words`)
+            )
+        }
+        is TextValue.Whole -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`number`)
+            )
+        }
+        is TextValue.Decimal -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterDouble.allocationSize(value.`number`)
+            )
+        }
+    }
+
+    override fun write(value: TextValue, buf: ByteBuffer) {
+        when(value) {
+            is TextValue.Words -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`words`, buf)
+                Unit
+            }
+            is TextValue.Whole -> {
+                buf.putInt(2)
+                FfiConverterLong.write(value.`number`, buf)
+                Unit
+            }
+            is TextValue.Decimal -> {
+                buf.putInt(3)
+                FfiConverterDouble.write(value.`number`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
  * A phone tool bar. See [`tool_bar`].
  */
 
@@ -26934,6 +27169,34 @@ public object FfiConverterSequenceTypeAnimationPreset: FfiConverterRustBuffer<Li
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeAppLanguage: FfiConverterRustBuffer<List<AppLanguage>> {
+    override fun read(buf: ByteBuffer): List<AppLanguage> {
+        val len = buf.getInt()
+        return List<AppLanguage>(len) {
+            FfiConverterTypeAppLanguage.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AppLanguage>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAppLanguage.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AppLanguage>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAppLanguage.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeBackgroundDesign: FfiConverterRustBuffer<List<BackgroundDesign>> {
     override fun read(buf: ByteBuffer): List<BackgroundDesign> {
         val len = buf.getInt()
@@ -28362,6 +28625,34 @@ public object FfiConverterSequenceTypeTemplateWords: FfiConverterRustBuffer<List
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeTextArg: FfiConverterRustBuffer<List<TextArg>> {
+    override fun read(buf: ByteBuffer): List<TextArg> {
+        val len = buf.getInt()
+        return List<TextArg>(len) {
+            FfiConverterTypeTextArg.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<TextArg>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeTextArg.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<TextArg>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeTextArg.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeTextPresetLook: FfiConverterRustBuffer<List<TextPresetLook>> {
     override fun read(buf: ByteBuffer): List<TextPresetLook> {
         val len = buf.getInt()
@@ -29729,6 +30020,70 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
         FfiConverterUInt.lower(`width`),
         FfiConverterUInt.lower(`height`),
         FfiConverterByteArray.lower(`rgba`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Every language for the setting's list, English first and the rest by tag.
+         */ fun `languages`(): List<AppLanguage> {
+            return FfiConverterSequenceTypeAppLanguage.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_languages(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * Show the app in the language of `setting`, a tag or empty to follow the
+         * phone, and give the language that is. `system_tags` are the phone's
+         * languages, the preferred one first. A setting this version does not know
+         * follows the phone too. Call it at start and when the setting changes, then
+         * draw the screens again.
+         */ fun `setLanguage`(`setting`: kotlin.String, `systemTags`: List<kotlin.String>): AppLanguage {
+            return FfiConverterTypeAppLanguage.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_set_language(
+    
+        
+        FfiConverterString.lower(`setting`),
+        FfiConverterSequenceString.lower(`systemTags`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The words of the message `id`, with its variables filled in, or those of
+         * its attribute for `id.attribute`. A translation that is missing shows in
+         * English.
+         */ fun `text`(`id`: kotlin.String, `args`: List<TextArg>): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_text(
+    
+        
+        FfiConverterString.lower(`id`),
+        FfiConverterSequenceTypeTextArg.lower(`args`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The words of messages without variables, in the order asked for: a
+         * screen's words in one call.
+         */ fun `texts`(`ids`: List<kotlin.String>): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_texts(
+    
+        
+        FfiConverterSequenceString.lower(`ids`),_status)
 }
     )
     }

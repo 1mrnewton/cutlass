@@ -1,0 +1,15 @@
+gpu passed
+gpu passed half
+no program path: {error}
+the check did not start: {error}
+the check failed ({status})
+the check failed ({status}): {complaint}
+the check said {:?}
+the check took over {} s
+the check was lost
+the check was lost
+the check was lost
+the check was lost: {error}
+the editor quit first
+the editor quit first
+the editor quit first

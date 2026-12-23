@@ -9,7 +9,7 @@ use egui::{
     pos2, vec2,
 };
 
-use crate::tokens;
+use crate::{direction, tokens};
 
 /// A check box, with its label clickable too.
 ///
@@ -21,6 +21,7 @@ pub struct Check<'a> {
     on: &'a mut bool,
     label: String,
     name: Option<String>,
+    wrap: bool,
 }
 
 impl<'a> Check<'a> {
@@ -30,6 +31,7 @@ impl<'a> Check<'a> {
             on,
             label: label.into(),
             name: None,
+            wrap: false,
         }
     }
 
@@ -39,6 +41,21 @@ impl<'a> Check<'a> {
         self.name = Some(name.into());
         self
     }
+
+    /// Go on in the next line where the label is longer than the room the
+    /// layout has, for a box with a row to itself.
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
+        self
+    }
+}
+
+/// A tick through `points` about `center`, the same way round in every
+/// language.
+pub fn tick(painter: &egui::Painter, center: egui::Pos2, points: [(f32, f32); 3], ink: Stroke) {
+    let points: Vec<egui::Pos2> = points.iter().map(|&(x, y)| center + vec2(x, y)).collect();
+    let around = egui::Rect::from_center_size(center, Vec2::ZERO);
+    direction::upright(painter, around, |painter| painter.line(points, ink));
 }
 
 /// A check box's fill, edge and mark colors.
@@ -67,8 +84,15 @@ fn check_look(on: bool, enabled: bool, hovered: bool) -> (Color32, Color32, Colo
 impl Widget for Check<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let font = FontId::proportional(tokens::TYPE_SIZE);
-        let galley = (!self.label.is_empty())
-            .then(|| ui.painter().layout_no_wrap(self.label, font, tokens::TEXT));
+        let room = if self.wrap {
+            ui.available_width() - tokens::CHECK_SIZE - tokens::TOGGLE_GAP
+        } else {
+            f32::INFINITY
+        };
+        let galley = (!self.label.is_empty()).then(|| {
+            ui.painter()
+                .layout(self.label, font, tokens::TEXT, room.max(0.0))
+        });
         let text = galley.as_ref().map_or(Vec2::ZERO, |galley| galley.size());
         let gap = if galley.is_some() {
             tokens::TOGGLE_GAP
@@ -109,15 +133,8 @@ impl Widget for Check<'_> {
                 StrokeKind::Inside,
             );
             if *self.on {
-                let c = square.center();
-                painter.line(
-                    vec![
-                        c + vec2(-4.0, 0.0),
-                        c + vec2(-1.0, 3.0),
-                        c + vec2(4.5, -3.0),
-                    ],
-                    Stroke::new(1.8, mark),
-                );
+                let points = [(-4.0, 0.0), (-1.0, 3.0), (4.5, -3.0)];
+                tick(painter, square.center(), points, Stroke::new(1.8, mark));
             }
             if let Some(galley) = galley {
                 let ink = if enabled { tokens::TEXT } else { tokens::FAINT };
@@ -282,6 +299,26 @@ mod tests {
         });
         assert!(changed && on.get());
         assert!(rect.width() > tokens::CHECK_SIZE + 40.0, "{rect:?}");
+    }
+
+    #[test]
+    fn a_label_longer_than_the_row_goes_on_below_only_when_asked() {
+        let words = "Remember what was said before across every conversation there was";
+        let size = |label: &'static str, wrap: bool| {
+            let (_, rect) = click_frames(|ui| {
+                ui.set_max_width(200.0);
+                let mut value = false;
+                let check = Check::new(&mut value, label);
+                ui.add(if wrap { check.wrap() } else { check })
+            });
+            rect.size()
+        };
+        assert!(size(words, false).x > 200.0);
+        let wrapped = size(words, true);
+        assert!(wrapped.x <= 200.0, "{wrapped:?}");
+        assert!(wrapped.y > tokens::TOGGLE_ROW, "{wrapped:?}");
+        // One that fits is the same either way.
+        assert_eq!(size("Loop", true), size("Loop", false));
     }
 
     #[test]

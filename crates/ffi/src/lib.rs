@@ -32,6 +32,7 @@ mod grade;
 mod home;
 mod host;
 mod keys;
+mod language;
 mod layer;
 mod library_pick;
 mod link;
@@ -151,6 +152,7 @@ pub use grade::{
 pub use home::{Glow, edited_label, project_glow};
 pub use host::Commands;
 pub use keys::{PhoneGraph, PhoneKeys, graphs};
+pub use language::{PhoneLanguage, TextArg, TextValue, languages, set_language, text, texts};
 pub use layer::{
     PhoneOwnSticker, PhoneShape, PhoneSticker, import_own_sticker, own_sticker_poster,
     phone_own_stickers, phone_shapes, phone_stickers, phone_stickers_in, remove_own_sticker,

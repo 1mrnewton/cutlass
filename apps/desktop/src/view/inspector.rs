@@ -17,6 +17,7 @@ use crate::shell::{
     Inspection, KeyedSetting, LetterCase, Panel, SILENT_DB, Shell, ShellError, TextLook, volume_db,
 };
 use crate::{icons, tokens, ui};
+use cutlass_i18n::t;
 use cutlass_model::{AnimType, Micros};
 
 use super::ViewState;
@@ -719,12 +720,13 @@ fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                 }
                 let key = format!("caption line {}", row.segment_id.as_str());
                 let text = state.fields.entry(key).or_default();
-                let response = ui.add(
+                let letters = crate::direction::Letters::body(ui, color);
+                let response = crate::direction::edit(ui, text, &letters, |text| {
                     egui::TextEdit::singleline(text)
                         .frame(egui::Frame::NONE)
                         .text_color(color)
-                        .desired_width(f32::INFINITY),
-                );
+                        .desired_width(f32::INFINITY)
+                });
                 if super::commits(ui, &response) && *text != row.text {
                     edit = Some((row.segment_id.clone(), text.clone()));
                 } else if !response.has_focus() {
@@ -1091,11 +1093,12 @@ fn effect_preset_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState)
         .or_insert_with(|| default.clone());
     let mut save = false;
     ui.horizontal(|ui| {
-        let field = ui.add(
+        let letters = crate::direction::Letters::body(ui, tokens::TEXT);
+        let field = crate::direction::edit(ui, name, &letters, |name| {
             egui::TextEdit::singleline(name)
                 .hint_text("Preset name")
-                .desired_width(140.0),
-        );
+                .desired_width(140.0)
+        });
         if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
             save = true;
         }
@@ -1953,7 +1956,8 @@ pub(super) fn keyed_row<R>(
                 ui.vertical(row).inner
             })
             .inner;
-        if let Some(pressed) = key_buttons(ui, keys, playhead) {
+        let pressed = crate::direction::island_here(ui, |ui| key_buttons(ui, keys, playhead));
+        if let Some(pressed) = pressed {
             *step = Some(pressed);
         }
         inner
@@ -2148,7 +2152,9 @@ fn graph_row(ui: &mut Ui, keys: &cutlass_editor::ClipKeys) -> Option<Option<Stri
                     )
                 })
                 .collect();
-            painter.add(egui::Shape::line(line, Stroke::new(1.5, tokens::TEXT)));
+            crate::direction::upright(painter, inner, |painter| {
+                painter.line(line, Stroke::new(1.5, tokens::TEXT));
+            });
             let tip = name.as_deref().unwrap_or("None");
             if response.on_hover_text(tip).clicked() && !on {
                 picked = Some(name);
@@ -2299,7 +2305,7 @@ fn grade_presets(shell: &mut Shell, ui: &mut Ui) {
                 picked = Some(index);
             }
             response.context_menu(|ui| {
-                if ui.button("Delete").clicked() {
+                if ui.button(t!("action-delete")).clicked() {
                     forget = Some(index);
                     ui.close();
                 }
@@ -3458,7 +3464,7 @@ fn preset_styles(shell: &mut Shell, ui: &mut Ui) {
                 picked = Some(Pick::Saved(index));
             }
             response.context_menu(|ui| {
-                if ui.button("Delete preset").clicked() {
+                if ui.button(t!("menu-delete-preset")).clicked() {
                     picked = Some(Pick::Delete(index));
                     ui.close();
                 }
@@ -4105,7 +4111,7 @@ fn style_tiles(
                 Color32::from_rgb(0x30, 0x30, 0x30)
             };
             ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
-            paint(ui.painter(), rect, index);
+            crate::direction::upright(ui.painter(), rect, |painter| paint(painter, rect, index));
             if on {
                 ui.painter().rect_stroke(
                     rect.shrink(0.75),

@@ -1,0 +1,84 @@
+Add a colour to the gradient, with its own opacity
+Add color
+Angle
+Angle
+Bend
+Blur
+Bottom left
+Bottom left
+Bottom right
+Bottom right
+Color
+Color
+Color
+Color
+Color {}
+Corner radius
+Corner radius
+Corner {n}
+Corners
+Cut
+Dashed
+Distance
+Dotted
+Each corner
+Edge
+End
+End color
+Ends
+Fade
+Fade
+Fade
+Fill
+Fill type
+Flat
+Frost
+Glass
+Glow
+Light
+Linear
+Loop
+Offset
+Opacity
+Opacity
+Opacity
+Opacity
+Opacity
+Out
+Pointed
+Pop
+Pop
+Pop
+Position
+Radial
+Remove color
+Rotate
+Round
+Round
+Shadow
+Shine
+Size
+Size
+Size
+Soft edge
+Softness
+Solid
+Solid
+Spin
+Spin
+Spin
+Split
+Square
+Start
+Stroke
+Stroke style
+Style
+Take this colour out of the gradient
+Top
+Top left
+Top right
+Transform
+Trim
+Type
+Weight
+{key} seen

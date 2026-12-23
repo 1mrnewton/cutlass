@@ -1,0 +1,16 @@
+, heard
+, or press {keys},
+Alt
+Angle {key}, {}
+Angles {} of {}
+Click{press} to switch to {}. Hold {hold} and click to hear it
+Close the angle viewer
+Hold {hold} and click to hear {}
+More angles
+Move the playhead onto a multi-camera clip
+No picture
+Open the angle viewer
+Option
+Previous angles
+Sound only
+{}, sound only

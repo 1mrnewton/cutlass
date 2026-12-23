@@ -1,0 +1,22 @@
+" and "
+AI remove
+AI remove needs {}, downloaded into Cutlass's Models folder.
+Download the AI remove models
+Downloading the model
+LaMa to fill where it was (381 MB, from Hugging Face, Apache-2.0)
+Loading the models
+Preparing the model
+Removing the object
+SAM 2.1 tiny to follow the object (156 MB, from Hugging Face, Apache-2.0)
+The AI remove models are ready
+no pick on that frame
+pick something to remove first
+remove {:?} {:?}
+save the project before removing an object
+save the project before removing an object
+the AI remove models are not on this machine
+the AI remove models are not on this machine
+the AI remove models did not download: {message}
+the clip has no AI remove
+the object could not be removed: {reason}
+too many picks on this clip

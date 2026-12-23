@@ -1,0 +1,34 @@
+A compound clip's voice is changed on the clips inside it: open it and pick one.
+Apply to all
+Apply to all
+Bring the clip, or every selected clip, to one loudness.
+Broadcast -23
+Fill channel
+Left to both
+Measured and set: {:+.1} dB brings it to {} LUFS.
+Measuring the loudness…
+Normalize loudness
+Online -14
+Original
+Pick a clip with sound, on a lane that is not locked, to change its voice.
+Pitch moves without the speed changing.
+Play a sound heard in one ear in both.
+Podcast -16
+Right to both
+Search voices
+Search voices
+Strength
+The next voice picked goes on every clip with sound on the timeline
+This clip's voice is not one this version of Cutlass has; it plays as recorded.
+Voice characters
+Voice filters
+normalize target
+normalize target
+voice amount
+voice everywhere
+voice everywhere
+voice page
+voice page
+voice search
+voice search
+{target} LUFS

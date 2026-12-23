@@ -1,0 +1,17 @@
+" and "
+Retouch
+a body effect found no one in
+it could not be made
+its matte could not be made
+the AI remove models are
+the Relight model is
+the Remove BG model is not on this machine
+the background is still in
+the background of {clip} is still being removed
+the face detector is
+the voice is not cleaned in
+the voice model is
+{name} not on this machine
+{} is missing from
+{} is not shown in
+{} is still being made for {clip}

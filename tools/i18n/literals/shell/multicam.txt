@@ -1,0 +1,82 @@
+" and {} more"
+, so cut to {} there
+; its clock drifts {apart:.0} ms by the ends
+; the clock of {name} drifts {} ms by the ends
+; {} could not be lined up, so slide by hand
+; {} is shown all through, and it has no picture {}
+; {} is the one heard, and it is silent {}
+; {} is the one heard, and its volume is 0, so nothing is
+; {} lined up {how}
+; {} placed by a guess from the file dates, so check by eye
+; {} plays {} later than it did, so check titles and music that are not linked to it
+A guess from when the file was made
+By hand
+By sound
+By timecode
+Flattened into plain clips
+Lining up the angles
+Listening to the clips
+Made a multi-camera clip with {} angles
+Multi-camera
+Not lined up, so it starts with the others
+Took out 1 cut
+Took out {count} cuts
+Turned {} back up, as {} muted
+a clip's extracted sound has a fade its picture does not; take that fade off first
+a clip's extracted sound was cut or changed on its own; recover its audio first, or pick the sound too
+a fade would be cut through; take it off first
+a multi-camera clip has 2 to 64 angles
+a transition needs more of the clip than that
+a transition would not play the same; take it off first
+an angle does not fill the clip's frame, so it would change size
+an angle shows nothing for a moment; trim that part or show another angle there, or turn the main track magnet off
+an animation, effect or matte runs over the whole clip; take it off first
+by sound
+by timecode
+each clip must play forwards at normal speed to stay in step
+for all
+for part
+for part
+for {}
+for {}
+give the clip a steady speed first, then flatten it
+it cannot be lined up
+it was
+no cut of the same clip ends where this one starts
+none of the cuts shows any footage
+nothing would be left of one of the clips
+nothing would be left of the linked sound
+one of the clips must be a video
+only videos, compound clips and sounds can be angles
+pick a multi-camera clip
+pick a multi-camera clip
+that angle has no picture to show
+that angle has no sound
+that angle is no longer in the clip
+the angles could not be put together
+the clip and an angle change the pitch in two ways; make them the same first
+the clip and an angle inside it both change the volume or fade; clear one of them first
+the clip and an angle inside it both have a look of their own; clear one of them first
+the clip has something inside that is not an angle; open it and take that out first
+the clip plays backwards; turn Reverse off first
+the clip's crop, mask or effect does not fit an angle's shape; clear it first
+the clips changed while they were read; make the multi-camera clip again
+the clips on the two sides of the cut at {} differ in speed, volume or look; make them the same first
+the cut falls inside a transition
+the cut is outside the clip
+the file of {} is missing
+the first {}
+the last {}
+the sound comes from a compound clip; keep another angle's sound first
+the sound has no track to go on that plays it the same
+the two clips do not touch
+the two cuts differ in speed, volume or look; make them the same first
+there is no room on the row for the whole multi-camera clip; move what is in its way
+they were
+this clip has no cuts to take out
+{by}, {:.0}% sure
+{by}; the others were matched to it
+{} and {last}
+{} has no picture {} of this cut
+{} in between
+{} more

@@ -28,6 +28,7 @@ mod cover;
 mod effect;
 mod grade;
 mod home;
+mod language;
 mod library_pick;
 mod mastering;
 mod picks;

@@ -129,6 +129,17 @@ impl Button {
         self.full_width = true;
         self
     }
+
+    /// How wide a button that says `label` in this size is, for a column
+    /// of buttons that has to hold any of a few.
+    #[must_use]
+    pub fn width_of(ui: &Ui, label: &str, text_size: f32) -> f32 {
+        let font = FontId::proportional(text_size);
+        let words = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+        words.size().x + 2.0 * tokens::BUTTON_PAD_X
+    }
 }
 
 /// A button's fill and ink for one frame.
@@ -307,6 +318,17 @@ mod tests {
         assert_eq!(rest(ButtonKind::Secondary).fill, tokens::RAISED);
         assert_eq!(rest(ButtonKind::Ghost).fill, Color32::TRANSPARENT);
         assert_eq!(rest(ButtonKind::Ghost).ink, tokens::MUTED);
+    }
+
+    #[test]
+    fn a_buttons_width_is_known_before_it_is_drawn() {
+        run(|ui| {
+            for (label, size) in [("Clear", 12.0), ("Press keys…", tokens::TYPE_SIZE)] {
+                let drawn = ui.add(Button::new(label).text_size(size)).rect.width();
+                let said = Button::width_of(ui, label, size);
+                assert!((said - drawn).abs() < 0.5, "{label}: {said} and {drawn}");
+            }
+        });
     }
 
     #[test]

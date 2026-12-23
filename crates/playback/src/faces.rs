@@ -18,9 +18,15 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use cutlass_eval::Fonts;
+
+mod window;
+
+pub use window::{Han, SharedFace};
 
 /// The most faces a scan keeps: more than a machine set up for design
 /// work has. Only a face's names are read until it is asked for.
@@ -148,28 +154,46 @@ const GENERAL_FACES: &[&str] = &[
 /// How many folders deep a scan looks below each folder it is given.
 const MAX_DEPTH: usize = 3;
 
+/// What is made of a face's file on the first ask, and `None` once that
+/// failed. A later table that has the same face has the same one: see
+/// [`FaceTable::sharing`].
+type Once<T> = Arc<OnceLock<Option<T>>>;
+
 enum Bytes {
     Read(Vec<u8>),
     /// A face that is part of the program.
     Fixed(&'static [u8]),
     /// Read on the first ask, face `index` copied out of a collection. `None`
     /// once it failed to read as one face.
-    Later(Source, OnceLock<Option<Vec<u8>>>),
+    Later(Source, Once<Vec<u8>>),
     /// A named style of a variable face that is part of the program: the
     /// face, the setting of each axis, and the face with that setting
     /// written into it, made on the first ask.
-    Pinned(
-        &'static [u8],
-        Vec<(cutlass_font::Tag, f32)>,
-        OnceLock<Option<Vec<u8>>>,
-    ),
+    Pinned(&'static [u8], Vec<(cutlass_font::Tag, f32)>, Once<Vec<u8>>),
+}
+
+impl Bytes {
+    /// Whether `other` is of the same face, as far as can be told without
+    /// reading it.
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Later(own, _), Self::Later(other, _)) => own == other,
+            (Self::Pinned(own, set, _), Self::Pinned(other, other_set, _)) => {
+                std::ptr::eq(*own, *other) && set == other_set
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Where a face found by a scan is read from: its file, which face of a
 /// collection it is, and for a named instance of a variable face, the
 /// setting of each axis it is pinned to.
+#[derive(PartialEq)]
 struct Source {
     path: PathBuf,
+    /// The file's length and when it was written, as the scan found it.
+    stamp: (u64, Option<SystemTime>),
     index: Option<u32>,
     pinned: Option<Vec<(cutlass_font::Tag, f32)>>,
 }
@@ -182,7 +206,7 @@ struct Face {
     /// Which characters the face has, read alone from its file the first
     /// time a character no fallback face draws is looked for. `None` once
     /// it failed to read.
-    map: OnceLock<Option<cutlass_font::CharacterMap>>,
+    map: Once<cutlass_font::CharacterMap>,
     /// One of [`GENERAL_FACES`], or another face of such a file: its
     /// light and its bold hold as much.
     general: bool,
@@ -201,6 +225,11 @@ impl Face {
     /// Whether the face has a glyph for `character`, by its character
     /// map alone.
     fn has(&self, character: char) -> bool {
+        self.map().is_some_and(|map| map.has(character))
+    }
+
+    /// The face's character map, read on the first ask.
+    fn map(&self) -> Option<&cutlass_font::CharacterMap> {
         let map = self.map.get_or_init(|| match &self.bytes {
             Bytes::Read(bytes) => character_map(bytes),
             Bytes::Fixed(bytes) | Bytes::Pinned(bytes, ..) => character_map(bytes),
@@ -221,8 +250,30 @@ impl Face {
                 .ok()
             }
         });
-        map.as_ref().is_some_and(|map| map.has(character))
+        map.as_ref()
     }
+}
+
+/// Do `work` for each of `all` on several threads at once, when there are
+/// enough of them to be worth it. It is all done when this returns.
+fn together<T: Sync>(all: &[T], work: impl Fn(&T) + Sync) {
+    /// The most threads, and how many of `all` one of them is worth.
+    const MOST: usize = 8;
+    const EACH: usize = 16;
+    let next = AtomicUsize::new(0);
+    let some = || {
+        while let Some(one) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
+            work(one);
+        }
+    };
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 1..(all.len() / EACH).min(cores).min(MOST) {
+            // One that does not start leaves its share to the others.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, some);
+        }
+        some();
+    });
 }
 
 /// The character map of a face held as bytes.
@@ -291,7 +342,17 @@ pub struct FaceTable {
     /// place in `faces`, best first.
     fallbacks: Vec<usize>,
     /// The fallback face found for a character, or that there is none.
-    found: Mutex<HashMap<(char, bool), Option<usize>>>,
+    found: Mutex<HashMap<(char, Asker), Option<usize>>>,
+}
+
+/// Who a character is looked for, since not everyone is given the same face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Asker {
+    /// A title, for an emoji or for anything else. Its faces are the
+    /// project's look, so nothing about the person's language is in it.
+    Title { emoji: bool },
+    /// The program's own window, with Han characters drawn as `han` says.
+    Window { han: Option<Han> },
 }
 
 impl FaceTable {
@@ -397,7 +458,7 @@ impl FaceTable {
                     continue;
                 }
                 let bytes = match listed.pinned {
-                    Some(pinned) => Bytes::Pinned(bytes, pinned, OnceLock::new()),
+                    Some(pinned) => Bytes::Pinned(bytes, pinned, Once::default()),
                     None => Bytes::Fixed(bytes),
                 };
                 let before = self.faces.len();
@@ -482,7 +543,7 @@ impl FaceTable {
             if table.faces.len() >= MAX_FACES && !is_fallback_file(&face.name) {
                 continue;
             }
-            let bytes = Bytes::Later(face.source, OnceLock::new());
+            let bytes = Bytes::Later(face.source, Once::default());
             table.push(face.name, face.label, bytes, face.style);
         }
         table.rank_fallbacks();
@@ -511,6 +572,37 @@ impl FaceTable {
         }
         if let Ok(mut found) = self.found.lock() {
             found.clear();
+        }
+        self
+    }
+
+    /// This table with what `earlier` has read, or will read, of the faces
+    /// both have. A table made anew because a font was added is then not a
+    /// second copy of faces that are tens of megabytes each. A file that
+    /// was written since is read again, and so is one that did not read.
+    #[must_use]
+    pub fn sharing(mut self, earlier: &Self) -> Self {
+        let known: HashMap<&str, &Face> = (earlier.faces.iter())
+            .map(|face| (face.name.as_str(), face))
+            .collect();
+        for face in &mut self.faces {
+            let Some(had) = known.get(face.name.as_str()) else {
+                continue;
+            };
+            if !face.bytes.same(&had.bytes) {
+                continue;
+            }
+            if let (
+                Bytes::Later(_, own) | Bytes::Pinned(_, _, own),
+                Bytes::Later(_, read) | Bytes::Pinned(_, _, read),
+            ) = (&mut face.bytes, &had.bytes)
+                && !matches!(read.get(), Some(None))
+            {
+                *own = Arc::clone(read);
+            }
+            if !matches!(had.map.get(), Some(None)) {
+                face.map = Arc::clone(&had.map);
+            }
         }
         self
     }
@@ -565,18 +657,104 @@ impl FaceTable {
             .iter()
             .enumerate()
             .filter(|(at, face)| {
-                !face.general
-                    && (emoji || !face.emoji)
-                    && !self.fallbacks.contains(at)
-                    && face.has(character)
+                !face.general && (emoji || !face.emoji) && !self.fallbacks.contains(at)
             })
             .map(|(at, _)| at)
             .collect();
+        // The first such character has the map of every one of them read,
+        // which are hundreds of files, while a window waits to draw it.
+        let unread: Vec<&Face> = (others.iter())
+            .filter_map(|at| self.faces.get(*at))
+            .filter(|face| face.map.get().is_none())
+            .collect();
+        together(&unread, |face| {
+            face.map();
+        });
+        others.retain(|at| self.faces.get(*at).is_some_and(|face| face.has(character)));
         others.sort_by_key(|at| {
             let face = &self.faces[*at];
             (!face.plain, face.shipped, *at)
         });
         others
+    }
+
+    /// The place of the face to draw `character` in, for one the text's own
+    /// face lacks.
+    fn find(&self, character: char, asker: Asker) -> Option<usize> {
+        let key = (character, asker);
+        if let Ok(found) = self.found.lock()
+            && let Some(known) = found.get(&key)
+        {
+            return *known;
+        }
+        let hit = match asker {
+            Asker::Title { emoji } => self.look(character, emoji, self.fallbacks.clone()),
+            Asker::Window { han } => self.look_for_window(character, han),
+        };
+        if let Ok(mut found) = self.found.lock()
+            && found.len() < MAX_REMEMBERED
+        {
+            found.insert(key, hit);
+        }
+        hit
+    }
+
+    /// Whether the face at `at` draws `character`. A face is asked through
+    /// its character map alone, and only the one that has the character
+    /// is read.
+    fn draws_at(&self, at: usize, character: char) -> bool {
+        self.faces.get(at).is_some_and(|face| face.has(character))
+            && self
+                .bytes_at(at)
+                .and_then(|bytes| cutlass_font::read(bytes).ok())
+                .is_some_and(|font| matches!(font.glyph_id(character), Ok(Some(_))))
+    }
+
+    /// Look for `character` in `fallbacks`, best first, and then in every
+    /// other face.
+    fn look(&self, character: char, emoji: bool, fallbacks: Vec<usize>) -> Option<usize> {
+        // Emoji faces first for an emoji, and last for anything else.
+        let is_emoji = |at: &usize| self.faces.get(*at).is_some_and(|face| face.emoji);
+        let (first, second): (Vec<usize>, Vec<usize>) =
+            fallbacks.iter().partition(|at| is_emoji(at) == emoji);
+        // And before those, the faces of the character's own language.
+        let leading = leading(character);
+        let leads = |at: &usize| {
+            self.faces.get(*at).is_some_and(|face| {
+                // A collection's first face is named with `#0` after the file.
+                let file = fold(face.name.strip_suffix("#0").unwrap_or(&face.name));
+                leading.iter().any(|name| fold(name) == file)
+            })
+        };
+        let (own, rest): (Vec<usize>, Vec<usize>) =
+            first.into_iter().chain(second).partition(|at| leads(at));
+        let draws = |at: &usize| self.draws_at(*at, character);
+        // The faces that hold a little of every script come after a face
+        // the machine has for the character's own script, which shapes
+        // it and has its signs to match; for a sign or a picture many
+        // scripts share they come first, as the plainest, and so they do
+        // for Latin, Greek and Cyrillic, where plain is what is wanted.
+        let (general, known): (Vec<usize>, Vec<usize>) = own
+            .into_iter()
+            .chain(rest)
+            .partition(|at| self.general(*at));
+        let own_script = !matches!(
+            &cutlass_text::script_tag(character),
+            b"Zyyy" | b"Zinh" | b"Zzzz" | b"Latn" | b"Grek" | b"Cyrl"
+        );
+        if own_script {
+            known
+                .into_iter()
+                .find(draws)
+                .or_else(|| self.elsewhere(character, emoji).into_iter().find(draws))
+                .or_else(|| general.into_iter().find(draws))
+        } else {
+            known
+                .into_iter()
+                .chain(general)
+                .find(draws)
+                .or_else(|| self.elsewhere(character, emoji).into_iter().find(draws))
+        }
     }
 
     /// The axes the face `text` is set in varies along, each with where
@@ -759,7 +937,7 @@ impl FaceTable {
             label,
             bytes,
             style,
-            map: OnceLock::new(),
+            map: Once::default(),
         });
     }
 }
@@ -810,68 +988,8 @@ impl Fonts for FaceTable {
     }
 
     fn fallback(&self, character: char, emoji: bool) -> Option<&[u8]> {
-        let key = (character, emoji);
-        if let Ok(found) = self.found.lock()
-            && let Some(known) = found.get(&key)
-        {
-            return known.and_then(|at| self.bytes_at(at));
-        }
-        // Emoji faces first for an emoji, and last for anything else.
-        let is_emoji = |at: &usize| self.faces.get(*at).is_some_and(|face| face.emoji);
-        let (first, second): (Vec<usize>, Vec<usize>) =
-            self.fallbacks.iter().partition(|at| is_emoji(at) == emoji);
-        // And before those, the faces of the character's own language.
-        let leading = leading(character);
-        let leads = |at: &usize| {
-            self.faces.get(*at).is_some_and(|face| {
-                // A collection's first face is named with `#0` after the file.
-                let file = fold(face.name.strip_suffix("#0").unwrap_or(&face.name));
-                leading.iter().any(|name| fold(name) == file)
-            })
-        };
-        let (own, rest): (Vec<usize>, Vec<usize>) =
-            first.into_iter().chain(second).partition(|at| leads(at));
-        // A face is asked through its character map alone, and only the
-        // one that has the character is read.
-        let draws = |at: &usize| {
-            self.faces.get(*at).is_some_and(|face| face.has(character))
-                && self
-                    .bytes_at(*at)
-                    .and_then(|bytes| cutlass_font::read(bytes).ok())
-                    .is_some_and(|font| matches!(font.glyph_id(character), Ok(Some(_))))
-        };
-        // The faces that hold a little of every script come after a face
-        // the machine has for the character's own script, which shapes
-        // it and has its signs to match; for a sign or a picture many
-        // scripts share they come first, as the plainest, and so they do
-        // for Latin, Greek and Cyrillic, where plain is what is wanted.
-        let (general, known): (Vec<usize>, Vec<usize>) = own
-            .into_iter()
-            .chain(rest)
-            .partition(|at| self.general(*at));
-        let own_script = !matches!(
-            &cutlass_text::script_tag(character),
-            b"Zyyy" | b"Zinh" | b"Zzzz" | b"Latn" | b"Grek" | b"Cyrl"
-        );
-        let hit = if own_script {
-            known
-                .into_iter()
-                .find(draws)
-                .or_else(|| self.elsewhere(character, emoji).into_iter().find(draws))
-                .or_else(|| general.into_iter().find(draws))
-        } else {
-            known
-                .into_iter()
-                .chain(general)
-                .find(draws)
-                .or_else(|| self.elsewhere(character, emoji).into_iter().find(draws))
-        };
-        if let Ok(mut found) = self.found.lock()
-            && found.len() < MAX_REMEMBERED
-        {
-            found.insert(key, hit);
-        }
-        hit.and_then(|at| self.bytes_at(at))
+        self.find(character, Asker::Title { emoji })
+            .and_then(|at| self.bytes_at(at))
     }
 
     fn styled(&self, path: &str, bold: bool, italic: bool) -> Option<(&[u8], bool, bool)> {
@@ -1046,12 +1164,13 @@ fn faces_in(path: &Path, found: &mut Vec<Found>) {
     let Ok(mut file) = File::open(path) else {
         return;
     };
-    if file
-        .metadata()
-        .map_or(true, |meta| meta.len() > MAX_FILE_BYTES)
-    {
+    let Ok(meta) = file.metadata() else {
+        return;
+    };
+    if meta.len() > MAX_FILE_BYTES {
         return;
     }
+    let stamp = (meta.len(), meta.modified().ok());
     let Ok(faces) = cutlass_font::list_faces(|offset, len| {
         file.seek(SeekFrom::Start(offset)).ok()?;
         let mut bytes = vec![0; len];
@@ -1081,6 +1200,7 @@ fn faces_in(path: &Path, found: &mut Vec<Found>) {
                 label: listed.label,
                 source: Source {
                     path: path.to_owned(),
+                    stamp,
                     index: face.index,
                     pinned: listed.pinned,
                 },
@@ -1195,20 +1315,16 @@ fn read_face(source: &Source) -> Option<Vec<u8>> {
     let mut file = File::open(&source.path).ok()?;
     let length = file.metadata().ok()?.len();
     let most = usize::try_from(MAX_FACE_BYTES).ok()?;
-    let read_at = |offset: u64, len: usize| {
-        // A read past the end, or of more than a face may hold, is
-        // refused before any bytes are asked for.
-        if len > most || offset.checked_add(len as u64)? > length {
+    let read_into = |offset: u64, bytes: &mut [u8]| {
+        if offset.checked_add(bytes.len() as u64)? > length {
             return None;
         }
         file.seek(SeekFrom::Start(offset)).ok()?;
-        let mut bytes = vec![0; len];
-        file.read_exact(&mut bytes).ok()?;
-        Some(bytes)
+        file.read_exact(bytes).ok()
     };
     match &source.pinned {
-        Some(pinned) => cutlass_font::load_instance(read_at, source.index, pinned, most),
-        None => cutlass_font::load_face(read_at, source.index, most),
+        Some(pinned) => cutlass_font::load_instance(read_into, source.index, pinned, most),
+        None => cutlass_font::load_face(read_into, source.index, most),
     }
     .ok()
 }
@@ -1225,10 +1341,10 @@ mod tests {
     const SAMPLE: &[u8] = include_bytes!("../../font/fixtures/sample.ttf");
     const SAMPLE_TTC: &[u8] = include_bytes!("../../font/fixtures/sample.ttc");
 
-    struct Folder(PathBuf);
+    pub(super) struct Folder(pub(super) PathBuf);
 
     impl Folder {
-        fn new(tag: &str) -> Self {
+        pub(super) fn new(tag: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
                 "cutlass-faces-{tag}-{}-{:?}",
                 std::process::id(),
@@ -1247,6 +1363,32 @@ mod tests {
     }
 
     const SHAPING: &[u8] = include_bytes!("../../font/fixtures/shaping.ttf");
+
+    #[test]
+    fn many_files_are_read_at_once_and_each_one_once() {
+        let done: Vec<AtomicUsize> = (0..200).map(|_| AtomicUsize::new(0)).collect();
+        let started = AtomicUsize::new(0);
+        together(&done, |one| {
+            one.fetch_add(1, Ordering::Relaxed);
+            if started.fetch_add(1, Ordering::SeqCst) == 0
+                && std::thread::available_parallelism().map_or(1, usize::from) > 1
+            {
+                // The first does not end before another has begun.
+                let from = std::time::Instant::now();
+                while started.load(Ordering::SeqCst) < 2 {
+                    assert!(from.elapsed().as_secs() < 30, "one after another");
+                    std::thread::yield_now();
+                }
+            }
+        });
+        assert!(done.iter().all(|one| one.load(Ordering::Relaxed) == 1));
+        // A few are not worth a thread, and none is no work.
+        let here = std::thread::current().id();
+        together(&[1, 2, 3], |_| {
+            assert_eq!(std::thread::current().id(), here)
+        });
+        together(&[(); 0], |()| panic!("nothing to do"));
+    }
 
     #[test]
     fn a_character_is_found_in_the_first_fallback_face_that_draws_it() {
@@ -1268,23 +1410,23 @@ mod tests {
     /// The sample face made a member of a family: its family name, and
     /// whether it says it is bold or italic.
     fn styled_face(family: &str, bold: bool, italic: bool) -> Vec<u8> {
-        // Add a `name` and an `OS/2` table to the sample face.
-        let count = usize::from(u16::from_be_bytes([SAMPLE[4], SAMPLE[5]]));
+        named_face(SAMPLE, family, bold, italic)
+    }
+
+    /// `face` with a `name` and an `OS/2` table that say these.
+    pub(super) fn named_face(face: &[u8], family: &str, bold: bool, italic: bool) -> Vec<u8> {
+        let count = usize::from(u16::from_be_bytes([face[4], face[5]]));
         let mut tables: Vec<([u8; 4], Vec<u8>)> = (0..count)
             .map(|slot| {
                 let at = 12 + slot * 16;
                 let word = |from: usize| {
-                    u32::from_be_bytes([
-                        SAMPLE[from],
-                        SAMPLE[from + 1],
-                        SAMPLE[from + 2],
-                        SAMPLE[from + 3],
-                    ]) as usize
+                    u32::from_be_bytes([face[from], face[from + 1], face[from + 2], face[from + 3]])
+                        as usize
                 };
                 let (start, length) = (word(at + 8), word(at + 12));
                 let mut tag = [0; 4];
-                tag.copy_from_slice(&SAMPLE[at..at + 4]);
-                (tag, SAMPLE[start..start + length].to_vec())
+                tag.copy_from_slice(&face[at..at + 4]);
+                (tag, face[start..start + length].to_vec())
             })
             .filter(|(tag, _)| tag != b"name" && tag != b"OS/2")
             .collect();
@@ -1933,6 +2075,58 @@ mod tests {
         let table = FaceTable::scan(&[&folder.0]);
         std::fs::write(&path, &SAMPLE_TTC[..64]).unwrap();
         assert!(table.face("Both.ttc#1").is_none());
+    }
+
+    #[test]
+    fn a_table_made_anew_has_what_the_one_before_it_read() {
+        let folder = Folder::new("sharing");
+        let write = |name: &str, bytes: &[u8]| std::fs::write(folder.0.join(name), bytes).unwrap();
+        write("Both.ttc", SAMPLE_TTC);
+        write("Changed.ttf", SAMPLE);
+        write("Late.ttf", SAMPLE);
+        let table = || FaceTable::scan(&[&folder.0]).with_bundled(&[("Vary.ttf", VARIABLE)]);
+        let at = |table: &FaceTable, name: &str| table.face(name).expect("a face").as_ptr();
+        let first = table();
+        let read = ["Both.ttc#1", "Vary.ttf@Bold", "Changed.ttf"];
+        let before = read.map(|name| at(&first, name));
+        // The maps are read alone, and are shared as well.
+        assert!(first.faces.iter().all(|face| face.map().is_some()));
+
+        write("Added.ttf", SAMPLE);
+        write("Changed.ttf", SHAPING);
+        let second = table().sharing(&first);
+        assert_eq!(at(&second, read[0]), before[0]);
+        assert_eq!(at(&second, read[1]), before[1]);
+        // One that nobody asked for yet is read once for both, whichever
+        // table is asked.
+        assert_eq!(at(&second, "Late.ttf"), at(&first, "Late.ttf"));
+        // A file written since is read again, and a new one is there.
+        assert!(second.face("Changed.ttf") == table().face("Changed.ttf"));
+        assert!(second.face("Changed.ttf") != first.face("Changed.ttf"));
+        assert!(second.face("Added.ttf") == Some(SAMPLE));
+        for face in &second.faces {
+            let fresh = matches!(face.name.as_str(), "Added.ttf" | "Changed.ttf");
+            assert_eq!(face.map.get().is_none(), fresh, "{}", face.name);
+        }
+        // It holds them when the first table is gone.
+        drop(first);
+        assert_eq!(at(&second, read[0]), before[0]);
+    }
+
+    #[test]
+    fn a_face_that_did_not_read_is_tried_again_by_the_next_table() {
+        let folder = Folder::new("sharing-failed");
+        let (path, away) = (folder.0.join("Drive.ttf"), folder.0.join("away"));
+        std::fs::write(&path, SAMPLE).unwrap();
+        let first = FaceTable::scan(&[&folder.0]);
+        // As on a drive that is unplugged and plugged in again.
+        std::fs::rename(&path, &away).unwrap();
+        assert!(first.face("Drive.ttf").is_none());
+        assert!(first.faces[0].map().is_none());
+        std::fs::rename(&away, &path).unwrap();
+        let second = FaceTable::scan(&[&folder.0]).sharing(&first);
+        assert_eq!(second.face("Drive.ttf"), Some(SAMPLE));
+        assert!(second.faces[0].has('A'));
     }
 
     #[test]

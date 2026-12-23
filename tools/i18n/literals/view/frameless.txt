@@ -1,0 +1,2 @@
+Draw its clips straight onto the canvas: nothing is cut at its edge, and in 3D its clips keep their depth and turn with it.
+Frameless

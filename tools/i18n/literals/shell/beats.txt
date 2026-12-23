@@ -1,0 +1,10 @@
+Auto beats
+Marked {count} beat{}
+No beats were found in the clip
+The clip's beats are already marked
+a beat belongs on audio
+nothing is selected
+the clip changed while it was heard
+the search was cancelled
+the {BEATS_JOB} model is not on this machine
+the {BEATS_JOB} model is not on this machine

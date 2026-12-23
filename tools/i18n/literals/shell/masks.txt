@@ -1,0 +1,9 @@
+a clip takes eight masks at most
+a mask belongs on a picture
+a pen mask needs three points or more
+pick a mask first
+pick a mask first
+pick a mask first
+that text cannot be set
+the brush mask holds no more strokes
+the clip is not shown here

@@ -1,0 +1,14 @@
+Allow
+Allowed
+Ask Cutlass to edit…
+Assistant
+Close the assistant
+Cutlass reads the project and edits it with its tools. Each edit is one undo step, and Undo turn takes a whole turn back.
+Don't allow
+New chat
+Not allowed
+Put the project back to how the assistant's last turn found it. Undo brings its edits back.
+Send
+Stop
+Undo turn
+Working…

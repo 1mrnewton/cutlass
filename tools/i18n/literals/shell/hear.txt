@@ -1,0 +1,8 @@
+Listening
+Transcribe
+could not hear every clip in that stretch, so no words are given, as the parts not heard would read as silence: {}. Hear a stretch without them, or mend their files
+no transcription {id}
+nothing was heard
+nothing with sound plays in that stretch
+the stretch to hear is empty
+{} from {} to {} ({})

@@ -43,8 +43,9 @@ fn project_description(tool: &str) -> &'static str {
              \"Project N\". Answers its id."
         }
         "project.delete" => {
-            "Delete a project for good, with everything in its folder; it cannot be undone. \
-             For a build that failed part-way or a probe. The project open here and one \
+            "Delete a project project_new made on this connection, for good, with everything \
+             in its folder; it cannot be undone. For a build that failed part-way or a probe. \
+             Any other project is the user's and is refused. The project open here and one \
              another Cutlass holds (the window, or another cutlass mcp) are refused, and the \
              refusal names the holding process and its lock file. A name no project has \
              answers \"nothing deleted\", not an error. input: its id or its exact name, from \
@@ -163,8 +164,8 @@ impl<S: ToolSink> McpServer<S> {
         if self.projects {
             instructions.push_str(
                 "Open a project first: project_list names Cutlass's projects, project_new makes \
-                 one and project_open opens one; project_delete deletes one for good (a failed \
-                 build or a probe). ",
+                 one and project_open opens one; project_delete deletes one you made on this \
+                 connection, for good (a failed build or a probe). ",
             );
         }
         instructions.push_str(
@@ -476,7 +477,10 @@ pub(crate) fn input_schema(tool: &str) -> Value {
             false,
         )),
         "project.open" => Some(("The project's id or exact name.", true)),
-        "project.delete" => Some(("The project's id or exact name.", true)),
+        "project.delete" => Some((
+            "The id or exact name of a project project_new made on this connection.",
+            true,
+        )),
         _ => None,
     } {
         let schema = json!({

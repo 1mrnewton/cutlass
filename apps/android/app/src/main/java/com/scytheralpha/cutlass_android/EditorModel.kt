@@ -526,9 +526,12 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * AAudio; on each beat of the screen (a `Choreographer` frame, on a
      * thread of its own) it is asked where the playhead is and shows that
      * picture on the preview's surface, never read back.
+     *
+     * Play is sent on the same queue as [pause], so Rust hears the two in
+     * the order they were tapped.
      */
     fun play() {
-        val editor = offMain ?: return
+        val rust = rust ?: return
         if (durationUs <= 0) return
         if (!sound.take()) {
             say(PlaySound.REFUSED)
@@ -537,7 +540,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         stopCoast()
         isPlaying = true
         playback?.stop()
-        playback = Player(editor).also { it.start() }
+        val player = Player(rust.editor)
+        playback = player
+        rust.post { player.start() }
     }
 
     fun pause() {
@@ -590,18 +595,19 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         @Volatile private var running = true
         private var last = 0L
 
+        /** Tell Rust to play, on the queue, then step on the player's own thread. Not at all once stopped. */
         fun start() {
-            handler.post {
-                val started = runCatching { editor.play() }
-                started.onFailure { error ->
-                    main.post {
-                        if (playback === this) {
-                            show(error)
-                            stopped()
-                        }
+            if (!running) return
+            runCatching { editor.play() }.onFailure { error ->
+                main.post {
+                    if (playback === this) {
+                        show(error)
+                        stopped()
                     }
-                    return@post
                 }
+                return
+            }
+            handler.post {
                 if (running) Choreographer.getInstance().postFrameCallback(this)
             }
         }

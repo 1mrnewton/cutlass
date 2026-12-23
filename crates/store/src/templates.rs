@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 
 use crate::folder::read_existing;
 use crate::json::parse_struct;
-use crate::projects::{claim_folder, copy_tree, unix_millis};
+use crate::projects::{claim_folder, copy_tree, folder_stem, numbered, unix_millis};
 use crate::{Folder, StoreError};
 
 /// The file that makes a project folder a template.
@@ -485,26 +485,8 @@ fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreErr
 /// Make the first free folder under `root` for `name`: the name made safe
 /// for a folder, then "… 2", "… 3", …. It is empty and the caller's own.
 pub(crate) fn new_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError> {
-    let stem: String = name
-        .chars()
-        .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let stem = stem.trim().trim_start_matches('.').trim();
-    let stem = if stem.is_empty() { "Template" } else { stem };
-    claim_folder(root, |index| {
-        if index == 1 {
-            stem.to_owned()
-        } else {
-            format!("{stem} {index}")
-        }
-    })
-    .map(|(_, path)| path)
+    let stem = folder_stem(name, "Template");
+    claim_folder(root, |index| numbered(&stem, index)).map(|(_, path)| path)
 }
 
 fn free_file(folder: &Path, name: &str) -> PathBuf {

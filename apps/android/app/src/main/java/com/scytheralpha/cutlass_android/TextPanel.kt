@@ -920,7 +920,7 @@ private fun NoColorTile(chosen: Boolean, tap: () -> Unit) {
 
 /** A tile of one color, ringed when chosen. */
 @Composable
-private fun ColorTile(color: String, chosen: Boolean, tap: () -> Unit) {
+internal fun ColorTile(color: String, chosen: Boolean, tap: () -> Unit) {
     val shape = RoundedCornerShape(8.dp)
     Box(
         Modifier
@@ -930,7 +930,7 @@ private fun ColorTile(color: String, chosen: Boolean, tap: () -> Unit) {
             .background(hexColor(color))
             .border(1.dp, Color.White.copy(alpha = 0.15f), shape)
             .selectable(selected = chosen, onClick = tap)
-            .semantics { contentDescription = color },
+            .semantics { contentDescription = colorName(color) },
     )
 }
 

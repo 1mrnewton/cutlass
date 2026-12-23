@@ -223,7 +223,7 @@ private fun BackgroundSwatchTile(color: String, chosen: Boolean, tap: () -> Unit
             .border(1.dp, Color.White.copy(alpha = 0.15f), backgroundTileShape)
             .clickable(onClick = tap)
             .semantics {
-                contentDescription = color
+                contentDescription = colorName(color)
                 selected = chosen
             },
     )

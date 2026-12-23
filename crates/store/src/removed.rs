@@ -15,7 +15,7 @@ use cutlass_model::TimeRange;
 
 use crate::StoreError;
 use crate::enhance::{copy_file, find_copy, source_stems};
-use crate::matte::remove_made_but;
+use crate::matte::{carry_made, remove_made_but};
 
 const REMOVED_DIR: &str = "video_removed";
 
@@ -66,6 +66,12 @@ pub fn find_removed(
 /// `keep`, and any a job left half written; how many went.
 pub fn remove_removed_but(project: &Path, keep: &[PathBuf]) -> Result<usize, StoreError> {
     remove_made_but(project, REMOVED_DIR, keep)
+}
+
+/// Copy the filled videos of the project or template at `from` into the
+/// project at `to`, as mattes are copied, and return the copies.
+pub(crate) fn carry_removed(from: &Path, to: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    carry_made(from, to, REMOVED_DIR)
 }
 
 #[cfg(test)]

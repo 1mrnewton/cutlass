@@ -321,6 +321,9 @@ pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside
         // The mattes its Remove BG clips are cut with come too, or the
         // project shows their backgrounds and cannot be exported.
         copied.extend(crate::matte::carry_mattes(template, project)?);
+        // So do the videos AI remove filled, or what was taken out of its
+        // clips is back in them.
+        copied.extend(crate::removed::carry_removed(template, project)?);
         Ok(())
     })();
     if let Err(error) = carried {

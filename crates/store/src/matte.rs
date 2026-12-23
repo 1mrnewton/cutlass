@@ -83,14 +83,20 @@ pub fn remove_mattes_but(project: &Path, keep: &[PathBuf]) -> Result<usize, Stor
 /// ([`keep_time`]). One that fits no file there is never read, and goes
 /// with the next [`remove_mattes_but`]. A link is not followed.
 pub(crate) fn carry_mattes(from: &Path, to: &Path) -> Result<Vec<PathBuf>, StoreError> {
-    let source = from.join(RESOURCES_DIR).join(MATTE_DIR);
+    carry_made(from, to, MATTE_DIR)
+}
+
+/// [`carry_mattes`] for the videos in `made`, a folder of the resources
+/// whose files are named as mattes are.
+pub(crate) fn carry_made(from: &Path, to: &Path, made: &str) -> Result<Vec<PathBuf>, StoreError> {
+    let source = from.join(RESOURCES_DIR).join(made);
     let entries = match std::fs::read_dir(&source) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(io_error(&source, error)),
     };
     let to = to.canonicalize().map_err(|error| io_error(to, error))?;
-    let folder = to.join(RESOURCES_DIR).join(MATTE_DIR);
+    let folder = to.join(RESOURCES_DIR).join(made);
     let mut copied = Vec::new();
     for entry in entries.take(MAX_CARRIED).flatten() {
         let path = entry.path();
@@ -110,7 +116,7 @@ pub(crate) fn carry_mattes(from: &Path, to: &Path) -> Result<Vec<PathBuf>, Store
     Ok(copied)
 }
 
-/// The most matte videos one template brings into a project.
+/// The most videos of one folder a template brings into a project.
 const MAX_CARRIED: usize = 4096;
 
 /// Give the copy at `to` the last change time of `from`, where the system

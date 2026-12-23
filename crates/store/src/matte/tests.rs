@@ -182,6 +182,34 @@ fn a_project_made_from_a_template_has_the_mattes_its_clips_are_cut_with() {
 }
 
 #[test]
+fn a_project_made_from_a_template_has_what_ai_remove_filled() {
+    use crate::{RemoveKey, find_removed, removed_file};
+
+    let temp = Temp::new();
+    let (project, held) = project_with_a_matte(&temp.0);
+    let key = |project: &Path| RemoveKey {
+        source: key_in(project).source,
+        method: "m".into(),
+        removal: "picks".into(),
+    };
+    let fill = removed_file(&project, &key(&project), &held).unwrap();
+    fs::write(fill, b"filled").unwrap();
+    let template =
+        crate::save_as_template(&project, &temp.0.join("Templates"), "Cut out", "").unwrap();
+    let used = crate::use_template(&template, &temp.0.join("Projects")).unwrap();
+    let (fill, range) = find_removed(&used, &key(&used), &held).expect("the fill came along");
+    assert_eq!(range, held);
+    assert_eq!(fs::read(fill).unwrap(), b"filled");
+
+    // Put in another project, it is among what a caller takes back out.
+    let other = temp.0.join("Other");
+    fs::create_dir_all(&other).unwrap();
+    let inside = crate::template_inside(&template, &other).unwrap();
+    let (fill, _) = find_removed(&other, &key(&other), &held).expect("the fill came along");
+    assert!(inside.copied.contains(&fill));
+}
+
+#[test]
 fn a_template_put_in_a_project_brings_its_mattes_and_takes_them_back_out() {
     let temp = Temp::new();
     let (project, held) = project_with_a_matte(&temp.0);

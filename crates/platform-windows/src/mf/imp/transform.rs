@@ -24,6 +24,10 @@ const MAX_OUTPUTS: usize = 256;
 /// call gives up on it.
 const QUIET: Duration = Duration::from_secs(5);
 
+/// The same while draining, when the pictures still owed are the end of the
+/// file: longer, as giving up fails the export.
+const DRAIN_QUIET: Duration = Duration::from_secs(20);
+
 /// Picks the output type again after a stream change.
 pub type Choose<'a> = &'a mut dyn FnMut(&Com) -> Result<(), Hresult>;
 
@@ -202,6 +206,10 @@ impl Transform {
         Ok(out)
     }
 
+    /// Only `METransformDrainComplete` says everything is out:
+    /// <https://learn.microsoft.com/en-us/windows/win32/medfound/asynchronous-mfts>.
+    /// A transform that goes quiet before it still holds pictures, so that is
+    /// an error and never the end of the stream.
     fn drain_async(&mut self, choose: Choose<'_>) -> Result<Vec<Com>, Hresult> {
         let mut out = Vec::new();
         let mut quiet = Instant::now();
@@ -214,7 +222,7 @@ impl Transform {
                 }
                 Some(com::EVENT_NEED_INPUT) => self.credit += 1,
                 Some(_) => {}
-                None if quiet.elapsed() > QUIET => return Ok(out),
+                None if quiet.elapsed() > DRAIN_QUIET => return Err(com::MF_E_NOTACCEPTING),
                 None => thread::sleep(Duration::from_millis(1)),
             }
         }

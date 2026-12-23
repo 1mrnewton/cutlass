@@ -37,7 +37,11 @@ pub const ENUM_HARDWARE: u32 = 0x4 | 0x40;
 pub const EVENT_NEED_INPUT: u32 = 601;
 pub const EVENT_HAVE_OUTPUT: u32 = 602;
 pub const EVENT_DRAIN_COMPLETE: u32 = 603;
+/// `MEError`, which any component may send at any time.
+const EVENT_ERROR: u32 = 1;
 const MF_EVENT_FLAG_NO_WAIT: u32 = 1;
+/// `E_FAIL`, for an error event that names no failure.
+const E_FAIL: Hresult = 0x8000_4005_u32 as i32;
 
 pub const MFT_MESSAGE_COMMAND_FLUSH: u32 = 0;
 pub const MFT_MESSAGE_COMMAND_DRAIN: u32 = 1;
@@ -887,6 +891,8 @@ pub fn event_generator(transform: &Com) -> Result<Com, Hresult> {
 }
 
 /// The next event's type. `wait` false returns `None` when none is queued.
+/// An `MEError` is the failure its status names:
+/// <https://learn.microsoft.com/en-us/windows/win32/medfound/meerror>.
 pub fn next_event(generator: &Com, wait: bool) -> Result<Option<u32>, Hresult> {
     let mut raw = ptr::null_mut();
     let flags = if wait { 0 } else { MF_EVENT_FLAG_NO_WAIT };
@@ -903,6 +909,11 @@ pub fn next_event(generator: &Com, wait: bool) -> Result<Option<u32>, Hresult> {
     let event = owned(code, raw)?;
     let mut kind = 0_u32;
     check(com!(event.raw(), 33, fn(*mut u32), &mut kind))?;
+    if kind == EVENT_ERROR {
+        let mut status: Hresult = 0;
+        check(com!(event.raw(), 35, fn(*mut Hresult), &mut status))?;
+        return Err(if status < 0 { status } else { E_FAIL });
+    }
     Ok(Some(kind))
 }
 

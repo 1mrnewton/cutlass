@@ -173,7 +173,11 @@ pub fn save_as_template(
 /// A project with no slots is refused: there would be nothing to fill. A
 /// linked file outside the project, at any depth of compound clips, is
 /// copied into the template's `Resources`, so the template carries every
-/// file it plays. On any failure nothing is left under `root`.
+/// file it plays. It carries no media it does not play: a file that was
+/// imported and never placed, taken off the timeline, or deleted from the
+/// library is left out with its material and its library row, as a
+/// template is made to be handed to other people. On any failure nothing
+/// is left under `root`.
 pub fn save_as_template_with(
     project: &Path,
     root: &Path,
@@ -194,12 +198,16 @@ pub fn save_as_template_with(
         copy_tree(project, &target)?;
         let mut copied = Folder::read(&target)?;
         carry_linked_media(&mut copied, &target)?;
+        let unplayed = crate::unplayed::leave_out_unplayed(&mut copied, &target)?;
         if let Some(sound) = save.sound {
             set_slot_sound(&mut copied.draft, sound);
         }
         name.clone_into(&mut copied.draft.name);
         copied.draft.update_time = unix_millis();
         copied.save(&target)?;
+        for file in unplayed {
+            fs::remove_file(&file).map_err(|error| io(&file, &error))?;
+        }
         write_info(
             &target,
             &TemplateInfo {
@@ -253,8 +261,10 @@ pub fn list_templates(root: &Path) -> Vec<ListedTemplate> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
+    // A name that starts with a dot is a copy being unpacked or packed.
     let mut templates: Vec<ListedTemplate> = entries
         .flatten()
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|entry| listed_template(&entry.path()))
         .collect();
     templates.sort_by(|left, right| {
@@ -619,6 +629,190 @@ mod tests {
         // The project itself is left as it was.
         assert_eq!(Folder::read(&project).unwrap().draft.name, "Trip");
         assert!(!project.join(TEMPLATE_FILE).exists());
+    }
+
+    /// Every file under `folder`, as its path from it and its bytes.
+    fn files_under(folder: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut files = Vec::new();
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(next) = folders.pop() {
+            for entry in fs::read_dir(&next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let name = path.strip_prefix(folder).unwrap().display().to_string();
+                    files.push((name, fs::read(&path).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    fn holds(files: &[(String, Vec<u8>)], needle: &str) -> bool {
+        let needle = needle.as_bytes();
+        files.iter().any(|(name, bytes)| {
+            name.contains(std::str::from_utf8(needle).unwrap())
+                || bytes.windows(needle.len()).any(|part| part == needle)
+        })
+    }
+
+    /// The project of [`project`] with media it does not play: a file
+    /// whose library card was deleted, a file imported and never placed,
+    /// a sound no clip uses, and a second material for the file it plays.
+    fn project_with_unplayed(root: &Path) -> PathBuf {
+        use cutlass_model::{BinPath, MaterialAudio, VirtualStore};
+
+        let path = project(root, true, None);
+        let resources = path.join("Resources");
+        fs::write(resources.join("private-deleted.mp4"), b"DELETED-BYTES").unwrap();
+        fs::write(resources.join("never-placed.mp4"), b"NEVER-BYTES").unwrap();
+        fs::write(resources.join("unused-sound.m4a"), b"SOUND-BYTES").unwrap();
+        let mut folder = Folder::read(&path).unwrap();
+        for (id, file) in [
+            ("gone", "Resources/private-deleted.mp4"),
+            ("never", "Resources/never-placed.mp4"),
+            ("twin", "Resources/beach.mp4"),
+        ] {
+            let mut video = MaterialVideo::new(id);
+            video.kind = MetaType::Video.as_str().to_owned();
+            video.path = file.to_owned();
+            folder.draft.materials.videos.push(video);
+        }
+        let sound = MaterialAudio {
+            id: "hum".into(),
+            path: "Resources/unused-sound.m4a".to_owned(),
+            ..MaterialAudio::default()
+        };
+        folder.draft.materials.audios.push(sound);
+        // As deleting a card from the library leaves it: a hidden row.
+        let mut store = VirtualStore::default();
+        store.paths.push(BinPath {
+            id: "gone".to_owned(),
+            path: "Resources/private-deleted.mp4".to_owned(),
+            is_hidden: true,
+            ..BinPath::default()
+        });
+        store.paths.push(BinPath {
+            id: "v".to_owned(),
+            path: "Resources/beach.mp4".to_owned(),
+            ..BinPath::default()
+        });
+        folder.virtual_store = Some(store);
+        folder.save(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_template_carries_no_media_it_does_not_play() {
+        let temp = Temp::new();
+        let project = project_with_unplayed(&temp.path);
+        let before = files_under(&project);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Beach day", "Travel").unwrap();
+
+        // What it plays is there, and it still fills as a template.
+        assert_eq!(
+            fs::read(template.join("Resources/beach.mp4")).unwrap(),
+            b"sample"
+        );
+        let saved = Folder::read(&template).unwrap();
+        let ids: Vec<&str> = saved
+            .draft
+            .materials
+            .videos
+            .iter()
+            .map(|video| video.id.as_str())
+            .collect();
+        assert_eq!(ids, ["v"]);
+        assert!(saved.draft.materials.audios.is_empty());
+        assert_eq!(template_slots(&saved.draft).len(), 1);
+        let rows: Vec<&str> = saved
+            .virtual_store
+            .as_ref()
+            .unwrap()
+            .paths
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(rows, ["v"]);
+
+        // Nothing of the rest is anywhere in the folder: no file, no
+        // bytes, and no name in a draft, a backup or the library.
+        let files = files_under(&template);
+        for needle in [
+            "DELETED-BYTES",
+            "NEVER-BYTES",
+            "SOUND-BYTES",
+            "private-deleted",
+            "never-placed",
+            "unused-sound",
+        ] {
+            assert!(!holds(&files, needle), "{needle} is in the template");
+        }
+        // The project keeps everything it had.
+        assert_eq!(files_under(&project), before);
+    }
+
+    #[test]
+    fn media_another_material_or_a_compound_clip_names_stays_in_a_template() {
+        use cutlass_model::{MaterialAudio, MaterialDraft};
+
+        let temp = Temp::new();
+        let path = project(&temp.path, true, None);
+        fs::write(path.join("Resources/talk.m4a"), b"talk").unwrap();
+        fs::write(path.join("Resources/inner.mp4"), b"inner").unwrap();
+        fs::write(path.join("Resources/inner-unused.mp4"), b"INNER-UNUSED").unwrap();
+        let mut folder = Folder::read(&path).unwrap();
+        // A sound on the timeline that names the picture it came from,
+        // which itself is on no clip.
+        fs::write(path.join("Resources/picture.mp4"), b"picture").unwrap();
+        let mut picture = MaterialVideo::new("picture");
+        picture.path = "Resources/picture.mp4".to_owned();
+        folder.draft.materials.videos.push(picture);
+        let talk = MaterialAudio {
+            id: "talk".into(),
+            path: "Resources/talk.m4a".to_owned(),
+            video_id: "picture".into(),
+            ..MaterialAudio::default()
+        };
+        folder.draft.materials.audios.push(talk);
+        folder.draft.tracks[0].segments.push(Segment::new(
+            "talking",
+            "talk",
+            TimeRange::new(2_000_000, 1_000_000),
+        ));
+        // A compound clip that plays one of its two files.
+        let mut inner = Draft::empty("inner");
+        for id in ["in", "in-unused"] {
+            let mut video = MaterialVideo::new(id);
+            video.path = format!("Resources/inner{}.mp4", id.trim_start_matches("in"));
+            inner.materials.videos.push(video);
+        }
+        inner.tracks[0]
+            .segments
+            .push(Segment::new("i", "in", TimeRange::new(0, 1_000_000)));
+        folder.draft.materials.drafts.push(MaterialDraft {
+            id: "nest".into(),
+            draft: Some(Box::new(inner)),
+            ..MaterialDraft::default()
+        });
+        folder.draft.tracks[0].segments.push(Segment::new(
+            "nested",
+            "nest",
+            TimeRange::new(3_000_000, 1_000_000),
+        ));
+        folder.save(&path).unwrap();
+
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&path, &root, "Kept", "").unwrap();
+        for kept in ["beach.mp4", "talk.m4a", "picture.mp4", "inner.mp4"] {
+            assert!(template.join("Resources").join(kept).is_file(), "{kept}");
+        }
+        assert!(!template.join("Resources/inner-unused.mp4").exists());
+        assert!(!holds(&files_under(&template), "INNER-UNUSED"));
+        assert!(!holds(&files_under(&template), "inner-unused"));
     }
 
     #[test]

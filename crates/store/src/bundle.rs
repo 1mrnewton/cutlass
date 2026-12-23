@@ -42,17 +42,34 @@ pub struct BundleInfo {
 
 /// Write the template at `template` as one bundle file at `file`. The
 /// file is written aside and moved into place, so a failure leaves no
-/// half file.
+/// half file. The bundle holds what the template plays and no more: media
+/// no clip uses, with its material and its library row, and the files in
+/// `Resources` no draft names stay out of it. The template's own folder
+/// is not changed.
 pub fn export_template(template: &Path, file: &Path) -> Result<(), StoreError> {
     let listed = listed_template(template).ok_or_else(|| StoreError::Io {
         path: template.to_path_buf(),
         message: "the folder is not a template".to_owned(),
     })?;
-    let mut members: Vec<(String, PathBuf)> = Vec::new();
-    collect(template, template, &mut members)?;
-    members.sort();
+    // A link is refused before anything is written.
+    collect(template, template, &mut Vec::new())?;
+    // What goes out is a copy with only what the template plays: a
+    // template saved before that was kept to, or one made by hand, may
+    // hold media its clips do not use, and the pictures made from footage.
+    let root = template.parent().ok_or_else(|| StoreError::Io {
+        path: template.to_path_buf(),
+        message: "the template has no folder above it".to_owned(),
+    })?;
+    let (_, shared) = claim_folder(root, |index| {
+        format!(".sharing-{}-{index}", std::process::id())
+    })?;
     let aside = file.with_extension(format!("{BUNDLE_EXTENSION}.part"));
     let written = (|| {
+        crate::projects::copy_tree(template, &shared)?;
+        crate::unplayed::shared_only(&shared)?;
+        let mut members: Vec<(String, PathBuf)> = Vec::new();
+        collect(&shared, &shared, &mut members)?;
+        members.sort();
         let mut out = fs::File::create(&aside).map_err(|error| io(&aside, &error))?;
         let info = BundleInfo {
             format_version: BUNDLE_FORMAT_VERSION,
@@ -81,6 +98,7 @@ pub fn export_template(template: &Path, file: &Path) -> Result<(), StoreError> {
         out.sync_all().map_err(|error| io(&aside, &error))?;
         fs::rename(&aside, file).map_err(|error| io(file, &error))
     })();
+    let _ = fs::remove_dir_all(&shared);
     if written.is_err() {
         let _ = fs::remove_file(&aside);
     }
@@ -475,6 +493,91 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().all(|name| !name.starts_with('.')), "{names:?}");
+    }
+
+    #[test]
+    fn a_bundle_holds_only_what_the_template_plays() {
+        use cutlass_model::{BinPath, VirtualStore};
+
+        let temp = Temp::new();
+        let made = template(&temp);
+        // A template as one saved before unplayed media was left out, or
+        // edited by hand: a file no clip uses, with its hidden library
+        // row, and a copy made from footage.
+        fs::write(made.join("Resources/private-deleted.mp4"), b"DELETED-BYTES").unwrap();
+        fs::create_dir_all(made.join("Resources/video_removed")).unwrap();
+        fs::write(
+            made.join("Resources/video_removed/00ff-0-100.mp4"),
+            b"MADE-FROM-FOOTAGE",
+        )
+        .unwrap();
+        fs::write(made.join("Resources/left-behind.mov"), b"NO-MATERIAL").unwrap();
+        let mut folder = Folder::read(&made).unwrap();
+        let mut video = MaterialVideo::new("gone");
+        video.path = "Resources/private-deleted.mp4".to_owned();
+        folder.draft.materials.videos.push(video);
+        let mut store = VirtualStore::default();
+        store.paths.push(BinPath {
+            id: "gone".to_owned(),
+            path: "Resources/private-deleted.mp4".to_owned(),
+            is_hidden: true,
+            ..BinPath::default()
+        });
+        folder.virtual_store = Some(store);
+        folder.save(&made).unwrap();
+        let before: Vec<PathBuf> = {
+            let mut names: Vec<PathBuf> = fs::read_dir(made.join("Resources"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            names.sort();
+            names
+        };
+
+        let file = temp.path.join("Beach day.cutlassb");
+        export_template(&made, &file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        for needle in [
+            "DELETED-BYTES",
+            "MADE-FROM-FOOTAGE",
+            "NO-MATERIAL",
+            "private-deleted",
+            "video_removed",
+            "left-behind",
+        ] {
+            assert!(
+                !bytes
+                    .windows(needle.len())
+                    .any(|part| part == needle.as_bytes()),
+                "{needle} is in the bundle"
+            );
+        }
+        // What it plays came through, and it installs as a template.
+        let installed = install_bundle(&file, &temp.path.join("Elsewhere")).unwrap();
+        assert_eq!(
+            fs::read(installed.join("Resources/beach.mp4")).unwrap(),
+            vec![7_u8; 1300]
+        );
+        assert_eq!(list_templates(&temp.path.join("Elsewhere")).len(), 1);
+        // The template itself is as it was, and no copy is left beside it.
+        let after: Vec<PathBuf> = {
+            let mut names: Vec<PathBuf> = fs::read_dir(made.join("Resources"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(after, before);
+        assert_eq!(
+            fs::read(made.join("Resources/private-deleted.mp4")).unwrap(),
+            b"DELETED-BYTES"
+        );
+        let beside: Vec<String> = fs::read_dir(temp.path.join("Templates"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(beside, ["Beach day"]);
     }
 
     /// A bundle of `bundle.json` and then `members`, each a name and its

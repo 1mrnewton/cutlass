@@ -237,7 +237,9 @@ pub(crate) fn claim_folder(
 /// with [`claim_folder`]. A link is not
 /// followed: it would reach outside the project. The hold on the folder
 /// stays with it, and so does the undo history: a copy starts fresh, and
-/// what was deleted from the project does not travel with it.
+/// the edits undone or deleted in the project do not travel with it. Every
+/// other file does, played or not: a template leaves those out itself,
+/// with [`crate::unplayed`].
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
     let io = |path: &Path, error: std::io::Error| StoreError::Io {
         path: path.to_path_buf(),

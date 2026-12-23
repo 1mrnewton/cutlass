@@ -1,0 +1,301 @@
+//! What a template does not play, left out of it.
+//!
+//! A project folder holds more than its timeline plays: media that was
+//! imported and never placed, media taken off the timeline, and media
+//! whose card was deleted from the library, which only hides the card. A
+//! template is made to be handed to other people, so none of that goes
+//! into it: [`leave_out_unplayed`] takes the video and sound materials no
+//! clip names out of a template's drafts, with their library rows, and
+//! names their files for removal. [`unnamed_resources`] lists what else a
+//! shared copy leaves behind: the files in `Resources` no draft names,
+//! such as the mattes and cleaned copies made from footage. Those are
+//! found by a name made from the footage's size and last change, which an
+//! unpacked copy does not keep, so another machine makes them anew.
+//! [`shared_only`] does both to a copy about to be packed.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use cutlass_model::Draft;
+use serde_json::Value;
+
+use crate::folder::{Folder, RESOURCES_DIR, io_error, stay_inside};
+use crate::{StoreError, write_draft};
+
+/// How deep compound clips are followed, as elsewhere a hostile draft is
+/// not followed for ever.
+const MAX_DEPTH: usize = 64;
+
+/// Take the video and sound materials no clip names out of the drafts of
+/// the template `folder`, kept at `target`, with their library rows, and
+/// return their files inside `target` that nothing kept still plays. The
+/// caller removes those once the folder is saved, so a failure before
+/// then leaves every file where it was.
+///
+/// A material is kept when its id is written anywhere else in its draft:
+/// by a clip, or by anything this build does not know that names it.
+pub(crate) fn leave_out_unplayed(
+    folder: &mut Folder,
+    target: &Path,
+) -> Result<Vec<PathBuf>, StoreError> {
+    let mut gone = Gone::default();
+    let main = folder.project.main_timeline_id.clone();
+    prune_draft(&mut folder.draft, &mut gone)?;
+    // The main timeline is written from the outward draft, not from here.
+    for (_, timeline) in folder.timelines.iter_mut().filter(|(id, _)| **id != main) {
+        prune_draft(timeline, &mut gone)?;
+    }
+    let mut kept_paths = HashSet::new();
+    let mut kept_ids = HashSet::new();
+    kept_media(&folder.draft, 0, &mut kept_ids, &mut kept_paths);
+    for (_, timeline) in folder.timelines.iter().filter(|(id, _)| **id != main) {
+        kept_media(timeline, 0, &mut kept_ids, &mut kept_paths);
+    }
+    gone.paths.retain(|path| !kept_paths.contains(path));
+    if let Some(store) = folder.virtual_store.as_mut() {
+        // A row for what was taken out, and a hidden row for a file no
+        // draft holds any more, would still name it.
+        store.paths.retain(|row| {
+            let path = slashed(&row.path);
+            let kept = kept_ids.contains(&row.id) || kept_paths.contains(&path);
+            let taken = gone.ids.contains(&row.id) || gone.paths.contains(&path);
+            kept || !(taken || row.is_hidden)
+        });
+        store
+            .links
+            .retain(|link| !gone.ids.contains(&link.child_id) || kept_ids.contains(&link.child_id));
+    }
+    let root = target
+        .canonicalize()
+        .map_err(|error| io_error(target, error))?;
+    let mut files = Vec::new();
+    for path in &gone.paths {
+        if path.is_empty() || Path::new(path).is_absolute() {
+            continue;
+        }
+        let file = root.join(path);
+        if file.is_file() && stay_inside(&root, &file).is_ok() {
+            files.push(file);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// The ids and file paths of the materials taken out.
+#[derive(Default)]
+struct Gone {
+    ids: HashSet<String>,
+    paths: HashSet<String>,
+}
+
+/// Take the unnamed video and sound materials out of `draft` and of the
+/// compound clips inside it.
+fn prune_draft(draft: &mut Draft, gone: &mut Gone) -> Result<(), StoreError> {
+    let whole: Value =
+        serde_json::from_slice(&write_draft(draft)?).map_err(|error| StoreError::Json {
+            path: PathBuf::from("draft_info.json"),
+            message: error.to_string(),
+        })?;
+    let mut named = HashMap::new();
+    count_strings(&whole, &mut named);
+    prune_named(draft, &named, gone, 0);
+    Ok(())
+}
+
+fn prune_named(draft: &mut Draft, named: &HashMap<String, usize>, gone: &mut Gone, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let materials = &mut draft.materials;
+    materials.videos.retain(|video| {
+        let keep = is_named(video.id.as_str(), video, named);
+        if !keep {
+            gone.ids.insert(video.id.as_str().to_owned());
+            gone.paths.insert(slashed(&video.path));
+        }
+        keep
+    });
+    materials.audios.retain(|audio| {
+        let keep = is_named(audio.id.as_str(), audio, named);
+        if !keep {
+            gone.ids.insert(audio.id.as_str().to_owned());
+            gone.paths.insert(slashed(&audio.path));
+        }
+        keep
+    });
+    for compound in &mut materials.drafts {
+        if let Some(inner) = compound.draft.as_deref_mut() {
+            prune_named(inner, named, gone, depth + 1);
+        }
+    }
+}
+
+/// Whether `id` is written in the draft outside `material`, its own
+/// record. A material that cannot be read as JSON is kept.
+fn is_named<T: serde::Serialize>(id: &str, material: &T, named: &HashMap<String, usize>) -> bool {
+    if id.is_empty() {
+        return true;
+    }
+    let Ok(own) = serde_json::to_value(material) else {
+        return true;
+    };
+    let mut inside = HashMap::new();
+    count_strings(&own, &mut inside);
+    let all = named.get(id).copied().unwrap_or(0);
+    let own = inside.get(id).copied().unwrap_or(0);
+    all > own
+}
+
+/// Count every string and every key in `value`.
+fn count_strings(value: &Value, counts: &mut HashMap<String, usize>) {
+    match value {
+        Value::String(text) => *counts.entry(text.clone()).or_insert(0) += 1,
+        Value::Array(items) => {
+            for item in items {
+                count_strings(item, counts);
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                *counts.entry(key.clone()).or_insert(0) += 1;
+                count_strings(item, counts);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// The ids and paths of the video and sound materials `draft` holds, at
+/// any depth of compound clips.
+fn kept_media(draft: &Draft, depth: usize, ids: &mut HashSet<String>, paths: &mut HashSet<String>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for video in &draft.materials.videos {
+        ids.insert(video.id.as_str().to_owned());
+        paths.insert(slashed(&video.path));
+    }
+    for audio in &draft.materials.audios {
+        ids.insert(audio.id.as_str().to_owned());
+        paths.insert(slashed(&audio.path));
+    }
+    for compound in &draft.materials.drafts {
+        if let Some(inner) = compound.draft.as_deref() {
+            kept_media(inner, depth + 1, ids, paths);
+        }
+    }
+}
+
+/// `path` with `/` between its parts, as a draft made on Windows may not
+/// have it.
+fn slashed(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+/// The files under `Resources` of the template at `target` that none of
+/// its JSON files names by its path from the template's folder.
+pub(crate) fn unnamed_resources(target: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    let root = target
+        .canonicalize()
+        .map_err(|error| io_error(target, error))?;
+    let resources = root.join(RESOURCES_DIR);
+    if !resources.is_dir() {
+        return Ok(Vec::new());
+    }
+    stay_inside(&root, &resources)?;
+    let mut named = Vec::new();
+    named_paths(&root, &root, &mut named, 0)?;
+    let mut files = Vec::new();
+    resource_files(&resources, &mut files, 0)?;
+    files.retain(|file| {
+        let Ok(inside) = file.strip_prefix(&root) else {
+            return false;
+        };
+        let inside = inside
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        !named.iter().any(|text| text.contains(&inside))
+    });
+    files.sort();
+    Ok(files)
+}
+
+/// Every string naming something in `Resources`, from the JSON files
+/// under `folder` outside `Resources`.
+fn named_paths(
+    root: &Path,
+    folder: &Path,
+    named: &mut Vec<String>,
+    depth: usize,
+) -> Result<(), StoreError> {
+    if depth > MAX_DEPTH {
+        return Ok(());
+    }
+    for entry in fs::read_dir(folder).map_err(|error| io_error(folder, error))? {
+        let entry = entry.map_err(|error| io_error(folder, error))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|error| io_error(&path, error))?;
+        if kind.is_dir() {
+            if folder == root && entry.file_name() == RESOURCES_DIR {
+                continue;
+            }
+            named_paths(root, &path, named, depth + 1)?;
+        } else if kind.is_file()
+            && path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        {
+            let bytes = fs::read(&path).map_err(|error| io_error(&path, error))?;
+            // A file that is not JSON names nothing.
+            if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+                let mut counts = HashMap::new();
+                count_strings(&value, &mut counts);
+                named.extend(
+                    counts
+                        .into_keys()
+                        .map(|text| slashed(&text))
+                        .filter(|text| text.contains(RESOURCES_DIR)),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every regular file under `folder`.
+fn resource_files(folder: &Path, files: &mut Vec<PathBuf>, depth: usize) -> Result<(), StoreError> {
+    if depth > MAX_DEPTH {
+        return Ok(());
+    }
+    for entry in fs::read_dir(folder).map_err(|error| io_error(folder, error))? {
+        let entry = entry.map_err(|error| io_error(folder, error))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|error| io_error(&path, error))?;
+        if kind.is_dir() {
+            resource_files(&path, files, depth + 1)?;
+        } else if kind.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Leave in the template copy at `target` only what is shared: its drafts
+/// without the media they do not play, and of `Resources` only the files
+/// they name.
+pub(crate) fn shared_only(target: &Path) -> Result<(), StoreError> {
+    let mut folder = Folder::read(target)?;
+    let unplayed = leave_out_unplayed(&mut folder, target)?;
+    folder.save(target)?;
+    for file in unplayed {
+        fs::remove_file(&file).map_err(|error| io_error(&file, error))?;
+    }
+    for file in unnamed_resources(target)? {
+        fs::remove_file(&file).map_err(|error| io_error(&file, error))?;
+    }
+    Ok(())
+}

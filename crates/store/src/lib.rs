@@ -29,6 +29,7 @@ mod repair;
 mod sound;
 mod stable;
 mod templates;
+mod unplayed;
 mod upgrade;
 
 use std::fmt;

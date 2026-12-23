@@ -4,7 +4,7 @@
 //! `project.json.bak` is a byte copy of `project.json`. No other name is
 //! copied. Neither file is the undo stack.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::StoreError;
 
@@ -12,17 +12,9 @@ const BACKED_UP: &[&str] = &["draft_info.json", "project.json"];
 
 /// Copy `draft_info.json` or `project.json` onto the `.bak` file beside it.
 pub fn copy_backup(path: &Path) -> Result<(), StoreError> {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return Err(StoreError::BackupRefused {
-            path: path.to_path_buf(),
-        });
-    };
-    if !BACKED_UP.contains(&name) {
-        return Err(StoreError::BackupRefused {
-            path: path.to_path_buf(),
-        });
-    }
-    let bak = path.with_file_name(format!("{name}.bak"));
+    let bak = backup_path(path).ok_or_else(|| StoreError::BackupRefused {
+        path: path.to_path_buf(),
+    })?;
     let bytes = std::fs::read(path).map_err(|error| StoreError::Io {
         path: path.to_path_buf(),
         message: error.to_string(),
@@ -32,6 +24,14 @@ pub fn copy_backup(path: &Path) -> Result<(), StoreError> {
         message: error.to_string(),
     })?;
     Ok(())
+}
+
+/// The `.bak` of `path`, when one is kept for it.
+pub(crate) fn backup_path(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    BACKED_UP
+        .contains(&name)
+        .then(|| path.with_file_name(format!("{name}.bak")))
 }
 
 #[cfg(test)]

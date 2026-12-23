@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::StoreError;
-use crate::backup::copy_backup;
+use crate::backup::backup_path;
 use crate::json::{
     JsonLimit, MAX_FILE_BYTES, parse_draft, parse_struct, parse_value, write_draft, write_value,
 };
@@ -410,10 +410,11 @@ impl Folder {
         write_bytes(&root, &main_path, &bytes)?;
         let top = root.join(DRAFT_FILE);
         write_bytes(&root, &top, &bytes)?;
-        copy_backup(&top)?;
+        write_backup(&root, &top, &bytes)?;
         let project_path = root.join(PROJECT_FILE);
-        write_struct(&root, &project_path, &self.project)?;
-        copy_backup(&project_path)?;
+        let project = struct_bytes(&project_path, &self.project)?;
+        write_changed(&root, &project_path, &project)?;
+        write_backup(&root, &project_path, &project)?;
         write_struct(&root, &root.join(LAYOUT_FILE), &self.layout)?;
         write_struct(&root, &root.join(META_FILE), &self.meta)?;
         write_id_map(&root, self)?;
@@ -423,15 +424,14 @@ impl Folder {
         }
         if let Some(biz_config) = &self.biz_config {
             let path = root.join(BIZ_CONFIG_FILE);
-            let bytes = write_value(biz_config, &path)?;
-            write_bytes(&root, &path, &bytes)?;
+            write_changed(&root, &path, &write_value(biz_config, &path)?)?;
         }
         for (id, timeline) in &self.timelines {
             if id == main_id || marked_deleted(self, id) {
                 continue;
             }
             let draft_path = root.join(TIMELINES_DIR).join(id).join(DRAFT_FILE);
-            write_bytes(&root, &draft_path, &write_draft(timeline)?)?;
+            write_changed(&root, &draft_path, &write_draft(timeline)?)?;
         }
         let resources = root.join(RESOURCES_DIR);
         stay_inside(&root, &resources)?;
@@ -443,7 +443,7 @@ impl Folder {
             }
         }
         if let Some(history) = history {
-            crate::history::write_history(&root, main_id, &self.draft, history)?;
+            crate::history::write_history(&root, main_id, &self.draft, &bytes, history)?;
         }
         Ok(())
     }
@@ -668,16 +668,16 @@ fn remove_timeline(root: &Path, id: &str) -> Result<(), StoreError> {
     fs::remove_dir_all(&dir).map_err(|error| io_error(&dir, error))
 }
 
-fn write_struct<T>(root: &Path, path: &Path, value: &T) -> Result<(), StoreError>
-where
-    T: Serialize,
-{
+fn struct_bytes<T: Serialize>(path: &Path, value: &T) -> Result<Vec<u8>, StoreError> {
     let json = serde_json::to_value(value).map_err(|error| StoreError::Json {
         path: path.to_path_buf(),
         message: error.to_string(),
     })?;
-    let bytes = write_value(&json, path)?;
-    write_bytes(root, path, &bytes)
+    write_value(&json, path)
+}
+
+fn write_struct<T: Serialize>(root: &Path, path: &Path, value: &T) -> Result<(), StoreError> {
+    write_changed(root, path, &struct_bytes(path, value)?)
 }
 
 fn write_id_map(root: &Path, folder: &Folder) -> Result<(), StoreError> {
@@ -692,10 +692,30 @@ fn write_id_map(root: &Path, folder: &Folder) -> Result<(), StoreError> {
 fn write_sidecars(root: &Path, folder: &Folder) -> Result<(), StoreError> {
     for (name, value) in &folder.sidecars {
         let path = root.join(ATTACHMENT_DIR).join(name);
-        let bytes = write_value(value, &path)?;
-        write_bytes(root, &path, &bytes)?;
+        write_changed(root, &path, &write_value(value, &path)?)?;
     }
     Ok(())
+}
+
+/// [`write_bytes`], unless `path` already holds `bytes`: most files beside
+/// the draft stay the same from one save to the next, and each write waits
+/// for the disk.
+fn write_changed(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    stay_inside(root, path)?;
+    let same_length = fs::symlink_metadata(path)
+        .is_ok_and(|there| there.is_file() && there.len() == bytes.len() as u64);
+    if same_length && fs::read(path).is_ok_and(|there| there == bytes) {
+        return Ok(());
+    }
+    write_bytes(root, path, bytes)
+}
+
+/// Write `bytes`, just written to `path`, to its `.bak` too.
+fn write_backup(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    match backup_path(path) {
+        Some(backup) => write_changed(root, &backup, bytes),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn write_bytes(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
@@ -854,6 +874,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, SystemTime};
 
     use cutlass_model::{Draft, Segment, TimeRange, Track};
     use serde_json::Value;
@@ -880,6 +901,67 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
         }
+    }
+
+    #[test]
+    fn a_save_writes_the_draft_and_leaves_the_files_that_did_not_change() {
+        let temp = Temp::new();
+        let root = temp.path.join("project");
+        let mut folder = Folder::new(Draft::empty("D"));
+        folder.set_linkage_enabled(true);
+        folder.sidecars.insert("extra.json".to_owned(), Value::Null);
+        folder.save(&root).unwrap();
+        let drafts = [
+            "draft_info.json",
+            "draft_info.json.bak",
+            "Timelines/D/draft_info.json",
+        ];
+        let others = [
+            "project.json",
+            "project.json.bak",
+            "timeline_layout.json",
+            "draft_meta_info.json",
+            "draft_biz_config.json",
+            "common_attachment/attachment_id_mapping.json",
+            "common_attachment/extra.json",
+        ];
+        let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let saved_again = |folder: &Folder| {
+            for file in drafts.iter().chain(&others) {
+                let file = fs::File::options().write(true).open(root.join(file));
+                file.unwrap().set_modified(long_ago).unwrap();
+            }
+            folder.save(&root).unwrap();
+            let mut written = Vec::new();
+            for file in drafts.iter().chain(&others) {
+                let there = fs::metadata(root.join(file)).unwrap();
+                if there.modified().unwrap() != long_ago {
+                    written.push(*file);
+                }
+            }
+            written
+        };
+        folder.draft.fps = 50.0;
+        assert_eq!(saved_again(&folder), drafts);
+        let top = fs::read(root.join("draft_info.json")).unwrap();
+        for file in drafts {
+            assert_eq!(fs::read(root.join(file)).unwrap(), top, "{file}");
+        }
+        // One that did change is written, and so is one of the same length
+        // that another program spoiled.
+        folder.layout.layout_orientation = 1;
+        let bak = root.join("project.json.bak");
+        let length = fs::read(&bak).unwrap().len();
+        fs::write(&bak, vec![0; length]).unwrap();
+        folder.draft.fps = 60.0;
+        let written = saved_again(&folder);
+        assert_eq!(written[..3], drafts);
+        assert_eq!(written[3..], ["project.json.bak", "timeline_layout.json"]);
+        assert_eq!(
+            fs::read(&bak).unwrap(),
+            fs::read(root.join("project.json")).unwrap()
+        );
+        assert_eq!(open(&root).unwrap().folder.draft.fps, 60.0);
     }
 
     #[test]
@@ -1436,7 +1518,7 @@ mod tests {
 
     fn set_mtime(path: &std::path::Path, secs: u64) {
         let file = fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
             .unwrap();
     }
 }

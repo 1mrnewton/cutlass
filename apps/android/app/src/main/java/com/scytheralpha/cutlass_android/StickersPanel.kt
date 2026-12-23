@@ -69,11 +69,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.io.File
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.OwnStickerChoice
@@ -128,38 +125,33 @@ fun EditorModel.removeOwnSticker(fileName: String, then: (List<OwnStickerChoice>
 
 /**
  * Keep the picked files as your own stickers; one that does not read says
- * why. Each is copied out of the picker under its own name, handed to Rust,
- * which keeps its own copy, and the copy is removed. `then` hears your
- * stickers once they are kept.
+ * why. Each is copied out of the picker under its own name and handed to
+ * Rust at once, which keeps its own copy, and the copy is removed. It is an
+ * import like any other: it goes on when the panel closes, and leaving the
+ * project asks first; the stickers already kept then stay. `then` hears
+ * your stickers once they are kept.
  */
 fun EditorModel.importOwnStickers(
     context: Context,
-    scope: CoroutineScope,
     uris: List<Uri>,
-    then: (List<OwnStickerChoice>) -> Unit,
+    then: (List<OwnStickerChoice>) -> Unit = {},
 ) {
     if (uris.isEmpty()) return
-    scope.launch {
-        val files = mutableListOf<File>()
-        try {
-            for (uri in uris) copyPicked(context, uri).onSuccess { files += it }.onFailure { show(it) }
-        } catch (left: CancellationException) {
-            // Left between two files: nobody else has the ones copied.
-            withContext(NonCancellable + Dispatchers.IO) { for (file in files) file.parentFile?.deleteRecursively() }
-            throw left
+    importing {
+        var added = 0
+        for (uri in uris) {
+            copyPicked(context, uri).onSuccess { file ->
+                ask({ it.importOwnSticker(file.path) }) { kept ->
+                    // Rust keeps its own copy: the picked one goes.
+                    file.parentFile?.deleteRecursively()
+                    kept.onSuccess { added += 1 }.onFailure { show(it) }
+                }
+            }.onFailure { show(it) }
         }
-        ask({ editor ->
-            files.map { file -> runCatching { editor.importOwnSticker(file.path) } }
-        }) { kept ->
-            // Rust keeps its own copy: the picked ones go.
-            for (file in files) file.parentFile?.deleteRecursively()
-            var added = 0
-            for (result in kept.getOrNull().orEmpty()) {
-                result.onSuccess { added += 1 }.onFailure { show(it) }
-            }
-            if (added > 0) say(if (added == 1) "Added 1 sticker to Yours" else "Added $added stickers to Yours")
-            ownStickers(then)
-        }
+        sent()
+        if (added > 0) say(if (added == 1) "Added 1 sticker to Yours" else "Added $added stickers to Yours")
+        ownStickersKept += 1
+        ownStickers(then)
     }
 }
 
@@ -240,12 +232,11 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        model.importOwnStickers(context, scope, uris) { mine = it }
+        model.importOwnStickers(context, uris)
     }
-    LaunchedEffect(model) {
-        model.ownStickers { mine = it }
-        StickerSetShelf.appear()
-    }
+    // Read again when an import ends: it may have begun under a panel closed since.
+    LaunchedEffect(model, model.ownStickersKept) { model.ownStickers { mine = it } }
+    LaunchedEffect(model) { StickerSetShelf.appear() }
     // The shelf's sets and stickers are read again when a set comes or goes.
     val generation = StickerSetShelf.generation
     val setNames = remember(generation) { stickerSets() }

@@ -21,12 +21,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.UUID
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.AnimationPreset
 import uniffi.cutlass_ffi_bindings.Background
@@ -704,6 +706,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
     }
 
+    /** Counts up when your own stickers were added to or taken from: the shelf reads them again. */
+    var ownStickersKept by mutableIntStateOf(0)
+        internal set
+
     /** The picks being copied in: a sound can be picked while videos still come. */
     private var importsOut = 0
 
@@ -715,6 +721,29 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     fun endImport() {
         importsOut -= 1
         isImporting = importsOut > 0
+    }
+
+    /**
+     * Copy picked files in as `work` says, counted as an import until it
+     * ends, however it ends. It runs for as long as the editor is open and
+     * not only the panel that asked: a panel closed while a file still
+     * copies would take the pick with it without a word, and leaving the
+     * editor asks first ([jobRunning]).
+     */
+    fun importing(work: suspend () -> Unit) {
+        beginImport()
+        scope.launch {
+            try {
+                work()
+            } finally {
+                endImport()
+            }
+        }
+    }
+
+    /** Wait until every call sent to Rust so far has answered. */
+    suspend fun sent() = suspendCancellableCoroutine { waiting ->
+        afterSent { if (waiting.isActive) waiting.resume(Unit) }
     }
 
     /** Select the main clip under the playhead, for its tools. */

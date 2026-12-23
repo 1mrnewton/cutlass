@@ -94,7 +94,7 @@ class PickedStickerTest {
 
     private fun keeps(name: String?) {
         val before = kept { model.ownStickers(it) }.map { it.fileName }.toSet()
-        val after = kept { model.importOwnStickers(offering(name), scope, listOf(Uri.parse("content://shelf/1")), it) }
+        val after = kept { model.importOwnStickers(offering(name), listOf(Uri.parse("content://shelf/1")), it) }
         val added = after.filter { it.fileName !in before }
         for (sticker in added) kept { model.removeOwnSticker(sticker.fileName, it) }
         assertEquals("Added 1 sticker to Yours", model.notice?.text)

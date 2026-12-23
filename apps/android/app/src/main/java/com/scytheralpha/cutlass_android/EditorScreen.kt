@@ -211,13 +211,13 @@ private fun EditorScreenLaidOut(project: ProjectSummary, home: () -> Unit) {
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(),
-    ) { uris -> importPicked(context, model, scope, uris) }
+    ) { uris -> importPicked(context, model, uris) }
     val overlayPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(),
-    ) { uris -> importPicked(context, model, scope, uris, overlay = true) }
+    ) { uris -> importPicked(context, model, uris, overlay = true) }
     val soundPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
-    ) { uri -> importPicked(context, model, scope, listOfNotNull(uri)) }
+    ) { uri -> importPicked(context, model, listOfNotNull(uri)) }
     val clipPick = rememberClipPickers(model)
     val pick = { what: Pick ->
         when (what) {
@@ -1129,13 +1129,11 @@ internal fun NoticeBanner(model: EditorModel, modifier: Modifier) {
 private fun importPicked(
     context: Context,
     model: EditorModel,
-    scope: kotlinx.coroutines.CoroutineScope,
     uris: List<Uri>,
     overlay: Boolean = false,
 ) {
     if (uris.isEmpty()) return
-    model.beginImport()
-    scope.launch {
+    model.importing {
         for (uri in uris) {
             val copy = copyPicked(context, uri)
             copy.onSuccess { file ->
@@ -1146,7 +1144,7 @@ private fun importPicked(
                 model.afterSent { file.parentFile?.deleteRecursively() }
             }.onFailure { model.show(it) }
         }
-        model.afterSent { model.endImport() }
+        model.sent()
     }
 }
 

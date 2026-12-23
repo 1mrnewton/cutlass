@@ -72,6 +72,14 @@ pub struct Preview {
 /// How far ahead playback opens clips, as on the desktop.
 const PREROLL: Micros = Micros(1_000_000);
 
+/// The clips the preview keeps open besides those on screen: the one just
+/// left, and the next few a drag over the cuts goes back and forth across.
+/// Each holds a decoder, a thread and up to eleven decoded pictures, 34 MB
+/// of them at 1080p and four times that at 4K, and a phone has few hardware
+/// decoders to give. Looking through a project held every clip it passed
+/// until the next edit.
+const KEEP_OPEN: usize = 4;
+
 impl Preview {
     /// The phone's codecs and an empty cache.
     #[must_use]
@@ -189,6 +197,12 @@ impl Preview {
         }
     }
 
+    /// Clips open now.
+    #[cfg(test)]
+    pub(crate) fn open_clips(&self) -> usize {
+        self.cache.open_count()
+    }
+
     /// Canvases read back so far.
     #[cfg(test)]
     pub(crate) fn reads(&self) -> u32 {
@@ -290,7 +304,9 @@ impl Preview {
             .map_err(|error| FfiError::Frame {
                 reason: error.to_string(),
             })?;
-        Ok((layers, self.cache.take_stale()))
+        let stale = self.cache.take_stale();
+        self.cache.close_idle(KEEP_OPEN);
+        Ok((layers, stale))
     }
 
     /// The process's renderer, taken on the first frame.

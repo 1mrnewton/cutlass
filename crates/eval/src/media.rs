@@ -616,6 +616,46 @@ impl OpenClips {
         &mut self.reframes
     }
 
+    /// Close the clips and compounds asked for longest ago until `keep` of
+    /// each are open, in these clips and in every compound's own. For a
+    /// caller that shows one time after another and has less memory than
+    /// [`MAX_OPEN`] clips of decoded pictures come to: a phone's preview.
+    ///
+    /// Whatever the last two frames asked for stays, past `keep` or not:
+    /// play draws a frame and then opens ahead for the next, and closing
+    /// what it opened would open it again on every frame.
+    pub fn close_idle(&mut self, keep: usize) {
+        let recent = self.frame.saturating_sub(1);
+        let idle = |open: Vec<&SegmentId>, used: &HashMap<SegmentId, u64>| {
+            let over = open.len().saturating_sub(keep);
+            let mut idle: Vec<(u64, SegmentId)> = open
+                .into_iter()
+                .map(|id| (used.get(id).copied().unwrap_or(0), id.clone()))
+                .filter(|(used, _)| *used < recent)
+                .collect();
+            idle.sort();
+            idle.truncate(over);
+            idle
+        };
+        for (_, id) in idle(self.sources.keys().collect(), &self.used) {
+            self.sources.remove(&id);
+            self.used.remove(&id);
+            self.relights.remove(&id);
+            self.mattes.remove(&id);
+            // A finder that runs as the clip is drawn holds no file.
+            if matches!(self.subjects.get(&id), Some(Some(Subject::Made(_)))) {
+                self.subjects.remove(&id);
+            }
+        }
+        for (_, id) in idle(self.nests.keys().collect(), &self.used) {
+            self.nests.remove(&id);
+            self.used.remove(&id);
+        }
+        for nest in self.nests.values_mut() {
+            nest.close_idle(keep);
+        }
+    }
+
     /// Read retouched clips' faces from the project again: a search
     /// landed.
     pub fn forget_faces(&mut self) {
@@ -5895,6 +5935,74 @@ mod tests {
             assert!(clips.ensure_clip(&media, &draft, &SegmentId::new("cut0")));
             assert!(opens() > 0, "a closed clip opens again");
             assert_eq!(clips.open_count(), MAX_OPEN);
+        }
+
+        #[test]
+        fn a_preview_keeps_only_the_clips_near_the_time_it_shows() {
+            let media = counted_media();
+            let draft = cuts(40);
+            let mut clips = OpenClips::new();
+            let ask = |clips: &mut OpenClips, places: std::ops::Range<usize>| {
+                clips.prepare(&draft, 0);
+                for place in places {
+                    let id = SegmentId::new(format!("cut{place}"));
+                    assert!(clips.ensure_clip(&media, &draft, &id), "clip {place}");
+                }
+            };
+            for place in 0..40 {
+                ask(&mut clips, place..place + 1);
+                clips.close_idle(4);
+                assert!(clips.open_count() <= 4, "{} open", clips.open_count());
+            }
+            opens();
+            // Back over the last cuts finds them open.
+            ask(&mut clips, 36..40);
+            assert_eq!(opens(), 0);
+
+            // Play draws a frame, then opens ahead for the next: a second of
+            // quick cuts is more than are kept, and none is closed only to
+            // be opened again on the next frame.
+            for _ in 0..3 {
+                ask(&mut clips, 10..11);
+                clips.close_idle(4);
+                ask(&mut clips, 10..20);
+            }
+            assert_eq!(clips.open_count(), 10);
+            let once = opens();
+            for _ in 0..3 {
+                ask(&mut clips, 10..11);
+                clips.close_idle(4);
+                ask(&mut clips, 10..20);
+            }
+            assert_eq!(opens(), 0, "{once} opens the first time");
+            // Once play has stopped they go.
+            for _ in 0..3 {
+                ask(&mut clips, 10..11);
+                clips.close_idle(4);
+            }
+            assert_eq!(clips.open_count(), 4);
+        }
+
+        #[test]
+        fn a_compound_out_of_view_closes_with_its_clips() {
+            let media = counted_media();
+            let inner = cuts(8);
+            let mut clips = OpenClips::new();
+            let outer = cuts(1);
+            for nest in 0..6 {
+                clips.prepare(&outer, 0);
+                let child = clips.child(&SegmentId::new(format!("nest{nest}")));
+                for place in 0..8 {
+                    child.prepare(&inner, 0);
+                    let id = SegmentId::new(format!("cut{place}"));
+                    assert!(child.ensure_clip(&media, &inner, &id));
+                }
+                clips.close_idle(2);
+            }
+            assert_eq!(clips.nests.len(), 2);
+            for child in clips.nests.values() {
+                assert_eq!(child.open_count(), 2);
+            }
         }
 
         #[test]

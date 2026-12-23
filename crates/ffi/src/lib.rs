@@ -4870,6 +4870,33 @@ mod tests {
     }
 
     #[test]
+    fn looking_through_a_project_closes_the_clips_left_behind() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(1_000_000))
+            .unwrap();
+        for _ in 0..12 {
+            host.append(&id).unwrap();
+        }
+        let middle = |clip: i64| Micros(clip * 1_000_000 + 500_000);
+        let there: Vec<_> = (0..12)
+            .map(|clip| {
+                let picture = host.frame(middle(clip)).unwrap();
+                let open = host.preview.open_clips();
+                assert!((1..=4).contains(&open), "{open} open at clip {clip}");
+                picture
+            })
+            .collect();
+        // Back again, the clips closed on the way show the same pictures.
+        for clip in (0..12).rev() {
+            assert_eq!(host.frame(middle(clip)).unwrap(), there[clip as usize]);
+            assert!(host.preview.open_clips() <= 4);
+        }
+    }
+
+    #[test]
     fn the_view_shows_the_picture_the_frame_reads_back_without_reading_it_back() {
         use crate::screen::kept::Kept;
         let temp = Temp::new();

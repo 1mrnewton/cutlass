@@ -278,7 +278,7 @@ impl PhoneHost {
         let mut spoken = Vec::with_capacity(files.len());
         for file in files {
             let duration = sound_length(file)?;
-            let (stored, copy) = media::copy_in(self.root(), file)?;
+            let (stored, copy) = media::copy_in(self.root(), file, &self.awaited)?;
             copies.push(copy);
             spoken.push(SpokenFile {
                 stored,

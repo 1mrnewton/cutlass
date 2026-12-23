@@ -82,8 +82,13 @@ pub(crate) fn check(probed: &Probed) -> Result<(), FfiError> {
 }
 
 /// Copy `source` into `root/Resources` under a name not already taken.
-/// Returns the stored relative path and the copy.
-pub(crate) fn copy_in(root: &Path, source: &Path) -> Result<(String, PathBuf), FfiError> {
+/// Returns the stored relative path and the copy. `awaited` is as
+/// [`reserve_in`] takes it.
+pub(crate) fn copy_in(
+    root: &Path,
+    source: &Path,
+    awaited: &HashSet<PathBuf>,
+) -> Result<(String, PathBuf), FfiError> {
     let io = |error: std::io::Error| FfiError::Refused {
         reason: error.to_string(),
     };
@@ -99,22 +104,24 @@ pub(crate) fn copy_in(root: &Path, source: &Path) -> Result<(String, PathBuf), F
         .ok_or_else(|| FfiError::Refused {
             reason: "the file has no name".to_owned(),
         })?;
-    let (stored, destination) = free_slot(root, name)?;
+    let (stored, destination) = free_slot(root, name, awaited)?;
     std::fs::copy(source, &destination).map_err(io)?;
     Ok((stored, destination))
 }
 
 /// Write `bytes` into `root/Resources` as `name`, or a name beside it not
-/// already taken. Returns the stored relative path and the file.
+/// already taken. Returns the stored relative path and the file. `awaited`
+/// is as [`reserve_in`] takes it.
 pub(crate) fn write_in(
     root: &Path,
     name: &str,
     bytes: &[u8],
+    awaited: &HashSet<PathBuf>,
 ) -> Result<(String, PathBuf), FfiError> {
     let io = |error: std::io::Error| FfiError::Refused {
         reason: error.to_string(),
     };
-    let (stored, destination) = reserve_in(root, name)?;
+    let (stored, destination) = reserve_in(root, name, awaited)?;
     std::fs::write(&destination, bytes).map_err(io)?;
     Ok((stored, destination))
 }
@@ -122,13 +129,19 @@ pub(crate) fn write_in(
 /// A path in `root/Resources` for a new file called `name`, or a name
 /// beside it not already taken, for the phone to write straight into.
 /// Returns the stored relative path and the path; nothing is written.
-pub(crate) fn reserve_in(root: &Path, name: &str) -> Result<(String, PathBuf), FfiError> {
+/// `awaited` are the paths given out before, which are taken though no file
+/// may be there yet.
+pub(crate) fn reserve_in(
+    root: &Path,
+    name: &str,
+    awaited: &HashSet<PathBuf>,
+) -> Result<(String, PathBuf), FfiError> {
     if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
         return Err(FfiError::Refused {
             reason: "the file has no name".to_owned(),
         });
     }
-    free_slot(root, name)
+    free_slot(root, name, awaited)
 }
 
 /// The stored relative path of `file` when it sits directly in
@@ -143,8 +156,12 @@ pub(crate) fn stored_in(root: &Path, file: &Path) -> Option<String> {
 }
 
 /// The first of `name`, `stem 2.ext`, `stem 3.ext` and so on not taken in
-/// `root/Resources`, which is made if missing.
-fn free_slot(root: &Path, name: &str) -> Result<(String, PathBuf), FfiError> {
+/// `root/Resources`, which is made if missing, nor `awaited` there.
+fn free_slot(
+    root: &Path,
+    name: &str,
+    awaited: &HashSet<PathBuf>,
+) -> Result<(String, PathBuf), FfiError> {
     let io = |error: std::io::Error| FfiError::Refused {
         reason: error.to_string(),
     };
@@ -156,7 +173,8 @@ fn free_slot(root: &Path, name: &str) -> Result<(String, PathBuf), FfiError> {
     };
     let mut candidate = name.to_owned();
     let mut n = 1_u32;
-    while resources.join(&candidate).exists() {
+    let taken = |path: PathBuf| path.exists() || awaited.contains(&path);
+    while taken(resources.join(&candidate)) {
         n = n.saturating_add(1);
         candidate = match extension {
             Some(extension) => format!("{stem} {n}.{extension}"),

@@ -289,9 +289,13 @@ enum LibraryFile {
         return resource
     }
 
-    /// Write `resource` to `file`, which must not exist yet. An item kept
+    /// Write `resource` to `file`, which must not exist yet: one that is
+    /// there is another item's, and is refused and left alone. An item kept
     /// only in iCloud downloads first. A failed write leaves no file.
     static func write(_ resource: PHAssetResource, to file: URL) async throws {
+        guard !FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else {
+            throw ImportFailure("A file with that name is already there")
+        }
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
         do {

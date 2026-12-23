@@ -585,9 +585,11 @@ impl PhoneHost {
 
     /// Where the phone may write a library item called `name` straight
     /// into the project, for [`Self::import_in_place`]: a free path in the
-    /// project's `Resources` folder. Nothing is written.
+    /// project's `Resources` folder. Nothing is written, and nothing else
+    /// is given the same path meanwhile: two videos picked one after the
+    /// other often share a name.
     pub fn library_destination(&mut self, name: &str) -> Result<PathBuf, FfiError> {
-        let (_, path) = media::reserve_in(self.root(), name)?;
+        let (_, path) = media::reserve_in(self.root(), name, &self.awaited)?;
         self.awaited.insert(path.clone());
         Ok(path)
     }
@@ -640,7 +642,7 @@ impl PhoneHost {
     ) -> Result<String, FfiError> {
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source)?;
+        let (stored, copy) = media::copy_in(self.root(), source, &self.awaited)?;
         let request = Request::Import {
             medium: media::from_library(media::imported(&id, stored, probed), library_id),
         };
@@ -688,7 +690,7 @@ impl PhoneHost {
             });
         }
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source)?;
+        let (stored, copy) = media::copy_in(self.root(), source, &self.awaited)?;
         let requests = [
             Request::Import {
                 medium: media::from_library(media::imported(&id, stored, probed), library_id),
@@ -733,7 +735,7 @@ impl PhoneHost {
             });
         }
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source)?;
+        let (stored, copy) = media::copy_in(self.root(), source, &self.awaited)?;
         let mut medium = media::imported(&id, stored, Probed::Audio { duration });
         if let cutlass_session::ImportedMedium::Audio(audio) = &mut medium {
             cutlass_model::MetaType::ExtractMusic
@@ -2148,7 +2150,7 @@ impl PhoneHost {
             segment_id.as_str(),
             point.freeze.timestamp.0 / 1000
         );
-        let (stored, written) = media::write_in(self.root(), &name, &image.png)?;
+        let (stored, written) = media::write_in(self.root(), &name, &image.png, &self.awaited)?;
         let size = |side: u32| i32::try_from(side).unwrap_or(i32::MAX);
         let mut ids = cutlass_editor::FreshIds::new(self.draft(), 0);
         let mut fresh = |prefix: &str| ids.make(prefix);

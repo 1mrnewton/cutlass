@@ -344,6 +344,39 @@ mod tests {
     }
 
     #[test]
+    fn two_items_of_one_name_written_at_once_get_a_file_each() {
+        use crate::tests::{Roots, Temp, fixture};
+
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let resources = host.root().join("Resources");
+        // Both are asked for before either is on disk, as when the first
+        // still comes down from iCloud.
+        let first = host.library_destination("pattern.png").unwrap();
+        let second = host.library_destination("pattern.png").unwrap();
+        assert_eq!(first, resources.join("pattern.png"));
+        assert_eq!(second, resources.join("pattern 2.png"));
+        // Nor does a copy of a file of that name take the first one's place.
+        let copied = host.import(&fixture("pattern.png")).unwrap();
+        assert!(!first.exists());
+
+        std::fs::copy(fixture("pattern.png"), &second).unwrap();
+        std::fs::copy(fixture("pattern.png"), &first).unwrap();
+        let first = host.import_in_place(&first, "lib-a").unwrap();
+        let second = host.import_in_place(&second, "lib-b").unwrap();
+        let stored = |id: &str| {
+            let videos = &host.draft().materials.videos;
+            let video = videos.iter().find(|video| video.id.as_str() == id);
+            video.unwrap().path.clone()
+        };
+        assert_eq!(stored(&copied), "Resources/pattern 3.png");
+        assert_eq!(stored(&first), "Resources/pattern.png");
+        assert_eq!(stored(&second), "Resources/pattern 2.png");
+        assert_eq!(std::fs::read_dir(&resources).unwrap().count(), 3);
+    }
+
+    #[test]
     fn an_in_place_import_refuses_files_elsewhere_and_leaves_them() {
         use crate::tests::{Roots, Temp, fixture};
 

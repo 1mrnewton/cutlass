@@ -1,0 +1,169 @@
+package com.scytheralpha.cutlass_android
+
+import android.Manifest
+import android.app.ActivityManager
+import android.content.Intent
+import android.os.Build
+import android.view.View
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import uniffi.cutlass_ffi_bindings.AiProgress
+import uniffi.cutlass_ffi_bindings.Editor
+import uniffi.cutlass_ffi_bindings.createProject
+
+/**
+ * The export holds the app up, and the screen on, from the tap on Export:
+ * through the sounds cleaned before the first frame, and the question
+ * before the voice model's download. Android refuses a foreground service
+ * to an app that is not in front, so one first asked for when the cleaning
+ * ended was refused, and the app ended, whenever the screen had slept by
+ * then.
+ */
+@RunWith(AndroidJUnit4::class)
+class ExportHoldTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val target = instrumentation.targetContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private lateinit var still: File
+
+    @Before
+    fun prepare() {
+        Places.set(target)
+        // Not granted, the sheet asks, and the question would cover the test.
+        if (Build.VERSION.SDK_INT >= 33) {
+            instrumentation.uiAutomation.grantRuntimePermission(target.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val scratch = File(target.cacheDir, "hold-${System.nanoTime()}").apply { mkdirs() }
+        still = File(scratch, "pattern.png")
+        instrumentation.context.assets.open("pattern.png").use { input -> still.outputStream().use { input.copyTo(it) } }
+    }
+
+    @After
+    fun close() {
+        ExportService.end(target)
+        scope.cancel()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun foreground(): Boolean =
+        target.getSystemService(ActivityManager::class.java)
+            .getRunningServices(Int.MAX_VALUE)
+            .any { it.service.className == ExportService::class.java.name && it.foreground }
+
+    private fun waitFor(what: String, check: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (!check() && System.currentTimeMillis() < deadline) Thread.sleep(50)
+        assertTrue(what, check())
+    }
+
+    /** A project with one photo, so there is something to export. */
+    private fun project(): EditorModel {
+        lateinit var model: EditorModel
+        compose.runOnUiThread { model = EditorModel(createProject(Places.root), scope) }
+        compose.waitUntil(60_000) { !model.isOpening }
+        compose.runOnUiThread { model.importFile(still.path) }
+        repeat(3) {
+            val done = AtomicBoolean(false)
+            compose.runOnUiThread { model.afterSent { done.set(true) } }
+            compose.waitUntil(30_000) { done.get() }
+        }
+        assertTrue(model.notice?.text ?: "no clip", model.hasClips)
+        return model
+    }
+
+    /** Show the sheet over `sounds` and tap Export. The view whose screen-on flag the sheet sets. */
+    private fun export(model: EditorModel, sounds: ExportSounds): View {
+        lateinit var view: View
+        compose.setContent {
+            view = LocalView.current
+            ExportSheet(model, "Test", sounds) {}
+        }
+        compose.waitForIdle()
+        assertFalse("nothing holds the app before the tap", foreground())
+        compose.onNode(hasText("Export") and hasClickAction()).performScrollTo().performClick()
+        return view
+    }
+
+    private fun stopInTheNotification() {
+        target.startService(Intent(target, ExportService::class.java).setAction(ExportService.STOP))
+    }
+
+    @Test
+    fun the_app_is_held_up_while_the_sounds_are_cleaned() {
+        val model = project()
+        val cleaning = CountDownLatch(1)
+        val sounds = object : ExportSounds {
+            override fun due(editor: Editor): UInt = 1u
+            override fun ready(root: String) = true
+            override fun question() = ""
+            override fun download(root: String, progress: AiProgress) = Unit
+
+            /** Cleans until it is stopped, as a long sound does. */
+            override fun clean(editor: Editor, progress: AiProgress) {
+                cleaning.countDown()
+                while (progress.fraction(0.1f)) Thread.sleep(20)
+                throw IllegalStateException("stopped")
+            }
+        }
+        val view = export(model, sounds)
+        assertTrue("the cleaning started", cleaning.await(30, TimeUnit.SECONDS))
+        waitFor("the service holds the app while the sounds are cleaned") { foreground() }
+        compose.waitForIdle()
+        assertTrue("the screen stays on while the sounds are cleaned", view.keepScreenOn)
+
+        stopInTheNotification()
+        waitFor("Stop reached the cleaning and the editor came back") { !model.exporting }
+        waitFor("the service is gone") { !foreground() }
+        compose.waitForIdle()
+        assertFalse("the screen may sleep again", view.keepScreenOn)
+        compose.runOnUiThread { model.close() }
+    }
+
+    @Test
+    fun the_app_is_held_up_while_the_model_question_is_asked() {
+        val model = project()
+        val sounds = object : ExportSounds {
+            override fun due(editor: Editor): UInt = 1u
+            override fun ready(root: String) = false
+            override fun question() = "The voice model is a download."
+            override fun download(root: String, progress: AiProgress) = throw AssertionError("not agreed to")
+            override fun clean(editor: Editor, progress: AiProgress) = throw AssertionError("no model")
+        }
+        export(model, sounds)
+        compose.waitUntil(30_000) {
+            compose.onAllNodes(hasText("Download the model?")).fetchSemanticsNodes().isNotEmpty()
+        }
+        waitFor("the service holds the app while the question is asked") { foreground() }
+
+        stopInTheNotification()
+        waitFor("Stop answered the question and the editor came back") { !model.exporting }
+        waitFor("the service is gone") { !foreground() }
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodes(hasText("Download the model?")).fetchSemanticsNodes().isEmpty())
+        compose.runOnUiThread { model.close() }
+    }
+}

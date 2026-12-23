@@ -52,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -92,7 +93,13 @@ import uniffi.cutlass_ffi_bindings.exportSides
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
+fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) =
+    ExportSheet(model, name, RustExportSounds, onDismiss)
+
+/** The sheet over `sounds`: Rust's in the app, a stand-in in the device tests. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ExportSheet(model: EditorModel, name: String, sounds: ExportSounds, onDismiss: () -> Unit) {
     // The activity's context, for the share chooser and the permission prompt.
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -126,6 +133,14 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
     // The export's progress notification. The export runs either way.
     val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    // The screen stays on from the tap on Export to the movie's end: the
+    // sounds can take minutes to clean before the first frame is written.
+    val view = LocalView.current
+    DisposableEffect(view, busy) {
+        if (busy) view.keepScreenOn = true
+        onDispose { if (busy) view.keepScreenOn = false }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             exportRun.closed = true
@@ -135,6 +150,7 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
             // written, so the editor goes back now.
             if (listener == null && exportRun.editor != null) {
                 exportRun.editor = null
+                ExportService.end(context)
                 model.endExport()
             }
             if (listener != null) listener.stop() else removeExportFolder(folder)
@@ -167,13 +183,6 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
             }
         }
         exportRun.listener = listener
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            notify.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        ExportService.begin(context, name) { listener.stop() }
         scope.launch {
             // The export holds the editor until it returns, even when the
             // sheet goes away; only then is the editor handed back.
@@ -205,8 +214,23 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
     fun giveBack(next: ExportSheetPhase) {
         exportRun.editor = null
         exportRun.cleaner = null
+        ExportService.end(context)
         model.endExport()
         phase = next
+    }
+
+    /** Stop in the notification: the frames, the cleaning, or the question, whichever the export is at. */
+    fun stopRun() {
+        val listener = exportRun.listener
+        val cleaner = exportRun.cleaner
+        when {
+            listener != null -> listener.stop()
+            cleaner != null -> cleaner.stop()
+            question != null -> {
+                question = null
+                giveBack(ExportSheetPhase.Choosing)
+            }
+        }
     }
 
     /**
@@ -234,7 +258,7 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
         scope.launch {
             val made = withContext(Dispatchers.Default) {
                 runCatching {
-                    if (download) downloadAiModel(root, AiModelKind.VOICE, cleaner) else editor.sweepVoices(true, cleaner)
+                    if (download) sounds.download(root, cleaner) else sounds.clean(editor, cleaner)
                 }
             }
             exportRun.cleaner = null
@@ -259,13 +283,24 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
         }
         exportRun.editor = editor
         removeExportFolder(folder)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        // The service starts here, at the tap, while the app is in front,
+        // and holds the app up through the cleaning too. Started when the
+        // cleaning ended, it was refused whenever the screen had slept or
+        // the app had left the front by then, and that ended the app.
+        ExportService.begin(context, name) { stopRun() }
         phase = ExportSheetPhase.Cleaning("Checking the sound", null)
         scope.launch {
-            val due = withContext(Dispatchers.Default) { runCatching { editor.voiceSweepDue(true) }.getOrDefault(0u) }
+            val due = withContext(Dispatchers.Default) { runCatching { sounds.due(editor) }.getOrDefault(0u) }
             when {
                 due == 0u -> write(editor)
-                aiModelReady(Places.root, AiModelKind.VOICE) -> clean(download = false)
-                else -> question = aiModelQuestion(AiModelKind.VOICE)
+                sounds.ready(Places.root) -> clean(download = false)
+                else -> question = sounds.question()
             }
         }
     }
@@ -381,6 +416,44 @@ internal fun ExportSheetBody(busy: Boolean, close: () -> Unit, rows: @Composable
                     .background(Palette.white(0.35), CircleShape),
             )
         }
+    }
+}
+
+/**
+ * The sound work an export waits for before its first frame: the cleaned
+ * sounds of clips with Reduce noise or Enhance voice on, and the voice
+ * model they need. The device tests stand in for it, as the real one needs
+ * the model's download.
+ */
+internal interface ExportSounds {
+    /** How many clips still lack their cleaned sound. */
+    fun due(editor: Editor): UInt
+
+    /** Whether the voice model is on the phone. */
+    fun ready(root: String): Boolean
+
+    /** What to ask before the model's download. */
+    fun question(): String
+
+    fun download(root: String, progress: AiProgress)
+
+    /** Make the cleaned sounds [due] counts. */
+    fun clean(editor: Editor, progress: AiProgress)
+}
+
+internal object RustExportSounds : ExportSounds {
+    override fun due(editor: Editor): UInt = editor.voiceSweepDue(true)
+
+    override fun ready(root: String): Boolean = aiModelReady(root, AiModelKind.VOICE)
+
+    override fun question(): String = aiModelQuestion(AiModelKind.VOICE)
+
+    override fun download(root: String, progress: AiProgress) {
+        downloadAiModel(root, AiModelKind.VOICE, progress)
+    }
+
+    override fun clean(editor: Editor, progress: AiProgress) {
+        editor.sweepVoices(true, progress)
     }
 }
 

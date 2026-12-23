@@ -57,7 +57,7 @@ class TimelineState(internal val scope: CoroutineScope) {
         internal set
     internal var holdSnapUs = 0L
 
-    /** Time sliding under a clip or edge held near a side of the strip. */
+    /** Time, or main folded into squares, sliding under a clip or edge held near a side of the strip. */
     internal var edgeSliding: Job? = null
     internal val fetching = mutableSetOf<String>()
 }

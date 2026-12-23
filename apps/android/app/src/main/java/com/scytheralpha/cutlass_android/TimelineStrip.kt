@@ -42,11 +42,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -99,11 +97,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import uniffi.cutlass_ffi_bindings.Clip
 import uniffi.cutlass_ffi_bindings.Cut
 import uniffi.cutlass_ffi_bindings.HeldPlace
@@ -132,16 +125,12 @@ private const val LINE_THICKNESS = 1f
 private const val LINE_STEP = 2.75f
 private const val LINE_ABOVE_GAP = 3f
 private const val LINE_BELOW_GAP = 3f
-private const val SQUARE = 52f
 
 /** The band a video's sound draws in over the foot of its picture. */
 private const val BAND = 16f
 
 /** A keyframe mark's side. */
 private const val DIAMOND = 11f
-
-/** How near a side of the strip the held square scrolls the rest, in dp. */
-private const val EDGE_REACH = 32f
 
 /**
  * How far past each side of the strip a clip is still drawn. A long clip
@@ -155,11 +144,8 @@ private const val HOLD_MILLIS = 300L
 
 private val VIDEO_FILL = Color(30, 76, 81)
 
-/** A main clip being reordered: where the finger went down and where it is, in strip dp. */
-private data class StripHold(val id: String, val pressX: Float, val fingerX: Float)
-
-/** The squares as the finger left them, kept while they fade out. */
-private data class StripFold(val held: StripHold, val lane: Lane, val shift: Float)
+/** Main folded into squares: the held clip, how Rust places them, and the order it was taken from. */
+private data class Fold(val clip: String, val squares: HeldPlace.Reorder, val lane: Lane)
 
 /** Where an element sits, so a finger on it can be read in the strip's own space. */
 private class Placed {
@@ -167,15 +153,9 @@ private class Placed {
 }
 
 /** What the fingers are doing to the clips, and how the rows sit. */
-private class StripState(val scope: CoroutineScope) {
+private class StripState {
     /** The clip whose media a slip is sliding, and how far the finger has gone, in dp. */
     var slipping by mutableStateOf<Pair<String, Float>?>(null)
-    var reordering by mutableStateOf<StripHold?>(null)
-    var parting by mutableStateOf<StripFold?>(null)
-
-    /** How far the squares have scrolled right while a main clip is held near a side, in dp. */
-    var rowShift by mutableFloatStateOf(0f)
-    var rowScroll: Job? = null
 
     /**
      * The time the rows and the ruler are laid out around. Play and a scrub
@@ -188,8 +168,7 @@ private class StripState(val scope: CoroutineScope) {
     /** A grip has the finger, so the clip under it does not lift. */
     var gripHeld = false
 
-    /** The strip's width and the rows' shown height, in dp. */
-    var stripWidth = 0f
+    /** The rows' shown height, in dp. */
     var shown = 0f
 
     /** The strip's own place, for reading fingers in it. */
@@ -229,8 +208,7 @@ fun TimelineStrip(
     addAudio: () -> Unit = {},
     addText: () -> Unit = {},
 ) {
-    val scope = rememberCoroutineScope()
-    val state = remember { StripState(scope) }
+    val state = remember { StripState() }
     val base = LocalViewConfiguration.current
     val configuration = remember(base) {
         object : ViewConfiguration by base {
@@ -252,7 +230,6 @@ fun TimelineStrip(
             // Laid out around the anchor; the playhead is read only where
             // the rows and the ruler are slid, so play recomposes nothing here.
             val origin = middle - model.stripX(state.anchorUs)
-            state.stripWidth = width
             state.shown = shown
             LaunchedEffect(model, middle) {
                 snapshotFlow { Triple(model.playheadUs, model.pixelSize, model.lanes) }.collect { (playhead, _, _) ->
@@ -421,12 +398,6 @@ private fun OpenLine(model: EditorModel) {
     )
 }
 
-/** The pace the squares scroll at half of: 120 dp a second at the reach's inner end, 720 at the side. */
-private fun edgePace(distance: Float): Double {
-    val inside = (EDGE_REACH - distance.coerceIn(0f, EDGE_REACH)) / EDGE_REACH
-    return 120.0 + 600.0 * inside
-}
-
 /** How the clip held by an edge shows while it is on `lane`, and where it ends at rest. */
 private fun trimmedIn(model: EditorModel, lane: Lane): Pair<HeldPlace.Trim, Long>? {
     val held = model.held ?: return null
@@ -510,10 +481,9 @@ private fun LaneRow(
     val lane = row.lane
     val height = row.height
     val group = row.group
-    val held = state.reordering
     // The held clip's row stays under the squares: it owns the gesture,
     // which ends only while it is there.
-    val folded = lane.main && held != null
+    val folded by remember(model, lane.main) { derivedStateOf { lane.main && model.held?.reorders == true } }
     val shown by animateFloatAsState(
         if (folded) 0f else 1f,
         tween(180, easing = EaseOut),
@@ -567,8 +537,7 @@ private fun LaneRow(
                 enter = fadeIn(tween(180, easing = EaseOut)),
                 exit = fadeOut(tween(180, easing = EaseOut)),
             ) {
-                val fold = state.reordering?.let { StripFold(it, lane, state.rowShift) } ?: state.parting
-                if (fold != null) Squares(model, state, fold, Modifier.fillMaxSize())
+                Squares(model, lane, Modifier.fillMaxSize())
             }
         }
     }
@@ -835,8 +804,8 @@ private fun ClipView(
     val gestures = when {
         lane.locked -> Modifier
         slipMode -> Modifier.pointerInput(clip, "slip") { slipDrag(model, state, clip, placed) }
-        lane.main -> Modifier.pointerInput(clip) { reorder(model, state, clip, placed) }
-        else -> Modifier.pointerInput(clip.id) { move(model, state, clip.id, placed) }
+        lane.main -> Modifier.pointerInput(clip.id) { hold(model, state, clip.id, StripGrab.REORDER, placed) }
+        else -> Modifier.pointerInput(clip.id) { hold(model, state, clip.id, StripGrab.MOVE, placed) }
     }
     if (stacked && drawn > 2 * STACK_INSET) {
         // On a row of several lanes, a clip over another of the same start
@@ -1135,13 +1104,21 @@ private suspend fun PointerInputScope.slipDrag(
     }
 }
 
-// Move off main
+// Hold a whole clip
 
 /**
- * Hold, then drag a clip to another time or row, or into the gap between two rows, where it opens a row of its
- * own. A line shows where such a row would open. Held near a side of the strip, time slides under it.
+ * Hold, then drag a clip. Off main it goes to another time or row, or into the gap between two rows, where it opens
+ * a row of its own; a line shows where such a row would open. Held near a side of the strip, time slides under it.
+ * On main the row folds into squares: the held one follows the finger, and the others make room where it would land.
+ * Held near a side with more squares past it, the squares scroll.
  */
-private suspend fun PointerInputScope.move(model: EditorModel, state: StripState, clip: String, placed: Placed) {
+private suspend fun PointerInputScope.hold(
+    model: EditorModel,
+    state: StripState,
+    clip: String,
+    grab: StripGrab,
+    placed: Placed,
+) {
     awaitEachGesture {
         val down = awaitFirstDown()
         val long = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
@@ -1150,7 +1127,7 @@ private suspend fun PointerInputScope.move(model: EditorModel, state: StripState
         long.consume()
         model.pause()
         // Held first, so the rows stay as they are when the selection changes.
-        model.hold(clip, StripGrab.MOVE)
+        model.hold(clip, grab)
         model.selectedClip = clip
         var travel = Offset.Zero
         var lifted = false
@@ -1168,175 +1145,41 @@ private suspend fun PointerInputScope.move(model: EditorModel, state: StripState
 // Reorder main
 
 /**
- * Hold a main clip: the row folds into squares, the held one follows the
- * finger, and the others make room where it would land. Held near a side
- * with more squares past it, the squares scroll.
+ * Main folded into squares, as Rust places them: the held one under the finger, the others in the places it leaves
+ * them. Once nothing is held they stay as they last were while they fade out.
  */
-private suspend fun PointerInputScope.reorder(
-    model: EditorModel,
-    state: StripState,
-    clip: Clip,
-    placed: Placed,
-) {
-    awaitEachGesture {
-        val down = awaitFirstDown()
-        val long = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-        if (state.gripHeld) return@awaitEachGesture
-        val start = state.inStrip(placed, long.position, density) ?: return@awaitEachGesture
-        long.consume()
-        // The squares gather on the middle of the held clip's part on
-        // screen, not under the finger.
-        model.pause()
-        model.selectedClip = clip.id
-        val x = shownMiddle(model, state, clip)
-        state.rowShift = 0f
-        state.parting = null
-        state.reordering = StripHold(clip.id, x, x)
-        startRowScroll(model, state)
-        var landed = false
-        try {
-            while (true) {
-                val change = awaitPointerEvent().changes.firstOrNull { it.id == long.id } ?: break
-                change.consume()
-                if (!change.pressed) {
-                    landed = true
-                    break
-                }
-                val at = state.inStrip(placed, change.position, density) ?: continue
-                val held = state.reordering ?: break
-                state.reordering = held.copy(fingerX = held.pressX + (at.x - start.x))
-            }
-        } finally {
-            state.rowScroll?.cancel()
-            state.rowScroll = null
-            if (landed) landReorder(model, state, clip.id) else state.reordering = null
-        }
-    }
-}
-
-private fun landReorder(model: EditorModel, state: StripState, id: String) {
-    val held = state.reordering?.takeIf { it.id == id } ?: return
-    val main = model.lanes.firstOrNull { it.main }
-    if (main == null) {
-        state.reordering = null
-        return
-    }
-    val place = landing(held, main, state)
-    state.parting = StripFold(held, main, state.rowShift)
-    state.reordering = null
-    state.rowShift = 0f
-    if (place != main.clips.indexOfFirst { it.id == held.id }) model.reorder(held.id, place)
-}
-
-/**
- * Where the held square starts: the middle of the part of `clip` inside the
- * strip, slid so the whole row of squares stays clear of the edges and the
- * add button when it fits.
- */
-private fun shownMiddle(model: EditorModel, state: StripState, clip: Clip): Float {
-    val stripWidth = state.stripWidth
-    val origin = stripWidth / 2 - model.stripX(model.playheadUs)
-    val left = max(origin + model.stripX(clip.startUs), 0f)
-    val right = min(origin + model.stripX(clip.startUs + clip.durationUs), stripWidth)
-    var middle = if (right > left) (left + right) / 2 else stripWidth / 2
-    val main = model.lanes.firstOrNull { it.main } ?: return middle
-    val index = main.clips.indexOfFirst { it.id == clip.id }
-    if (index < 0) return middle
-    val step = SQUARE + 6
-    val margin = 8f
-    val room = stripWidth - 60
-    // A row too long for the strip is not slid, so the held square starts
-    // where the finger pressed; holding it near a side scrolls the rest in.
-    if (main.clips.size * step - 6 > room - 2 * margin) {
-        return min(max(middle, margin + SQUARE / 2), room - margin - SQUARE / 2)
-    }
-    val rowLeft = middle - index * step - SQUARE / 2
-    val rowRight = rowLeft + main.clips.size * step - 6
-    if (rowRight > room - margin) middle -= rowRight - (room - margin)
-    if (middle - index * step - SQUARE / 2 < margin) middle = margin + index * step + SQUARE / 2
-    return middle
-}
-
-/** The middle of the held square: it follows the finger but stays on screen, clear of the add button. */
-private fun heldMiddle(held: StripHold, stripWidth: Float): Float =
-    min(max(held.fingerX, SQUARE / 2 + 2), stripWidth - 60 - SQUARE / 2)
-
-/** The place the held clip lands in the order without it. */
-private fun landing(held: StripHold, lane: Lane, state: StripState, shift: Float = state.rowShift): Int {
-    val start = lane.clips.indexOfFirst { it.id == held.id }.coerceAtLeast(0)
-    val steps = ((heldMiddle(held, state.stripWidth) - held.pressX - shift) / (SQUARE + 6)).roundToInt()
-    return (start + steps).coerceIn(0, max(lane.clips.size - 1, 0))
-}
-
-/** While a main clip is held, scroll the squares at the screen's pace when the held one is near a side and more squares lie past it. */
-private fun startRowScroll(model: EditorModel, state: StripState) {
-    state.rowScroll?.cancel()
-    state.rowScroll = state.scope.launch {
-        var last = System.nanoTime()
-        while (isActive) {
-            delay(16)
-            val now = System.nanoTime()
-            scrollRow(model, state, (now - last) / 1e9f)
-            last = now
-        }
-    }
-}
-
-private fun scrollRow(model: EditorModel, state: StripState, seconds: Float) {
-    val held = state.reordering ?: return
-    val main = model.lanes.firstOrNull { it.main } ?: return
-    val start = main.clips.indexOfFirst { it.id == held.id }
-    if (start < 0) return
-    val step = SQUARE + 6
-    val margin = 8f
-    val room = state.stripWidth - 60
-    // The row may slide until its first square reaches the left margin or
-    // its last one the add button's.
-    val first = held.pressX - start * step - SQUARE / 2
-    val end = held.pressX + (main.clips.size - 1 - start) * step + SQUARE / 2
-    val most = max(margin - first, 0f)
-    val least = min(room - margin - end, 0f)
-    val middle = heldMiddle(held, state.stripWidth)
-    val left = middle - SQUARE / 2
-    val right = room - (middle + SQUARE / 2)
-    val speed = when {
-        left < EDGE_REACH -> edgePace(left).toFloat() / 2
-        right < EDGE_REACH -> -edgePace(right).toFloat() / 2
-        else -> 0f
-    }
-    val shifted = (state.rowShift + speed * seconds).coerceIn(least, most)
-    if (shifted != state.rowShift) state.rowShift = shifted
-}
-
 @Composable
-private fun Squares(model: EditorModel, state: StripState, fold: StripFold, modifier: Modifier) {
-    val held = fold.held
-    val lane = fold.lane
-    val start = lane.clips.indexOfFirst { it.id == held.id }.coerceAtLeast(0)
-    val place = landing(held, lane, state, fold.shift)
-    val others = lane.clips.filter { it.id != held.id }
+private fun Squares(model: EditorModel, lane: Lane, modifier: Modifier) {
+    val last = remember { arrayOfNulls<Fold>(1) }
+    val held = model.held
+    val squares = held?.squares
+    if (held != null && squares != null) {
+        // Let go, they keep the order they were in until the new one is read back.
+        last[0] = Fold(held.clip, squares, last[0]?.lane?.takeIf { held.letGo } ?: lane)
+    }
+    val fold = last[0] ?: return
     val shape = RoundedCornerShape(6.dp)
+    val side = fold.squares.square
     FreeRow(modifier) {
-        others.forEachIndexed { index, clip ->
+        fold.lane.clips.filter { it.id != fold.clip }.forEachIndexed { index, clip ->
             key(clip.id) {
-                val slot = if (index < place) index else index + 1
                 // The place eases; the row's scroll follows at once.
-                val step by animateFloatAsState(
-                    (slot - start).toFloat(),
+                val place by animateFloatAsState(
+                    (if (index < fold.squares.place.toInt()) index else index + 1).toFloat(),
                     tween(150, easing = EaseOut),
-                    label = "slot",
+                    label = "place",
                 )
                 SquareClip(
                     clip,
                     model.films[clip.id]?.firstOrNull(),
                     model.thumbs,
                     Modifier
-                        .offset(x = (held.pressX + fold.shift + step * (SQUARE + 6) - SQUARE / 2).dp, y = 2.dp)
-                        .size(SQUARE.dp),
+                        .offset(x = (fold.squares.first + place * fold.squares.step).dp, y = 2.dp)
+                        .size(side.dp),
                 )
             }
         }
-        val clip = lane.clips.firstOrNull { it.id == held.id }
+        val clip = fold.lane.clips.firstOrNull { it.id == fold.clip }
         if (clip != null) {
             SquareClip(
                 clip,
@@ -1344,14 +1187,14 @@ private fun Squares(model: EditorModel, state: StripState, fold: StripFold, modi
                 model.thumbs,
                 Modifier
                     .zIndex(1f)
-                    .offset(x = (heldMiddle(held, state.stripWidth) - SQUARE / 2).dp, y = 2.dp)
+                    .offset(x = (fold.squares.middle - side / 2).dp, y = 2.dp)
                     .graphicsLayer {
                         scaleX = 1.08f
                         scaleY = 1.08f
                         shadowElevation = 6.dp.toPx()
                         this.shape = shape
                     }
-                    .size(SQUARE.dp)
+                    .size(side.dp)
                     .border(2.dp, Color.White, shape),
             )
         }
@@ -1395,12 +1238,13 @@ private suspend fun PointerInputScope.scrubAndZoom(model: EditorModel, state: St
                 }
                 break
             }
+            val reordering = model.held?.let { it.reorders && !it.letGo } == true
             // Two fingers pinch wherever they land: a second finger on a clip
             // has its press taken by the clip's tap, which must not stop the zoom.
             val pinching = pressed.size >= 2 && scrollFrom == null &&
-                state.reordering == null && model.held?.moves != true && !state.gripHeld
+                !reordering && model.held?.moves != true && !state.gripHeld
             if (!pinching && scrubFrom == null && scrollFrom == null && event.changes.any { it.isConsumed }) taken = true
-            if (!pinching && (taken || state.reordering != null)) continue
+            if (!pinching && (taken || reordering)) continue
             if (pinching) {
                 val span = (pressed[0].position - pressed[1].position).getDistance()
                 val start = pinchFrom ?: model.pixelSize.also {

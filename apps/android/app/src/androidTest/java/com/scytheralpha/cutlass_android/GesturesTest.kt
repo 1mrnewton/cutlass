@@ -243,6 +243,67 @@ class GesturesTest {
     }
 
     @Test
+    fun a_reorder_the_system_takes_away_changes_nothing() {
+        show()
+        val order = mainClips()
+        val (first, second) = order
+        val before = model.lanes
+        // The squares are 58 dp apart: well past the second one's place.
+        fun drag(end: TouchInjectionScope.() -> Unit) {
+            select(second)
+            hold(first)
+            touch { dragBy(90f, 0f) }
+            assertEquals("main is folded with room for it after the other", 1, model.held?.squares?.place?.toInt())
+            touch(end)
+            settle()
+            assertNull("main is folded no more", model.held)
+        }
+        drag { cancel() }
+        assertEquals(before, model.lanes)
+        assertFalse("nothing to undo", undoable())
+
+        // The clip can be held again after, and dragged away and back it changes nothing either.
+        select(second)
+        hold(first)
+        touch {
+            dragBy(90f, 0f)
+            dragBy(-90f, 0f)
+            up()
+        }
+        settle()
+        assertEquals(before, model.lanes)
+        assertFalse("still nothing to undo", undoable())
+
+        drag { up() }
+        assertEquals(listOf(second, first), mainClips())
+        undoAll()
+        assertEquals(before, model.lanes)
+    }
+
+    @Test
+    fun a_main_clip_held_near_a_side_scrolls_the_squares_to_the_last_place() {
+        val still = File(scratch, "pattern.png").path
+        compose.runOnUiThread {
+            model.edit { editor -> repeat(10) { editor.append(editor.import(still)) } }
+        }
+        show()
+        val order = mainClips()
+        assertEquals("more squares than the strip holds", 12, order.size)
+        val held = order.first()
+        hold(held)
+        // The held square stops at the add button, over the fourth place or so, and the finger rests.
+        touch { dragBy((width / 2f).toDp().value - 40f, 0f) }
+        compose.waitUntil(20_000) { model.held?.squares?.place?.toInt() == 11 }
+        assertEquals("time stays", 0L, model.playheadUs)
+        touch { up() }
+        settle()
+        assertNull(model.held)
+        assertEquals(order.drop(1) + held, mainClips())
+        undoAll()
+        assertEquals(order, mainClips())
+    }
+
+    @Test
     fun a_trim_the_system_takes_away_changes_nothing() {
         showOverlays()
         val (first, second) = mainClips()

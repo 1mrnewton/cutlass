@@ -22,21 +22,26 @@ data class HeldClip(
 ) {
     val moves: Boolean get() = grab == StripGrab.MOVE
 
+    val reorders: Boolean get() = grab == StripGrab.REORDER
+
     /** Whether a trim takes the start edge. */
     val startEdge: Boolean get() = grab == StripGrab.TRIM_START
 
-    /** How a moved clip shows; null for a trim. */
+    /** How a moved clip shows; null for any other hold. */
     val moved: HeldPlace.Move? get() = look.place as? HeldPlace.Move
 
-    /** How a trimmed clip shows, and what goes with its edge; null for a move. */
+    /** How a trimmed clip shows, and what goes with its edge; null for any other hold. */
     val trimmed: HeldPlace.Trim? get() = look.place as? HeldPlace.Trim
+
+    /** How main shows folded into squares while one of its clips is reordered; null for any other hold. */
+    val squares: HeldPlace.Reorder? get() = look.place as? HeldPlace.Reorder
 }
 
 /** The clip or edge held on the strip. */
 val EditorModel.held: HeldClip? get() = timeline.held
 
-// Moving and trimming on the strip. The strip recognizes the touch; Rust snaps, slides time and says where a drop
-// goes, and the edits here send that on.
+// Moving, trimming and reordering on the strip. The strip recognizes the touch; Rust snaps, slides time or the
+// squares and says where a drop goes, and the edits here send that on.
 
 /** A finger took hold of `clip`. Nothing is held when it has gone or its row is locked. */
 internal fun EditorModel.hold(clip: String, grab: StripGrab) {
@@ -45,6 +50,8 @@ internal fun EditorModel.hold(clip: String, grab: StripGrab) {
     timeline.held = HeldClip(clip, grab, start.look)
     timeline.holdSnapUs = start.snapUs
     askSnap()
+    // Squares taken near a side scroll before the finger moves.
+    slideEdge(start.look.ticking)
 }
 
 /** The finger has gone by `travel` dp since it took the clip, and is `x` dp into the strip. */
@@ -97,7 +104,8 @@ internal fun EditorModel.heldLanesChanged() {
  * earlier drag.
  */
 private fun EditorModel.askSnap() {
-    val held = held ?: return
+    // A reorder snaps to nothing.
+    val held = held?.takeIf { !it.reorders } ?: return
     val drag = held.look.drag
     dragSnap(held.clip, if (held.moves) null else held.startEdge, timeline.holdSnapUs) { snap ->
         // Rust keeps its own hold on the snapping it is given.
@@ -121,12 +129,15 @@ private fun EditorModel.endHold() {
     val held = held
     if (held != null) {
         timeline.held = null
-        if (!held.moves) endTrimPreview()
+        if (held.trimmed != null) endTrimPreview()
     }
     followSelection()
 }
 
-/** While a held clip or edge is near a side of the strip, slide time under it, as fast as Rust says at each frame. */
+/**
+ * While a held clip or edge is near a side of the strip, slide time or the squares under it, as fast as Rust says at
+ * each frame.
+ */
 private fun EditorModel.slideEdge(on: Boolean) {
     val state = timeline
     if (!on) {
@@ -143,7 +154,9 @@ private fun EditorModel.slideEdge(on: Boolean) {
             val now = System.nanoTime()
             val tick = strip.tick((now - last) / 1e9, playheadUs)
             last = now
-            tick.seekUs?.let { seek(it) }
+            val time = tick.seekUs
+            // A seek shows the clip again itself.
+            if (time != null) seek(time) else lookHeld()
             if (!tick.going) {
                 state.edgeSliding = null
                 break

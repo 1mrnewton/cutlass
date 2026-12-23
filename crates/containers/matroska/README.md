@@ -46,7 +46,7 @@ Timestamps stay in the file's clock. A stream's timescale is 10⁹ / TimestampSc
 
 The engine hands a stream's colour to the picture decoder it opens, and fills from it what a decoded picture leaves unspecified; what the bitstream states stands. So an HDR VP9 WebM plays with the PQ or HLG transfer and BT.2020 primaries its Colour element names (a VP9 header names only a colour space), and an H.264, HEVC or AV1 stream whose bitstream is silent takes the container's primaries, transfer and matrix.
 
-Bounds (`src/limits.rs`, plus the shared `cutlass_container::Limits`): an EBML header above 4 KiB, more than 4096 top-level elements before the first Cluster, a Cues element above 64 MiB, header-stripping bytes above 4 KiB, and any element larger than the bytes left in the file are refused before anything is allocated, as are packets, extradata, track counts and seek indexes above the shared caps. A seek walks at most 1,000,000 block headers, and a Cluster scan at most 4,000,000 Clusters. A hostile file ends in a typed error, not a panic.
+Bounds (`src/limits.rs`, plus the shared `cutlass_container::Limits`): an EBML header above 4 KiB, more than 4096 top-level elements before the first Cluster, a Cues element above 64 MiB, header-stripping bytes above 4 KiB, and any element larger than the bytes left in the file are refused before anything is allocated, as are packets, extradata, track counts and seek indexes above the shared caps. Of more than 1,048,576 cue entries every n-th of each track is kept, so Cues hold at most about 42 MB. A seek walks at most 1,000,000 block headers, and a Cluster scan at most 4,000,000 Clusters. A hostile file ends in a typed error, not a panic.
 
 ## Using it
 

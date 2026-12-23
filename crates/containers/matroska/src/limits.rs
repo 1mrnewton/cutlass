@@ -19,6 +19,13 @@ pub const MAX_TOP_LEVEL: u32 = 4_096;
 /// this is over three million points.
 pub const MAX_CUES_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Cue entries kept in memory, 40 bytes each. More are thinned: this many
+/// already name every keyframe of 9 hours at 30 a second.
+pub const MAX_KEPT_CUES: usize = 1024 * 1024;
+
+/// Tracks whose cue entries are counted on their own when they are thinned.
+pub const MAX_COUNTED_TRACKS: usize = 64;
+
 /// Frames in one laced block: the frame count is one octet (RFC 9559, 10.3).
 pub const MAX_LACED_FRAMES: usize = 256;
 

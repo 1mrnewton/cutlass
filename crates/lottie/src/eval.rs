@@ -799,7 +799,7 @@ fn color(value: &[f64]) -> [f64; 4] {
 fn paint_of(style: &PaintStyle, time: f64, paint_to_out: Affine, opacity: f64) -> Option<Paint> {
     match style {
         PaintStyle::Color(prop) => {
-            let [r, g, b, a] = color(&prop.at(time)?);
+            let [r, g, b, a] = color(&prop.first(time, 4)?);
             Some(Paint::Solid([
                 r as f32,
                 g as f32,
@@ -836,7 +836,8 @@ fn gradient_of(
     paint_to_out: Affine,
     opacity: f64,
 ) -> Option<Gradient> {
-    let raw = style.stops.at(time)?;
+    // Four numbers for each colour stop, then two for each opacity stop.
+    let raw = style.stops.first(time, MAX_STOPS * 6)?;
     let count = style.count.min(raw.len() / 4).min(MAX_STOPS);
     if count == 0 {
         return None;

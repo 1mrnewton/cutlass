@@ -14,9 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * The pickers the clip tools open: what replaces the selected clip (a
@@ -64,7 +62,7 @@ private fun takeOne(
     if (uri == null) return
     model.beginImport()
     scope.launch {
-        val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
+        val copy = copyPicked(context, uri)
         copy.onSuccess { file ->
             use(file)
             // The edit moves the copy into the project: drop its folder after.

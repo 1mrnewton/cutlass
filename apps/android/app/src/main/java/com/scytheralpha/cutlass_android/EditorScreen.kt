@@ -95,6 +95,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1121,7 +1122,7 @@ private fun importPicked(
     model.beginImport()
     scope.launch {
         for (uri in uris) {
-            val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
+            val copy = copyPicked(context, uri)
             copy.onSuccess { file ->
                 model.importScratch(file, overlay)
                 // The import runs on the Rust queue and moves the copy into
@@ -1134,7 +1135,25 @@ private fun importPicked(
     }
 }
 
-internal fun copyOut(context: Context, uri: Uri): File {
+/**
+ * Copy the picked item into a new folder in the cache, off the main thread.
+ * The caller removes the folder once the file is used. When the item could
+ * not be read whole, or the screen left meanwhile, nobody has the folder, so
+ * it goes here.
+ */
+internal suspend fun copyPicked(context: Context, uri: Uri): Result<File> {
+    val folder = File(context.cacheDir, UUID.randomUUID().toString())
+    var handed = false
+    try {
+        val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri, folder) } }
+        handed = copy.isSuccess
+        return copy
+    } finally {
+        if (!handed) withContext(NonCancellable + Dispatchers.IO) { folder.deleteRecursively() }
+    }
+}
+
+private fun copyOut(context: Context, uri: Uri, folder: File): File {
     val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
         ?.replace('/', '_')
@@ -1142,18 +1161,21 @@ internal fun copyOut(context: Context, uri: Uri): File {
         ?: ("picked" + (context.contentResolver.getType(uri)
             ?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
             ?.let { ".$it" } ?: ""))
-    val folder = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
-    val file = File(folder, name)
+    val file = File(folder.apply { mkdirs() }, name)
     val input = context.contentResolver.openInputStream(uri)
         ?: throw IllegalStateException("The item could not be read")
     input.use { source -> file.outputStream().use { pour(source, it) } }
     return file
 }
 
+/** The [EditorModel.jobRunning] of picked files still being copied in. */
+internal const val IMPORTING = "Import"
+
 /**
  * Asked before leaving the editor while a long job runs: leaving stops the
- * job, and what it has done so far is lost. A job that ended meanwhile
- * leaves nothing to ask.
+ * job, and what it has done so far is lost. Files being copied in stop too,
+ * but the ones already in stay. A job that ended meanwhile leaves nothing to
+ * ask.
  */
 @Composable
 private fun LeaveQuestion(job: String?, stay: () -> Unit, leave: () -> Unit) {
@@ -1166,8 +1188,16 @@ private fun LeaveQuestion(job: String?, stay: () -> Unit, leave: () -> Unit) {
         containerColor = Palette.panel,
         titleContentColor = Palette.text,
         textContentColor = Palette.muted,
-        title = { Text("Stop $job?") },
-        text = { Text("$job is still working. Leaving the project stops it, and what it has done so far is lost.") },
+        title = { Text(if (job == IMPORTING) "Leave before every file is in?" else "Stop $job?") },
+        text = {
+            Text(
+                if (job == IMPORTING) {
+                    "The files you picked are still being copied in. Leaving the project now leaves out the ones not in yet."
+                } else {
+                    "$job is still working. Leaving the project stops it, and what it has done so far is lost."
+                },
+            )
+        },
         confirmButton = { TextButton(onClick = leave) { Text("Leave", color = Color(0xFFFF453A)) } },
         dismissButton = { TextButton(onClick = stay) { Text("Stay", color = Palette.text) } },
     )

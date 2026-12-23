@@ -67,9 +67,7 @@ import androidx.compose.ui.unit.sp
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.TemplateMarkKind
 import uniffi.cutlass_ffi_bindings.TemplatePlace
 import uniffi.cutlass_ffi_bindings.TemplateView
@@ -127,7 +125,7 @@ private fun usePicked(
 ) {
     uri ?: return
     scope.launch {
-        val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
+        val copy = copyPicked(context, uri)
         copy.onSuccess { file ->
             file.parentFile?.let(copies::add)
             use(file)

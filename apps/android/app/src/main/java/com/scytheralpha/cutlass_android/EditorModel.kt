@@ -658,12 +658,17 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
     }
 
+    /** The picks being copied in: a sound can be picked while videos still come. */
+    private var importsOut = 0
+
     fun beginImport() {
+        importsOut += 1
         isImporting = true
     }
 
     fun endImport() {
-        isImporting = false
+        importsOut -= 1
+        isImporting = importsOut > 0
     }
 
     /** Select the main clip under the playhead, for its tools. */
@@ -2089,6 +2094,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             ?: voiceWork?.let { "Text to speech" }
             ?: steadying?.let { "Stabilize" }
             ?: speech?.let { "Captions" }
+            ?: IMPORTING.takeIf { isImporting }
 
     // Captions
 

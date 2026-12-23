@@ -3,7 +3,6 @@ package com.scytheralpha.cutlass_android
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -71,9 +70,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
-import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.OwnStickerChoice
@@ -140,8 +140,13 @@ fun EditorModel.importOwnStickers(
 ) {
     if (uris.isEmpty()) return
     scope.launch {
-        val files = uris.mapNotNull { uri ->
-            withContext(Dispatchers.IO) { runCatching { copyPicked(context, uri) } }.onFailure { show(it) }.getOrNull()
+        val files = mutableListOf<File>()
+        try {
+            for (uri in uris) copyPicked(context, uri).onSuccess { files += it }.onFailure { show(it) }
+        } catch (left: CancellationException) {
+            // Left between two files: nobody else has the ones copied.
+            withContext(NonCancellable + Dispatchers.IO) { for (file in files) file.parentFile?.deleteRecursively() }
+            throw left
         }
         ask({ editor ->
             files.map { file -> runCatching { editor.importOwnSticker(file.path) } }
@@ -156,19 +161,6 @@ fun EditorModel.importOwnStickers(
             ownStickers(then)
         }
     }
-}
-
-private fun copyPicked(context: Context, uri: Uri): File {
-    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-        ?.replace('/', '_')
-        ?: "sticker"
-    val folder = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
-    val file = File(folder, name)
-    val input = context.contentResolver.openInputStream(uri)
-        ?: throw IllegalStateException("The file could not be read")
-    input.use { source -> file.outputStream().use { source.copyTo(it) } }
-    return file
 }
 
 /** Shelf tiles, each drawn once off the main thread and kept for the app's life. */

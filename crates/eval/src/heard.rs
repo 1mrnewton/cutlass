@@ -24,7 +24,11 @@ use crate::AudioError;
 /// Source frames one preview window may ask a file for.
 const MAX_SOURCE_FRAMES: u32 = 480_000;
 
-/// Files kept open across revisions. Past this a new revision closes them.
+/// Files kept open at once. One more closes the file read longest ago,
+/// which opens again if it is read again: an export is one revision from
+/// end to end, and a project of hundreds of sound files would otherwise
+/// pass the files a process may hold open, after which a clip that does
+/// not open is silence.
 const MAX_OPEN: usize = 64;
 
 /// What [`Heard::clip`] needs from the mix.
@@ -43,11 +47,14 @@ pub struct ClipAsk<'a> {
 ///
 /// A file stays open from one draft revision to the next: it reads the same
 /// sound whatever the draft says. A new revision drops a file that changed
-/// on disk, and the files past [`MAX_OPEN`].
+/// on disk, and at most [`MAX_OPEN`] are open at any time.
 pub struct Heard {
     revision: u64,
     bound: bool,
     open: HashMap<String, Media>,
+    /// Counts the reads, and the read each open file was last asked at.
+    reads: u64,
+    read_at: HashMap<String, u64>,
     /// Each clip's running voice, by segment id.
     voices: HashMap<String, Voice>,
 }
@@ -65,13 +72,22 @@ impl Heard {
             revision: 0,
             bound: false,
             open: HashMap::new(),
+            reads: 0,
+            read_at: HashMap::new(),
             voices: HashMap::new(),
         }
+    }
+
+    /// How many files are open.
+    #[must_use]
+    pub fn open_count(&self) -> usize {
+        self.open.len()
     }
 
     /// Drops every open file.
     pub fn clear(&mut self) {
         self.open.clear();
+        self.read_at.clear();
         self.voices.clear();
         self.revision = 0;
         self.bound = false;
@@ -116,7 +132,13 @@ impl Heard {
             _ => path,
         };
         let voices = &mut self.voices;
-        let Ok(media) = Self::cached(&mut self.open, ask.readers, &path) else {
+        self.reads = self.reads.saturating_add(1);
+        let Ok(media) = Self::cached(
+            &mut self.open,
+            (&mut self.read_at, self.reads),
+            ask.readers,
+            &path,
+        ) else {
             return Ok(ClipPcm::Missing);
         };
         let file_rate = media
@@ -161,20 +183,20 @@ impl Heard {
         if self.bound && self.revision == revision {
             return;
         }
-        if self.open.len() > MAX_OPEN {
-            self.open.clear();
-        }
         self.open.retain(|_, media| media.unchanged());
+        self.read_at.retain(|key, _| self.open.contains_key(key));
         self.revision = revision;
         self.bound = true;
     }
 
     fn cached<'a>(
         open: &'a mut HashMap<String, Media>,
+        (read_at, now): (&mut HashMap<String, u64>, u64),
         readers: &ReaderFactory,
         path: &Path,
     ) -> Result<&'a mut Media, EngineError> {
         let key = path.to_string_lossy().into_owned();
+        read_at.insert(key.clone(), now);
         // A proxy made or removed since the file opened changes what it reads.
         if open
             .get(&key)
@@ -185,7 +207,26 @@ impl Heard {
         if open.contains_key(&key) {
             return open.get_mut(&key).ok_or(EngineError::MissingSegment);
         }
-        let media = readers.open(path)?;
+        // One file is read at a time, so any other may be closed.
+        while open.len() >= MAX_OPEN {
+            let Some(oldest) = open
+                .keys()
+                .filter(|other| **other != key)
+                .min_by_key(|other| read_at.get(*other).copied().unwrap_or(0))
+                .cloned()
+            else {
+                break;
+            };
+            open.remove(&oldest);
+            read_at.remove(&oldest);
+        }
+        let media = match readers.open(path) {
+            Ok(media) => media,
+            Err(error) => {
+                read_at.remove(&key);
+                return Err(error);
+            }
+        };
         open.insert(key.clone(), media);
         open.get_mut(&key).ok_or(EngineError::MissingSegment)
     }
@@ -610,6 +651,68 @@ mod tests {
         assert_eq!(mixed.contributed, 0);
         assert!(matches!(heard_pcm(&missing), ClipPcm::Missing));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_long_run_of_sound_files_keeps_few_open_and_every_file_is_heard() {
+        use super::MAX_OPEN;
+
+        let count = MAX_OPEN * 2 + 3;
+        let folder = temp("many");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let mut draft = Draft::empty("draft");
+        let mut track = Track::main("audio");
+        track.kind = TrackType::Audio;
+        for place in 0..count {
+            let path = folder.join(format!("{place}.wav"));
+            // Each file holds its own number, so one read for another shows.
+            write_tone(&path, &[i16::try_from(place).expect("place") * 100; 48]);
+            draft.materials.audios.push(MaterialAudio {
+                id: MaterialId::new(format!("tone{place}")),
+                path: path.display().to_string(),
+                duration: Micros(1_000),
+                ..MaterialAudio::default()
+            });
+            let start = i64::try_from(place).expect("place") * 1_000;
+            let mut segment = Segment::new(
+                format!("clip{place}"),
+                format!("tone{place}"),
+                TimeRange::new(start, 1_000),
+            );
+            segment.source_range = Some(TimeRange::new(0, 1_000));
+            track.segments.push(segment);
+        }
+        draft.tracks = vec![track];
+        let readers = readers();
+        let mut heard = Heard::new();
+        let hear = |heard: &mut Heard, place: usize| {
+            let pcm = heard
+                .clip(ClipAsk {
+                    readers: &readers,
+                    draft: &draft,
+                    // One revision from end to end, as an export is.
+                    revision: 0,
+                    segment: &draft.tracks[0].segments[place].id,
+                    time: Micros(i64::try_from(place).expect("place") * 1_000),
+                    frames: 4,
+                    rate: 48_000,
+                    root: None,
+                })
+                .expect("clip");
+            values(&pcm)
+        };
+        let mut most = 0;
+        for place in 0..count {
+            let wanted = i32::try_from(place).expect("place") * 100;
+            assert_eq!(hear(&mut heard, place), [wanted; 4], "file {place}");
+            most = most.max(heard.open_count());
+        }
+        assert_eq!(most, MAX_OPEN, "files read long ago are closed");
+        // A file closed long ago is read again as it was.
+        assert_eq!(hear(&mut heard, 0), [0; 4]);
+        assert_eq!(hear(&mut heard, 1), [100; 4]);
+        assert_eq!(heard.open_count(), MAX_OPEN);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     fn ramp(name: &str) -> PathBuf {

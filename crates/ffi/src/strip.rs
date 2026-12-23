@@ -29,7 +29,7 @@ pub struct PhoneTick {
 /// One filmstrip tile, in points from the clip's left edge. `key` names the
 /// picture for [`Strip::thumb`]. `ready` is false while the picture is on
 /// its way, so the phone asks again; a tile there is no room to keep a
-/// picture for is ready with none.
+/// picture for, or whose file did not read, is ready with none.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhoneTile {
     pub left: f64,
@@ -49,7 +49,8 @@ pub struct PhoneFilm {
 /// point from `first`, points from the clip's left edge, at the clip's
 /// volume. `ready` is false while the file is still being read, so the
 /// phone asks again; until some of it is, and for a file there is no room
-/// to keep the sound of, `levels` is empty.
+/// to keep the sound of or that did not read, `levels` is empty and, for
+/// those two, `ready` true.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhoneWave {
     pub id: SegmentId,
@@ -252,7 +253,7 @@ impl Strip {
                 || self
                     .keys
                     .get(&tile.key)
-                    .is_some_and(|key| thumbnails.left_out(key));
+                    .is_some_and(|key| thumbnails.left_out(key) || thumbnails.failed(key));
         }
         films
     }
@@ -358,7 +359,9 @@ impl Strip {
         waveforms.want(asks.into_iter().map(|(_, path)| path));
         for (at, path) in waiting {
             if let Some(wave) = waves.get_mut(at) {
-                wave.ready = waveforms.left_out(&path);
+                // No room for it, or it did not read: neither is coming,
+                // so the phone is not to ask again for it.
+                wave.ready = waveforms.left_out(&path) || waveforms.failed(&path);
             }
         }
         waves

@@ -4413,6 +4413,113 @@ mod tests {
         assert_eq!(waves.len(), 80);
     }
 
+    /// Two seconds of IMA ADPCM sound in an AIFF-C file: it has a length,
+    /// and nothing here decodes it.
+    fn undecodable_sound(path: &Path) {
+        let blocks = 250_u32;
+        let mut comm = Vec::new();
+        comm.extend_from_slice(&1_u16.to_be_bytes());
+        // Sample frames, 64 to a block.
+        comm.extend_from_slice(&(blocks * 64).to_be_bytes());
+        comm.extend_from_slice(&16_u16.to_be_bytes());
+        // 8000 Hz as an 80-bit float.
+        comm.extend_from_slice(&[0x40, 0x0B, 0xFA, 0, 0, 0, 0, 0, 0, 0]);
+        comm.extend_from_slice(b"ima4\0\0");
+        let mut body = b"AIFCFVER".to_vec();
+        body.extend_from_slice(&4_u32.to_be_bytes());
+        body.extend_from_slice(&0xA280_5140_u32.to_be_bytes());
+        body.extend_from_slice(b"COMM");
+        body.extend_from_slice(&(comm.len() as u32).to_be_bytes());
+        body.extend_from_slice(&comm);
+        body.extend_from_slice(b"SSND");
+        body.extend_from_slice(&(8 + blocks * 34).to_be_bytes());
+        body.extend_from_slice(&[0; 8]);
+        body.extend(std::iter::repeat_n(0_u8, blocks as usize * 34));
+        let mut bytes = b"FORM".to_vec();
+        bytes.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&body);
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// A sound or picture that came in and then does not read is not on its
+    /// way: its clip has to say it is settled, or the phone reads the strip
+    /// four times a second for as long as it is in view.
+    #[test]
+    fn media_that_does_not_read_is_settled_with_no_waveform_or_tile() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        // A sound with a length that no decoder here takes.
+        let file = temp.path.join("adpcm.aifc");
+        undecodable_sound(&file);
+        let material = host.import(&file).unwrap();
+        let unknown = host.append(&material).unwrap();
+        // A sound and a picture spoiled after they came in.
+        let file = temp.path.join("tone.wav");
+        tone(&file, 1);
+        let material = host.import(&file).unwrap();
+        let spoiled = host.append(&material).unwrap();
+        let (picture, _) = two_stills(&mut host);
+        let mut spoiled_files = 0;
+        for entry in fs::read_dir(host.root().join("Resources")).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .extension()
+                .is_some_and(|kind| kind == "wav" || kind == "png")
+            {
+                fs::write(&path, b"not media any more").unwrap();
+                spoiled_files += 1;
+            }
+        }
+        assert!(spoiled_files >= 2, "{spoiled_files} files were spoiled");
+        // A good sound beside them still draws.
+        let file = temp.path.join("good.wav");
+        tone(&file, 1);
+        let material = host.import(&file).unwrap();
+        let good = host.append(&material).unwrap();
+
+        let end = Micros(10_000_000);
+        let size = 100.0 / 1e6;
+        let mut waves = host.waves(Micros(0), end, size);
+        let mut film = host.film(Micros(0), end, size, 52.0);
+        assert!(film.iter().any(|film| film.id == picture));
+        let resting = |waves: &[crate::PhoneWave], film: &[crate::PhoneFilm]| {
+            waves.iter().all(|wave| wave.ready)
+                && film
+                    .iter()
+                    .flat_map(|film| &film.tiles)
+                    .all(|tile| tile.ready)
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !resting(&waves, &film) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            waves = host.waves(Micros(0), end, size);
+            film = host.film(Micros(0), end, size, 52.0);
+        }
+        let unsettled: Vec<_> = waves.iter().filter(|wave| !wave.ready).collect();
+        assert!(unsettled.is_empty(), "still asked for: {unsettled:?}");
+        assert!(
+            film.iter()
+                .flat_map(|film| &film.tiles)
+                .all(|tile| tile.ready),
+            "a tile is still asked for"
+        );
+        for id in [&unknown, &spoiled] {
+            let wave = waves.iter().find(|wave| &wave.id == id).expect("a wave");
+            assert!(wave.levels.is_empty());
+        }
+        let wave = waves.iter().find(|wave| wave.id == good).expect("a wave");
+        assert_eq!(wave.levels.len(), 100);
+        // The spoiled picture's tiles have no picture to hand over.
+        let keys: Vec<String> = film
+            .iter()
+            .filter(|film| film.id == picture)
+            .flat_map(|film| &film.tiles)
+            .map(|tile| tile.key.clone())
+            .collect();
+        assert!(!keys.is_empty() && host.thumbs(&keys).is_empty());
+    }
+
     /// A 16-bit 5.1 wave file (WAVEFORMATEXTENSIBLE, mask 0x3F): `seconds`
     /// of a loud tone on the center channel and silence on the other five.
     fn surround_tone(path: &Path, seconds: u32) {

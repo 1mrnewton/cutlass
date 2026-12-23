@@ -543,7 +543,14 @@ impl VideoDecoder {
         let mut out = Vec::with_capacity(samples.len());
         for taken in samples {
             let slot = slots.get(taken.changes).ok_or_else(malformed)?;
-            out.push(Output::Picture(self.picture(&taken.sample, *slot)?));
+            match self.picture(&taken.sample, *slot) {
+                Ok(picture) => out.push(Output::Picture(picture)),
+                Err(error) => {
+                    // A lost device may first show when its picture is read.
+                    self.failed = self.transform.hardware();
+                    return Err(error);
+                }
+            }
         }
         if !out.is_empty() {
             self.produced = true;

@@ -36,7 +36,9 @@ Decoder (`Vp9Decoder`, over `Decoder`; `EngineDecoder` for playback):
   Pictures being made, pictures waiting to go out and spare buffers are
   each held to 512 MB (`dec::frame::HELD_BYTES`), so a size past about
   4096×2304 in 10-bit 4:2:0 runs on fewer frames at once than 16 threads
-  would take.
+  would take. Pictures being made are also held to four for each thread, as
+  a tiny one takes far more memory for its syntax and scratch than for its
+  samples.
 - Alpha (WebM's BlockAdditional 1, FFmpeg's `libvpx-vp9` `yuva420p`): a
   packet's alpha packet (`SideData::BlockAdditional` id 1) is decoded by a
   second decoder into the frame's alpha plane (`Vp9AlphaDecoder` alone).

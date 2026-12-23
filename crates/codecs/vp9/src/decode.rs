@@ -1114,6 +1114,15 @@ mod tests {
         assert!(decoder.drain().expect("drain").is_empty());
         let peak = decoder.rt.as_ref().expect("workers").workers.peak();
         assert!((size..=2 * size).contains(&peak), "{peak} of {size} each");
+
+        // With room for the bytes of them all, their count is bounded.
+        let mut decoder = Vp9Decoder::open_with_budget(&params, 2, usize::MAX).expect("decoder");
+        for i in 0..200 {
+            let packet = Packet::video(key.clone(), i, 1, 30, true);
+            assert!(decoder.push(&packet).expect("push").is_empty());
+        }
+        let peak = decoder.rt.as_ref().expect("workers").workers.peak_jobs();
+        assert!((1..=8).contains(&peak), "{peak} pictures");
     }
 
     #[test]

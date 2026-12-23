@@ -8,7 +8,10 @@
 //! Each job says how many bytes of picture it makes, and [`Workers::run`]
 //! waits before it queues one past the bytes that may be in the making. A
 //! stream may parse far faster than it reconstructs, and its frames need
-//! not be shown, so nothing after the decoder can hold it back.
+//! not be shown, so nothing after the decoder can hold it back. The jobs
+//! are counted too ([`JOBS_PER_WORKER`]): one also holds its frame's syntax
+//! and its worker's scratch, which for a tiny picture are far more bytes
+//! than the picture.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +20,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
+
+/// The most pictures in the making for each worker: twice what
+/// [`crate::decode`] lets wait to go out, as some are never shown.
+const JOBS_PER_WORKER: usize = 4;
 
 /// The bytes of the pictures queued or being made.
 #[derive(Default)]
@@ -28,9 +35,14 @@ struct Load {
 #[derive(Clone, Copy, Default)]
 struct LoadBytes {
     now: usize,
-    /// The most there has been.
+    /// The pictures those bytes are of.
+    jobs: usize,
+    /// The most bytes there have been.
     #[cfg(test)]
     peak: usize,
+    /// The most pictures there have been.
+    #[cfg(test)]
+    peak_jobs: usize,
 }
 
 impl Load {
@@ -41,20 +53,22 @@ impl Load {
         }
     }
 
-    /// Waits until `bytes` more fit in `budget`, or nothing is left to wait
-    /// for, and adds them.
-    fn add(self: &Arc<Self>, bytes: usize, budget: usize) -> Room {
+    /// Waits until a picture of `bytes` more fits in `budget` and among
+    /// `most` pictures, or nothing is left to wait for, and adds it.
+    fn add(self: &Arc<Self>, bytes: usize, budget: usize, most: usize) -> Room {
         let mut load = self.lock();
-        while load.now > 0 && load.now.saturating_add(bytes) > budget {
+        while load.jobs > 0 && (load.now.saturating_add(bytes) > budget || load.jobs >= most) {
             load = match self.less.wait(load) {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
         }
         load.now = load.now.saturating_add(bytes);
+        load.jobs = load.jobs.saturating_add(1);
         #[cfg(test)]
         {
             load.peak = load.peak.max(load.now);
+            load.peak_jobs = load.peak_jobs.max(load.jobs);
         }
         Room {
             load: Arc::clone(self),
@@ -74,6 +88,7 @@ impl Drop for Room {
     fn drop(&mut self) {
         let mut load = self.load.lock();
         load.now = load.now.saturating_sub(self.bytes);
+        load.jobs = load.jobs.saturating_sub(1);
         drop(load);
         self.load.less.notify_all();
     }
@@ -155,6 +170,12 @@ impl Workers {
         self.load.lock().peak
     }
 
+    /// The most pictures there have been in the making.
+    #[cfg(test)]
+    pub fn peak_jobs(&self) -> usize {
+        self.load.lock().peak_jobs
+    }
+
     /// Whether a job has panicked since the last call.
     pub fn take_failure(&self) -> bool {
         self.failed.swap(false, Ordering::AcqRel)
@@ -163,7 +184,8 @@ impl Workers {
     /// Waits for room to make `bytes` of picture. The caller takes the
     /// picture's buffer after this and hands the place to [`Self::run`].
     pub fn room(&self, bytes: usize) -> Room {
-        self.load.add(bytes, self.budget)
+        let most = self.count.saturating_mul(JOBS_PER_WORKER);
+        self.load.add(bytes, self.budget, most)
     }
 
     /// Runs `job` on a worker, or here if the workers are gone.
@@ -195,9 +217,9 @@ impl Drop for Workers {
 
 #[cfg(test)]
 mod tests {
-    use super::Workers;
+    use super::{JOBS_PER_WORKER, Workers};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
     #[test]
@@ -218,6 +240,24 @@ mod tests {
         workers.run(workers.room(1000), || {});
         drop(workers.room(1));
         assert_eq!(workers.peak(), 1000);
+    }
+
+    /// Pictures too small for the byte budget to hold back.
+    #[test]
+    fn pictures_in_the_making_are_bounded_in_count() {
+        let workers = Workers::new(1, usize::MAX).expect("workers");
+        let ran = Arc::new(AtomicUsize::new(0));
+        for i in 0..40 {
+            let room = workers.room(1);
+            let before = ran.load(Ordering::Acquire);
+            assert!(i < before + JOBS_PER_WORKER, "job {i} after {before}");
+            let ran = Arc::clone(&ran);
+            workers.run(room, move || {
+                std::thread::sleep(Duration::from_millis(2));
+                ran.fetch_add(1, Ordering::Release);
+            });
+        }
+        assert_eq!(workers.peak_jobs(), JOBS_PER_WORKER);
     }
 
     #[test]

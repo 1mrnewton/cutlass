@@ -243,6 +243,52 @@ fn a_file_of_empty_fragments_and_media_is_read_in_one_pass() {
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
 }
 
+/// [`fragmented`], with a media duration stated, so that opening the file
+/// does not walk its fragments.
+fn fragmented_and_timed() -> Vec<u8> {
+    let mut file = fragmented(&[trex(1, 1)]);
+    let mdhd = file.windows(4).position(|kind| kind == b"mdhd").unwrap();
+    file[mdhd + 20..mdhd + 24].copy_from_slice(&5_000u32.to_be_bytes());
+    file
+}
+
+#[test]
+fn one_read_passes_a_bounded_number_of_boxes() {
+    // Linear, but a file of a few gigabytes kept one call busy for minutes.
+    let count = usize::try_from(crate::limits::MAX_ATOMS).unwrap();
+    for (kind, start) in [(b"free", boxed(b"moof", &[])), (b"moof", Vec::new())] {
+        let mut file = fragmented_and_timed();
+        file.extend(start);
+        file.extend(boxed(kind, &[]).repeat(count + 10));
+        assert!(matches!(
+            packets(&file),
+            Err(Error::Limit { what: "boxes", .. })
+        ));
+    }
+}
+
+#[test]
+fn reading_on_does_not_give_the_same_bytes_again_without_end() {
+    // 40 fragments of 1,000 samples over the same 1,000 bytes. Ten times as
+    // long a file would hold a hundred times the packets.
+    let mut file = ftyp();
+    let base = u32::try_from(file.len() + 8).unwrap();
+    let head = boxed(b"mdat", &[7; 1_000]);
+    file.extend(head);
+    file.extend(fragmented_and_timed().split_off(ftyp().len()));
+    let mut run = boxed(b"tfhd", &words(&[0x19, 1, 0, base, 1, 1]));
+    run.extend(boxed(b"trun", &words(&[0, 1_000])));
+    let moof = boxed(b"moof", &boxed(b"traf", &run));
+    let mut few = file.clone();
+    few.extend(moof.repeat(3));
+    assert_eq!(packets(&few), Ok(3_000));
+    file.extend(moof.repeat(40));
+    assert!(matches!(
+        packets(&file),
+        Err(Error::HostileSize { claimed: 1_000, .. })
+    ));
+}
+
 /// A HEIF file whose `meta` lists `ids` as items of kind `kind`, then `boxes`.
 fn heif(ids: std::ops::RangeInclusive<u32>, boxes: &[Vec<u8>]) -> Vec<u8> {
     let mut iinf = words(&[0x0100_0000, u32::try_from(ids.clone().count()).unwrap()]);

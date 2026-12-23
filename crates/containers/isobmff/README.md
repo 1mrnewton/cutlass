@@ -219,11 +219,11 @@ Limits, from `src/limits.rs`:
 | Samples per track (constant-size audio is not counted) | 4,000,000 |
 | Samples held for all tracks of a file, or of one `moof` | 8,000,000 |
 | Bytes claimed by one constant-size `stsz`, or by one `trun` without rows | the size of the file |
-| Bytes claimed by every `trun` without rows, in one walk | four times the size of the file |
+| Bytes claimed by every `trun` without rows, in one walk or in reading on from a seek | four times the size of the file |
 | `sidx` rows | 4,000,000 |
 | One packet | 64 MiB |
 | Box nesting | 32 |
-| Boxes visited at open | 2,000,000 |
+| Boxes visited at open, or passed for one packet or seek | 2,000,000 |
 | Edits per track, over all of its `elst` boxes | 4,096 |
 | Sample descriptions per track | 16 |
 | Payload held when `moov` is written first on an output that cannot be read back | 256 MiB |

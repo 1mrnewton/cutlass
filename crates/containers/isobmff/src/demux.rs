@@ -29,6 +29,10 @@ struct Fragments {
     /// Built by walking every `moof` when the file has neither `sidx` nor `mfra`.
     walked: Option<Vec<Tfra>>,
     exhausted: bool,
+    /// Boxes passed since the last packet or seek.
+    passed: u32,
+    /// What the runs without rows may still claim, reading on from a seek.
+    allowance: RunAllowance,
 }
 
 /// Where the file keeps sample bytes: the payloads of `mdat` and `idat`, by
@@ -167,6 +171,8 @@ impl IsoBmff {
                     mfra: None,
                     walked: None,
                     exhausted: first_moof.is_none(),
+                    passed: 0,
+                    allowance: RunAllowance::new(file_len),
                 })
             } else {
                 None
@@ -292,6 +298,9 @@ impl Demux for IsoBmff {
     }
 
     fn read_packet(&mut self, source: &mut dyn Source) -> Result<Option<Packet>, Error> {
+        if let Some(fragments) = &mut self.fragments {
+            fragments.passed = 0;
+        }
         loop {
             if let Some((track_index, sample_index)) = self.next_loaded() {
                 return self.emit(source, track_index, sample_index);
@@ -325,6 +334,10 @@ impl Demux for IsoBmff {
             });
         }
         if self.fragments.is_some() && !self.span_contains(index, ticks) {
+            if let Some(fragments) = &mut self.fragments {
+                fragments.passed = 0;
+                fragments.allowance = RunAllowance::new(self.file_len);
+            }
             let saved = self.snapshot();
             if let Err(err) = self.land_fragment(source, index, ticks) {
                 self.restore(saved);
@@ -904,27 +917,26 @@ impl IsoBmff {
     }
 
     fn load_fragment(&mut self, source: &mut dyn Source, append: bool) -> Result<bool, Error> {
-        let Some(fragments) = &self.fragments else {
+        let Some(fragments) = &mut self.fragments else {
             return Ok(false);
         };
         let mut at = fragments.next;
-        if self.fragment_done() {
+        if fragments.exhausted {
             return Ok(false);
         }
         let moof = loop {
             let Some(header) = file_header(source, at, self.file_len)? else {
-                if let Some(fragments) = &mut self.fragments {
-                    fragments.exhausted = true;
-                }
+                fragments.exhausted = true;
                 return Ok(false);
             };
+            // One packet or seek may pass many boxes and empty fragments, but
+            // no more than a file may open with.
+            parse::count_box(&mut fragments.passed)?;
             if header.kind == *b"moof" {
                 break header;
             }
             if header.kind == *b"mfra" {
-                if let Some(fragments) = &mut self.fragments {
-                    fragments.exhausted = true;
-                }
+                fragments.exhausted = true;
                 return Ok(false);
             }
             at = header.end;
@@ -942,7 +954,7 @@ impl IsoBmff {
             moof.start,
             &fragments.trex,
             &next_dts,
-            &mut RunAllowance::new(self.file_len),
+            &mut fragments.allowance,
             &mut budget,
         )?;
         if append {

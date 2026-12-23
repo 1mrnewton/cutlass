@@ -1,5 +1,7 @@
 package com.scytheralpha.cutlass_android
 
+import android.system.Os
+import android.system.OsConstants
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -156,5 +158,62 @@ class FailedSaveTest {
         }
         compose.onNodeWithText("OK").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /**
+     * A pipe where a save writes its first file holds the write until the
+     * pipe is read, as a nearly full phone writes slowly, and then fails
+     * it: a pipe cannot be flushed to the disk.
+     */
+    private fun slowDisk(): File {
+        val main = File(project, "Timelines").listFiles()!!.single()
+        val pipe = File(main, ".draft_info.json.saving")
+        Os.mkfifo(pipe.path, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
+        return pipe
+    }
+
+    /** Let the held write go on; whether it was there to let go. */
+    private fun letGo(pipe: File): Boolean {
+        val read = CountDownLatch(1)
+        Thread {
+            runCatching { pipe.inputStream().use { it.readBytes() } }
+            read.countDown()
+        }.start()
+        return read.await(30, TimeUnit.SECONDS)
+    }
+
+    @Test
+    fun a_slow_save_holds_no_edit_and_fails_onto_the_project_list_when_the_screen_left() {
+        assertTrue(add())
+        val pipe = slowDisk()
+        assertTrue(add())
+        // The look at the save is out, and waits for the disk.
+        Thread.sleep(2_000)
+        assertNull(model.notice)
+        val answered = CountDownLatch(1)
+        compose.runOnUiThread { model.rust!!.send({ it.editor.durationUs() }) { answered.countDown() } }
+        val free = answered.await(10, TimeUnit.SECONDS)
+        compose.runOnUiThread { model.close() }
+        assertTrue("no save was being written", letGo(pipe))
+        doorIdle()
+        assertTrue("the editor waited for the disk", free)
+        compose.waitUntil("the lost save was not said", 10_000) { LostSave.untold }
+        assertNull("said in an editor that is gone", model.notice)
+    }
+
+    @Test
+    fun a_failed_save_answered_after_the_screen_left_is_said_on_the_project_list() {
+        fill()
+        assertTrue(add())
+        compose.runOnUiThread {
+            model.checkSave()
+            // Answered by now; its word waits behind this block, and so
+            // comes after the screen has left.
+            Thread.sleep(1_000)
+            model.close()
+        }
+        doorIdle()
+        compose.waitUntil("the lost save was not said", 10_000) { LostSave.untold }
+        assertNull("said in an editor that is gone", model.notice)
     }
 }

@@ -296,6 +296,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** The look at the disk after the last save, once the edits pause. */
     private var saveCheck: Job? = null
 
+    /** Who waits for a save to be written, off the road the edits take. */
+    private val saveWatch = SaveWatch()
+
     /**
      * After a save was asked for: say `failed`, which may be the one before
      * it, and ask how this one went once it has had time to be written.
@@ -306,11 +309,24 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         saveCheck?.cancel()
         saveCheck = scope.launch {
             delay(SAVE_CHECK_MS)
-            rust?.send({ it.editor.settle() }) { it.onFailure(::sayNotSaved) }
+            checkSave()
         }
     }
 
+    /**
+     * Ask how the saves so far went. The answer waits for a slow disk on
+     * [saveWatch]'s thread, so no seek, edit or frame waits with it.
+     */
+    internal fun checkSave() {
+        rust?.let { saveWatch.look(it.editor, ::sayNotSaved) }
+    }
+
+    /**
+     * Say a save that failed where it will be read: in the editor, or on
+     * the project list when the answer comes after the screen has left.
+     */
     private fun sayNotSaved(error: Throwable) {
+        if (closed) return LostSave.tell(error.rustError)
         Log.w("cutlass", "save: ${error.rustError.message}")
         say("Your last changes are not saved. Check that this phone has free space.")
     }
@@ -2200,6 +2216,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         EditorDoor.shared.leave {
             // A call still running then keeps the editor until it returns.
             road?.drained(DRAIN_SECONDS)
+            // A look still waiting for a slow save answers first: its
+            // answer finds the screen gone and goes to the project list.
+            saveWatch.drained(DRAIN_SECONDS)
             // No save comes after the last one to say that it failed.
             editor?.let { runCatching { it.settle() } }?.onFailure(LostSave::tell)
             editor?.close()

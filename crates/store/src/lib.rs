@@ -40,6 +40,7 @@ pub use bundle::{
     BUNDLE_EXTENSION, BUNDLE_FORMAT_VERSION, BundleInfo, export_template, install_bundle, is_bundle,
 };
 pub use cutlass_model::Draft;
+pub use cutlass_model::Protocol;
 pub use enhance::{EnhanceKey, enhanced_file, find_enhanced};
 pub use faces::{ClipFaces, FacesKey, load_faces, save_faces};
 pub use folder::{
@@ -66,7 +67,7 @@ pub use templates::{
     TemplateInside, TemplateSave, TemplateSummary, delete_template, list_templates,
     listed_template, save_as_template, save_as_template_with, template_inside, use_template,
 };
-pub use upgrade::{BUILD, Protocol, upgrade};
+pub use upgrade::{BUILD, upgrade};
 
 /// Why a folder could not be read or written.
 #[derive(Debug)]

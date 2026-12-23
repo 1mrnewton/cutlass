@@ -1033,6 +1033,43 @@ mod tests {
         assert_eq!(fs::read(root.join("draft_info.json")).unwrap(), bytes);
     }
 
+    /// A project saved by 0.9.1 after an assistant's set_inside holds a
+    /// compound clip's inside with no protocol, and it never opened
+    /// again. It opens, with the inside read at the project's protocol,
+    /// and the next save writes that down.
+    #[test]
+    fn a_saved_inside_with_no_protocol_opens_and_is_saved_with_the_projects() {
+        let temp = Temp::new();
+        let root = temp.path.join("project");
+        let mut inside = Draft::empty("inside");
+        inside.new_version.clear();
+        let mut draft = Draft::empty("D");
+        draft
+            .materials
+            .drafts
+            .push(cutlass_model::MaterialDraft::compound(
+                "nest".into(),
+                "Compound clip",
+                inside,
+            ));
+        Folder::new(draft).save(&root).unwrap();
+        let text = fs::read_to_string(root.join("draft_info.json")).unwrap();
+        assert!(
+            text.contains(r#""new_version":"""#),
+            "the file names a protocol"
+        );
+        let opened = open(&root).unwrap();
+        let nested = opened.folder.draft.materials.drafts[0]
+            .draft
+            .as_ref()
+            .unwrap();
+        assert_eq!(nested.new_version, "189.0.0");
+        opened.folder.save(&root).unwrap();
+        let text = fs::read_to_string(root.join("draft_info.json")).unwrap();
+        assert!(!text.contains(r#""new_version":"""#));
+        assert!(open(&root).is_ok());
+    }
+
     #[test]
     fn a_missing_or_truncated_draft_fails_closed() {
         let temp = Temp::new();

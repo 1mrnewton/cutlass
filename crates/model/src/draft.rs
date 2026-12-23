@@ -274,7 +274,7 @@ impl Draft {
         Self {
             id: id.into(),
             version: 360_000,
-            new_version: "189.0.0".to_owned(),
+            new_version: crate::Protocol::BUILD.to_string(),
             name: String::new(),
             duration: Micros(0),
             create_time: 0,

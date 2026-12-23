@@ -31,6 +31,7 @@ mod materials;
 mod matte;
 mod meta;
 mod paint;
+mod protocol;
 mod relationship;
 mod search;
 mod segment;
@@ -116,6 +117,7 @@ pub use materials::{
 pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, matte_sources};
 pub use meta::MetaType;
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
+pub use protocol::{Protocol, ProtocolError};
 pub use relationship::{LinkPair, Relationship};
 pub use search::{Rank, Search, Words};
 pub use segment::{

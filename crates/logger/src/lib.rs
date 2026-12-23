@@ -371,7 +371,7 @@ fn record_panic(info: &std::panic::PanicHookInfo<'_>) {
     );
     let current = thread::current();
     let name = current.name().unwrap_or("unnamed");
-    let backtrace = std::backtrace::Backtrace::force_capture();
+    let backtrace = panic_trace(&std::backtrace::Backtrace::force_capture(), TRACE_ADDRESSES);
     let line = format_line(
         Level::Error,
         "panic",
@@ -393,6 +393,32 @@ fn record_panic(info: &std::panic::PanicHookInfo<'_>) {
 }
 
 const PANIC_LOCK_TRIES: u32 = 200;
+
+/// Whether a panic's frames are written with their addresses. An Android
+/// release has the names taken out of its library, so a frame in our own
+/// code is only `<unknown>` there, and the address is what is left to find
+/// its name with, from the symbols kept with the release.
+const TRACE_ADDRESSES: bool = cfg!(target_os = "android");
+
+/// The words that come before [`panic_mark`]'s address in a panic record.
+const MARK_WORDS: &str = "addresses are beside cutlass_logger::panic_mark at ";
+
+/// A function with a known name, whose address goes into a panic record.
+/// The library is loaded at another address on every run: a frame's
+/// distance from this function is the same in all of them, and in the copy
+/// of the library that has its names.
+#[inline(never)]
+fn panic_mark() {}
+
+/// `backtrace` in words. With `addresses`, each frame has its address, and
+/// the first line has [`panic_mark`]'s for them to be measured from.
+fn panic_trace(backtrace: &std::backtrace::Backtrace, addresses: bool) -> String {
+    if !addresses {
+        return backtrace.to_string();
+    }
+    let mark: fn() = panic_mark;
+    format!("{MARK_WORDS}{:#x}\n{backtrace:#}", mark as usize)
+}
 
 fn write_line(guard: &mut Option<Logger>, line: &str) {
     let Some(logger) = guard.as_mut() else {
@@ -783,10 +809,10 @@ mod tests {
     use std::sync::{Mutex, MutexGuard};
 
     use super::{
-        DEFAULT_LEVEL, FILE_NAME, InitError, Level, MAX_FILE_BYTES, MAX_MESSAGE_BYTES,
+        DEFAULT_LEVEL, FILE_NAME, InitError, Level, MARK_WORDS, MAX_FILE_BYTES, MAX_MESSAGE_BYTES,
         PREVIOUS_NAME, ParseLevelError, console_bytes, console_enabled, console_kind, directory,
-        enabled, export, init, init_capture, installed_max_bytes, level, level_from_env, record,
-        reset, set_level,
+        enabled, export, init, init_capture, installed_max_bytes, level, level_from_env,
+        panic_mark, panic_trace, record, reset, set_level,
     };
 
     struct Temp {
@@ -1257,5 +1283,36 @@ mod tests {
         }
         text.push_str(&fs::read_to_string(directory.join(FILE_NAME)).unwrap());
         text
+    }
+
+    /// A build without names logs `<unknown>` for our own frames; with the
+    /// addresses and the mark, the names can be found afterwards.
+    #[test]
+    fn a_panic_trace_with_addresses_can_be_measured_from_the_mark() {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        assert_eq!(panic_trace(&backtrace, false), backtrace.to_string());
+
+        let text = panic_trace(&backtrace, true);
+        let hex = |word: &str| usize::from_str_radix(word.trim_start_matches("0x"), 16).ok();
+        let first = text.lines().next().unwrap_or_default();
+        let mark: fn() = panic_mark;
+        assert_eq!(
+            first.strip_prefix(MARK_WORDS).and_then(hex),
+            Some(mark as usize),
+            "{text}"
+        );
+        // A frame's line is its number, its address, then its name.
+        let frames: Vec<usize> = text
+            .lines()
+            .filter_map(|line| {
+                let (number, rest) = line.trim_start().split_once(": ")?;
+                number.parse::<u32>().ok()?;
+                hex(rest.trim_start().split(' ').next()?)
+            })
+            .collect();
+        assert!(frames.len() >= 3, "{text}");
+        // This test's own frame is in the program the mark is in.
+        let near = |frame: &usize| frame.abs_diff(mark as usize) < 1 << 30;
+        assert!(frames.iter().any(near), "{text}");
     }
 }

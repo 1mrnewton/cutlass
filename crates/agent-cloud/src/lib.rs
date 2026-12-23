@@ -36,42 +36,25 @@ pub fn key(file: &Path, provider: &str) -> String {
 /// Keep `key` for `provider` in `file`, or forget it when it is empty. The
 /// file is readable by this user only.
 pub fn set_key(file: &Path, provider: &str, key: &str) -> Result<(), String> {
-    let mut keys = std::fs::read_to_string(file)
-        .ok()
-        .and_then(|text| {
-            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).ok()
-        })
-        .unwrap_or_default();
+    let failed = |error: std::io::Error| format!("the key was not saved: {error}");
+    // Keys that cannot be read now are not taken for none and written over.
+    let mut keys = match std::fs::read_to_string(file) {
+        Ok(text) => serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text)
+            .unwrap_or_default(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(error) => return Err(failed(error)),
+    };
     if key.trim().is_empty() {
         keys.remove(provider);
     } else {
         keys.insert(provider.to_owned(), key.trim().into());
     }
-    let failed = |error: std::io::Error| format!("the key was not saved: {error}");
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(failed)?;
     }
     let text = serde_json::Value::Object(keys).to_string();
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(file)
-            .map_err(failed)?;
-        // A file made before keeps its mode; narrow it too.
-        out.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(failed)?;
-        out.write_all(text.as_bytes()).map_err(failed)
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(file, text).map_err(failed)
-    }
+    // In one step, so a full disk or a crash loses no key.
+    cutlass_files::replace_private(file, text.as_bytes()).map_err(failed)
 }
 
 /// HTTPS posts to one service with its headers, the key among them.
@@ -223,7 +206,12 @@ mod tests {
             let mode = std::fs::metadata(&file).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        // The file is replaced, never written over, so a full disk cannot
+        // cut it short: a second name still has the keys from before.
+        let old = dir.join("old");
+        std::fs::hard_link(&file, &old).unwrap();
         set_key(&file, "claude", "").unwrap();
+        assert_eq!(key(&old, "claude"), "sk-test");
         assert_eq!(key(&file, "claude"), "");
         assert_eq!(key(&file, "openai"), "sk-other");
         let _ = std::fs::remove_dir_all(&dir);

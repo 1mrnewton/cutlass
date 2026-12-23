@@ -1618,7 +1618,9 @@ impl Shell {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(failed)?;
         }
-        std::fs::write(path, cutlass_editor::write_grades(&self.saved_grades)).map_err(failed)
+        // In one step, so a full disk leaves the presets as they were.
+        cutlass_files::replace(path, &cutlass_editor::write_grades(&self.saved_grades))
+            .map_err(failed)
     }
 
     /// Keep the assistant's notes at `path` from now on.
@@ -1691,7 +1693,7 @@ impl Shell {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(failed)?;
         }
-        std::fs::write(path, notes).map_err(failed)
+        cutlass_files::replace(path, notes.as_bytes()).map_err(failed)
     }
 
     /// The looks saved with "Save as preset", oldest first.
@@ -20168,8 +20170,14 @@ mod tests {
         let (c, _) = super::placed(draft, &SegmentId::new("c")).unwrap();
         assert!((segment_adjust(draft, c).get(AdjustKey::Contrast) - 0.5).abs() < 1e-6);
         assert!(other.set_grade_preset(3).is_err());
+        // The file is replaced, never written over, so a full disk cannot
+        // cut it short: a second name still has the preset.
+        let old = temp.path.join("old");
+        std::fs::hard_link(&file, &old).unwrap();
         other.delete_grade_preset(0).unwrap();
         let mut again = shell();
+        again.keep_grades_file(old);
+        assert_eq!(again.saved_grades().len(), 1);
         again.keep_grades_file(file);
         assert!(again.saved_grades().is_empty());
     }

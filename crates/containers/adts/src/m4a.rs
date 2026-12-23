@@ -19,6 +19,7 @@ const MAX_SAMPLES: usize = 100_000;
 
 pub struct Mp4Demuxer {
     buf: Vec<u8>,
+    seen: Seen,
     ready: VecDeque<Packet>,
     streams: Vec<StreamInfo>,
     parsed: bool,
@@ -36,6 +37,7 @@ impl Mp4Demuxer {
     pub fn new() -> Self {
         Self {
             buf: Vec::new(),
+            seen: Seen::default(),
             ready: VecDeque::new(),
             streams: Vec::new(),
             parsed: false,
@@ -73,7 +75,7 @@ impl Mp4Demuxer {
         if self.parsed {
             return Ok(());
         }
-        if !complete_movie(&self.buf, self.ended)? {
+        if !self.seen.complete_movie(&self.buf, self.ended)? {
             return Ok(());
         }
         let movie = parse_movie(&self.buf)?;
@@ -623,38 +625,36 @@ fn fit_u32(value: u64) -> Result<u32, CodecError> {
     u32::try_from(value).map_err(|_| CodecError::Limit { what: "duration" })
 }
 
-fn complete_movie(data: &[u8], ended: bool) -> Result<bool, CodecError> {
-    let mut offset = 0;
-    let mut moov = false;
-    let mut mdat = false;
-    while offset + 8 <= data.len() {
-        let header = read_box_size(data, offset)?;
-        let Some((size, header_len)) = header else {
-            return Ok(false);
-        };
-        if offset + size > data.len() {
-            return Ok(false);
+/// The whole boxes at the top of the file so far. Each push goes on from the
+/// last of them, so a file of small boxes is not walked again for every one.
+#[derive(Default)]
+struct Seen {
+    offset: usize,
+    moov: bool,
+    mdat: bool,
+}
+
+impl Seen {
+    /// Whether `data`, which only grows between calls, ends with a whole box
+    /// and holds a movie and its samples.
+    fn complete_movie(&mut self, data: &[u8], ended: bool) -> Result<bool, CodecError> {
+        while self.offset + 8 <= data.len() {
+            let Some((size, _)) = read_box_size(data, self.offset)? else {
+                return Ok(false);
+            };
+            if self.offset + size > data.len() || (size32_is_end(data, self.offset) && !ended) {
+                return Ok(false);
+            }
+            match &data[self.offset + 4..self.offset + 8] {
+                b"moof" => return Err(CodecError::Unsupported { what: "fragment" }),
+                b"moov" => self.moov = true,
+                b"mdat" => self.mdat = true,
+                _ => {}
+            }
+            self.offset += size;
         }
-        let kind = &data[offset + 4..offset + 8];
-        if size32_is_end(data, offset) && !ended {
-            return Ok(false);
-        }
-        if kind == b"moof" {
-            return Err(CodecError::Unsupported { what: "fragment" });
-        }
-        if kind == b"moov" {
-            moov = true;
-        }
-        if kind == b"mdat" {
-            mdat = true;
-        }
-        offset += size;
-        let _ = header_len;
+        Ok(self.offset == data.len() && self.moov && self.mdat)
     }
-    if offset < data.len() && data.len() - offset < 8 {
-        return Ok(false);
-    }
-    Ok(moov && mdat)
 }
 
 fn size32_is_end(data: &[u8], offset: usize) -> bool {
@@ -796,6 +796,13 @@ fn parse_trak(file: &[u8], trak: &[u8], movie_scale: u32) -> Result<Movie, Codec
                 } else if media.kind == *b"hdlr" {
                     handler = hdlr_type(media.payload)?;
                 } else if media.kind == *b"minf" {
+                    // Each one copies its samples out of the file.
+                    if sample.is_some() {
+                        return Err(CodecError::Malformed {
+                            at_bit: 0,
+                            what: "second sample table",
+                        });
+                    }
                     sample = Some(parse_minf(file, media.payload)?);
                 }
             }
@@ -1023,31 +1030,37 @@ fn parse_minf(file: &[u8], minf: &[u8]) -> Result<SampleTable, CodecError> {
 
 fn parse_stbl(file: &[u8], stbl: &[u8]) -> Result<SampleTable, CodecError> {
     let mut entry = None;
-    let mut durations = Vec::new();
-    let mut sizes = Vec::new();
-    let mut chunks = Vec::new();
-    let mut offsets = Vec::new();
+    let mut durations = None;
+    let mut sizes = None;
+    let mut chunks = None;
+    let mut offsets = None;
+    // The last table of a kind is the one that counts. Only that one is
+    // read, as a table of a few bytes can name 100,000 samples.
     for child in children(stbl, 0)? {
-        if child.kind == *b"stsd" {
-            entry = Some(parse_stsd(child.payload)?);
-        } else if child.kind == *b"stts" {
-            durations = parse_stts(child.payload)?;
-        } else if child.kind == *b"stsz" {
-            sizes = parse_stsz(child.payload)?;
-        } else if child.kind == *b"stsc" {
-            chunks = parse_stsc(child.payload)?;
-        } else if child.kind == *b"stco" {
-            offsets = parse_offsets(child.payload, false)?;
-        } else if child.kind == *b"co64" {
-            offsets = parse_offsets(child.payload, true)?;
+        match &child.kind {
+            b"stsd" => entry = Some(child.payload),
+            b"stts" => durations = Some(child.payload),
+            b"stsz" => sizes = Some(child.payload),
+            b"stsc" => chunks = Some(child.payload),
+            b"stco" => offsets = Some((child.payload, false)),
+            b"co64" => offsets = Some((child.payload, true)),
+            _ => {}
         }
     }
-    let Some((asc, layout, bitrate)) = entry else {
+    let Some(entry) = entry else {
         return Err(CodecError::Malformed {
             at_bit: 0,
             what: "stsd",
         });
     };
+    let (asc, layout, bitrate) = parse_stsd(entry)?;
+    let durations = durations.map(parse_stts).transpose()?.unwrap_or_default();
+    let sizes = sizes.map(parse_stsz).transpose()?.unwrap_or_default();
+    let chunks = chunks.map(parse_stsc).transpose()?.unwrap_or_default();
+    let offsets = offsets
+        .map(|(payload, wide)| parse_offsets(payload, wide))
+        .transpose()?
+        .unwrap_or_default();
     if sizes.len() > MAX_SAMPLES {
         return Err(CodecError::Limit { what: "samples" });
     }
@@ -1093,8 +1106,14 @@ fn assemble(
     }
     let mut samples = Vec::with_capacity(sizes.len());
     let mut index = 0usize;
-    for (chunk_index, chunk_offset) in offsets.iter().enumerate() {
-        let per = samples_in_chunk(chunks, u32::try_from(chunk_index).unwrap_or(0) + 1)?;
+    // Samples lie one after another, so all of them fit in the file once.
+    let mut room = file.len();
+    let mut runs = ChunkRuns::new(chunks)?;
+    for (chunk, chunk_offset) in (1u32..).zip(offsets) {
+        if index == sizes.len() {
+            break;
+        }
+        let per = runs.samples_in(chunk)?;
         let mut cursor = *chunk_offset;
         for _ in 0..per {
             if index >= sizes.len() {
@@ -1111,6 +1130,9 @@ fn assemble(
                     what: "mdat",
                 });
             }
+            room = room
+                .checked_sub(size)
+                .ok_or(CodecError::Limit { what: "samples" })?;
             let data = file[start..end].to_vec();
             if looks_like_adts(&data) {
                 return Err(CodecError::Malformed {
@@ -1135,19 +1157,37 @@ fn assemble(
     Ok(samples)
 }
 
-fn samples_in_chunk(chunks: &[(u32, u32)], chunk: u32) -> Result<u32, CodecError> {
-    let mut per = 0u32;
-    let mut found = false;
-    for (first, count) in chunks {
-        if *first <= chunk {
-            per = *count;
-            found = true;
+/// The `stsc` runs, read once from front to back as the chunks go by.
+struct ChunkRuns<'a> {
+    rest: &'a [(u32, u32)],
+    per: Option<u32>,
+}
+
+impl<'a> ChunkRuns<'a> {
+    /// Refuses runs whose first chunks do not go up.
+    fn new(runs: &'a [(u32, u32)]) -> Result<Self, CodecError> {
+        if runs.is_sorted_by(|one, next| one.0 < next.0) {
+            Ok(Self {
+                rest: runs,
+                per: None,
+            })
+        } else {
+            Err(CodecError::Malformed {
+                at_bit: 0,
+                what: "chunk",
+            })
         }
     }
-    if found {
-        Ok(per)
-    } else {
-        Err(CodecError::Malformed {
+
+    /// Samples in `chunk`, counted from 1 and not below the one asked last.
+    fn samples_in(&mut self, chunk: u32) -> Result<u32, CodecError> {
+        while let Some(((first, per), rest)) = self.rest.split_first()
+            && *first <= chunk
+        {
+            self.per = Some(*per);
+            self.rest = rest;
+        }
+        self.per.ok_or(CodecError::Malformed {
             at_bit: 0,
             what: "chunk",
         })
@@ -1557,6 +1597,144 @@ mod tests {
                 Err(CodecError::Limit { what: "file" }),
                 "{size:#x}"
             );
+        }
+    }
+
+    /// A movie of one sound track with these sample tables, and `mdat` bytes
+    /// after it.
+    fn movie(tables: &[Vec<u8>], minfs: usize, mdat: &[u8]) -> Vec<u8> {
+        let words = |values: &[u32]| -> Vec<u8> {
+            values
+                .iter()
+                .flat_map(|value| value.to_be_bytes())
+                .collect()
+        };
+        let mp4a = super::audio_entry(48_000, 1, 0, &[0x11, 0x88]).unwrap();
+        let mut stbl = full_bytes(b"stsd", &[words(&[1]), mp4a].concat());
+        stbl.extend(tables.concat());
+        let minf = box_bytes(b"minf", &box_bytes(b"stbl", &stbl));
+        let mut hdlr = vec![0u8; 4];
+        hdlr.extend(b"soun");
+        hdlr.extend([0u8; 13]);
+        let mut mdia = full_bytes(b"mdhd", &words(&[0, 0, 48_000, 0, 0]));
+        mdia.extend(full_bytes(b"hdlr", &hdlr));
+        mdia.extend(minf.repeat(minfs));
+        let mvhd = full_bytes(b"mvhd", &words(&[0, 0, 48_000, 0]));
+        let trak = box_bytes(b"trak", &box_bytes(b"mdia", &mdia));
+        let mut file = box_bytes(b"moov", &[mvhd, trak].concat());
+        file.extend(box_bytes(b"mdat", mdat));
+        file
+    }
+
+    /// A table of `rows`, with the row count in front.
+    fn table(kind: &[u8; 4], rows: &[u32], width: usize) -> Vec<u8> {
+        let count = u32::try_from(rows.len() / width).unwrap();
+        let body: Vec<u8> = std::iter::once(&count)
+            .chain(rows)
+            .flat_map(|value| value.to_be_bytes())
+            .collect();
+        full_bytes(kind, &body)
+    }
+
+    fn uniform_sizes(size: u32, count: u32) -> Vec<u8> {
+        full_bytes(b"stsz", &[size.to_be_bytes(), count.to_be_bytes()].concat())
+    }
+
+    #[test]
+    fn samples_that_overlap_do_not_copy_the_file_over_and_over() {
+        // 100,000 samples of 100,000 bytes, each at the start of the file.
+        let tables = [
+            table(b"stts", &[100_000, 1024], 2),
+            uniform_sizes(100_000, 100_000),
+            table(b"stsc", &[1, 1, 1], 3),
+            table(b"stco", &vec![0; 100_000], 1),
+        ];
+        let file = movie(&tables, 1, &[0; 100_000]);
+        assert_eq!(
+            Mp4Demuxer::new().push_bytes(&file),
+            Err(CodecError::Limit { what: "samples" })
+        );
+    }
+
+    #[test]
+    fn long_chunk_tables_are_walked_once() {
+        // Trying every run for every chunk would take 40 billion steps.
+        let runs: Vec<u32> = (1..=200_000).flat_map(|first| [first, 0, 1]).collect();
+        let tables = [
+            table(b"stts", &[1, 1024], 2),
+            uniform_sizes(4, 1),
+            table(b"stsc", &runs, 3),
+            table(b"stco", &vec![0; 200_000], 1),
+        ];
+        let (send, receive) = std::sync::mpsc::channel();
+        let file = movie(&tables, 1, &[0; 8]);
+        std::thread::spawn(move || send.send(Mp4Demuxer::new().push_bytes(&file)));
+        assert_eq!(
+            receive.recv_timeout(std::time::Duration::from_secs(20)),
+            Ok(Err(CodecError::Malformed {
+                at_bit: 0,
+                what: "chunk"
+            }))
+        );
+    }
+
+    #[test]
+    fn runs_of_chunks_give_each_chunk_its_samples() {
+        // Two chunks of two samples, then one of one.
+        let mdat = [1, 2, 3, 4, 5];
+        let tables = |at: u32| {
+            [
+                table(b"stts", &[5, 1024], 2),
+                uniform_sizes(1, 5),
+                table(b"stsc", &[1, 2, 1, 3, 1, 1], 3),
+                table(b"stco", &[at + 3, at, at + 2], 1),
+            ]
+        };
+        let at = movie(&tables(0), 1, &mdat).len() - mdat.len();
+        let at = u32::try_from(at).unwrap();
+        let mut demux = open(&movie(&tables(at), 1, &mdat));
+        let mut read = Vec::new();
+        while let Some(packet) = demux.next_packet().unwrap() {
+            read.extend(packet.data);
+        }
+        assert_eq!(read, [4, 5, 1, 2, 3]);
+        let mut backwards = tables(at);
+        backwards[2] = table(b"stsc", &[3, 1, 1, 1, 2, 1], 3);
+        assert!(
+            Mp4Demuxer::new()
+                .push_bytes(&movie(&backwards, 1, &mdat))
+                .is_err()
+        );
+        // One track has one sample table.
+        assert!(
+            Mp4Demuxer::new()
+                .push_bytes(&movie(&tables(at), 2, &mdat))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_file_pushed_a_byte_at_a_time_is_the_same_movie() {
+        let mut mux = Mp4Muxer::new();
+        mux.add_stream(params()).unwrap();
+        mux.write_packet(&Packet::audio(vec![1, 2, 3, 4], 0, 1024, 48_000))
+            .unwrap();
+        let mut file = mux.finish().unwrap();
+        // 2,000 empty boxes after the sound.
+        file.extend(box_bytes(b"free", &[]).repeat(2_000));
+        let mut demux = Mp4Demuxer::new();
+        for byte in &file {
+            demux.push_bytes(&[*byte]).unwrap();
+        }
+        demux.finish_bytes().unwrap();
+        assert_eq!(demux.next_packet().unwrap().unwrap().data, vec![1, 2, 3, 4]);
+        assert!(demux.next_packet().unwrap().is_none());
+        // A tail of small boxes with no movie is walked once.
+        let mut demux = Mp4Demuxer::new();
+        let boxes = box_bytes(b"free", &[]).repeat(4);
+        for push in 1..=1_000 {
+            demux.push_bytes(&boxes).unwrap();
+            assert_eq!(demux.seen.offset, push * boxes.len());
         }
     }
 

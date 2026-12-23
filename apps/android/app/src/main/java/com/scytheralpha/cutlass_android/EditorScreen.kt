@@ -369,16 +369,18 @@ private fun EditorScreenLaidOut(project: ProjectSummary, home: () -> Unit) {
                         panel = Panel.Text(null)
                     },
                 )
-                Bottom(
-                    model = model,
-                    panel = panel,
-                    setPanel = { panel = it },
-                    openBar = openBar,
-                    setOpenBar = { openBar = it },
-                    clipBar = clipBar,
-                    setClipBar = { clipBar = it },
-                    pick = pick,
-                )
+                CompositionLocalProvider(LocalPanelsCovered provides (exporting || fullScreen || covering)) {
+                    Bottom(
+                        model = model,
+                        panel = panel,
+                        setPanel = { panel = it },
+                        openBar = openBar,
+                        setOpenBar = { openBar = it },
+                        clipBar = clipBar,
+                        setClipBar = { clipBar = it },
+                        pick = pick,
+                    )
+                }
             }
             if (sideways) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {

@@ -158,7 +158,7 @@ pub fn effect_target(draft: &Draft, clip: &SegmentId) -> Option<(Micros, Micros)
 
 /// The clips an effect can run over: pictures, stickers and texts that last.
 fn effect_clips(draft: &Draft) -> impl Iterator<Item = &Segment> {
-    draft
+    let clips = draft
         .tracks
         .iter()
         .filter(|track| {
@@ -168,7 +168,10 @@ fn effect_clips(draft: &Draft) -> impl Iterator<Item = &Segment> {
             )
         })
         .flat_map(|track| &track.segments)
-        .filter(|segment| segment.target.duration.0 > 0)
+        .filter(|segment| segment.target.duration.0 > 0);
+    #[cfg(test)]
+    let clips = clips.inspect(|_| tests::LOOKED_AT.set(tests::LOOKED_AT.get() + 1));
+    clips
 }
 
 /// The effect row a clip-long effect over `clip` goes on: the first one
@@ -214,7 +217,7 @@ pub fn carries_clip_effects(draft: &Draft, track: &Track) -> bool {
     let bound: Option<HashSet<SegmentId>> =
         track.segments.iter().map(Segment::bound_clip).collect();
     // One pass over the clips, however many effects the row holds: the rows
-    // are worked out again on every move of a held clip.
+    // are worked out again after every edit.
     bound.is_some_and(|mut clips| {
         effect_clips(draft).any(|segment| {
             clips.remove(&segment.id);
@@ -368,10 +371,17 @@ mod filter_tests {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use cutlass_model::{Segment, TimeRange};
     use cutlass_session::Session;
 
     use super::*;
+
+    thread_local! {
+        /// How many clips `effect_clips` has given on this thread.
+        pub(super) static LOOKED_AT: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn draft() -> Draft {
         let mut draft = Draft::empty("D");
@@ -617,6 +627,27 @@ mod tests {
             crate::append_placement(&only_riding, TrackType::Effect).lane,
             crate::AppendLane::New(TrackType::Effect)
         );
+    }
+
+    /// A search for each effect's clip looks at half a million here.
+    #[test]
+    fn the_rows_look_at_each_clip_once_however_many_effects_ride_on_them() {
+        const CLIPS: usize = 1_000;
+        let mut draft = Draft::empty("D");
+        let mut effects = Track::main("effects");
+        effects.kind = TrackType::Effect;
+        for index in 0..CLIPS {
+            let span = TimeRange::new(i64::try_from(index).unwrap() * 10, 10);
+            let clip = Segment::new(format!("clip-{index}").as_str(), "m", span.clone());
+            let mut effect = Segment::new(format!("effect-{index}").as_str(), "look", span);
+            effect.bind_to(Some(&clip.id));
+            draft.tracks[0].segments.push(clip);
+            effects.segments.push(effect);
+        }
+        draft.tracks.push(effects);
+        LOOKED_AT.set(0);
+        assert_eq!(crate::lanes(&draft).len(), 1, "main alone has a row");
+        assert_eq!(LOOKED_AT.get(), CLIPS);
     }
 
     #[test]

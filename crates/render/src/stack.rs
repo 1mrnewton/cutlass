@@ -57,6 +57,7 @@ pub(crate) fn alpha_view(
             size: (width, height),
             format: wgpu::TextureFormat::R8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            samples: 1,
         },
     );
     queue.write_texture(

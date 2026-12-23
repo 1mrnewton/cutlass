@@ -318,6 +318,7 @@ fn scratch(
             size,
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            samples: 1,
         },
     )
     .1

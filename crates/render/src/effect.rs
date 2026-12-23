@@ -1356,6 +1356,7 @@ impl Effects {
                     format: LIGHT_FORMAT,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
+                    samples: 1,
                 },
             )
             .1

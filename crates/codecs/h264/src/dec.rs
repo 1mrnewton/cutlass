@@ -1462,9 +1462,16 @@ fn decode_au<S: Sample>(
 ) -> Result<Vec<Frame<S>>, CodecError> {
     // A picture goes to another thread only when the unit holds nothing
     // but plain slices; the first slice's headers then have the last word.
+    // A picture in more slices than `SLICES_HELD` stays here, where each is
+    // decoded, or refused, as it is read.
     let plain = nals
         .iter()
-        .all(|nal| !matches!(nal.kind, 2 | 3 | 4 | 14 | 15 | 16 | 20 | 21));
+        .all(|nal| !matches!(nal.kind, 2 | 3 | 4 | 14 | 15 | 16 | 20 | 21))
+        && nals
+            .iter()
+            .filter(|nal| matches!(nal.kind, 1 | 5))
+            .nth(SLICES_HELD)
+            .is_none();
     let mut plan = (pool.is_some() && plain).then(RowPlan::default);
     if plan.is_none() {
         settle(dpb)?;
@@ -5429,6 +5436,13 @@ struct SliceJob {
     cabac_init: Option<usize>,
 }
 
+/// The most slices of one picture held for another thread. Each holds its
+/// own copy of its data, parameter sets and weights, about 8 KB, while a
+/// slice in the file can be 7 bytes: a million of them held gigabytes. A
+/// picture 8192 rows high with four slices to a row of macroblocks has
+/// twice this many, and real ones a few to a few hundred.
+const SLICES_HELD: usize = 1024;
+
 /// The slices of the access unit being read, when its picture will be
 /// decoded on another thread.
 #[derive(Default)]
@@ -6229,6 +6243,72 @@ mod tests {
             assert_eq!(left.len(), 16);
         }
         assert!(super::next_stamp() - before < 400_000);
+    }
+
+    /// A P slice of `run` skipped macroblocks from `first`.
+    fn tiny_skips(sets: &TinySets, frame_num: u32, first: u32, run: u32) -> Vec<u8> {
+        let mut bits = Pack::new();
+        bits.ue(first);
+        bits.ue(5);
+        bits.ue(0);
+        bits.u(4, frame_num);
+        bits.bit(false);
+        bits.bit(false);
+        tiny_tail(&mut bits, true, false);
+        bits.ue(run);
+        bits.bit(true);
+        assert_eq!(sets.order_type, 2);
+        crate::nal::annex_b_nal(1, 1, &bits.finish())
+    }
+
+    /// With threads, every slice of a packet was copied and held before any
+    /// was checked: a million copies of one 7-byte slice held 7.9 GB, and
+    /// the call that brought them succeeded.
+    #[test]
+    fn a_picture_in_very_many_slices_is_not_held_for_another_thread() {
+        let sets = TinySets {
+            mbs_wide: 64,
+            mbs_high: 32,
+            ..TinySets::default()
+        };
+        let packet = |data: Vec<u8>, pts| Packet::video(data, pts, 1, 30, false);
+        for threads in [1, 4] {
+            let mut decoder = tiny_decoder(&sets).with_threads(threads);
+            let copies = tiny_skips(&sets, 1, 0, 1).repeat(super::SLICES_HELD + 1);
+            let refused = decoder.push(&packet(copies, 1));
+            assert!(
+                matches!(
+                    refused,
+                    Err(CodecError::Malformed {
+                        what: "first macroblock",
+                        ..
+                    })
+                ),
+                "{threads} threads: {:?}",
+                refused.map(|shown| shown.len())
+            );
+            // A real picture in as many decodes, between ones that do go
+            // to the threads.
+            let mut shown = Vec::new();
+            for frame_num in 1..4 {
+                let data = if frame_num == 2 {
+                    (0..64 * 32)
+                        .flat_map(|first| tiny_skips(&sets, frame_num, first, 1))
+                        .collect()
+                } else {
+                    tiny_skips(&sets, frame_num, 0, 64 * 32)
+                };
+                shown.extend(decoder.push(&packet(data, i64::from(frame_num))).unwrap());
+            }
+            shown.extend(decoder.drain().unwrap());
+            let order: Vec<i64> = shown.iter().map(|frame| frame.pts).collect();
+            assert!(order.ends_with(&[1, 2, 3]), "{order:?}");
+            assert!(
+                shown
+                    .iter()
+                    .all(|frame| frame.picture.y().iter().all(|&sample| sample == 128))
+            );
+        }
     }
 
     #[test]

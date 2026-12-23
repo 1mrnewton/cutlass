@@ -85,7 +85,7 @@ pub use matte::{
     MissingMatte, made_matte, matte_ask, matte_ask_with, missing_mattes, subject_ask,
     subject_matting,
 };
-pub use media::OpenClips;
+pub use media::{FailedOpen, OpenClips};
 pub use nested::{Missing, NestedClip, nested_clips};
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
 pub use relight::{RELIGHT_MODEL, RelightAsk, missing_depths, relight_ask};

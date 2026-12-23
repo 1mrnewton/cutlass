@@ -27,7 +27,68 @@ pub(super) fn shown_cost(picture: u64, t35: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::obu::{
+        FrameHeader, HeaderContext, OBU_FRAME, RefHeaderState, SequenceHeader, parse_frame_header,
+        parse_sequence_header, split_obus,
+    };
+    use super::super::Av1Core;
     use super::{SHOWN_LEAST, picture_bytes, shown_cost};
+    use crate::enc::bitwriter::write_obu;
+    use crate::enc::obu_write::write_frame_header;
+
+    /// A shown 64x64 key frame of the fixtures: its unit, its sequence
+    /// header, its frame header and its tile group.
+    fn key_frame() -> (Vec<u8>, SequenceHeader, FrameHeader, Vec<u8>) {
+        let unit = include_bytes!("../../../fixtures/warp_0.obu").to_vec();
+        let mut seq = SequenceHeader::default();
+        for obu in split_obus(&unit).expect("unit") {
+            if obu.obu_type == 1 {
+                seq = parse_sequence_header(obu.payload).expect("sequence header");
+                seq.choose_operating_point(0).expect("operating point");
+            } else if obu.obu_type == OBU_FRAME {
+                let refs: [RefHeaderState; 8] = Default::default();
+                let ctx = HeaderContext {
+                    seq: &seq,
+                    refs: &refs,
+                    temporal_id: 0,
+                    spatial_id: 0,
+                };
+                let hdr = parse_frame_header(obu.payload, &ctx).expect("frame header");
+                let tiles = obu.payload[hdr.header_bytes..].to_vec();
+                return (unit, seq, hdr, tiles);
+            }
+        }
+        panic!("no frame");
+    }
+
+    #[test]
+    fn a_unit_of_hidden_frames_reuses_their_pictures() {
+        let (mut unit, seq, mut hdr, tiles) = key_frame();
+        hdr.show_frame = false;
+        hdr.showable_frame = true;
+        hdr.refresh_frame_flags = 1;
+        let refs: [RefHeaderState; 8] = Default::default();
+        let ctx = HeaderContext {
+            seq: &seq,
+            refs: &refs,
+            temporal_id: 0,
+            spatial_id: 0,
+        };
+        let mut frame = write_frame_header(&hdr, &ctx, &Default::default());
+        frame.extend(&tiles);
+        for _ in 0..40 {
+            write_obu(&mut unit, OBU_FRAME, 0, 0, false, &frame);
+        }
+        let mut core = Av1Core::new();
+        core.threads = 1;
+        let shown = core.decode(&unit).expect("unit");
+        assert_eq!(shown.len(), 1);
+        assert!(core.slots[0].is_some());
+        // Each hidden frame replaces the last, whose picture nothing else
+        // holds.
+        let held = core.outstanding.len();
+        assert!(held <= 1, "{held} pictures held");
+    }
 
     #[test]
     fn a_picture_counts_the_samples_of_all_its_planes() {

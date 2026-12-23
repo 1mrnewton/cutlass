@@ -932,7 +932,7 @@ pub struct Av1Core {
     /// What the frames the current call has shown count for (see
     /// [`budget::shown_cost`]).
     unit_shown: u64,
-    /// Frames started by the current call.
+    /// Frames started by the current call that are decoding or failed.
     unit_jobs: Vec<Arc<FrameJob>>,
     /// Largest picture (upscaled width x height) accepted; larger is `Limit`.
     /// The default is the largest picture any AV1 level allows.
@@ -1590,6 +1590,9 @@ impl Av1Core {
         } else {
             launch(&mut self.px16, t, inline)?;
         }
+        // Only a failed one is still asked about once it is done: the
+        // others would keep every picture of the unit alive.
+        self.unit_jobs.retain(|j| !matches!(j.poll(), Some(Ok(_))));
         self.unit_jobs.push(job.clone());
         if !job.is_done() {
             self.in_flight.push((job.clone(), self.weight));

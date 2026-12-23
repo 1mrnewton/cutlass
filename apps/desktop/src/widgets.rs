@@ -59,10 +59,23 @@ fn mark(ui: &mut Ui, label: &str, on: bool) -> bool {
     ui.add(ui::Button::new(label).on(on).tip(label)).clicked()
 }
 
+/// Where the frame that last drew a dialog is kept.
+const DIALOG_DRAWN: &str = "dialog drawn";
+
+/// Whether a dialog or sheet has been drawn so far in this frame. The scrim
+/// takes the pointer only: whoever reads keys for what lies under it asks
+/// this first, and it stays true in the frame a key closes the dialog.
+pub fn dialog_drawn(ctx: &egui::Context) -> bool {
+    let drawn: Option<u64> = ctx.data(|data| data.get_temp(egui::Id::unique(DIALOG_DRAWN)));
+    drawn == Some(ctx.cumulative_frame_nr())
+}
+
 /// Dim the window and take the pointer, so nothing under a dialog reacts.
 fn scrim(ui: &mut Ui, title: &str) {
     let screen = ui.max_rect();
     ui::Surface::scrim().paint(ui.painter(), screen);
+    let frame = ui.ctx().cumulative_frame_nr();
+    ui.data_mut(|data| data.insert_temp(egui::Id::unique(DIALOG_DRAWN), frame));
     let _ = ui.interact(
         screen,
         egui::Id::unique(("scrim", title)),
@@ -590,6 +603,34 @@ mod tests {
         harness.get_by_label("Close").click();
         harness.run_steps(2);
         assert!(*harness.state());
+    }
+
+    #[test]
+    fn a_dialog_or_sheet_is_known_in_the_frame_it_is_drawn_and_not_after() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let frame = |draw: u8| {
+            let mut seen = (false, false);
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                seen.0 = dialog_drawn(ui.ctx());
+                match draw {
+                    1 => drop(dialog(ui, "A dialog", |_| {})),
+                    2 => drop(sheet(ui, "A sheet", 420.0, "Save", |_| {})),
+                    _ => {}
+                }
+                seen.1 = dialog_drawn(ui.ctx());
+            });
+            output.textures_delta.clear();
+            seen
+        };
+        assert_eq!(frame(0), (false, false));
+        assert_eq!(frame(1), (false, true));
+        assert_eq!(frame(2), (false, true));
+        assert_eq!(frame(0), (false, false));
     }
 
     fn paint(mut add: impl FnMut(&mut Ui)) -> egui::FullOutput {

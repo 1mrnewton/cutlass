@@ -17,6 +17,7 @@ use crate::shell::{ExportRequest, ListedProject, MovePreview, Shell, ShellError}
 use crate::tokens;
 use crate::ui;
 use crate::widgets;
+use under_dialog::under_dialog;
 
 mod ai_remove;
 mod assistant;
@@ -44,6 +45,7 @@ mod space;
 mod speed;
 mod template;
 mod track_matte;
+mod under_dialog;
 
 pub(crate) use markdown::install_fonts;
 
@@ -1606,7 +1608,7 @@ pub fn menu_chosen(
     if ctx.text_edit_focused() && to_text_field(ctx, id) {
         return;
     }
-    if (view.settings_open || view.licenses.is_some()) && !crate::menubar::is_window_command(id) {
+    if under_dialog(shell, view) && !crate::menubar::is_window_command(id) {
         return;
     }
     run_menu(shell, view, parent, id);
@@ -12219,14 +12221,18 @@ fn parse_mbps(text: &str) -> Option<u32> {
 }
 
 fn shortcuts(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
-    if !view.settings_open
-        && shell.draft().is_some()
+    // A dialog drawn this frame counts too: the key that closes it is not
+    // also a key for the project.
+    if under_dialog(shell, view) || widgets::dialog_drawn(ui.ctx()) {
+        return;
+    }
+    if shell.draft().is_some()
         && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::J))
     {
         view.assistant.open = !view.assistant.open;
         return;
     }
-    if ui.ctx().text_edit_focused() || view.settings_open || view.licenses.is_some() {
+    if ui.ctx().text_edit_focused() {
         return;
     }
     if shell.pen().is_some() && pen_keys(shell, ui) {

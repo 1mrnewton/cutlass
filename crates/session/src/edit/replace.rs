@@ -24,7 +24,8 @@ pub(super) fn medium(draft: &Draft, material_id: &MaterialId) -> Option<(bool, O
 /// Point `segment_id` at `material_id`. A picture takes a picture and a
 /// sound a sound. The new media must be as long as the part the clip
 /// plays; the clip keeps its source start when the new media reaches that
-/// far, and starts at the beginning otherwise.
+/// far, and starts at the beginning otherwise. A 3D model reaches any
+/// moment, so one in another's place starts where that one did.
 pub fn replace_media(
     draft: &mut Draft,
     segment_id: &SegmentId,
@@ -53,6 +54,12 @@ pub fn replace_media(
                 0
             };
             Some(TimeRange::new(start, range.duration.0))
+        }
+        (Some(range), None)
+            if super::model3d::is_model(draft, segment.material_id.as_str())
+                && super::model3d::is_model(draft, material_id.as_str()) =>
+        {
+            Some(range)
         }
         (Some(range), None) => Some(TimeRange::new(0, range.duration.0)),
         (None, _) => None,

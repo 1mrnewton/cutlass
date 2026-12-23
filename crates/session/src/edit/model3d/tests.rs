@@ -522,6 +522,46 @@ fn a_frozen_model_swapped_for_another_holds_the_same_moment() {
     );
 }
 
+/// The pieces of a split model go on from each other, whichever of the two
+/// replaces changes them.
+#[test]
+fn a_model_in_place_of_another_plays_the_same_moments() {
+    for request in [replace("van"), everywhere("van")] {
+        let mut session = with("car");
+        apply(
+            &mut session,
+            Request::Trim {
+                segment_id: "a".into(),
+                edge: TrimEdge::Start,
+                time: Micros(5 * S),
+            },
+        )
+        .unwrap();
+        let before = clip(&session).source_range.clone();
+        assert_eq!(before, Some(TimeRange::new(3 * S, 2 * S)));
+        apply(&mut session, request).unwrap();
+        assert_eq!(clip(&session).source_range, before);
+    }
+    // One that starts before its animation does too, and a photo has no
+    // moments to keep.
+    let mut session = with("car");
+    apply(
+        &mut session,
+        Request::Trim {
+            segment_id: "a".into(),
+            edge: TrimEdge::Start,
+            time: Micros(S),
+        },
+    )
+    .unwrap();
+    apply(&mut session, replace("van")).unwrap();
+    let early = Some(TimeRange::new(-S, 6 * S));
+    assert_eq!(clip(&session).source_range, early);
+    apply(&mut session, replace("photo")).unwrap();
+    let still = Some(TimeRange::new(0, 6 * S));
+    assert_eq!(clip(&session).source_range, still);
+}
+
 #[test]
 fn a_slot_is_never_filled_with_a_model() {
     let mut session = with("photo");

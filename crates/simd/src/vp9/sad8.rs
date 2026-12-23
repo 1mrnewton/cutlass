@@ -17,7 +17,7 @@ fn fits(s: &[u8], stride: usize, w: usize, h: usize) -> bool {
         && h > 0
         && h <= 64
         && stride >= w
-        && (h - 1) * stride + w <= s.len()
+        && super::rows_fit(s.len(), 0, stride, w, h)
 }
 
 /// The SAD of the `w`×`h` blocks at the start of `a` and `b` (rows `sa`
@@ -112,7 +112,7 @@ pub fn satd(a: &[u8], sa: usize, b: &[u8], sb: usize, n: usize) -> Option<u64> {
     #[cfg(target_arch = "x86_64")]
     {
         let fits = |s: &[u8], st: usize| {
-            matches!(n, 4 | 8 | 16 | 32 | 64) && st >= n && (n - 1) * st + n <= s.len()
+            matches!(n, 4 | 8 | 16 | 32 | 64) && st >= n && super::rows_fit(s.len(), 0, st, n, n)
         };
         if super::avx2() && fits(a, sa) && fits(b, sb) {
             // SAFETY: `avx2` checked at run time that the CPU has AVX2,

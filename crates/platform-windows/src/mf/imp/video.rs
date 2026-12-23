@@ -38,7 +38,7 @@ use cutlass_decode::{
 use cutlass_encode::{AudioInput, Encoder, FrameInput, FrameTime, PictureInput};
 
 use super::com::{self, Com, DeviceManager, Hresult};
-use super::transform::Transform;
+use super::transform::{Taken, Transform};
 use crate::format::Guid;
 use crate::limits::{self, even_picture};
 use crate::nal::{self, AvcConfig, Nal};
@@ -239,12 +239,14 @@ impl Candidate {
                 Self::with_device(mft, *dxva)
             }
             Self::Activate(activate, dxva) => {
-                let mft = com::activate(activate)?;
-                Self::with_device(mft, *dxva)
+                let (mft, activated) = com::activate(activate)?;
+                let (transform, hardware) = Self::with_device(mft, *dxva)?;
+                Ok((transform.activated_by(activated), hardware))
             }
             Self::Hardware(activate) => {
-                let mft = com::activate(activate)?;
-                Ok((Transform::new(mft, true, None)?, true))
+                let (mft, activated) = com::activate(activate)?;
+                let transform = Transform::new(mft, true, None)?;
+                Ok((transform.activated_by(activated), true))
             }
         }
     }
@@ -278,6 +280,11 @@ pub struct VideoDecoder {
     /// Whether a picture has come out yet. Until one has, a hardware
     /// decoder that refuses a unit is swapped for the software one.
     produced: bool,
+    /// Whether a hardware decoder failed after that and has given no picture
+    /// since. A driver update or a GPU reset takes its device away for good
+    /// (<https://learn.microsoft.com/en-us/windows/uwp/gaming/handling-device-lost-scenarios>),
+    /// so the next reset, which starts on a keyframe, goes to software.
+    failed: bool,
 }
 
 /// Where the picture sits in the transform's output buffers.
@@ -347,6 +354,7 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         picture,
         timescale: 30,
         produced: false,
+        failed: false,
     })
 }
 
@@ -386,6 +394,11 @@ impl VideoDecoder {
     /// Whether DXVA is decoding.
     pub fn hardware(&self) -> bool {
         self.transform.hardware()
+    }
+
+    /// As if the GPU had failed in the middle of the stream.
+    pub fn fail(&mut self) {
+        self.failed = true;
     }
 }
 
@@ -428,32 +441,43 @@ impl Decoder for VideoDecoder {
         )
         .map_err(|_| malformed())?;
         self.timescale = timescale;
-        let samples = match self.feed(&sample) {
+        let mut slots = vec![self.picture];
+        let samples = match self.feed(&sample, &mut slots) {
             Ok(samples) => samples,
             Err(_) if self.transform.hardware() && !self.produced => {
                 self.fall_back()?;
-                self.feed(&sample).map_err(|_| malformed())?
+                slots = vec![self.picture];
+                self.feed(&sample, &mut slots).map_err(|_| malformed())?
             }
-            Err(_) => return Err(malformed()),
+            Err(_) => {
+                self.failed = self.transform.hardware();
+                // A change made before the failure still holds.
+                self.keep(&slots);
+                return Err(malformed());
+            }
         };
         self.send_sets = false;
-        self.pictures(&samples)
+        self.pictures(&samples, &slots)
     }
 
     fn drain(&mut self) -> Result<Vec<Output>, CodecError> {
         com::enter()?;
-        let mut picture = self.picture;
-        let kind = self.kind;
+        let mut slots = vec![self.picture];
         let samples = self
             .transform
-            .drain(&mut |mft| choose_output(kind, mft, &mut picture))
-            .map_err(|_| malformed())?;
-        self.picture = picture;
-        self.pictures(&samples)
+            .drain(&mut |mft| next_slot(mft, &mut slots))
+            .map_err(|_| malformed());
+        self.failed |= samples.is_err() && self.transform.hardware();
+        self.keep(&slots);
+        self.pictures(&samples?, &slots)
     }
 
     fn reset(&mut self) {
         if com::enter().is_err() {
+            return;
+        }
+        // Without a software decoder the one there is tried again.
+        if std::mem::take(&mut self.failed) && self.fall_back().is_ok() {
             return;
         }
         self.transform.flush();
@@ -462,17 +486,21 @@ impl Decoder for VideoDecoder {
 }
 
 impl VideoDecoder {
-    fn feed(&mut self, sample: &Com) -> Result<Vec<Com>, Hresult> {
-        let mut picture = self.picture;
-        let kind = self.kind;
-        let samples = self
-            .transform
-            .feed(sample, &mut |mft| choose_output(kind, mft, &mut picture));
-        self.picture = picture;
-        samples
+    /// Hand one unit in. Each stream change adds its slot to `slots`.
+    fn feed(&mut self, sample: &Com, slots: &mut Vec<PictureSlot>) -> Result<Vec<Taken>, Hresult> {
+        self.transform
+            .feed(sample, &mut |mft| next_slot(mft, slots))
     }
 
-    /// Swap a hardware decoder that refused its first unit for software.
+    /// The last of `slots` holds from here on.
+    fn keep(&mut self, slots: &[PictureSlot]) {
+        if let Some(last) = slots.last() {
+            self.picture = *last;
+        }
+    }
+
+    /// Swap a hardware decoder that refused its first unit, or failed later,
+    /// for software.
     fn fall_back(&mut self) -> Result<(), CodecError> {
         let mut picture = PictureSlot {
             width: self.width,
@@ -505,17 +533,33 @@ impl VideoDecoder {
         Ok(data.to_vec())
     }
 
-    fn pictures(&mut self, samples: &[Com]) -> Result<Vec<Output>, CodecError> {
+    /// The pictures in `samples`, each read by the slot it came out under.
+    fn pictures(
+        &mut self,
+        samples: &[Taken],
+        slots: &[PictureSlot],
+    ) -> Result<Vec<Output>, CodecError> {
+        self.keep(slots);
         let mut out = Vec::with_capacity(samples.len());
-        for sample in samples {
-            out.push(Output::Picture(self.picture(sample)?));
+        for taken in samples {
+            let slot = slots.get(taken.changes).ok_or_else(malformed)?;
+            match self.picture(&taken.sample, *slot) {
+                Ok(picture) => out.push(Output::Picture(picture)),
+                Err(error) => {
+                    // A lost device may first show when its picture is read.
+                    self.failed = self.transform.hardware();
+                    return Err(error);
+                }
+            }
         }
-        self.produced |= !out.is_empty();
+        if !out.is_empty() {
+            self.produced = true;
+            self.failed = false;
+        }
         Ok(out)
     }
 
-    fn picture(&self, sample: &Com) -> Result<PictureOutput, CodecError> {
-        let slot = self.picture;
+    fn picture(&self, sample: &Com, slot: PictureSlot) -> Result<PictureOutput, CodecError> {
         let planar = self.planar;
         let bytes = com::with_sample_bytes(sample, |bytes| {
             let layout = slot.layout(bytes.len())?;
@@ -599,14 +643,22 @@ fn build_decoder(
         picture.height,
     )?;
     com::set_input_type(transform.mft(), &input)?;
-    choose_output(kind, transform.mft(), picture)?;
+    choose_output(transform.mft(), picture)?;
     transform.start()?;
     Ok(transform)
 }
 
+/// Answer a stream change: the new type's slot goes at the end of `slots`.
+fn next_slot(mft: &Com, slots: &mut Vec<PictureSlot>) -> Result<(), Hresult> {
+    let mut picture = slots.last().copied().unwrap_or_default();
+    choose_output(mft, &mut picture)?;
+    slots.push(picture);
+    Ok(())
+}
+
 /// Pick NV12 out of the transform's output types and read where the
 /// picture sits in its buffer.
-fn choose_output(_kind: Kind, mft: &Com, picture: &mut PictureSlot) -> Result<(), Hresult> {
+fn choose_output(mft: &Com, picture: &mut PictureSlot) -> Result<(), Hresult> {
     let mut index = 0;
     let chosen = loop {
         let Some(kind) = com::output_available_type(mft, index)? else {
@@ -625,9 +677,11 @@ fn choose_output(_kind: Kind, mft: &Com, picture: &mut PictureSlot) -> Result<()
         .and_then(|stride| i32::try_from(stride).ok())
         .filter(|stride| *stride > 0)
         .map_or(columns as usize, |stride| stride as usize);
-    let (width, height) = com::get_blob::<16>(&current, &com::MF_MT_MINIMUM_DISPLAY_APERTURE)
-        .and_then(aperture)
-        .unwrap_or((picture.width.min(columns), picture.height.min(rows)));
+    let said =
+        com::get_blob::<16>(&current, &com::MF_MT_MINIMUM_DISPLAY_APERTURE).and_then(aperture);
+    let (width, height) =
+        limits::shown_size((picture.width, picture.height), (columns, rows), said)
+            .map_err(|_| com::MF_E_INVALIDMEDIATYPE)?;
     *picture = PictureSlot {
         width,
         height,
@@ -718,6 +772,11 @@ impl Encoder for VideoEncoder {
         self.header = header;
         let packets = self.packets(&samples?);
         self.times.clear();
+        // Without its settings the file has nothing to open a decoder with
+        // and plays nowhere.
+        if packets.is_ok() && !self.attached {
+            return Err(refused());
+        }
         packets
     }
 
@@ -769,7 +828,7 @@ impl VideoEncoder {
         Ok(())
     }
 
-    fn feed(&mut self, sample: &Com) -> Result<Vec<Com>, Hresult> {
+    fn feed(&mut self, sample: &Com) -> Result<Vec<Taken>, Hresult> {
         let mut header = std::mem::take(&mut self.header);
         let kind = self.kind;
         let samples = self.transform.feed(sample, &mut |mft| {
@@ -779,10 +838,10 @@ impl VideoEncoder {
         samples
     }
 
-    fn packets(&mut self, samples: &[Com]) -> Result<Vec<Packet>, CodecError> {
+    fn packets(&mut self, samples: &[Taken]) -> Result<Vec<Packet>, CodecError> {
         let mut packets = Vec::with_capacity(samples.len());
-        for sample in samples {
-            if let Some(packet) = self.packet(sample)? {
+        for taken in samples {
+            if let Some(packet) = self.packet(&taken.sample)? {
                 packets.push(packet);
             }
         }
@@ -822,10 +881,20 @@ impl VideoEncoder {
             side: Vec::new(),
         };
         if keyframe && !self.attached {
-            if sets.is_empty() {
-                sets = self.header.clone();
-            }
-            if let Ok(config) = self.kind.write_config(&sets) {
+            // An encoder may name them in its output type only once it has
+            // encoded something, without a stream change, or with a later
+            // keyframe. `drain` refuses a stream that never got them.
+            let config = self
+                .kind
+                .write_config(&sets)
+                .or_else(|_| self.kind.write_config(&self.header))
+                .or_else(|_| {
+                    let current =
+                        com::output_current_type(self.transform.mft()).map_err(|_| refused())?;
+                    self.kind
+                        .write_config(&sequence_header(self.kind, &current))
+                });
+            if let Ok(config) = config {
                 packet.side.push(SideData::Config(config));
                 self.attached = true;
             }

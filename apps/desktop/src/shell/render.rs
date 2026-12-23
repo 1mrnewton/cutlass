@@ -223,7 +223,7 @@ impl Shell {
             };
             let written = cutlass_export::write_movie(&sources, &request, &path, &mut report);
             Box::new(move |shell: &mut Shell| {
-                written.map_err(export_failure)?;
+                written.map_err(|error| export_failure(error.without_kept()))?;
                 shell.keep_render(rendered(&draft, &path, key, range, side));
                 shell.set_notice("Rendered".to_owned());
                 Ok(())

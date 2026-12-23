@@ -2,13 +2,16 @@
 //!
 //! Across, a shuffle puts samples `j + 2k` and `j + 2k + 1` side by side
 //! for each output `j`, and `pmaddubsw` multiplies them by taps `2k` and
-//! `2k + 1`. No pair sum can saturate (each pair of taps sums to at most
-//! 136 in magnitude with signs that differ, or to less than 128). The four
-//! sums are added outer pairs first and the larger inner pair last, with
-//! saturation, so the total saturates only when the result would be held
-//! to 0 or 255 anyway: the same samples as libvpx's C. `pmulhrsw` by 256
-//! is `(x + 64) >> 7`, and `packuswb` holds the result to 0..=255. Down,
-//! two rows are interleaved byte by byte and multiplied the same way.
+//! `2k + 1`. No pair sum can saturate: the taps of a pair that are above
+//! 0 add up to at most 127, and those below to no less than -128. The four
+//! sums are added the small outer pairs first, then the smaller of the two
+//! inner ones and the larger last, both with saturation. Which inner pair
+//! is the larger goes by the fraction, and a sum past 32767 before a pair
+//! below 0 is added would lose what that pair takes away. In this order
+//! the total saturates only when the result would be held to 255 anyway:
+//! the same samples as libvpx's C. `pmulhrsw` by 256 is `(x + 64) >> 7`,
+//! and `packuswb` holds the result to 0..=255. Down, two rows are
+//! interleaved byte by byte and multiplied the same way.
 //!
 //! Thirty-two outputs across come from two loads of each lane eight
 //! samples apart: the pack of their sums is already in order. With both
@@ -25,13 +28,13 @@
 
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_add_epi16, _mm_adds_epi16, _mm_avg_epu8, _mm_cvtsi32_si128,
-    _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128, _mm_maddubs_epi16, _mm_mulhrs_epi16,
-    _mm_set1_epi16, _mm_setr_epi8, _mm_shuffle_epi8, _mm_storel_epi64, _mm_storeu_si128,
-    _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm256_add_epi16, _mm256_adds_epi16, _mm256_avg_epu8,
-    _mm256_castsi128_si256, _mm256_castsi256_si128, _mm256_extracti128_si256,
-    _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maddubs_epi16, _mm256_mulhrs_epi16,
-    _mm256_set_m128i, _mm256_set1_epi16, _mm256_shuffle_epi8, _mm256_storeu_si256,
-    _mm256_unpackhi_epi8, _mm256_unpacklo_epi8,
+    _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128, _mm_maddubs_epi16, _mm_max_epi16,
+    _mm_min_epi16, _mm_mulhrs_epi16, _mm_set1_epi16, _mm_setr_epi8, _mm_shuffle_epi8,
+    _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm256_add_epi16,
+    _mm256_adds_epi16, _mm256_avg_epu8, _mm256_castsi128_si256, _mm256_castsi256_si128,
+    _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maddubs_epi16,
+    _mm256_max_epi16, _mm256_min_epi16, _mm256_mulhrs_epi16, _mm256_set_m128i, _mm256_set1_epi16,
+    _mm256_shuffle_epi8, _mm256_storeu_si256, _mm256_unpackhi_epi8, _mm256_unpacklo_epi8,
 };
 
 use super::Block;
@@ -190,8 +193,8 @@ impl Taps {
     #[target_feature(enable = "avx2")]
     fn sum(p: [__m256i; 4]) -> __m256i {
         let s = _mm256_add_epi16(p[0], p[3]);
-        let s = _mm256_add_epi16(s, p[1]);
-        let s = _mm256_adds_epi16(s, p[2]);
+        let s = _mm256_adds_epi16(s, _mm256_min_epi16(p[1], p[2]));
+        let s = _mm256_adds_epi16(s, _mm256_max_epi16(p[1], p[2]));
         _mm256_mulhrs_epi16(s, _mm256_set1_epi16(256))
     }
 
@@ -199,8 +202,8 @@ impl Taps {
     #[target_feature(enable = "avx2")]
     fn sum1(p: [__m128i; 4]) -> __m128i {
         let s = _mm_add_epi16(p[0], p[3]);
-        let s = _mm_add_epi16(s, p[1]);
-        let s = _mm_adds_epi16(s, p[2]);
+        let s = _mm_adds_epi16(s, _mm_min_epi16(p[1], p[2]));
+        let s = _mm_adds_epi16(s, _mm_max_epi16(p[1], p[2]));
         _mm_mulhrs_epi16(s, _mm_set1_epi16(256))
     }
 

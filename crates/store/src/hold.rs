@@ -463,6 +463,7 @@ mod tests {
         assert!(next.unclean());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_lock_file_that_leaves_the_folder_is_refused() {
         let temp = Temp::new();

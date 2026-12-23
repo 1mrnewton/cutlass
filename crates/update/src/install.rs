@@ -29,7 +29,14 @@ impl Installed {
     pub fn current(platform: Platform) -> Result<Self, UpdateError> {
         let exe = std::env::current_exe()
             .map_err(|error| UpdateError::NotInstalled(format!("this app's path: {error}")))?;
-        let exe = exe.canonicalize().unwrap_or(exe);
+        // Links are followed to the real bundle. On Windows the path is left as
+        // it is: a canonical one starts with `\\?\`, which the installer and
+        // PowerShell are handed and which many programs do not take.
+        let exe = if cfg!(windows) {
+            exe
+        } else {
+            exe.canonicalize().unwrap_or(exe)
+        };
         let appimage = std::env::var_os("APPIMAGE");
         Self::detect(platform, &exe, appimage.as_deref())
     }
@@ -112,16 +119,23 @@ impl Relaunch {
     }
 
     /// Windows: wait for `pid`, run `installer` silently into `folder`, then
-    /// start `folder\cutlass.exe`, through PowerShell.
+    /// start `folder\cutlass.exe`, through PowerShell. An installer that
+    /// ends with anything but 0, or does not start, leaves the
+    /// [`NOT_INSTALLED`] file beside it, and the version still there starts:
+    /// a silent install shows nothing itself.
     #[must_use]
     pub fn windows_installer(pid: u32, installer: &Path, folder: &Path) -> Self {
-        let quote = |path: &Path| path.display().to_string().replace('\'', "''");
-        let folder_text = quote(folder);
+        let folder_text = single_quoted(folder);
+        // Without a process to ask, `ExitCode` is empty, which is not 0.
         let script = format!(
             "Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue; \
-             Start-Process -Wait -FilePath '{}' -ArgumentList '/S','/D={folder_text}'; \
+             $done = Start-Process -Wait -PassThru -FilePath '{}' \
+             -ArgumentList '/S','/D={folder_text}'; \
+             if ($done.ExitCode -ne 0) {{ \
+             Set-Content -LiteralPath '{}' -Value $done.ExitCode }}; \
              Start-Process -FilePath '{folder_text}\\cutlass.exe'",
-            quote(installer),
+            single_quoted(installer),
+            single_quoted(&installer.with_file_name(NOT_INSTALLED)),
         );
         Self {
             program: "powershell.exe".into(),
@@ -156,12 +170,53 @@ impl Relaunch {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            // A hidden console, not none: PowerShell can end before it runs
+            // its script when it is started with no console at all.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
         }
         command.spawn().map(drop)
     }
+}
+
+/// The file a failed Windows install leaves in its version's folder of the
+/// updates folder, holding the installer's exit code: 1 when it was
+/// cancelled and 2 when it gave up
+/// (<https://nsis.sourceforge.io/Docs/AppendixD.html>).
+const NOT_INSTALLED: &str = "not-installed.txt";
+
+/// The newer version whose install into this app failed, from the updates
+/// folder `folder`. It is said once: the file that tells it is removed.
+#[must_use]
+pub fn take_failed_install(folder: &Path, running: &Version) -> Option<Version> {
+    let mut failed = None;
+    for entry in fs::read_dir(folder).ok()?.flatten() {
+        let mark = entry.path().join(NOT_INSTALLED);
+        if !mark.is_file() || fs::remove_file(&mark).is_err() {
+            continue;
+        }
+        let version = entry.file_name().to_str().and_then(Version::parse);
+        failed = failed.max(version.filter(|version| version > running));
+    }
+    failed
+}
+
+/// `path` as it is written between single quotes in a PowerShell script.
+/// PowerShell takes the curly single quotes for straight ones, so each of
+/// them ends the text too unless it is doubled.
+fn single_quoted(path: &Path) -> String {
+    let mut text = String::new();
+    for letter in path.display().to_string().chars() {
+        if matches!(
+            letter,
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}'
+        ) {
+            text.push(letter);
+        }
+        text.push(letter);
+    }
+    text
 }
 
 /// Install `package` (checked already) over `installed`, as `version`, and
@@ -382,8 +437,8 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{Installed, Relaunch};
-    use crate::{Platform, UpdateError};
+    use super::{Installed, NOT_INSTALLED, Relaunch, take_failed_install};
+    use crate::{Platform, UpdateError, Version};
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -516,13 +571,51 @@ mod tests {
             "{script}"
         );
         // The install waits; the relaunch comes after it.
-        let waits = script.find("Start-Process -Wait").unwrap();
+        let waits = script.find("Start-Process -Wait -PassThru").unwrap();
         let starts = script.rfind("Start-Process -FilePath").unwrap();
         assert!(waits < starts);
         assert!(
             script[starts..].contains(r"Cutlass\cutlass.exe'"),
             "{script}"
         );
+        // Between them, how the installer ended.
+        let ended = script.find("if ($done.ExitCode -ne 0) { ").unwrap();
+        assert!(waits < ended && ended < starts, "{script}");
+        assert!(script[ended..starts].contains("not-installed.txt' -Value"));
+    }
+
+    #[test]
+    fn an_install_that_failed_is_said_once() {
+        let dir = scratch("failed-install");
+        let running = Version::parse("0.9.1").unwrap();
+        assert_eq!(take_failed_install(&dir.join("none"), &running), None);
+        for version in ["0.9.1", "0.10.0", "not a version"] {
+            fs::create_dir_all(dir.join(version)).unwrap();
+        }
+        assert_eq!(take_failed_install(&dir, &running), None);
+        for version in ["0.9.1", "0.10.0", "not a version"] {
+            fs::write(dir.join(version).join(NOT_INSTALLED), "2").unwrap();
+        }
+        // The version that runs did install, whatever an older file says.
+        assert_eq!(
+            take_failed_install(&dir, &running),
+            Version::parse("0.10.0")
+        );
+        assert_eq!(take_failed_install(&dir, &running), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_curly_quote_in_a_folder_name_does_not_end_the_text_in_the_script() {
+        let relaunch = Relaunch::windows_installer(
+            1,
+            Path::new("C:\\setup.exe"),
+            Path::new("C:\\Ama\u{2019}s; calc \u{2018}\u{201a}\u{201b}"),
+        );
+        let script = relaunch.args.last().unwrap().to_str().unwrap();
+        let written =
+            "Ama\u{2019}\u{2019}s; calc \u{2018}\u{2018}\u{201a}\u{201a}\u{201b}\u{201b}'";
+        assert!(script.contains(written), "{script}");
     }
 
     #[cfg(unix)]

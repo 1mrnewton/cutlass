@@ -1,11 +1,25 @@
 #![forbid(unsafe_code)]
+// A console program started from the Start menu gets a console window beside
+// its own, and closing that one ends the editor. Development builds stay on
+// the terminal they are run from.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::process::ExitCode;
 
 use cutlass::cli::Command;
 
 fn main() -> ExitCode {
+    // Before anything opens the GPU. Refused, the usual search stays.
+    #[cfg(windows)]
+    let _ = cutlass_platform_windows::keep_libraries_to_the_system();
     let command = cutlass::cli::parse(std::env::args_os().skip(1));
+    #[cfg(windows)]
+    if matches!(
+        command,
+        Command::Help | Command::Version | Command::Unknown(_) | Command::New(_)
+    ) {
+        cutlass_platform_windows::use_parent_console();
+    }
     match &command {
         // Answered on the terminal: no log, no window, no project.
         Command::Help => return say(&cutlass::cli::usage()),

@@ -477,17 +477,8 @@ fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreErr
 /// Make the first free folder under `root` for `name`: the name made safe
 /// for a folder, then "… 2", "… 3", …. It is empty and the caller's own.
 pub(crate) fn new_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError> {
-    let stem: String = name
-        .chars()
-        .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let stem = stem.trim().trim_start_matches('.').trim();
+    let stem = crate::names::made_portable(name.trim().trim_start_matches('.').trim());
+    let stem = stem.trim_start_matches('.').trim();
     let stem = if stem.is_empty() { "Template" } else { stem };
     claim_folder(root, |index| {
         if index == 1 {
@@ -499,8 +490,14 @@ pub(crate) fn new_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError>
     .map(|(_, path)| path)
 }
 
+/// The first free place in `folder` for a file called `name`, the name made
+/// one that every system takes, as a template is passed between them.
 fn free_file(folder: &Path, name: &str) -> PathBuf {
-    let path = Path::new(name);
+    let mut name = crate::names::made_portable(name);
+    if name.is_empty() {
+        "media".clone_into(&mut name);
+    }
+    let path = Path::new(&name);
     let stem = path.file_stem().map_or_else(
         || "media".to_owned(),
         |stem| stem.to_string_lossy().into_owned(),
@@ -509,7 +506,7 @@ fn free_file(folder: &Path, name: &str) -> PathBuf {
         .extension()
         .map(|extension| format!(".{}", extension.to_string_lossy()))
         .unwrap_or_default();
-    let mut candidate = folder.join(name);
+    let mut candidate = folder.join(&name);
     let mut index = 2;
     while candidate.exists() {
         candidate = folder.join(format!("{stem} {index}{extension}"));
@@ -756,6 +753,23 @@ mod tests {
         let made = use_template(&template, &temp.path.join("Projects")).unwrap();
         let draft = Folder::read(&made).unwrap().draft;
         assert_eq!(draft.materials.drafts[0].template_rules, rules);
+    }
+
+    #[test]
+    fn a_name_windows_refuses_is_changed_for_the_folder_and_the_files() {
+        let temp = Temp::new();
+        for (name, folder) in [("Intro.", "Intro"), ("CON", "CON-"), ("...", "Template")] {
+            let made = super::new_folder(&temp.path, name).unwrap();
+            assert_eq!(made, temp.path.join(folder));
+        }
+        for (name, file) in [("What?.mp4", "What-.mp4"), ("NUL.mov", "NUL-.mov")] {
+            assert_eq!(super::free_file(&temp.path, name), temp.path.join(file));
+        }
+        fs::write(temp.path.join("What-.mp4"), b"x").unwrap();
+        assert_eq!(
+            super::free_file(&temp.path, "What?.mp4"),
+            temp.path.join("What- 2.mp4")
+        );
     }
 
     #[test]

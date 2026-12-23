@@ -14,7 +14,11 @@
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+#[cfg(target_os = "windows")]
+mod console;
 mod format;
+#[cfg(target_os = "windows")]
+mod libraries;
 mod limits;
 mod mf;
 #[cfg(target_os = "windows")]
@@ -30,6 +34,10 @@ pub use mf::{
     register_decoders, register_decoders_with, register_encoders, register_encoders_with,
 };
 
+#[cfg(target_os = "windows")]
+pub use console::use_parent_console;
+#[cfg(target_os = "windows")]
+pub use libraries::keep_libraries_to_the_system;
 #[cfg(not(target_os = "windows"))]
 pub use off::{OutputQueue, StreamSink};
 #[cfg(target_os = "windows")]

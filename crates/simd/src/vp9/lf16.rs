@@ -49,10 +49,12 @@ impl Edge<'_> {
         if self.vertical {
             // Each line reads 16 samples from 8 before the edge, or 8
             // from 4 before it.
-            self.at >= taps && self.at + 15 * self.stride + taps <= self.buf.len()
+            self.at >= taps && super::rows_fit(self.buf.len(), self.at, self.stride, taps, 16)
         } else {
-            self.at >= taps * self.stride
-                && self.at + (taps - 1) * self.stride + 16 <= self.buf.len()
+            // As many rows above the edge as below it. (`at / taps >=
+            // stride` is `at >= taps * stride`, and cannot wrap.)
+            super::rows_fit(self.buf.len(), self.at, self.stride, 16, taps)
+                && self.at / taps >= self.stride
         }
     }
 }

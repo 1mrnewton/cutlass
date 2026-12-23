@@ -20,6 +20,7 @@ mod history;
 mod hold;
 mod json;
 mod matte;
+mod names;
 mod projects;
 mod proxies;
 mod reframe;

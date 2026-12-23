@@ -84,20 +84,23 @@ impl Block<'_> {
         {
             return false;
         }
-        if self.dst_stride < self.w || (self.h - 1) * self.dst_stride + self.w > self.dst.len() {
+        if self.dst_stride < self.w
+            || !super::rows_fit(self.dst.len(), 0, self.dst_stride, self.w, self.h)
+        {
             return false;
         }
         let (above, below) = if self.fy.is_some() { (3, 4) } else { (0, 0) };
         let left = if self.fx.is_some() { 3 } else { 0 };
         let Some(first) = self
-            .at
-            .checked_sub(above * self.src_stride)
+            .src_stride
+            .checked_mul(above)
+            .and_then(|v| self.at.checked_sub(v))
             .and_then(|v| v.checked_sub(left))
         else {
             return false;
         };
-        let last_row = first + (self.h - 1 + above + below) * self.src_stride;
-        last_row + self.w + 24 <= self.src.len()
+        let rows = self.h + above + below;
+        super::rows_fit(self.src.len(), first, self.src_stride, self.w + 24, rows)
             && self.fx.is_none_or(|f| f.bytes)
             && self.fy.is_none_or(|f| f.bytes)
     }

@@ -14,7 +14,8 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::com::{self, Com, DeviceManager, Hresult};
+use super::com::{self, Activated, Com, DeviceManager, Hresult};
+use crate::limits::Quiet;
 
 /// Output samples one call may read before the loop gives up on a
 /// transform that never asks for more input.
@@ -24,17 +25,33 @@ const MAX_OUTPUTS: usize = 256;
 /// call gives up on it.
 const QUIET: Duration = Duration::from_secs(5);
 
+/// The same while draining, when the pictures still owed are the end of the
+/// file: longer, as giving up fails the export.
+const DRAIN_QUIET: Duration = Duration::from_secs(20);
+
 /// Picks the output type again after a stream change.
 pub type Choose<'a> = &'a mut dyn FnMut(&Com) -> Result<(), Hresult>;
+
+/// One output sample.
+pub struct Taken {
+    pub sample: Com,
+    /// How many times `choose` had run in this call when it came out, so a
+    /// sample from before a stream change is read by the type it has.
+    pub changes: usize,
+}
 
 pub struct Transform {
     mft: Com,
     events: Option<Com>,
     /// `METransformNeedInput` events not yet answered with a sample.
     credit: u32,
+    /// Stream changes answered in this call.
+    changes: usize,
     provides: bool,
     size: usize,
     hardware: bool,
+    /// Shuts the transform down, for one an `IMFActivate` made.
+    _activated: Option<Activated>,
     /// Dropped after the transform that holds it.
     _device: Option<DeviceManager>,
 }
@@ -51,11 +68,19 @@ impl Transform {
             mft,
             events,
             credit: 0,
+            changes: 0,
             provides: false,
             size: 0,
             hardware,
+            _activated: None,
             _device: device,
         })
+    }
+
+    /// Shut the transform down when this is dropped.
+    pub fn activated_by(mut self, activated: Activated) -> Self {
+        self._activated = Some(activated);
+        self
     }
 
     pub fn mft(&self) -> &Com {
@@ -83,7 +108,8 @@ impl Transform {
     }
 
     /// Hand in one sample and return the output that is ready.
-    pub fn feed(&mut self, sample: &Com, choose: Choose<'_>) -> Result<Vec<Com>, Hresult> {
+    pub fn feed(&mut self, sample: &Com, choose: Choose<'_>) -> Result<Vec<Taken>, Hresult> {
+        self.changes = 0;
         if self.events.is_some() {
             return self.feed_async(sample, choose);
         }
@@ -101,7 +127,8 @@ impl Transform {
     }
 
     /// Every sample the transform still holds.
-    pub fn drain(&mut self, choose: Choose<'_>) -> Result<Vec<Com>, Hresult> {
+    pub fn drain(&mut self, choose: Choose<'_>) -> Result<Vec<Taken>, Hresult> {
+        self.changes = 0;
         com::message(&self.mft, com::MFT_MESSAGE_NOTIFY_END_OF_STREAM)?;
         com::message(&self.mft, com::MFT_MESSAGE_COMMAND_DRAIN)?;
         let out = if self.events.is_some() {
@@ -125,7 +152,7 @@ impl Transform {
         }
     }
 
-    fn pull_all(&mut self, choose: Choose<'_>) -> Result<Vec<Com>, Hresult> {
+    fn pull_all(&mut self, choose: Choose<'_>) -> Result<Vec<Taken>, Hresult> {
         let mut out = Vec::new();
         for _ in 0..MAX_OUTPUTS {
             match self.pull(choose)? {
@@ -137,7 +164,7 @@ impl Transform {
     }
 
     /// One output sample, or `None` when the transform wants input.
-    fn pull(&mut self, choose: Choose<'_>) -> Result<Option<Com>, Hresult> {
+    fn pull(&mut self, choose: Choose<'_>) -> Result<Option<Taken>, Hresult> {
         for _ in 0..2 {
             let provided = if self.provides {
                 None
@@ -145,10 +172,16 @@ impl Transform {
                 Some(com::empty_sample(self.size)?)
             };
             match com::process_output(&self.mft, provided) {
-                Ok(sample) => return Ok(Some(sample)),
+                Ok(sample) => {
+                    return Ok(Some(Taken {
+                        sample,
+                        changes: self.changes,
+                    }));
+                }
                 Err(com::MF_E_TRANSFORM_NEED_MORE_INPUT) => return Ok(None),
                 Err(com::MF_E_TRANSFORM_STREAM_CHANGE) => {
                     choose(&self.mft)?;
+                    self.changes += 1;
                     self.refresh()?;
                     // An asynchronous transform sends a fresh
                     // `METransformHaveOutput` once the new type is set, and
@@ -163,18 +196,18 @@ impl Transform {
         Ok(None)
     }
 
-    fn feed_async(&mut self, sample: &Com, choose: Choose<'_>) -> Result<Vec<Com>, Hresult> {
+    fn feed_async(&mut self, sample: &Com, choose: Choose<'_>) -> Result<Vec<Taken>, Hresult> {
         let mut out = Vec::new();
-        let mut quiet = Instant::now();
+        let mut quiet = Quiet::since(Instant::now());
         while self.credit == 0 {
             match self.event()? {
                 Some(com::EVENT_NEED_INPUT) => self.credit += 1,
                 Some(com::EVENT_HAVE_OUTPUT) => {
                     out.extend(self.pull(choose)?);
-                    quiet = Instant::now();
+                    quiet = Quiet::since(Instant::now());
                 }
                 Some(_) => {}
-                None if quiet.elapsed() > QUIET => return Err(com::MF_E_NOTACCEPTING),
+                None if quiet.until(Instant::now()) > QUIET => return Err(com::MF_E_NOTACCEPTING),
                 None => thread::sleep(Duration::from_millis(1)),
             }
         }
@@ -193,19 +226,25 @@ impl Transform {
         Ok(out)
     }
 
-    fn drain_async(&mut self, choose: Choose<'_>) -> Result<Vec<Com>, Hresult> {
+    /// Only `METransformDrainComplete` says everything is out:
+    /// <https://learn.microsoft.com/en-us/windows/win32/medfound/asynchronous-mfts>.
+    /// A transform that goes quiet before it still holds pictures, so that is
+    /// an error and never the end of the stream.
+    fn drain_async(&mut self, choose: Choose<'_>) -> Result<Vec<Taken>, Hresult> {
         let mut out = Vec::new();
-        let mut quiet = Instant::now();
+        let mut quiet = Quiet::since(Instant::now());
         loop {
             match self.event()? {
                 Some(com::EVENT_DRAIN_COMPLETE) => return Ok(out),
                 Some(com::EVENT_HAVE_OUTPUT) => {
                     out.extend(self.pull(choose)?);
-                    quiet = Instant::now();
+                    quiet = Quiet::since(Instant::now());
                 }
                 Some(com::EVENT_NEED_INPUT) => self.credit += 1,
                 Some(_) => {}
-                None if quiet.elapsed() > QUIET => return Ok(out),
+                None if quiet.until(Instant::now()) > DRAIN_QUIET => {
+                    return Err(com::MF_E_NOTACCEPTING);
+                }
                 None => thread::sleep(Duration::from_millis(1)),
             }
         }

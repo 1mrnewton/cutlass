@@ -2069,7 +2069,11 @@ impl Shell {
         self.hold = Some(hold);
         self.open_socket();
         self.waiting_imports.clear();
-        let recent = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let recent = crate::plain_path::full_path(path).unwrap_or_else(|_| path.to_path_buf());
+        // One noted by an earlier build, with the prefix it kept on Windows.
+        self.settings
+            .recent_projects
+            .retain(|noted| crate::plain_path::plain(noted.clone()) != recent);
         self.settings.note_recent(&recent);
         self.save_settings();
         self.playhead = Micros(0);
@@ -9444,13 +9448,7 @@ impl Shell {
                     .map(|_| ()),
                 };
                 if let Some(staged) = &staged {
-                    written = written.and_then(|()| {
-                        place_new(staged, output.path())
-                            .map_err(|error| cutlass_export::ExportError::File(error.to_string()))
-                    });
-                    if written.is_err() {
-                        let _ = std::fs::remove_file(staged);
-                    }
+                    written = place_finished(written, staged, output.path());
                 }
                 if let Err(error) = &written {
                     cutlass_logger::error!("export {}: {error}", output.path().display());
@@ -10278,6 +10276,28 @@ fn place_new(staged: &Path, path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Put what `written` says of the export at `staged` in place at `path`. An
+/// export that finished and only could not have its staged name goes to
+/// `path` from where it was kept.
+fn place_finished(
+    written: Result<(), cutlass_export::ExportError>,
+    staged: &Path,
+    path: &Path,
+) -> Result<(), cutlass_export::ExportError> {
+    match written {
+        Ok(()) => place_or_keep(staged, path),
+        Err(cutlass_export::ExportError::Kept { path: kept, .. }) => place_or_keep(&kept, path),
+        Err(error) => Err(error),
+    }
+}
+
+/// [`place_new`], with the finished export kept under a free name beside its
+/// place when it cannot be put there. The error says where it is.
+fn place_or_keep(staged: &Path, path: &Path) -> Result<(), cutlass_export::ExportError> {
+    place_new(staged, path)
+        .map_err(|error| cutlass_export::keep_finished(staged, path, error.to_string()))
+}
+
 fn write_replaced(path: &Path, bytes: &[u8]) -> Result<(), ShellError> {
     if path.is_dir() {
         return Err(ShellError::Io("the export path is a folder".to_owned()));
@@ -10437,17 +10457,23 @@ pub const REVEAL_LABEL: &str = "Show in folder";
 /// Open `path`'s folder in the system's file manager, with the file picked
 /// where the system can do that.
 pub fn reveal(path: &Path) -> Result<(), ShellError> {
-    let mut command = if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    let mut command = {
         let mut open = std::process::Command::new("open");
         open.arg("-R").arg(path);
         open
-    } else if cfg!(target_os = "windows") {
+    };
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
         let mut explorer = std::process::Command::new("explorer");
-        let mut select = std::ffi::OsString::from("/select,");
-        select.push(path);
-        explorer.arg(select);
+        // Written as it is: `arg` would put the quotes round the option too
+        // when the path has a space, which is not how Explorer reads it.
+        explorer.raw_arg(crate::plain_path::explorer_select(path));
         explorer
-    } else {
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let mut command = {
         let mut open = std::process::Command::new("xdg-open");
         open.arg(path.parent().unwrap_or(path));
         open
@@ -11008,7 +11034,8 @@ fn place_in_project(
         return Ok((portable(relative), None));
     }
     if link {
-        return Ok((source_path.to_string_lossy().into_owned(), None));
+        let kept = crate::plain_path::plain(source_path);
+        return Ok((kept.to_string_lossy().into_owned(), None));
     }
     let resources = project.join("Resources");
     std::fs::create_dir_all(&resources).map_err(|error| ShellError::Io(error.to_string()))?;
@@ -12889,7 +12916,7 @@ mod tests {
         desktop.open_folder(&elsewhere).unwrap();
         assert!(desktop.notice().is_empty(), "{}", desktop.notice());
         let saved = cutlass_settings::load(&settings_file).unwrap();
-        let canonical = elsewhere.canonicalize().unwrap();
+        let canonical = crate::plain_path::full_path(&elsewhere).unwrap();
         assert_eq!(saved.settings.recent_projects, vec![canonical.clone()]);
         let projects_root = temp.path.join("projects");
         let recent = desktop.recent_projects(&projects_root);
@@ -14116,7 +14143,7 @@ mod tests {
         let stored = desktop.draft().unwrap().materials.videos[0].path.clone();
         assert_eq!(
             PathBuf::from(&stored),
-            picture.canonicalize().unwrap(),
+            crate::plain_path::full_path(&picture).unwrap(),
             "the project keeps the file's own path"
         );
         let copies = |path: &Path| {
@@ -14482,6 +14509,32 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(error.to_string().contains("was left as it is"), "{error}");
         assert_eq!(std::fs::read(&place).unwrap(), b"someone else's");
+        // The finished export is kept beside it, and the error says where.
+        let error = super::place_or_keep(&staged, &place).unwrap_err();
+        let kept = temp.path.join("cut 2.mp4");
+        assert!(
+            error.to_string().contains(&kept.display().to_string()),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&kept).unwrap(), b"newer");
+        assert_eq!(std::fs::read(&place).unwrap(), b"someone else's");
+        assert!(!staged.exists());
+        // One kept because its staged name was held still gets its place.
+        std::fs::remove_file(&place).unwrap();
+        let aside = temp.path.join(".placing.cut 2.mp4");
+        std::fs::write(&aside, b"newest").unwrap();
+        let held = cutlass_export::ExportError::Kept {
+            path: aside.clone(),
+            why: "held".to_owned(),
+        };
+        super::place_finished(Err(held), &staged, &place).unwrap();
+        assert_eq!(std::fs::read(&place).unwrap(), b"newest");
+        assert!(!aside.exists());
+        // One that was stopped puts nothing there.
+        std::fs::remove_file(&place).unwrap();
+        let stopped = Err(cutlass_export::ExportError::Cancelled);
+        assert!(super::place_finished(stopped, &staged, &place).is_err());
+        assert!(!place.exists());
     }
 
     #[test]

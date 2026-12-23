@@ -4,6 +4,7 @@ use cutlass_decode::{
 };
 use cutlass_encode::{CpuFrame, EncodeFactory, Encoder, FrameInput, FrameTime, PlatformFrame};
 
+use super::com;
 use super::video::{open_decoder, open_decoder_on, open_encoder, open_encoder_on};
 use crate::nal;
 
@@ -198,6 +199,27 @@ fn a_frame_size_that_is_not_a_multiple_of_sixteen_is_cropped() {
     assert_eq!((info.width, info.height), (200, 120));
 }
 
+/// Each picture keeps its own size, the ones the decoder still held when
+/// the change came too.
+#[test]
+fn a_stream_that_changes_size_keeps_each_picture_whole() {
+    let mut decoder = open_decoder(&video_params(64, 48)).expect("decode open");
+    let mut packets = Vec::new();
+    for (start, (width, height)) in [(64, 48), (320, 240), (96, 80)].into_iter().enumerate() {
+        let mut encoder = open_encoder(&video_params(width, height)).expect("encode open");
+        for mut packet in encode(encoder.as_mut(), width, height, 3) {
+            packet.pts += start as i64 * 3;
+            packets.push(packet);
+        }
+    }
+    let sizes: Vec<_> = decode_all(decoder.as_mut(), &packets)
+        .iter()
+        .map(|picture| (picture.info().width, picture.info().height))
+        .collect();
+    let expected = [[(64, 48); 3], [(320, 240); 3], [(96, 80); 3]].concat();
+    assert_eq!(sizes, expected);
+}
+
 #[test]
 fn reset_starts_again_on_a_keyframe_with_the_config() {
     let mut encoder = open_encoder(&video_params(64, 48)).expect("encode open");
@@ -219,6 +241,20 @@ fn reset_starts_again_on_a_keyframe_with_the_config() {
     decoder.reset();
     assert!(decoder.drain().expect("drain").is_empty());
     assert_eq!(decode_all(decoder.as_mut(), &again).len(), 2);
+}
+
+#[test]
+fn a_decoder_whose_gpu_failed_goes_on_in_software_after_a_reset() {
+    let mut encoder = open_encoder(&video_params(64, 48)).expect("encode open");
+    let packets = encode(encoder.as_mut(), 64, 48, 3);
+    let mut params = video_params(64, 48);
+    params.extra = config(&packets);
+    let mut decoder = open_decoder_on(&params, true).expect("decode open");
+    assert_eq!(decode_all(&mut decoder, &packets).len(), 3);
+    decoder.fail();
+    decoder.reset();
+    assert!(!decoder.hardware());
+    assert_eq!(decode_all(&mut decoder, &packets).len(), 3);
 }
 
 #[test]
@@ -463,4 +499,71 @@ fn b_pictures_come_back_in_display_order() {
             );
         }
     }
+}
+
+/// An object that only writes down what is called on it: an `IMFActivate`
+/// that makes itself as the transform.
+#[repr(C)]
+struct Recorder {
+    table: *const [com::Slot; 35],
+    calls: std::cell::RefCell<Vec<&'static str>>,
+}
+
+#[test]
+fn a_transform_made_from_an_activation_is_shut_down_once_released() {
+    use std::ffi::c_void;
+    use std::mem::transmute;
+
+    fn note(this: *mut c_void, call: &'static str) -> i32 {
+        // SAFETY: the test passes only its own `Recorder`, which outlives
+        // every call and is used on one thread.
+        let recorder = unsafe { &*this.cast::<Recorder>() };
+        recorder.calls.borrow_mut().push(call);
+        0
+    }
+    extern "system" fn add_ref(this: *mut c_void) -> i32 {
+        note(this, "add")
+    }
+    extern "system" fn release(this: *mut c_void) -> i32 {
+        note(this, "release")
+    }
+    extern "system" fn make(this: *mut c_void, _: *const c_void, out: *mut *mut c_void) -> i32 {
+        // SAFETY: `com::activate` passes a local to receive the pointer.
+        unsafe { *out = this };
+        note(this, "make")
+    }
+    extern "system" fn shut_down(this: *mut c_void) -> i32 {
+        note(this, "shut down")
+    }
+
+    // SAFETY: each slot is a function pointer that is called only through
+    // the signature it was written with, as `com!` names them.
+    let (add_ref, release, make, shut_down) = unsafe {
+        (
+            transmute::<extern "system" fn(*mut c_void) -> i32, com::Slot>(add_ref),
+            transmute::<extern "system" fn(*mut c_void) -> i32, com::Slot>(release),
+            transmute::<
+                extern "system" fn(*mut c_void, *const c_void, *mut *mut c_void) -> i32,
+                com::Slot,
+            >(make),
+            transmute::<extern "system" fn(*mut c_void) -> i32, com::Slot>(shut_down),
+        )
+    };
+    let mut table = [add_ref; 35];
+    (table[2], table[33], table[34]) = (release, make, shut_down);
+    let recorder = Recorder {
+        table: &table,
+        calls: std::cell::RefCell::default(),
+    };
+    assert!(!recorder.table.is_null());
+    let activation = com::Com::from_raw((&raw const recorder).cast_mut().cast()).expect("object");
+    let (transform, activated) = com::activate(&activation).expect("transform");
+    // The list of candidates goes as soon as one opens.
+    drop(activation);
+    drop(transform);
+    drop(activated);
+    assert_eq!(
+        *recorder.calls.borrow(),
+        ["make", "add", "release", "release", "shut down", "release"]
+    );
 }

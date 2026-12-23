@@ -24,6 +24,7 @@ const MF_VERSION: u32 = 0x0002_0070;
 const MFSTARTUP_FULL: u32 = 0;
 
 pub const MF_E_NOTACCEPTING: Hresult = 0xC00D_36B5_u32 as i32;
+pub const MF_E_INVALIDMEDIATYPE: Hresult = 0xC00D_36B4_u32 as i32;
 pub const MF_E_NO_MORE_TYPES: Hresult = 0xC00D_36B9_u32 as i32;
 pub const MF_E_NO_EVENTS_AVAILABLE: Hresult = 0xC00D_3E80_u32 as i32;
 pub const MF_E_TRANSFORM_STREAM_CHANGE: Hresult = 0xC00D_6D61_u32 as i32;
@@ -37,7 +38,11 @@ pub const ENUM_HARDWARE: u32 = 0x4 | 0x40;
 pub const EVENT_NEED_INPUT: u32 = 601;
 pub const EVENT_HAVE_OUTPUT: u32 = 602;
 pub const EVENT_DRAIN_COMPLETE: u32 = 603;
+/// `MEError`, which any component may send at any time.
+const EVENT_ERROR: u32 = 1;
 const MF_EVENT_FLAG_NO_WAIT: u32 = 1;
+/// `E_FAIL`, for an error event that names no failure.
+const E_FAIL: Hresult = 0x8000_4005_u32 as i32;
 
 pub const MFT_MESSAGE_COMMAND_FLUSH: u32 = 0;
 pub const MFT_MESSAGE_COMMAND_DRAIN: u32 = 1;
@@ -323,7 +328,7 @@ struct TypeInfo {
     subtype: Guid,
 }
 
-type Slot = unsafe extern "system" fn();
+pub(super) type Slot = unsafe extern "system" fn();
 
 macro_rules! com {
     ($object:expr, $index:expr, fn($($arg:ty),*), $($value:expr),* $(,)?) => {{
@@ -385,6 +390,12 @@ impl Com {
 
     pub(super) fn raw(&self) -> *mut c_void {
         self.0
+    }
+
+    /// Another reference to the same object.
+    fn share(&self) -> Com {
+        let _ = com!(self.0, 1, fn(),);
+        Com(self.0)
     }
 
     /// Another interface on the same object.
@@ -805,8 +816,21 @@ pub fn enumerate(category: &Guid, flags: u32, input: &TypePair, output: &TypePai
 /// A major type and a subtype, as `MFT_REGISTER_TYPE_INFO` holds them.
 pub type TypePair = (Guid, Guid);
 
-/// Make the transform an `IMFActivate` names.
-pub fn activate(activate: &Com) -> Result<Com, Hresult> {
+/// Shuts down the transform an `IMFActivate` made when it is dropped.
+/// Microsoft's page on `IMFActivate::ShutdownObject` gives that to whoever
+/// called `ActivateObject`. The transform must not be used afterwards, only
+/// released.
+pub struct Activated(Com);
+
+impl Drop for Activated {
+    fn drop(&mut self) {
+        // A transform with nothing to shut down may say so.
+        let _ = com!(self.0.raw(), 34, fn(),);
+    }
+}
+
+/// Make the transform an `IMFActivate` names, with what shuts it down.
+pub fn activate(activate: &Com) -> Result<(Com, Activated), Hresult> {
     let mut out = ptr::null_mut();
     let code = com!(
         activate.raw(),
@@ -815,7 +839,8 @@ pub fn activate(activate: &Com) -> Result<Com, Hresult> {
         &IID_IMF_TRANSFORM,
         &mut out
     );
-    owned(code, out)
+    let transform = owned(code, out)?;
+    Ok((transform, Activated(activate.share())))
 }
 
 /// The transform's own attribute store.
@@ -867,6 +892,8 @@ pub fn event_generator(transform: &Com) -> Result<Com, Hresult> {
 }
 
 /// The next event's type. `wait` false returns `None` when none is queued.
+/// An `MEError` is the failure its status names:
+/// <https://learn.microsoft.com/en-us/windows/win32/medfound/meerror>.
 pub fn next_event(generator: &Com, wait: bool) -> Result<Option<u32>, Hresult> {
     let mut raw = ptr::null_mut();
     let flags = if wait { 0 } else { MF_EVENT_FLAG_NO_WAIT };
@@ -883,6 +910,11 @@ pub fn next_event(generator: &Com, wait: bool) -> Result<Option<u32>, Hresult> {
     let event = owned(code, raw)?;
     let mut kind = 0_u32;
     check(com!(event.raw(), 33, fn(*mut u32), &mut kind))?;
+    if kind == EVENT_ERROR {
+        let mut status: Hresult = 0;
+        check(com!(event.raw(), 35, fn(*mut Hresult), &mut status))?;
+        return Err(if status < 0 { status } else { E_FAIL });
+    }
     Ok(Some(kind))
 }
 

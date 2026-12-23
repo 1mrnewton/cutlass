@@ -126,8 +126,8 @@ struct EditorScreen: View {
                     model.importFile(at: $0, libraryId: $1)
                 }
             }
-            .task { if PicksBench.steps != nil { await PicksBench.run(model) } }
         #if DEBUG
+            .task { if PicksBench.steps != nil { await PicksBench.run(model) } }
             .task {
                 if StepBench.project != nil { await StepBench.run(model) }
                 if EditBench.project != nil { await EditBench.run(model) }

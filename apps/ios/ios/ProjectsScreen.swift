@@ -79,8 +79,8 @@ struct AppScreen: View {
             .onAppear { covered = true }
         }
         .tellsLostSave(covered: covered)
-        .onAppear { if open == nil { open = PicksBench.summary().map { Opened(project: $0) } } }
         #if DEBUG
+        .onAppear { if open == nil { open = PicksBench.summary().map { Opened(project: $0) } } }
         .onAppear { if open == nil { open = Bench.summary().map { Opened(project: $0) } } }
         .onAppear { if open == nil { open = ExportBench.summary().map { Opened(project: $0) } } }
         .onAppear { if open == nil { open = EditBench.summary().map { Opened(project: $0) } } }

@@ -117,10 +117,11 @@ fn packet(bytes: &[u8], index: usize, video: bool) -> Packet {
     }
 }
 
-/// Reads up to [`MAX_PACKETS`] packets, seeks every track to a time drawn
-/// from `data`'s last bytes and reads a few more, then seeks to the start
-/// and reads again. Whatever `open` returned, nothing may panic.
+/// Asks for the file's clock, reads up to [`MAX_PACKETS`] packets, seeks
+/// every track to a time drawn from `data`'s last bytes and reads a few
+/// more, then seeks to the start and reads again. Whatever `open` returned, nothing may panic.
 pub fn exercise(demux: &mut dyn Demux, data: &[u8]) {
+    let _ = demux.clock();
     for _ in 0..MAX_PACKETS {
         match demux.read_packet() {
             Ok(Some(_)) => {}

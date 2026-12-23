@@ -53,9 +53,9 @@ pub(super) fn row_angle<'a>(view: Option<&'a MulticamView>, row: &str) -> Option
 /// What the edge two touching clips share does when dragged, for its hint.
 pub(super) fn edge_hint(cameras: bool) -> &'static str {
     match (cameras, cfg!(target_os = "macos")) {
-        (true, true) => "Drag to move the cut. Hold ⌥ to trim this clip alone",
+        (true, true) => "Drag to move the cut. Hold Option to trim this clip alone",
         (true, false) => "Drag to move the cut. Hold Alt to trim this clip alone",
-        (false, true) => "Drag to trim. Hold ⌥ to move the cut between the two clips",
+        (false, true) => "Drag to trim. Hold Option to move the cut between the two clips",
         (false, false) => "Drag to trim. Hold Alt to move the cut between the two clips",
     }
 }
@@ -555,6 +555,64 @@ mod tests {
         harness.run_steps(3);
         assert!(harness.state().0.multicam().is_none());
         keep(&mut harness, "multicam-flat");
+    }
+
+    #[test]
+    fn the_shared_edge_rolls_under_the_pointer_and_option_trims() {
+        let temp = Temp::new();
+        let mut desktop = made(&temp);
+        let (left, right) = cut_at(&mut desktop, 10);
+        let mut harness = window(desktop, Vec2::new(1280.0, 900.0));
+        let ends = |harness: &Window<'_>| {
+            let lanes = harness.state().0.lanes();
+            let mut clips = lanes.iter().flat_map(|lane| &lane.clips);
+            let [a, b] = [&left, &right].map(|id| clips.find(|clip| &clip.id == id).unwrap());
+            (a.start.0 + a.duration.0, b.start.0)
+        };
+        // The name chip sits just inside the second cut's left edge.
+        // The panel, which says the name too, is above the timeline.
+        let shapes = &harness.output().shapes;
+        let mut named = shapes.iter().filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Camera 2" => Some(text.pos),
+            _ => None,
+        });
+        let chip = named.find(|pos| pos.y > 500.0).unwrap();
+        let at = chip + Vec2::new(-4.0, 20.0);
+        let drag = |harness: &mut Window<'_>, alt: bool| {
+            let modifiers = egui::Modifiers {
+                alt,
+                ..egui::Modifiers::default()
+            };
+            harness.hover_at(at);
+            harness.run_steps(2);
+            let button = |pos: Pos2, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            harness.event_modifiers(button(at, true), modifiers);
+            harness.run_steps(1);
+            for step in 1..=4 {
+                let to = at + Vec2::new(10.0 * step as f32, 0.0);
+                harness.event_modifiers(egui::Event::PointerMoved(to), modifiers);
+                harness.run_steps(1);
+            }
+            let to = at + Vec2::new(40.0, 0.0);
+            harness.event_modifiers(button(to, false), modifiers);
+            harness.run_steps(2);
+        };
+        assert_eq!(ends(&harness), (10_000_000, 10_000_000));
+        drag(&mut harness, false);
+        let (end, start) = ends(&harness);
+        assert_eq!(end, start, "the cuts came apart");
+        assert!(start > 11_000_000, "{start}");
+        harness.state_mut().0.undo().unwrap();
+        harness.run_steps(2);
+        drag(&mut harness, true);
+        let (end, start) = ends(&harness);
+        assert_eq!(end, 10_000_000, "Option moved the other clip");
+        assert!(start > 11_000_000, "{start}");
     }
 
     #[test]

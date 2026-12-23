@@ -700,3 +700,91 @@ fn every_refusal_is_short_and_plain() {
         assert!(!said.contains("segment-7") && !said.ends_with('.'));
     }
 }
+
+/// Three clips as the line-up found them: the first by itself, the second
+/// by sound with a clock that parts by 45 ms, the third by its file's date.
+#[test]
+fn drift_and_a_dated_guess_are_said_when_the_clip_is_made() {
+    use cutlass_speech::{Drift, LineUp, LinedUp, Method, Take};
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &["wide", "close", "other"]);
+    let plan =
+        cutlass_editor::multicam_plan(desktop.draft().unwrap(), desktop.selection()).unwrap();
+    let picked: Vec<super::Picked> = plan
+        .takes
+        .iter()
+        .map(|take| super::Picked {
+            segment: super::locate(desktop.draft().unwrap(), &take.id)
+                .unwrap()
+                .0
+                .clone(),
+            source: Take {
+                path: desktop.sound_file(&take.path).unwrap(),
+                range: take.range.clone(),
+            },
+            take: take.clone(),
+        })
+        .collect();
+    let lined = |start: i64, method: Method, group: usize, confidence: f32| LinedUp {
+        start,
+        method,
+        against: (method != Method::Reference).then_some(0),
+        group,
+        confidence,
+        drift: None,
+        missed: None,
+        loudness: Some(-20.0),
+        clips: false,
+    };
+    let up = LineUp {
+        reference: 0,
+        clips: vec![
+            lined(0, Method::Reference, 0, 1.0),
+            LinedUp {
+                drift: Some(Drift {
+                    ppm: -90.0,
+                    apart: 45_000,
+                }),
+                ..lined(2_000_000, Method::Sound, 0, 0.9)
+            },
+            lined(5_000_000, Method::Created, 1, 0.2),
+        ],
+    };
+    desktop.land_multicam(&picked, 0, &up).unwrap();
+    assert_eq!(
+        desktop.notice(),
+        "Made a multi-camera clip with 3 angles; Camera 2 lined up by sound; \
+         Camera 3 placed by a guess from the file dates, so check by eye; \
+         the clock of Camera 2 drifts 45 ms by the ends"
+    );
+    let third = angle(&desktop, 2);
+    assert_eq!(third.starts, Micros(5_000_000));
+    assert!(third.guess);
+}
+
+#[test]
+fn a_transition_stops_a_rolled_cut_where_it_still_fits() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let (left, right) = cut_at(&mut desktop, 10);
+    desktop
+        .apply(Request::SetTransition {
+            segment_id: left.clone(),
+            transition: Box::new(cutlass_model::MaterialTransition {
+                id: "blend".into(),
+                name: "Dissolve".to_owned(),
+                duration: Micros(SECOND),
+                is_overlap: true,
+                ..cutlass_model::MaterialTransition::default()
+            }),
+        })
+        .unwrap();
+    let from = span(&desktop, &left).0;
+    one_step(&mut desktop, |desktop| {
+        drag(desktop, &right, TrimEdge::Start, 0.0, false).unwrap();
+    });
+    let kept = span(&desktop, &left).1 - from;
+    let frame = cutlass_editor::frame_margin(desktop.draft().unwrap()).0;
+    assert!(kept > frame && kept < 2 * SECOND, "{kept}");
+}

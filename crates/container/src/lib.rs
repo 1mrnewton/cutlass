@@ -50,6 +50,7 @@
 
 mod aac;
 mod av1;
+mod clock;
 mod demux;
 mod error;
 mod input;
@@ -63,6 +64,7 @@ mod time;
 
 pub use aac::bare_aac_config;
 pub use av1::av1_sample;
+pub use clock::{FileClock, Timecode};
 pub use demux::Demux;
 pub use error::{MuxError, OpenError, ReadError, SeekError, SourceError};
 pub use input::{Access, Input};

@@ -71,7 +71,8 @@ pub(super) fn named_glb(path: &Path) -> bool {
 
 /// Put the 3D model at `source` in `project` as one `.glb` file, for the
 /// assistant. One already there that is the same is taken as it is: a call
-/// sent again names the same file. With `dry_run` nothing is written.
+/// sent again names the same file. With `dry_run` nothing is written, and
+/// the answer is the name it would have.
 pub(crate) fn keep_model(
     project: &Path,
     source: &Path,
@@ -83,8 +84,10 @@ pub(crate) fn keep_model(
         return Ok(KeptModel { path, new: false });
     }
     if dry_run {
+        let free = super::unique_file(&project.join("Resources"), &name)?;
+        let free = free.file_name().unwrap_or(&name).to_string_lossy();
         return Ok(KeptModel {
-            path: format!("Resources/{}", name.to_string_lossy()),
+            path: format!("Resources/{free}"),
             new: false,
         });
     }

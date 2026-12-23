@@ -1109,8 +1109,13 @@ where
         wrote: &mut Vec<String>,
     ) -> Result<String, ToolError> {
         let dry_run = input.mode == ApplyMode::DryRun;
-        check_imports(&mut self.media, &mut input.requests, dry_run, wrote)?;
-        check_motions(&mut self.media, self.draft.session(), &input.requests)?;
+        let packed = check_imports(&mut self.media, &mut input.requests, dry_run, wrote)?;
+        check_motions(
+            &mut self.media,
+            self.draft.session(),
+            &input.requests,
+            &packed,
+        )?;
         let focus = self.focus_on_faces(&mut input);
         self.draft
             .apply(input)
@@ -2308,13 +2313,15 @@ fn asks_for_faces(request: &Request) -> bool {
 /// picture's, and was refused for it.
 ///
 /// A 3D model that is not one `.glb` file is put in the project as one, and
-/// the request names that file; `wrote` gets the ones written for it.
+/// the request names that file; `wrote` gets the ones written for it. The
+/// answer is every such file and what it holds.
 fn check_imports(
     media: &mut impl Media,
     requests: &mut [Request],
     dry_run: bool,
     wrote: &mut Vec<String>,
-) -> Result<(), ToolError> {
+) -> Result<Vec<Packed>, ToolError> {
+    let mut packed = Vec::new();
     for (index, request) in requests.iter_mut().enumerate() {
         match request {
             Request::Import { medium } => match medium {
@@ -2325,7 +2332,8 @@ fn check_imports(
                     let stated = (video.duration.0 != 0).then_some(video.duration.0);
                     let info = check_file(media, index, "import", &video.path, stated)?;
                     if info.kind == cutlass_model::MaterialVideo::MODEL {
-                        whole_model(media, (index, "import"), &mut video.path, dry_run, wrote)?;
+                        let kept = whole_model(media, (index, "import"), &video.path, dry_run)?;
+                        name_packed(kept, &info, &mut video.path, &mut packed, wrote);
                         // Its size is what its clip is fitted by, which only
                         // the file says.
                         video.kind.clone_from(&info.kind);
@@ -2380,7 +2388,8 @@ fn check_imports(
             } => {
                 let info = check_file(media, index, "link_media", path, Some(duration.0))?;
                 if info.kind == cutlass_model::MaterialVideo::MODEL {
-                    whole_model(media, (index, "link_media"), path, dry_run, wrote)?;
+                    let kept = whole_model(media, (index, "link_media"), path, dry_run)?;
+                    name_packed(kept, &info, path, &mut packed, wrote);
                     (*width, *height) = (info.width, info.height);
                 }
             }
@@ -2393,44 +2402,85 @@ fn check_imports(
             _ => {}
         }
     }
-    Ok(())
+    Ok(packed)
+}
+
+/// A 3D model named in a call that is one GLB file of the project, or would
+/// be were the call not a dry run.
+struct Packed {
+    /// The file it was made from.
+    source: String,
+    /// The path the project stores for it.
+    path: String,
+    info: MediaInfo,
 }
 
 /// Have a 3D model at `path` that is not one GLB file under that name put in
-/// the project as one, for request `index` of kind `what`, and name it there:
-/// a project knows a model by its name, and a `.gltf` has files beside it.
+/// the project as one, for request `index` of kind `what`, and say where: a
+/// project knows a model by its name, and a `.gltf` has files beside it.
+/// `None` for one that can be played where it is.
 fn whole_model(
     media: &mut impl Media,
     (index, what): (usize, &str),
-    path: &mut String,
+    path: &str,
     dry_run: bool,
-    wrote: &mut Vec<String>,
-) -> Result<(), ToolError> {
+) -> Result<Option<KeptModel>, ToolError> {
     if Path::new(path)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
     {
-        return Ok(());
+        return Ok(None);
     }
-    let kept = media
+    media
         .keep_model(path, dry_run)
-        .map_err(|error| ToolError::BadArguments(format!("request {index} {what}: {error}")))?;
+        .map(Some)
+        .map_err(|error| ToolError::BadArguments(format!("request {index} {what}: {error}")))
+}
+
+/// Name the file `kept` in the request that asked for it by `path`, and note
+/// that it holds what `info` says.
+fn name_packed(
+    kept: Option<KeptModel>,
+    info: &MediaInfo,
+    path: &mut String,
+    packed: &mut Vec<Packed>,
+    wrote: &mut Vec<String>,
+) {
+    let Some(mut kept) = kept else {
+        return;
+    };
+    // A dry run writes nothing, so two files of one name are both given the
+    // same free one. The call itself would keep them apart.
+    let free = kept.path.clone();
+    let mut number = 2;
+    while packed
+        .iter()
+        .any(|other| other.path == kept.path && other.source != *path)
+    {
+        kept.path = format!("{}-{number}.glb", free.trim_end_matches(".glb"));
+        number += 1;
+    }
     if kept.new {
         wrote.push(kept.path.clone());
     }
-    *path = kept.path;
-    Ok(())
+    packed.push(Packed {
+        source: std::mem::replace(path, kept.path.clone()),
+        path: kept.path,
+        info: info.clone(),
+    });
 }
 
 /// Refuse a `set_model` that names an animation its file does not have, and
 /// say which it has: the clip would play the first in its place, and nothing
 /// would say so. The file is the one the clip plays once the requests before
-/// it are made. A clip that is not there, or whose file is not, is left to
-/// the session and to the picture.
+/// it are made, and one of the `packed` is not looked for on the disk, where
+/// a dry run has not put it. A clip that is not there, or whose file is not,
+/// is left to the session and to the picture.
 fn check_motions(
     media: &mut impl Media,
     session: &cutlass_session::Session,
     requests: &[Request],
+    packed: &[Packed],
 ) -> Result<(), ToolError> {
     let mut trial = None;
     let mut applied = 0;
@@ -2460,8 +2510,13 @@ fn check_motions(
         let Some(path) = model_file(trial.draft(), segment_id) else {
             continue;
         };
-        let Ok(info) = media.probe(path) else {
-            continue;
+        let known = packed.iter().find(|model| model.path == path);
+        let info = match known {
+            Some(model) => model.info.clone(),
+            None => match media.probe(path) {
+                Ok(info) => info,
+                Err(_) => continue,
+            },
         };
         if (number as usize) < info.animations.len() {
             continue;
@@ -4723,7 +4778,7 @@ mod tests {
             let mut requests = [serde_json::from_value::<Request>(request).unwrap()];
             let mut wrote = Vec::new();
             super::check_imports(&mut Models::default(), &mut requests, false, &mut wrote)
-                .map(|()| (requests[0].clone(), wrote))
+                .map(|_| (requests[0].clone(), wrote))
         };
         let import = |path: &str| {
             check(serde_json::json!({"op": "import", "medium": {"video": {
@@ -4945,6 +5000,30 @@ mod tests {
         // A clip that is not there is the session's to refuse.
         let why = send(&mut registry, false, serde_json::json!([play("gone", 9)])).unwrap_err();
         assert!(!why.contains("has no animation"), "{why}");
+    }
+
+    #[test]
+    fn a_dry_run_looks_for_an_animation_in_the_file_it_was_given() {
+        let temp = Temp::new();
+        let mut registry = models(&temp);
+        // Both would be kept under one name.
+        let both = |first: u32, second: u32| {
+            let mut later = put("many");
+            later["segment"]["target_timerange"]["start"] = 3_000_000.into();
+            serde_json::json!([
+                bring("few", "/media/few/robot.gltf"),
+                bring("many", "/media/many/robot.gltf"),
+                put("few"),
+                later,
+                play("few", first),
+                play("many", second),
+            ])
+        };
+        send(&mut registry, true, both(1, 2)).unwrap();
+        for (first, second, at) in [(2, 2, 4), (1, 3, 5)] {
+            let why = send(&mut registry, true, both(first, second)).unwrap_err();
+            assert!(why.contains(&format!("request {at} set_model")), "{why}");
+        }
     }
 
     #[test]

@@ -203,6 +203,45 @@ fn a_gltf_is_probed_packed_once_and_left_out_when_the_edit_is_refused() {
 }
 
 #[test]
+fn a_dry_run_answers_as_the_call_itself_would_for_a_model_of_a_name_that_is_taken() {
+    let mut host = Hosted::new("dry");
+    let mut many = robot("Slide");
+    for name in ["Glide", "Ride"] {
+        let mut more = many.json["animations"][0].clone();
+        more["name"] = json!(name);
+        many.push("animations", more);
+    }
+    let few = host.gltf("robot", &robot("Slide"));
+    let many = {
+        let path = host.gltf("other", &many);
+        let renamed = path.with_file_name("robot.gltf");
+        std::fs::rename(path, &renamed).unwrap();
+        renamed
+    };
+    let ask = |path: &Path, id: &str, animation: u32| {
+        json!([
+            import(id, path),
+            {"op": "place", "track_id": id, "segment": {"id": id, "material_id": id,
+                "target_timerange": {"start": 0, "duration": 1_000_000}}},
+            {"op": "set_model", "segment_id": id, "animation": animation},
+        ])
+    };
+    // No file of the name is there yet, so only the one named can say.
+    let why = host.apply(true, &ask(&few, "main", 1)).unwrap_err();
+    assert!(why.contains("robot.glb has no animation 1"), "{why}");
+    host.apply(false, &json!([import("m", &few)])).unwrap();
+    for dry_run in [true, false] {
+        let why = host.apply(dry_run, &ask(&many, "main", 3)).unwrap_err();
+        assert!(why.contains("robot-2.glb has no animation 3"), "{why}");
+        assert_eq!(host.kept(), ["robot.glb"]);
+    }
+    host.apply(true, &ask(&many, "main", 2)).unwrap();
+    assert_eq!(host.kept(), ["robot.glb"]);
+    host.apply(false, &ask(&many, "main", 2)).unwrap();
+    assert_eq!(host.kept(), ["robot-2.glb", "robot.glb"]);
+}
+
+#[test]
 fn a_gltf_that_lacks_a_file_is_refused_with_its_name() {
     let mut host = Hosted::new("lacks");
     let path = host.gltf("robot", &robot("Slide"));

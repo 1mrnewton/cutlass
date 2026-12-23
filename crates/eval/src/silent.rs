@@ -99,10 +99,17 @@ fn join(draft: &Draft, row: &mut Track, multicam: impl Fn(&Segment) -> bool) {
         if let Some(last) = joined.last_mut()
             && multicam(&clip)
             && plays_on(draft, last, &clip)
+            // Cuts too long to add up are not one clip's.
+            && let Some(long) = last
+                .target
+                .duration
+                .0
+                .checked_add(clip.target.duration.0)
         {
-            last.target.duration.0 += clip.target.duration.0;
-            if let (Some(source), Some(more)) = (&mut last.source_range, &clip.source_range) {
-                source.duration.0 += more.duration.0;
+            last.target.duration.0 = long;
+            // Each cut plays as much as it lasts: see `sounds_plain`.
+            if let Some(source) = &mut last.source_range {
+                source.duration.0 = long;
             }
             // The transition out of the last cut leads out of the clip.
             last.extra_material_refs = clip.extra_material_refs;

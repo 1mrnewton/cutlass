@@ -575,3 +575,220 @@ fn a_request_that_sets_an_angle_changes_the_revision_and_the_picture() {
         GREEN
     );
 }
+
+type Spoil = (&'static str, fn(&mut Draft));
+
+/// What a project file made by hand, or by something gone wrong, can hold.
+const SPOILED: &[Spoil] = &[
+    ("no angles", |draft| choice(draft).angles.clear()),
+    ("no rows", |draft| within(draft).tracks.clear()),
+    ("no inside", |draft| draft.materials.drafts[0].draft = None),
+    ("rows that are not there", |draft| {
+        for angle in &mut choice(draft).angles {
+            angle.track = "gone".into();
+        }
+    }),
+    ("angles alike", |draft| {
+        for angle in &mut choice(draft).angles {
+            angle.id = "a-red".to_owned();
+            angle.track = "red".into();
+        }
+    }),
+    ("angles with no id", |draft| {
+        for angle in &mut choice(draft).angles {
+            angle.id.clear();
+        }
+    }),
+    ("a sound that is not there", |draft| {
+        choice(draft).sound = Some("gone".to_owned());
+    }),
+    ("clips past the end of time", |draft| {
+        for clip in within(draft)
+            .tracks
+            .iter_mut()
+            .flat_map(|row| &mut row.segments)
+        {
+            clip.target = TimeRange::new(i64::MAX - 5, i64::MAX);
+        }
+    }),
+    ("clips before the start of time", |draft| {
+        for clip in within(draft)
+            .tracks
+            .iter_mut()
+            .flat_map(|row| &mut row.segments)
+        {
+            clip.target = TimeRange::new(i64::MIN, i64::MAX);
+            clip.source_range = Some(TimeRange::new(i64::MIN, i64::MAX));
+        }
+    }),
+    ("clips that last less than nothing", |draft| {
+        for clip in within(draft)
+            .tracks
+            .iter_mut()
+            .flat_map(|row| &mut row.segments)
+        {
+            clip.target.duration = Micros(-SECOND);
+        }
+    }),
+    ("cuts that play from the end of time", |draft| {
+        for cut in &mut draft.tracks[0].segments {
+            cut.source_range = Some(TimeRange::new(i64::MAX - 5, i64::MAX));
+        }
+    }),
+    ("cuts that play from before it", |draft| {
+        for cut in &mut draft.tracks[0].segments {
+            cut.source_range = Some(TimeRange::new(i64::MIN, i64::MAX));
+        }
+    }),
+    ("cuts that play nothing", |draft| {
+        for cut in &mut draft.tracks[0].segments {
+            cut.source_range = Some(TimeRange::new(0, 0));
+        }
+    }),
+    ("a last cut without end", |draft| {
+        let last = draft.tracks[0].segments.last_mut().unwrap();
+        last.target.duration = Micros(i64::MAX);
+        last.source_range = None;
+    }),
+    ("cuts out of order", |draft| {
+        draft.tracks[0].segments.reverse()
+    }),
+    ("speeds that are none", |draft| {
+        for (cut, speed) in draft.tracks[0]
+            .segments
+            .iter_mut()
+            .zip([0.0, f64::NAN, -1.0])
+        {
+            cut.speed = speed;
+        }
+    }),
+    ("a clip inside itself", |draft| {
+        let material = draft.materials.drafts[0].clone();
+        within(draft).materials.drafts.push(material);
+        let mut nested = Segment::new("nested", "cams", TimeRange::new(0, 4 * SECOND));
+        nested.angle = Some("a-red".to_owned());
+        within(draft).tracks[0].segments = vec![nested];
+    }),
+];
+
+fn within(draft: &mut Draft) -> &mut Draft {
+    draft.materials.drafts[0].draft.as_mut().unwrap()
+}
+
+/// Draw, mix and list `draft`, whatever comes of it.
+fn play(draft: &Draft) {
+    let range = TimeRange::new(0, 4 * SECOND);
+    let _ = nested_clips(draft, Some(&range));
+    let _ = recipe_effect_clips(draft, &range);
+    for time in [0, SECOND, 3 * SECOND, i64::MAX - 1] {
+        let _ = frame(
+            &Snapshot::new(draft),
+            Micros(time),
+            &mut SoftwareDevice::new(),
+            &ReaderFactory::new(),
+            &mut OpenClips::new(),
+            0,
+        );
+        for clock in [ClockKind::Export, ClockKind::Playback] {
+            let window = MixWindow {
+                rate: 1_000,
+                limiter: 0,
+                frames: 4,
+            };
+            let _ = audio_slice(
+                &Snapshot::new(draft),
+                Micros(time),
+                window,
+                clock,
+                |_, _, count, rate| {
+                    let quiet = vec![0.0; count as usize];
+                    Ok(ClipPcm::Ready(
+                        Pcm::from_f32(rate, ChannelLayout::mono(), quiet).unwrap(),
+                    ))
+                },
+            );
+        }
+    }
+}
+
+/// A project that holds impossible values is played and edited, or refused,
+/// and never brings the app down.
+#[test]
+fn a_spoiled_project_is_played_and_edited_without_a_crash() {
+    use cutlass_session::{AngleCut, Request, Session};
+    let clip = || "cut-1".into();
+    let requests = [
+        Request::SetAngle {
+            segment_id: clip(),
+            angle: "a-blue".to_owned(),
+        },
+        Request::SwitchAngle {
+            segment_id: clip(),
+            at: Micros(SECOND + SECOND / 2),
+            angle: "a-red".to_owned(),
+            right_id: "right".into(),
+        },
+        Request::CutAngles {
+            segment_id: clip(),
+            cuts: vec![AngleCut {
+                at: Micros(SECOND + SECOND / 2),
+                angle: "a-red".to_owned(),
+                segment_id: "right".into(),
+            }],
+            replace: true,
+        },
+        Request::SetMulticamSound {
+            segment_id: clip(),
+            angle: Some("a-red".to_owned()),
+            follow: false,
+        },
+        Request::SlideAngle {
+            segment_id: clip(),
+            angle: "a-red".to_owned(),
+            by: Micros(-SECOND),
+        },
+        Request::SlideAngle {
+            segment_id: clip(),
+            angle: "a-red".to_owned(),
+            by: Micros(i64::MAX),
+        },
+        Request::RenameAngle {
+            segment_id: clip(),
+            angle: "a-red".to_owned(),
+            name: "Red".to_owned(),
+        },
+        Request::RollCut {
+            left_id: "cut-0".into(),
+            right_id: clip(),
+            at: Micros(SECOND / 2),
+        },
+        Request::FlattenMulticam {
+            segment_id: clip(),
+            sound_track_id: "kept".into(),
+            prefix: "flat".to_owned(),
+        },
+        Request::Ungroup { segment_id: clip() },
+        Request::SetConstantSpeed {
+            segment_id: clip(),
+            speed: 2.0,
+        },
+        Request::SetReverse {
+            segment_id: clip(),
+            reverse: true,
+            path: String::new(),
+        },
+    ];
+    for (what, spoil) in SPOILED {
+        let mut draft = three();
+        spoil(&mut draft);
+        println!("{what}");
+        play(&draft);
+        for request in &requests {
+            println!("  {request:?}");
+            let mut session = Session::open(draft.clone());
+            let _ = session.apply(session.revision(), std::slice::from_ref(request));
+            let _ = crate::sounds_same(&draft, session.draft());
+            play(session.draft());
+        }
+    }
+}

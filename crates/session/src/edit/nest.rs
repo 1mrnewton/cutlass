@@ -414,7 +414,7 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         .clone()
         .unwrap_or_else(|| TimeRange::new(0, compound.target.duration.0));
     let (from, to) = (window.start.0, end(&window));
-    let shift = compound.target.start.0 - from;
+    let shift = compound.target.start.0.saturating_sub(from);
 
     draft.tracks[host].segments.remove(index);
     let taken = |draft: &Draft, id: &SegmentId| locate(draft, id).is_ok();

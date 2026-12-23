@@ -181,10 +181,10 @@ impl Cut {
     fn plays(&self, time: i64) -> i64 {
         let at = self
             .start()
-            .saturating_add(scaled(time - self.from, 1.0 / self.speed));
-        if (at - self.start()).abs() <= ROUNDED {
+            .saturating_add(scaled(time.saturating_sub(self.from), 1.0 / self.speed));
+        if at.saturating_sub(self.start()).saturating_abs() <= ROUNDED {
             self.start()
-        } else if (at - self.end()).abs() <= ROUNDED {
+        } else if at.saturating_sub(self.end()).saturating_abs() <= ROUNDED {
             self.end()
         } else {
             at
@@ -234,10 +234,10 @@ impl Span<'_> {
     /// `own`.
     fn source(&self, speed: f64, own: f64) -> Option<TimeRange> {
         let source = self.child.source_range.as_ref()?;
-        let start = source
-            .start
-            .0
-            .saturating_add(scaled(self.from - self.child.target.start.0, own));
+        let start = source.start.0.saturating_add(scaled(
+            self.from.saturating_sub(self.child.target.start.0),
+            own,
+        ));
         // Never past what the child played, by a rounded microsecond.
         let length = scaled(self.end - self.start, speed * own)
             .min(end(source).saturating_sub(start))
@@ -884,8 +884,11 @@ fn part_of_fade(
     clip: &SegmentId,
 ) -> Result<Option<MaterialAudioFade>, EditError> {
     let (into, out) = (fade.fade_in_duration.0, fade.fade_out_duration.0);
-    let (late, early) = (span.0 - owner.0, owner.1 - span.1);
-    if late.abs() <= ROUNDED && early.abs() <= ROUNDED {
+    let (late, early) = (
+        span.0.saturating_sub(owner.0),
+        owner.1.saturating_sub(span.1),
+    );
+    if late.saturating_abs() <= ROUNDED && early.saturating_abs() <= ROUNDED {
         return Ok(Some(fade));
     }
     let length = span.1 - span.0;
@@ -932,7 +935,7 @@ fn faded(
             fade.fade_out_duration = Micros(scaled(fade.fade_out_duration.0, slow));
             let start = span
                 .start
-                .saturating_add(scaled(child.target.start.0 - span.from, slow));
+                .saturating_add(scaled(child.target.start.0.saturating_sub(span.from), slow));
             let owner = (start, start + scaled(child.target.duration.0, slow));
             part_of_fade(fade, owner, spanned, &child.id)
         }
@@ -964,7 +967,7 @@ fn heard(draft: &Draft, inside: &Draft, cut: &Cut, span: &Span<'_>) -> Result<He
         cut.start() - span.start,
         child.volume * gain,
     );
-    let since = scaled(child.target.start.0 - span.from, slow);
+    let since = scaled(child.target.start.0.saturating_sub(span.from), slow);
     retime(&mut inner, slow, since, cut.clip.volume * gain);
     outer.append(&mut inner);
     let plain = |speed: f64| (speed - 1.0).abs() <= 1e-9;
@@ -1298,7 +1301,7 @@ impl Maker {
             let mut clip = child.clone();
             clip.extra_material_refs = inner.refs;
             clip.common_keyframes.retain(|group| !is_volume(group));
-            let since = scaled(child.target.start.0 - span.from, slow);
+            let since = scaled(child.target.start.0.saturating_sub(span.from), slow);
             retime(&mut clip.common_keyframes, slow, since, 1.0);
             self.bring_refs(draft, &place.material.id, inside, &mut clip)?;
             clip.group_id.clone_from(&cut.clip.group_id);

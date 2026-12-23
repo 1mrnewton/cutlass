@@ -303,7 +303,7 @@ fn back_to_front(run: &[(usize, DepthCard)]) -> Vec<usize> {
 
 fn covers(segment: &Segment, time: Micros) -> bool {
     let start = segment.target.start.0;
-    time.0 >= start && time.0 - start < segment.target.duration.0
+    time.0 >= start && time.0.saturating_sub(start) < segment.target.duration.0
 }
 
 #[cfg(test)]

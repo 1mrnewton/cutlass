@@ -986,9 +986,9 @@ pub(super) fn runs_on(draft: &Draft, left: &Segment, right: &Segment) -> bool {
     };
     // A cut's length is rounded to a microsecond on each side of it.
     let gap = if left.plays_backward(&draft.materials) {
-        before.start.0 - end(after)
+        before.start.0.saturating_sub(end(after))
     } else {
-        after.start.0 - end(before)
+        after.start.0.saturating_sub(end(before))
     };
     if gap.abs() > 1 {
         return false;
@@ -1038,7 +1038,10 @@ fn same_look(draft: &Draft, left: &Segment, right: &Segment) -> bool {
     }
     let mut other = right.clone();
     // Both halves keep every key, on the moment it was set on.
-    cutlass_model::shift_keys(&mut other, right.target.start.0 - left.target.start.0);
+    cutlass_model::shift_keys(
+        &mut other,
+        right.target.start.0.saturating_sub(left.target.start.0),
+    );
     other.id.clone_from(&left.id);
     other.target.clone_from(&left.target);
     other.source_range.clone_from(&left.source_range);
@@ -1305,7 +1308,7 @@ fn slide_in(
     let clips = || inside.tracks.iter().flat_map(|row| &row.segments);
     let first = clips().map(|clip| clip.target.start.0).min().unwrap_or(0);
     let shift = if first < 0 {
-        -first
+        first.saturating_neg()
     } else {
         -first.min(first_played.unwrap_or(first).max(0))
     };

@@ -173,3 +173,25 @@ fn a_cut_across_a_fade_or_a_speed_is_not_taken_for_silent() {
     );
     assert!(!silent(&mut fast, switch("cams", 2 * SECOND, "two", "b")));
 }
+
+/// Two touching cuts whose lengths do not add up to a time are left as two.
+#[test]
+fn cuts_of_an_impossible_length_are_compared_without_overflowing() {
+    let mut session = session(false);
+    apply(&mut session, switch("cams", 4 * SECOND, "two", "later"));
+    let mut hostile = session.draft().clone();
+    let row = hostile
+        .tracks
+        .iter_mut()
+        .find(|row| row.segments.len() == 2);
+    let cuts = &mut row.unwrap().segments;
+    let far = i64::MAX - 10;
+    cuts[0].target = TimeRange::new(-20, 20);
+    cuts[0].source_range = Some(TimeRange::new(-20, 20));
+    cuts[1].target = TimeRange::new(0, far);
+    cuts[1].source_range = Some(TimeRange::new(0, far));
+    let mut other = hostile.clone();
+    let row = other.tracks.iter_mut().find(|row| row.segments.len() == 2);
+    row.unwrap().segments[1].angle = Some("one".to_owned());
+    assert!(sounds_same(&hostile, &other));
+}

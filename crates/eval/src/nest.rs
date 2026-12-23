@@ -483,6 +483,9 @@ fn covers(start: i64, duration: i64, time: i64) -> bool {
 }
 
 #[cfg(test)]
+mod flatten_tests;
+
+#[cfg(test)]
 mod frameless_tests;
 
 #[cfg(test)]

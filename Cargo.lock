@@ -921,6 +921,7 @@ name = "cutlass-eval"
 version = "0.9.1"
 dependencies = [
  "cutlass-audio",
+ "cutlass-avi",
  "cutlass-backgrounds",
  "cutlass-captions",
  "cutlass-codec",
@@ -937,6 +938,7 @@ dependencies = [
  "cutlass-jpeg",
  "cutlass-logger",
  "cutlass-lottie",
+ "cutlass-mjpeg",
  "cutlass-model",
  "cutlass-motion",
  "cutlass-pcm",

@@ -11,9 +11,13 @@ fn matches_the_scalar_twin() {
     let mut ran = 0;
     for case in 0..6000 {
         // Smooth pictures with steps, so that every filter path runs.
-        let base = (rnd() % 200) as i32;
-        let step = (rnd() % 40) as i32 - 20;
-        let noise = rnd() % 4;
+        let base = (rnd() % 256) as i32;
+        let step = match case / 8 % 4 {
+            0 => (rnd() % 511) as i32 - 255,
+            _ => (rnd() % 40) as i32 - 20,
+        };
+        // One case in sixteen is noise from black to white.
+        let noise = if case / 32 % 16 == 0 { 255 } else { rnd() % 4 };
         let buf: Vec<u8> = (0..stride * 40)
             .map(|i| {
                 let (x, y) = ((i % stride) as i32, (i / stride) as i32);
@@ -28,7 +32,11 @@ fn matches_the_scalar_twin() {
             let level = (r % 63 + 1) as u8;
             Thresh {
                 blimit: 2 * (level + 2) + 4,
-                limit: (level >> 1).max(1),
+                limit: if r & 64 == 0 {
+                    level
+                } else {
+                    (level >> 1).max(1)
+                },
                 hev: level >> 4,
             }
         };
@@ -76,9 +84,13 @@ fn two_edges_at_once_match_two_scalar_ones() {
     let stride = 64;
     let mut ran = 0;
     for case in 0..6000 {
-        let base = (rnd() % 200) as i32;
-        let step = (rnd() % 40) as i32 - 20;
-        let noise = rnd() % 4;
+        let base = (rnd() % 256) as i32;
+        let step = match case / 8 % 4 {
+            0 => (rnd() % 511) as i32 - 255,
+            _ => (rnd() % 40) as i32 - 20,
+        };
+        // One case in sixteen is noise from black to white.
+        let noise = if case / 32 % 16 == 0 { 255 } else { rnd() % 4 };
         let buf: Vec<u8> = (0..stride * 40)
             .map(|i| {
                 let (x, y) = ((i % stride) as i32, (i / stride) as i32);
@@ -92,7 +104,11 @@ fn two_edges_at_once_match_two_scalar_ones() {
             let level = (r % 63 + 1) as u8;
             Thresh {
                 blimit: 2 * (level + 2) + 4,
-                limit: (level >> 1).max(1),
+                limit: if r & 64 == 0 {
+                    level
+                } else {
+                    (level >> 1).max(1)
+                },
                 hev: level >> 4,
             }
         };

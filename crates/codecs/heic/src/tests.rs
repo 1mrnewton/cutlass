@@ -404,6 +404,17 @@ fn a_broken_file_is_an_error_and_not_a_panic() {
 }
 
 #[test]
+fn a_photo_past_the_pixel_limit_is_refused_before_its_tiles_decode() {
+    let file = heic(&Layout::grid(1, 1, 8200, 8192), &[RED]);
+    assert_eq!(
+        decode_heic(&file).unwrap_err(),
+        CodecError::Limit {
+            what: "heif picture size"
+        }
+    );
+}
+
+#[test]
 fn tiles_larger_than_their_share_of_the_photo_are_refused() {
     let (config, bytes) = tile_of(RED, 256, 256);
     // A grid whose every cell names the same bytes: each cell is decoded

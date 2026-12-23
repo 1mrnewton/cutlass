@@ -97,6 +97,11 @@ pub fn decode_heic(file: &[u8]) -> Result<StillImage, CodecError> {
         at_bit: 0,
         what: "heif layout",
     })?;
+    if u64::from(layout.coded_width) * u64::from(layout.coded_height) > MAX_PIXELS {
+        return Err(CodecError::Limit {
+            what: "heif picture size",
+        });
+    }
     let tiles = decode_tiles(file, &layout)?;
     let joined = join(&layout, &tiles)?;
     drop(tiles);

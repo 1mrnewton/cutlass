@@ -135,6 +135,21 @@ impl<R: Read + Seek> Source<R> {
         Ok(out)
     }
 
+    /// The buffered bytes from the current position on, without taking them.
+    /// Reads ahead only when fewer than `least` are buffered and the input
+    /// has more.
+    pub(crate) fn peek(&mut self, least: usize) -> Result<&[u8], SourceError> {
+        let have = self
+            .buffered_offset()
+            .map_or(0, |offset| self.buf_len - offset);
+        let want = usize::try_from(self.remaining()).map_or(least, |left| left.min(least));
+        if have < want {
+            self.fill()?;
+        }
+        let from = self.buffered_offset().unwrap_or(self.buf_len);
+        Ok(&self.buf[from..self.buf_len])
+    }
+
     fn buffered_offset(&self) -> Option<usize> {
         let end = self
             .buf_start
@@ -252,6 +267,22 @@ mod tests {
             [500 % 251, 501 % 251].map(|v| v as u8)
         );
         assert_eq!(src.consumed(), 1000);
+    }
+
+    #[test]
+    fn a_peek_reads_ahead_only_when_too_little_is_buffered() {
+        let mut src = source(BUFFER + 100);
+        assert_eq!(src.peek(8).unwrap().len(), BUFFER);
+        src.seek(u64::try_from(BUFFER - 8).unwrap()).unwrap();
+        assert_eq!(src.peek(8).unwrap().len(), 8);
+        assert_eq!(src.consumed(), u64::try_from(BUFFER).unwrap());
+        src.seek(u64::try_from(BUFFER - 7).unwrap()).unwrap();
+        assert_eq!(src.peek(8).unwrap().len(), 107);
+        assert_eq!(src.position(), u64::try_from(BUFFER - 7).unwrap());
+        src.seek(u64::try_from(BUFFER + 97).unwrap()).unwrap();
+        assert_eq!(src.peek(8).unwrap().len(), 3);
+        src.seek(u64::try_from(BUFFER + 100).unwrap()).unwrap();
+        assert!(src.peek(8).unwrap().is_empty());
     }
 
     #[test]

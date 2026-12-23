@@ -557,6 +557,9 @@ fn plausible(id: [u8; 4]) -> bool {
             || matches!(&id, b"JUNK" | b"LIST" | b"idx1"))
 }
 
+/// The next chunk header from `from` on. The search stays in the source's
+/// read-ahead buffer, so many short runs of garbage cost one read of each
+/// byte.
 fn resync<R: Read + Seek>(
     source: &mut Source<R>,
     from: u64,
@@ -564,12 +567,14 @@ fn resync<R: Read + Seek>(
     streams: usize,
 ) -> Option<u64> {
     let stop = from.saturating_add(MAX_RESYNC).min(end);
-    let mut window = vec![0u8; 64 * 1024];
     let mut at = from;
     while at + 8 <= stop {
-        let room = usize::try_from((end - at).min(64 * 1024)).ok()?;
         source.seek(at).ok()?;
-        source.read_exact(&mut window[..room]).ok()?;
+        let window = source.peek(8).ok()?;
+        let room = usize::try_from(end - at).map_or(window.len(), |room| room.min(window.len()));
+        if room < 8 {
+            return None;
+        }
         for (offset, candidate) in window[..room].windows(8).enumerate() {
             let here = at + u64::try_from(offset).ok()?;
             if here >= stop {
@@ -592,8 +597,7 @@ fn resync<R: Read + Seek>(
                 return Some(here);
             }
         }
-        let advance = u64::try_from(room.saturating_sub(7)).ok()?.max(1);
-        at += advance;
+        at += u64::try_from(room - 7).ok()?;
     }
     None
 }

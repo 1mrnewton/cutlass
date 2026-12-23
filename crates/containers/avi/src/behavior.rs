@@ -381,6 +381,26 @@ fn garbage_between_chunks_is_skipped_by_a_resync() {
 }
 
 #[test]
+fn many_short_runs_of_garbage_read_the_file_once() {
+    // An empty chunk, then two junk bytes, and one real chunk at the end.
+    let mut body = b"00dc\0\0\0\0\x01\x01".repeat(30_000);
+    body.extend_from_slice(&chunk(b"00dc", &jpeg(7)));
+    let mut bytes = b"RIFF\0\0\0\0AVI ".to_vec();
+    bytes.extend_from_slice(&hdrl(&[mjpeg(1, 25)]));
+    bytes.extend_from_slice(&list(b"movi", &body));
+    let size = le32(u32::try_from(bytes.len() - 8).unwrap());
+    bytes[4..8].copy_from_slice(&size);
+    let mut demux = open(&bytes).expect("open");
+    assert_eq!(demux.resyncs(), 30_000);
+    let read = demux.consumed();
+    assert!(
+        read < 3 * u64::try_from(bytes.len()).unwrap(),
+        "{read} bytes read"
+    );
+    assert_eq!(drain(&mut demux)[0].bytes(), jpeg(7).as_slice());
+}
+
+#[test]
 fn hostile_headers_are_errors_not_panics() {
     assert!(matches!(
         open(b"RIFF\x04\0\0\0WAVE"),

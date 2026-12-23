@@ -851,6 +851,63 @@ fn a_reference_crop_changes_the_scaled_vector() {
     }
 }
 
+/// A base picture of another size than its layer above joined the held
+/// pictures without marking any, so each access unit of 19 bytes held one
+/// more, and walking them made decoding slower with each.
+#[test]
+fn a_base_layer_keeps_only_as_many_references_as_it_asked_for() {
+    for commands in [false, true] {
+        let mut decoder = open();
+        let mut shown = push_pictures(&mut decoder, &motion_scale_idr()).len();
+        for unit in 1..40u32 {
+            let header = |referenced: bool| {
+                let mut w = Writer::new();
+                w.ue(0);
+                w.ue(0);
+                w.ue(0);
+                w.bits(unit % 16, 4);
+                w.bits(unit % 16, 4);
+                w.bit(false);
+                w.bit(false);
+                if referenced {
+                    w.bit(commands);
+                    if commands {
+                        // Drop the reference before this one, by number.
+                        w.ue(1);
+                        w.ue(0);
+                        w.ue(0);
+                    }
+                }
+                w.se(0);
+                w.ue(1);
+                w
+            };
+            let mut base = header(true);
+            base.ue(1);
+            base.trailing();
+            let mut above = header(false);
+            above.ue(0);
+            above.ue(1);
+            for bit in [false, false, false, true, false, false] {
+                above.bit(bit);
+            }
+            for _ in 0..4 {
+                above.ue(0);
+                above.ue(0);
+            }
+            above.trailing();
+            let mut annex = annex_b_nal(1, 1, &base.bytes);
+            annex.extend(annex_b_extension(0, 20, &[0x80, 0x10, 0x07], &above.bytes));
+            shown += push_pictures(&mut decoder, &annex).len();
+            let mut held = decoder.reference_sizes();
+            held.sort_unstable();
+            assert_eq!(held, [(16, 16), (32, 32)], "unit {unit}, {commands}");
+        }
+        shown += decoder.drain().expect("drain").len();
+        assert_eq!(shown, 40);
+    }
+}
+
 /// Offsets far past the standard's range overflowed the sums that place the
 /// scaled window. A subset SPS and a slice both carry them.
 #[test]

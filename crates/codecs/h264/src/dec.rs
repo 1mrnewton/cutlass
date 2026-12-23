@@ -1605,6 +1605,7 @@ fn decode_au<S: Sample>(
                             base.referenced && (base.w != enhancement.w || base.h != enhancement.h)
                         });
                         if keep_base {
+                            mark_base(dpb, &mut base, poc);
                             base.output = false;
                             base.seal();
                             dpb.push(base);
@@ -2157,6 +2158,22 @@ fn mark_ref<S: Sample>(dpb: &mut [Frame<S>], pic: &Frame<S>, max_ref: usize) {
     }
 }
 
+/// Marks the references of a base layer for its picture `base`, which
+/// joins them only to be predicted from by later base pictures. Commands it
+/// brings act on its own layer, and on a copy of the marking state, as the
+/// layer above brings its own. Where they do not hold together, as the
+/// layer was damaged, the sliding window keeps the count instead.
+fn mark_base<S: Sample>(dpb: &mut [Frame<S>], base: &mut Frame<S>, poc: &Poc) {
+    if base.adaptive {
+        if apply_mmco(dpb, base, &mut poc.clone()).is_ok() {
+            return;
+        }
+        base.long_term = false;
+    }
+    let max_ref = dpb_max(dpb, base);
+    mark_ref(dpb, base, max_ref);
+}
+
 /// Drops the references no picture of `size` or of the layer beside it can
 /// predict from. A sequence changes size only at an IDR picture, which
 /// drops them all; without one, the sliding window counts each size apart,
@@ -2179,12 +2196,16 @@ fn drop_other_sizes<S: Sample>(dpb: &mut [Frame<S>], size: (usize, usize), layer
 }
 
 /// Clause 8.2.5. Adaptive marking replaces the sliding window for this
-/// picture. Returns whether operation 5 reset the memory.
+/// picture. Returns whether operation 5 reset the memory. Only pictures of
+/// this one's size are marked and counted: a scalable stream's layers are
+/// each marked by their own pictures.
 fn apply_mmco<S: Sample>(
     dpb: &mut [Frame<S>],
     pic: &mut Frame<S>,
     poc: &mut Poc,
 ) -> Result<bool, CodecError> {
+    let size = (pic.w, pic.h);
+    let own = |frame: &Frame<S>| (frame.w, frame.h) == size;
     let mut current_long = false;
     let mut reset = false;
     for mark in pic.mmco.clone() {
@@ -2193,7 +2214,9 @@ fn apply_mmco<S: Sample>(
                 let target = i32::try_from(pic.frame_num).unwrap_or(0)
                     - i32::try_from(mark.arg).unwrap_or(0)
                     - 1;
-                let Some(pos) = short_at(dpb, target, pic.frame_num, pic.max_fn, mark.op == 3)
+                let coded_only = mark.op == 3;
+                let Some(pos) =
+                    short_at(dpb, target, (pic.frame_num, pic.max_fn), size, coded_only)
                 else {
                     return Err(CodecError::Malformed {
                         at_bit: 0,
@@ -2209,10 +2232,9 @@ fn apply_mmco<S: Sample>(
             }
             2 => {
                 let idx = i32::try_from(mark.arg).unwrap_or(i32::MAX);
-                if let Some(frame) = dpb
-                    .iter_mut()
-                    .find(|frame| frame.referenced && frame.long_term && frame.long_idx == idx)
-                {
+                if let Some(frame) = dpb.iter_mut().find(|frame| {
+                    own(frame) && frame.referenced && frame.long_term && frame.long_idx == idx
+                }) {
                     frame.referenced = false;
                 }
             }
@@ -2225,13 +2247,13 @@ fn apply_mmco<S: Sample>(
                 }
                 if mark.arg == 0 {
                     poc.max_long = None;
-                    for frame in dpb.iter_mut().filter(|frame| frame.long_term) {
+                    for frame in dpb.iter_mut().filter(|frame| own(frame) && frame.long_term) {
                         frame.referenced = false;
                     }
                 } else {
                     let max = mark.arg - 1;
                     poc.max_long = Some(u8::try_from(max).unwrap_or(0));
-                    for frame in dpb.iter_mut() {
+                    for frame in dpb.iter_mut().filter(|frame| own(frame)) {
                         if frame.long_term && frame.long_idx > i32::try_from(max).unwrap_or(0) {
                             frame.referenced = false;
                         }
@@ -2239,7 +2261,7 @@ fn apply_mmco<S: Sample>(
                 }
             }
             5 => {
-                for frame in dpb.iter_mut() {
+                for frame in dpb.iter_mut().filter(|frame| own(frame)) {
                     frame.referenced = false;
                 }
                 pic.frame_num = 0;
@@ -2259,7 +2281,7 @@ fn apply_mmco<S: Sample>(
                         what: "mmco",
                     });
                 }
-                for frame in dpb.iter_mut() {
+                for frame in dpb.iter_mut().filter(|frame| own(frame)) {
                     if frame.long_term && frame.long_idx == idx {
                         frame.referenced = false;
                     }
@@ -2280,7 +2302,11 @@ fn apply_mmco<S: Sample>(
         pic.long_term = false;
     }
     pic.mmco.clear();
-    let refs = dpb.iter().filter(|frame| frame.referenced).count() + 1;
+    let refs = dpb
+        .iter()
+        .filter(|frame| own(frame) && frame.referenced)
+        .count()
+        + 1;
     if refs > pic.max_ref {
         return Err(CodecError::Limit {
             what: "reference frames",
@@ -2312,13 +2338,14 @@ fn apply_mmco<S: Sample>(
 fn short_at<S: Sample>(
     dpb: &[Frame<S>],
     pic_num: i32,
-    current: u32,
-    max_fn: u32,
+    (current, max_fn): (u32, u32),
+    size: (usize, usize),
     coded_only: bool,
 ) -> Option<usize> {
     dpb.iter().enumerate().find_map(|(index, frame)| {
         if frame.referenced
             && !frame.long_term
+            && (frame.w, frame.h) == size
             && !(coded_only && frame.nonexisting)
             && wrapped(frame, current, max_fn) == pic_num
         {
@@ -2350,8 +2377,10 @@ fn assign_long<S: Sample>(
             what: "mmco",
         });
     }
+    let size = (dpb[pos].w, dpb[pos].h);
     for (index, frame) in dpb.iter_mut().enumerate() {
-        if index != pos && frame.long_term && frame.long_idx == idx {
+        let own = (frame.w, frame.h) == size;
+        if index != pos && own && frame.long_term && frame.long_idx == idx {
             frame.referenced = false;
         }
     }

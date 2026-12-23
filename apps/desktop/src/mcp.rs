@@ -37,10 +37,10 @@ use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 use cutlass_agent::{
-    ApprovalAction, Approver, Catalog, DraftTools, Export, Forward, LocalSandbox, McpClient,
-    McpServer, Media, MediaInfo, PROJECT_TOOLS, Packages, Player, ProcessExecutor, Registry,
-    SettingsTool, SkillLibrary, Speech, Switched, ToolCall, ToolOutcome, ToolSink, TrackAsk,
-    Tracking, Wake,
+    ApprovalAction, Approver, Catalog, DraftTools, Export, Forward, KeptModel, LocalSandbox,
+    McpClient, McpServer, Media, MediaInfo, PROJECT_TOOLS, Packages, Player, ProcessExecutor,
+    Registry, SettingsTool, SkillLibrary, Speech, Switched, ToolCall, ToolOutcome, ToolSink,
+    TrackAsk, Tracking, Wake,
 };
 
 use crate::mcp_servers::McpServers;
@@ -284,7 +284,7 @@ impl Own {
                 .with_fonts(find_font),
             settings,
             Headless(Rc::clone(&shell)),
-            Probe,
+            Probe::of(Some(path)),
             Headless(Rc::clone(&shell)),
             Bundled,
             (
@@ -1040,8 +1040,21 @@ impl Export for Headless {
     }
 }
 
-/// Reads a file's header for its length, size and streams.
-pub(crate) struct Probe;
+/// Reads a file's header for its length, size and streams, and brings a 3D
+/// model of several files into the project as one.
+#[derive(Default)]
+pub(crate) struct Probe {
+    /// The open project's folder.
+    project: Option<PathBuf>,
+}
+
+impl Probe {
+    pub(crate) fn of(project: Option<&Path>) -> Self {
+        Self {
+            project: project.map(Path::to_path_buf),
+        }
+    }
+}
 
 impl Media for Probe {
     fn probe(&mut self, path: &str) -> Result<MediaInfo, String> {
@@ -1050,7 +1063,12 @@ impl Media for Probe {
                 "{path}: give the file's full path, from the root, not one starting with ~"
             ));
         }
-        match cutlass_probe::probe(Path::new(path)).map_err(|error| error.to_string())? {
+        // A project stores a file of its own by where it is in its folder.
+        let file = self
+            .project
+            .as_ref()
+            .map_or_else(|| PathBuf::from(path), |project| project.join(path));
+        match cutlass_probe::probe(&file).map_err(|error| error.to_string())? {
             cutlass_probe::Probed::Video {
                 meta,
                 width,
@@ -1068,19 +1086,24 @@ impl Media for Probe {
                     width,
                     height,
                     streams,
+                    animations: Vec::new(),
                 })
             }
             cutlass_probe::Probed::Model {
                 width,
                 height,
                 duration,
-                ..
+                animations,
             } => Ok(MediaInfo {
                 kind: cutlass_model::MaterialVideo::MODEL.to_owned(),
                 duration_us: duration,
                 width,
                 height,
                 streams: Vec::new(),
+                animations: animations
+                    .into_iter()
+                    .map(|animation| (animation.name, animation.duration))
+                    .collect(),
             }),
             cutlass_probe::Probed::Audio { duration } => Ok(MediaInfo {
                 kind: cutlass_model::MetaType::Music.as_str().to_owned(),
@@ -1088,7 +1111,20 @@ impl Media for Probe {
                 width: 0,
                 height: 0,
                 streams: vec!["audio".to_owned()],
+                animations: Vec::new(),
             }),
+        }
+    }
+
+    fn keep_model(&mut self, path: &str, dry_run: bool) -> Result<KeptModel, String> {
+        let project = self.project.as_deref().ok_or("no project is open")?;
+        crate::shell::keep_model(project, Path::new(path), dry_run)
+            .map_err(|error| error.to_string())
+    }
+
+    fn let_go(&mut self, stored: &str) {
+        if let Some(project) = &self.project {
+            let _ = std::fs::remove_file(project.join(stored));
         }
     }
 }
@@ -1126,6 +1162,9 @@ impl Approver for Refuse {
         false
     }
 }
+
+#[cfg(test)]
+mod model_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1445,20 +1484,27 @@ mod tests {
         use cutlass_agent::Media;
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates");
         let movie = root.join("containers/mpegts/tests/fixtures/h264_aac.ts");
-        let info = super::Probe.probe(movie.to_str().unwrap()).unwrap();
+        let info = super::Probe::default()
+            .probe(movie.to_str().unwrap())
+            .unwrap();
         assert_eq!(info.kind, "video");
         assert_eq!(info.streams, ["video", "audio"]);
         let still = root.join("engine/fixtures/pattern.png");
-        let info = super::Probe.probe(still.to_str().unwrap()).unwrap();
+        let info = super::Probe::default()
+            .probe(still.to_str().unwrap())
+            .unwrap();
         assert_eq!(info.kind, "image");
         assert_eq!(info.streams, ["video"]);
         let photo = root.join("engine/fixtures/pattern.jpg");
         assert_eq!(
-            super::Probe.probe(photo.to_str().unwrap()).unwrap().kind,
+            super::Probe::default()
+                .probe(photo.to_str().unwrap())
+                .unwrap()
+                .kind,
             "photo"
         );
-        assert!(super::Probe.probe("/no/such/file.mp4").is_err());
-        let home = super::Probe.probe("~/Movies/a.mp4").unwrap_err();
+        assert!(super::Probe::default().probe("/no/such/file.mp4").is_err());
+        let home = super::Probe::default().probe("~/Movies/a.mp4").unwrap_err();
         assert!(home.contains("full path"), "{home}");
     }
 
@@ -1521,7 +1567,7 @@ mod tests {
             path.ends_with(".wav") && path.contains("Resources"),
             "{made}"
         );
-        let info = super::Probe.probe(path).unwrap();
+        let info = super::Probe::default().probe(path).unwrap();
         assert_eq!(info.kind, "music");
         assert!(
             made.ends_with(&format!("duration_us={}", info.duration_us)),
@@ -2797,12 +2843,13 @@ mod tests {
         use cutlass_agent::Media;
         let path = std::env::temp_dir().join(format!("cutlass-probe-{}.glb", std::process::id()));
         std::fs::write(&path, cutlass_glb::testing::triangle().bytes()).unwrap();
-        let info = super::Probe.probe(&path.to_string_lossy());
+        let info = super::Probe::default().probe(&path.to_string_lossy());
         std::fs::remove_file(&path).unwrap();
         let info = info.unwrap();
         assert_eq!(info.kind, "model");
         assert_eq!((info.width, info.height), (1000, 1000));
         assert_eq!(info.duration_us, 3_000_000);
         assert!(info.streams.is_empty());
+        assert!(info.animations.is_empty());
     }
 }

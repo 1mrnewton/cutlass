@@ -120,12 +120,38 @@ pub struct MediaInfo {
     pub height: i32,
     /// Stream names, in host order.
     pub streams: Vec<String>,
+    /// The animations of a 3D model file, in the order `set_model` numbers
+    /// them: what each is called, and its length in microseconds.
+    pub animations: Vec<(String, i64)>,
+}
+
+/// A 3D model file a host keeps in the project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptModel {
+    /// The path the project stores for it.
+    pub path: String,
+    /// Whether the file was written for this call, so that it goes again
+    /// when the edit that asked for it is refused.
+    pub new: bool,
 }
 
 /// Probes a media file. The registry does not open the path.
 pub trait Media {
-    /// Returns duration, size, and streams for `path`.
+    /// Returns duration, size, and streams for `path`, which may also be
+    /// one a project stores for a file of its own.
     fn probe(&mut self, path: &str) -> Result<MediaInfo, String>;
+
+    /// Puts the 3D model at `path`, a `.gltf` or one by another name, in
+    /// the open project as one `.glb` file with all it needs. With
+    /// `dry_run` nothing is written, and the path is where it would go.
+    fn keep_model(&mut self, path: &str, _dry_run: bool) -> Result<KeptModel, String> {
+        Err(format!(
+            "a 3D model is taken as one .glb file here, and {path} is not one; export it as GLB"
+        ))
+    }
+
+    /// Removes a file [`Media::keep_model`] wrote at `stored`.
+    fn let_go(&mut self, _stored: &str) {}
 }
 
 /// A transcription job and the draft revision it started on.
@@ -792,19 +818,15 @@ where
                 let names: Vec<&str> = names.iter().map(String::as_str).collect();
                 crate::ops::describe(&names).map_err(ToolError::BadArguments)
             }
-            Invocation::DraftApply(mut input) => {
-                check_imports(&mut self.media, &mut input.requests)?;
-                let focus = self.focus_on_faces(&mut input);
-                self.draft
-                    .apply(input)
-                    .map(|result| {
-                        // The focus goes on the first line, before the notes' own.
-                        let said = result.to_string();
-                        let end = said.find('\n').unwrap_or(said.len());
-                        let (first, notes) = said.split_at(end);
-                        format!("{first}{focus}{notes}")
-                    })
-                    .map_err(ToolError::Draft)
+            Invocation::DraftApply(input) => {
+                let mut wrote = Vec::new();
+                let applied = self.apply(input, &mut wrote);
+                if applied.is_err() {
+                    for path in wrote {
+                        self.media.let_go(&path);
+                    }
+                }
+                applied
             }
             Invocation::DraftUndo { expected } => {
                 same_revision(&self.draft, expected)?;
@@ -1077,6 +1099,30 @@ where
             "mcp.call" => parse_mcp(arguments),
             other => Err(ToolError::Unknown(other.to_owned())),
         }
+    }
+
+    /// Checks and applies `input`. What it wrote into the project on the way
+    /// is added to `wrote`.
+    fn apply(
+        &mut self,
+        mut input: ApplyInput,
+        wrote: &mut Vec<String>,
+    ) -> Result<String, ToolError> {
+        let dry_run = input.mode == ApplyMode::DryRun;
+        check_imports(&mut self.media, &mut input.requests, dry_run, wrote)?;
+        let draft = self.draft.session().draft();
+        check_motions(&mut self.media, draft, &input.requests)?;
+        let focus = self.focus_on_faces(&mut input);
+        self.draft
+            .apply(input)
+            .map(|result| {
+                // The focus goes on the first line, before the notes' own.
+                let said = result.to_string();
+                let end = said.find('\n').unwrap_or(said.len());
+                let (first, notes) = said.split_at(end);
+                format!("{first}{focus}{notes}")
+            })
+            .map_err(ToolError::Draft)
     }
 
     /// Name the point each fill that asks for faces is about, and say what
@@ -1635,7 +1681,10 @@ fn description(name: &str) -> &'static str {
         }
         "media.probe" => {
             "The type to import it as, duration, size, and streams (video, audio) reported \
-             by the host for one path."
+             by the host for one path. A 3D model file (.glb, or .gltf with its files beside \
+             it) is type=model: its duration is what to place its clip at, though it can be any \
+             length, its size is its shape, and its animations are listed as set_model numbers \
+             them, each with its name and length."
         }
         "speech.start" => {
             "Start hearing the speech in a stretch of the timeline, \"<start_us> <duration_us> \
@@ -2258,7 +2307,15 @@ fn asks_for_faces(request: &Request) -> bool {
 /// duration left out whether it has sound. A caller that read a file's
 /// length with another tool gave the container's, which can run past the
 /// picture's, and was refused for it.
-fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(), ToolError> {
+///
+/// A 3D model that is not one `.glb` file is put in the project as one, and
+/// the request names that file; `wrote` gets the ones written for it.
+fn check_imports(
+    media: &mut impl Media,
+    requests: &mut [Request],
+    dry_run: bool,
+    wrote: &mut Vec<String>,
+) -> Result<(), ToolError> {
     for (index, request) in requests.iter_mut().enumerate() {
         match request {
             Request::Import { medium } => match medium {
@@ -2269,7 +2326,7 @@ fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(),
                     let stated = (video.duration.0 != 0).then_some(video.duration.0);
                     let info = check_file(media, index, "import", &video.path, stated)?;
                     if info.kind == cutlass_model::MaterialVideo::MODEL {
-                        whole_model(index, "import", &video.path)?;
+                        whole_model(media, (index, "import"), &mut video.path, dry_run, wrote)?;
                         // Its size is what its clip is fitted by, which only
                         // the file says.
                         video.kind.clone_from(&info.kind);
@@ -2324,7 +2381,7 @@ fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(),
             } => {
                 let info = check_file(media, index, "link_media", path, Some(duration.0))?;
                 if info.kind == cutlass_model::MaterialVideo::MODEL {
-                    whole_model(index, "link_media", path)?;
+                    whole_model(media, (index, "link_media"), path, dry_run, wrote)?;
                     (*width, *height) = (info.width, info.height);
                 }
             }
@@ -2340,20 +2397,142 @@ fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(),
     Ok(())
 }
 
-/// Refuse a 3D model at `path` that is not one GLB file under that name, for
-/// request `index` of kind `what`: a project knows a model by its name.
-fn whole_model(index: usize, what: &str, path: &str) -> Result<(), ToolError> {
+/// Have a 3D model at `path` that is not one GLB file under that name put in
+/// the project as one, for request `index` of kind `what`, and name it there:
+/// a project knows a model by its name, and a `.gltf` has files beside it.
+fn whole_model(
+    media: &mut impl Media,
+    (index, what): (usize, &str),
+    path: &mut String,
+    dry_run: bool,
+    wrote: &mut Vec<String>,
+) -> Result<(), ToolError> {
     if Path::new(path)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
     {
         return Ok(());
     }
-    Err(ToolError::BadArguments(format!(
-        "request {index} {what}: a 3D model is taken as one .glb file; {path} is a .gltf or has \
-         another name. Export it as GLB, or bring it in with Import in the app, which packs a \
-         .gltf"
-    )))
+    let kept = media
+        .keep_model(path, dry_run)
+        .map_err(|error| ToolError::BadArguments(format!("request {index} {what}: {error}")))?;
+    if kept.new {
+        wrote.push(kept.path.clone());
+    }
+    *path = kept.path;
+    Ok(())
+}
+
+/// Refuse a `set_model` that names an animation its file does not have, and
+/// say which it has: the clip would play the first in its place, and nothing
+/// would say so. A clip that is not there, or whose file is not, is left to
+/// the session and to the picture.
+fn check_motions(
+    media: &mut impl Media,
+    draft: &Draft,
+    requests: &[Request],
+) -> Result<(), ToolError> {
+    for (index, request) in requests.iter().enumerate() {
+        let Request::SetModel {
+            segment_id,
+            animation: Some(animation),
+            ..
+        } = request
+        else {
+            continue;
+        };
+        let Some(cutlass_model::ModelAnimation::Number(number)) =
+            cutlass_model::ModelAnimation::from_value(animation)
+        else {
+            continue;
+        };
+        let Some(path) = model_file(draft, &requests[..index], segment_id) else {
+            continue;
+        };
+        let Ok(info) = media.probe(path) else {
+            continue;
+        };
+        if (number as usize) < info.animations.len() {
+            continue;
+        }
+        let name = Path::new(path)
+            .file_name()
+            .map_or(path.into(), std::ffi::OsStr::to_string_lossy);
+        let has = if info.animations.is_empty() {
+            "it has none, so leave animation out".to_owned()
+        } else {
+            format!("it has {}", format_animations(&info.animations))
+        };
+        return Err(ToolError::BadArguments(format!(
+            "request {index} set_model: {name} has no animation {number}; {has}"
+        )));
+    }
+    Ok(())
+}
+
+/// The file of the 3D model the clip `id` shows, as `before` and the draft
+/// have it.
+fn model_file<'a>(draft: &'a Draft, before: &'a [Request], id: &SegmentId) -> Option<&'a str> {
+    let placed = before.iter().rev().find_map(|request| match request {
+        Request::Place { segment, .. } if segment.id == *id => Some(&segment.material_id),
+        _ => None,
+    });
+    let material = placed.or_else(|| {
+        draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id == *id)
+            .map(|segment| &segment.material_id)
+    })?;
+    let imported = before.iter().rev().find_map(|request| match request {
+        Request::Import {
+            medium: cutlass_session::ImportedMedium::Video(video),
+        } if video.id == *material => Some((video.is_model(), video.path.as_str())),
+        Request::LinkMedia {
+            material_id, path, ..
+        } if material_id == material => {
+            let named = Path::new(path).extension();
+            Some((
+                named.is_some_and(|named| named.eq_ignore_ascii_case("glb")),
+                path.as_str(),
+            ))
+        }
+        _ => None,
+    });
+    let (model, path) = imported.or_else(|| {
+        let mut videos = draft.materials.videos.iter();
+        let video = videos.find(|video| video.id == *material)?;
+        Some((video.is_model(), video.path.as_str()))
+    })?;
+    model.then_some(path)
+}
+
+/// The most animations of one file a caller is told of.
+const MOST_ANIMATIONS: usize = 40;
+/// The most letters of an animation's name a caller is told.
+const NAME_LETTERS: usize = 60;
+
+/// `3 animations: 0 "Survey" 3416667, 1 "Walk" 708333, 2 "Run" 1158333`, each
+/// with its length in microseconds. The names are a stranger's words, so they
+/// are held short and to one line.
+fn format_animations(animations: &[(String, i64)]) -> String {
+    let count = animations.len();
+    let listed: Vec<String> = animations
+        .iter()
+        .take(MOST_ANIMATIONS)
+        .enumerate()
+        .map(|(number, (name, duration))| {
+            let name: String = name.chars().take(NAME_LETTERS).collect();
+            format!("{number} {name:?} {duration}")
+        })
+        .collect();
+    let more = match count.saturating_sub(MOST_ANIMATIONS) {
+        0 => String::new(),
+        more => format!(", and {more} more"),
+    };
+    let ending = if count == 1 { "" } else { "s" };
+    format!("{count} animation{ending}: {}{more}", listed.join(", "))
 }
 
 /// Refuse a 3D model where request `index`, of kind `what`, takes sound or
@@ -2425,13 +2604,23 @@ fn format_probe(info: &MediaInfo) -> String {
     } else {
         format!("type={} ", info.kind)
     };
-    format!(
-        "{kind}duration={} width={} height={} streams={}",
-        info.duration_us,
-        info.width,
-        info.height,
-        info.streams.join(",")
-    )
+    let mut said = format!(
+        "{kind}duration={} width={} height={}",
+        info.duration_us, info.width, info.height
+    );
+    // A 3D model has animations where a movie has streams.
+    if info.kind == cutlass_model::MaterialVideo::MODEL {
+        if info.animations.is_empty() {
+            said.push_str(" no animations");
+        } else {
+            said.push(' ');
+            said.push_str(&format_animations(&info.animations));
+        }
+    } else {
+        said.push_str(" streams=");
+        said.push_str(&info.streams.join(","));
+    }
+    said
 }
 
 fn start_speech(
@@ -3425,6 +3614,7 @@ mod tests {
                     width: 1280,
                     height: 720,
                     streams: vec!["video".to_owned(), "audio".to_owned()],
+                    animations: Vec::new(),
                 },
             }
         }
@@ -4492,13 +4682,19 @@ mod tests {
                     width: 1920,
                     height: 1080,
                     streams: vec!["video".to_owned()],
+                    animations: Vec::new(),
                 })
                 .ok_or_else(|| format!("{path}: No such file or directory"))
         }
     }
 
-    /// Every file is a 3D model that is taller than it is wide.
-    struct Models;
+    /// Every file is a 3D model that is taller than it is wide, with two
+    /// animations. What was kept and let go is noted.
+    #[derive(Default)]
+    struct Models {
+        kept: Vec<(String, bool)>,
+        let_go: Vec<String>,
+    }
 
     impl Media for Models {
         fn probe(&mut self, _: &str) -> Result<MediaInfo, String> {
@@ -4508,7 +4704,23 @@ mod tests {
                 width: 500,
                 height: 1000,
                 streams: Vec::new(),
+                animations: vec![("Walk".to_owned(), 1_200_000), ("Run".to_owned(), 700_000)],
             })
+        }
+
+        fn keep_model(&mut self, path: &str, dry_run: bool) -> Result<super::KeptModel, String> {
+            if path.contains("broken") {
+                return Err("a file it names is missing".to_owned());
+            }
+            self.kept.push((path.to_owned(), dry_run));
+            Ok(super::KeptModel {
+                path: "Resources/robot.glb".to_owned(),
+                new: !dry_run,
+            })
+        }
+
+        fn let_go(&mut self, stored: &str) {
+            self.let_go.push(stored.to_owned());
         }
     }
 
@@ -4516,18 +4728,25 @@ mod tests {
     fn a_model_is_taken_as_one_glb_file_of_the_size_the_file_has() {
         let check = |request: serde_json::Value| {
             let mut requests = [serde_json::from_value::<Request>(request).unwrap()];
-            super::check_imports(&mut Models, &mut requests).map(|()| requests[0].clone())
+            let mut wrote = Vec::new();
+            super::check_imports(&mut Models::default(), &mut requests, false, &mut wrote)
+                .map(|()| (requests[0].clone(), wrote))
         };
         let import = |path: &str| {
             check(serde_json::json!({"op": "import", "medium": {"video": {
                 "id": "m", "type": "video", "path": path, "width": 1920, "height": 1080}}}))
         };
-        let Request::Import {
-            medium: cutlass_session::ImportedMedium::Video(video),
-        } = import("/media/robot.GLB").unwrap()
+        let (
+            Request::Import {
+                medium: cutlass_session::ImportedMedium::Video(video),
+            },
+            wrote,
+        ) = import("/media/robot.GLB").unwrap()
         else {
             panic!("the import became another request");
         };
+        assert_eq!(video.path, "/media/robot.GLB");
+        assert!(wrote.is_empty());
         assert_eq!(video.kind, "model");
         assert_eq!((video.width, video.height), (500, 1000));
         assert_eq!(video.duration.0, 3_000_000);
@@ -4538,15 +4757,27 @@ mod tests {
                 "width": 1920, "height": 1080, "duration": 9_000_000}),
             )
         };
-        let Request::LinkMedia { width, height, .. } = link("/media/robot.glb").unwrap() else {
+        let (Request::LinkMedia { width, height, .. }, _) = link("/media/robot.glb").unwrap()
+        else {
             panic!("the link became another request");
         };
         assert_eq!((width, height), (500, 1000));
+        // Any other file is put in the project as one.
         for path in ["/media/robot.gltf", "/media/robot", "/media/robot.mp4"] {
-            for refused in [import(path), link(path)] {
-                let why = refused.unwrap_err().to_string();
-                assert!(why.contains("one .glb file"), "{why}");
+            for taken in [import(path), link(path)] {
+                let (request, wrote) = taken.unwrap();
+                let request = serde_json::to_string(&request).unwrap();
+                assert!(
+                    request.contains(r#""path":"Resources/robot.glb""#),
+                    "{request}"
+                );
+                assert_eq!(wrote, ["Resources/robot.glb"]);
             }
+        }
+        for refused in [import("/media/broken.gltf"), link("/media/broken.gltf")] {
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("request 0"), "{why}");
+            assert!(why.contains("a file it names is missing"), "{why}");
         }
         let sound = check(serde_json::json!({"op": "import", "medium": {"audio": {
             "id": "a", "path": "/media/robot.glb"}}}));
@@ -4556,6 +4787,124 @@ mod tests {
             let why = refused.unwrap_err().to_string();
             assert!(why.contains("no sound or footage"), "{why}");
         }
+    }
+
+    /// A registry whose files are all 3D models.
+    fn models(temp: &Temp) -> ModelRegistry {
+        let mut draft = Draft::empty("D");
+        draft.tracks[0].id = TrackId::new("main");
+        Registry::new(
+            DraftTools::new(Session::open(draft)),
+            SettingsTool::open(temp.file()).unwrap(),
+            CountPlayer::default(),
+            Models::default(),
+            Talk::scripted(),
+            Search::fixed(),
+            (
+                Pack::default(),
+                Exporter::default(),
+                Runner::json(),
+                Gate::refuse(),
+                McpClient::new(CountMcp::ready()),
+                Follow::default(),
+            ),
+        )
+    }
+
+    type ModelRegistry =
+        Registry<CountPlayer, Models, Talk, Search, Pack, Exporter, Runner, Gate, CountMcp, Follow>;
+
+    fn send(
+        registry: &mut ModelRegistry,
+        dry_run: bool,
+        requests: serde_json::Value,
+    ) -> Result<String, String> {
+        let revision = registry.draft.session().revision();
+        let input = serde_json::json!({
+            "expected_revision": revision, "dry_run": dry_run, "requests": requests});
+        let call = registry.parse("draft.apply", &input.to_string()).unwrap();
+        registry.invoke(call).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_model_packed_for_an_edit_that_is_refused_goes_again() {
+        let temp = Temp::new();
+        let mut registry = models(&temp);
+        let import = serde_json::json!({"op": "import",
+            "medium": {"video": {"id": "m", "path": "/media/robot.gltf"}}});
+        let gone = serde_json::json!({"op": "remove", "segment_id": "nobody"});
+        send(&mut registry, false, serde_json::json!([import, gone])).unwrap_err();
+        assert_eq!(registry.media.let_go, ["Resources/robot.glb"]);
+        // One that fails its own check takes the ones before it along.
+        let broken = serde_json::json!({"op": "import",
+            "medium": {"video": {"id": "n", "path": "/media/broken.gltf"}}});
+        send(&mut registry, false, serde_json::json!([import, broken])).unwrap_err();
+        assert_eq!(registry.media.let_go.len(), 2);
+        // Trying it out writes nothing, so nothing goes.
+        send(&mut registry, true, serde_json::json!([import])).unwrap();
+        assert_eq!(registry.media.kept.last().unwrap().1, true);
+        send(&mut registry, false, serde_json::json!([import])).unwrap();
+        assert_eq!(registry.media.let_go.len(), 2);
+        let draft = registry.draft.session().draft();
+        assert_eq!(draft.materials.videos[0].path, "Resources/robot.glb");
+        assert!(draft.materials.videos[0].is_model());
+    }
+
+    #[test]
+    fn an_animation_the_file_lacks_is_refused_with_the_ones_it_has() {
+        let temp = Temp::new();
+        let mut registry = models(&temp);
+        let set = |animation: serde_json::Value| serde_json::json!({"op": "set_model", "segment_id": "a", "animation": animation});
+        // In the same call as the import, and in one after it.
+        let bring = |last: serde_json::Value| {
+            serde_json::json!([
+                {"op": "import", "medium": {"video": {"id": "m", "path": "/media/robot.glb"}}},
+                {"op": "place", "track_id": "main", "segment": {"id": "a", "material_id": "m",
+                    "target_timerange": {"start": 0, "duration": 3_000_000}}},
+                last,
+            ])
+        };
+        let why = send(&mut registry, false, bring(set(2.into()))).unwrap_err();
+        assert!(
+            why.contains(
+                "request 2 set_model: robot.glb has no animation 2; it has 2 animations: \
+                 0 \"Walk\" 1200000, 1 \"Run\" 700000"
+            ),
+            "{why}"
+        );
+        assert!(registry.draft.session().draft().materials.videos.is_empty());
+        send(&mut registry, false, bring(set(1.into()))).unwrap();
+        for wrong in [2, 4_000_000_000_u32] {
+            let why = send(&mut registry, false, serde_json::json!([set(wrong.into())]));
+            assert!(why.unwrap_err().contains("has no animation"));
+        }
+        for right in [0.into(), 1.into(), "none".into()] {
+            send(&mut registry, false, serde_json::json!([set(right)])).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_probed_model_lists_its_animations_by_number_name_and_length() {
+        let temp = Temp::new();
+        let mut registry = models(&temp);
+        let call = registry.parse("media.probe", "/media/robot.glb").unwrap();
+        assert_eq!(
+            registry.invoke(call).unwrap(),
+            "type=model duration=3000000 width=500 height=1000 2 animations: \
+             0 \"Walk\" 1200000, 1 \"Run\" 700000"
+        );
+        let mut info = Models::default().probe("").unwrap();
+        info.animations = vec![(format!("a\nb\"{}", "é".repeat(90)), 5)];
+        let said = super::format_probe(&info);
+        assert!(said.contains("1 animation: 0 \"a\\nb\\\"é"), "{said}");
+        assert_eq!(said.matches('é').count(), 56, "{said}");
+        assert_eq!(said.lines().count(), 1);
+        info.animations = vec![("Turn".to_owned(), 1); 45];
+        let said = super::format_probe(&info);
+        assert!(said.contains("45 animations: "), "{said}");
+        assert!(said.ends_with("39 \"Turn\" 1, and 5 more"), "{said}");
+        info.animations.clear();
+        assert!(super::format_probe(&info).ends_with("height=1000 no animations"));
     }
 
     #[test]

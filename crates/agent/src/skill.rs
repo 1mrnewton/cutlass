@@ -87,12 +87,13 @@ impl SkillLibrary {
     /// The five skills that ship with the app.
     #[must_use]
     pub fn bundled() -> Self {
-        const TEXTS: [&str; 5] = [
+        const TEXTS: [&str; 6] = [
             include_str!("../skills/remove-pauses/SKILL.md"),
             include_str!("../skills/motion-graphics/SKILL.md"),
             include_str!("../skills/product-demo/SKILL.md"),
             include_str!("../skills/captions/SKILL.md"),
             include_str!("../skills/project-setup/SKILL.md"),
+            include_str!("../skills/3d-models/SKILL.md"),
         ];
         let mut skills = Vec::with_capacity(TEXTS.len());
         for text in TEXTS {
@@ -502,6 +503,7 @@ mod tests {
                 "Product demo",
                 "Captions",
                 "Project setup",
+                "3D models",
             ]
         );
         assert_eq!(
@@ -609,6 +611,7 @@ mod tests {
             ("motion graphics", "Motion graphics"),
             ("a product demo", "Product demo"),
             ("setting up a project", "Project setup"),
+            ("a 3D model", "3D models"),
         ] {
             assert_eq!(found(ask), Some(title), "{ask}");
         }
@@ -709,7 +712,7 @@ mod tests {
         assert!(error.to_string().contains("refused"));
         assert!(approver.saw_external);
         assert!(!missing.path.exists());
-        assert_eq!(library.skills.len(), 5);
+        assert_eq!(library.skills.len(), 6);
         assert!(library.load("gather ocean debris").is_none());
     }
 
@@ -775,7 +778,7 @@ mod tests {
             .add_outside(&broken.path, &mut approver, false)
             .unwrap_err();
         assert!(matches!(error, SkillError::Invalid { .. }));
-        assert_eq!(library.skills.len(), 5);
+        assert_eq!(library.skills.len(), 6);
         assert!(library.load("Broken").is_none());
     }
 
@@ -816,7 +819,7 @@ mod tests {
             },
         ];
         let library = SkillLibrary::bundled().with_folders(&folders);
-        assert_eq!(library.skills().len(), 7);
+        assert_eq!(library.skills().len(), 8);
         let intro = library.load("open my shop video with the logo").unwrap();
         assert_eq!(intro.title, "Shop intro");
         assert!(intro.allowed_tools.is_empty());

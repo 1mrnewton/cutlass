@@ -1,10 +1,11 @@
 //! Files brought into a project from outside it, on the job that reads
 //! them: any medium, and a 3D model, which is always one GLB file there.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::Path;
 
+use cutlass_agent::KeptModel;
 use cutlass_probe::{ModelFile, Probed, model_file, probe};
 
 use super::{CopyGuard, ShellError, copy_reporting, place_in_project, resource_file};
@@ -68,6 +69,60 @@ pub(super) fn named_glb(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
 }
 
+/// Put the 3D model at `source` in `project` as one `.glb` file, for the
+/// assistant. One already there that is the same is taken as it is: a call
+/// sent again names the same file. With `dry_run` nothing is written.
+pub(crate) fn keep_model(
+    project: &Path,
+    source: &Path,
+    dry_run: bool,
+) -> Result<KeptModel, ShellError> {
+    let bytes = cutlass_glb::pack(source).map_err(|error| ShellError::Probe(error.to_string()))?;
+    let name = glb_name(source);
+    if let Some(path) = already_there(project, &name, &bytes) {
+        return Ok(KeptModel { path, new: false });
+    }
+    if dry_run {
+        return Ok(KeptModel {
+            path: format!("Resources/{}", name.to_string_lossy()),
+            new: false,
+        });
+    }
+    let (path, mut copy) = one_file(project, source, |path| write(path, &bytes, None))?;
+    copy.keep();
+    Ok(KeptModel { path, new: true })
+}
+
+/// A file among `project`'s resources that holds just `bytes`, under `name`
+/// or `name` with a number after it, as the project stores it.
+fn already_there(project: &Path, name: &OsStr, bytes: &[u8]) -> Option<String> {
+    let stem = Path::new(name).file_stem()?.to_str()?;
+    let mut found: Vec<String> = std::fs::read_dir(project.join("Resources"))
+        .ok()?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let named = entry.file_name().into_string().ok()?;
+            let number = named.strip_prefix(stem)?.strip_suffix(".glb")?;
+            let ours = number.is_empty()
+                || number
+                    .strip_prefix('-')?
+                    .bytes()
+                    .all(|digit| digit.is_ascii_digit());
+            let long = entry.metadata().ok()?.len() == bytes.len() as u64;
+            (ours && long && std::fs::read(entry.path()).ok()? == bytes).then_some(named)
+        })
+        .collect();
+    found.sort_unstable();
+    found.first().map(|named| format!("Resources/{named}"))
+}
+
+/// What the model at `source` is called as one file.
+fn glb_name(source: &Path) -> OsString {
+    let mut name = source.file_stem().unwrap_or(OsStr::new("model")).to_owned();
+    name.push(".glb");
+    name
+}
+
 /// The model at `source` made by `fill` as a `.glb` of its name among
 /// `project`'s resources. Nothing is left there when `fill` fails.
 fn one_file(
@@ -75,9 +130,7 @@ fn one_file(
     source: &Path,
     fill: impl FnOnce(&Path) -> Result<(), ShellError>,
 ) -> Result<(String, CopyGuard), ShellError> {
-    let mut name = source.file_stem().unwrap_or(OsStr::new("model")).to_owned();
-    name.push(".glb");
-    let (stored, path) = resource_file(project, &name)?;
+    let (stored, path) = resource_file(project, &glb_name(source))?;
     let copy = CopyGuard(Some(path.clone()));
     fill(&path)?;
     Ok((stored, copy))

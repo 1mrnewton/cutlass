@@ -66,6 +66,7 @@ mod listen;
 mod masks;
 mod model3d;
 mod model_import;
+pub(crate) use model_import::keep_model;
 mod model_thumb;
 mod offscreen;
 

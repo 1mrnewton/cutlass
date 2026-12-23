@@ -97,7 +97,7 @@ fn a_field_distance_at_the_end_of_its_range_decodes() {
 #[test]
 fn failed_packets_keep_only_the_newest_pictures() {
     // Each packet is a whole VOP and then one cut to its first byte, so it
-    // fails and leaves the picture before.
+    // fails after a picture it did decode.
     let vops = split(&fixture("partitioned.m4v"));
     let mut bad = vops[0].clone();
     bad.extend([0, 0, 1, 0xB6, 0xFF]);
@@ -107,8 +107,9 @@ fn failed_packets_keep_only_the_newest_pictures() {
         assert!(decoder.push(&packet(bad.clone(), n)).is_err(), "{n}");
     }
     let shown = pictures(decoder.drain().expect("drain"));
-    // Four from the failed packets, and the reference still held.
-    assert_eq!(shown.len(), 5);
+    // The layer is low delay, so no reference is still waiting for display.
+    let times: Vec<i64> = shown.iter().map(|p| p.2).collect();
+    assert_eq!(times, [17, 18, 19, 20]);
 }
 
 #[test]

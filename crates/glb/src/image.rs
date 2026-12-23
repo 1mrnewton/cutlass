@@ -45,28 +45,98 @@ pub(crate) fn read(
             .saturating_mul(kept_height as usize)
             .saturating_mul(4);
         Cap::ImageBytes.spend(&mut total, size, limits.image_bytes)?;
-        found.push((bytes, kind));
+        found.push(Found {
+            bytes,
+            kind,
+            texels: u64::from(width) * u64::from(height),
+            color: want.color,
+        });
     }
+    let most = u64::from(limits.image_edge_read).pow(2);
+    let mut images = Vec::with_capacity(found.len());
+    let mut rest = found.as_slice();
+    while !rest.is_empty() {
+        let (now, later) = rest.split_at(together(rest, most));
+        images.extend(side_by_side(now, limits)?);
+        rest = later;
+    }
+    Ok(images)
+}
+
+/// A picture still to be decoded.
+struct Found<'a> {
+    bytes: std::borrow::Cow<'a, [u8]>,
+    kind: Kind,
+    /// What its header says it holds.
+    texels: u64,
+    /// Whether it is a colour, not a measure such as a slope.
+    color: bool,
+}
+
+/// How many pictures are decoded at once.
+const AT_ONCE: usize = 4;
+
+/// How many of the first `found` are decoded together: up to [`AT_ONCE`],
+/// and no more texels than `most`, what the largest picture alone may have,
+/// so that decoding them together needs no more room than that one does.
+fn together(found: &[Found<'_>], most: u64) -> usize {
+    let mut texels = 0_u64;
     found
-        .into_iter()
-        .zip(wanted)
-        .map(|((bytes, kind), want)| {
-            let mut image = decode(&bytes, &kind)?;
-            drop(bytes);
-            // The header was read by a second pair of eyes; the decoder's
-            // word is held to the same limit.
-            if image.width.max(image.height) > limits.image_edge_read {
-                return Err(GlbError::Limit(
-                    Cap::ImageEdge,
-                    u64::from(limits.image_edge_read),
-                ));
-            }
-            while image.width.max(image.height) > limits.image_edge_kept.max(1) {
-                image = halve(&image, want.color);
-            }
-            Ok(image)
+        .iter()
+        .take(AT_ONCE)
+        .take_while(|image| {
+            texels = texels.saturating_add(image.texels);
+            texels <= most
         })
-        .collect()
+        .count()
+        .max(1)
+}
+
+/// Decodes `found`, each on a thread of its own but the first. Of several
+/// that fail, the first says why.
+fn side_by_side(found: &[Found<'_>], limits: &Limits) -> Result<Vec<Image>, GlbError> {
+    let Some((first, others)) = found.split_first() else {
+        return Ok(Vec::new());
+    };
+    std::thread::scope(|scope| {
+        let others: Vec<_> = others
+            .iter()
+            .map(|image| {
+                let work = std::thread::Builder::new()
+                    .name("glb texture".to_owned())
+                    .spawn_scoped(scope, || finish(image, limits));
+                (image, work)
+            })
+            .collect();
+        let mut images = vec![finish(first, limits)?];
+        for (image, work) in others {
+            images.push(match work {
+                Ok(work) => work
+                    .join()
+                    .unwrap_or_else(|_| Err(GlbError::Texture("it is damaged".to_owned())))?,
+                // The machine gives no more threads: this one does it.
+                Err(_) => finish(image, limits)?,
+            });
+        }
+        Ok(images)
+    })
+}
+
+/// The picture decoded, and halved until it is one that is kept.
+fn finish(found: &Found<'_>, limits: &Limits) -> Result<Image, GlbError> {
+    let mut image = decode(&found.bytes, &found.kind)?;
+    // The header was read by a second pair of eyes; the decoder's word is
+    // held to the same limit.
+    if image.width.max(image.height) > limits.image_edge_read {
+        return Err(GlbError::Limit(
+            Cap::ImageEdge,
+            u64::from(limits.image_edge_read),
+        ));
+    }
+    while image.width.max(image.height) > limits.image_edge_kept.max(1) {
+        image = halve(&image, found.color);
+    }
+    Ok(image)
 }
 
 fn bytes<'a>(
@@ -362,6 +432,50 @@ mod tests {
             .to_vec();
         indexed.transparency = Transparency::PaletteAlpha(vec![10]);
         assert_eq!(rgba(&indexed).unwrap(), [6, 5, 4, 255, 9, 8, 7, 10]);
+    }
+
+    /// What decoding side by side is given: a picture `width` wide and one
+    /// high, of its own shade.
+    fn found(width: u32, shade: u8) -> Found<'static> {
+        let texels = [shade, shade, shade, 255].repeat(width as usize);
+        Found {
+            bytes: crate::testing::png(width, 1, &texels).unwrap().into(),
+            kind: Kind::Png,
+            texels: u64::from(width),
+            color: true,
+        }
+    }
+
+    #[test]
+    fn pictures_decoded_together_keep_their_order_and_fit_in_the_room_of_one() {
+        let all: Vec<_> = (1..=6).map(|at| found(at, at as u8 * 10)).collect();
+        assert_eq!(together(&all, 1_000), AT_ONCE);
+        assert_eq!(together(&all, 5), 2, "1 and 2 fit in 5, 3 more do not");
+        assert_eq!(together(&all, 0), 1, "one is always decoded");
+        assert_eq!(together(&all[5..], 1_000), 1);
+
+        let images = side_by_side(&all, &Limits::default()).unwrap();
+        for (at, image) in (1_u8..).zip(&images) {
+            assert_eq!((image.width, image.height), (u32::from(at), 1));
+            assert_eq!(image.rgba[..4], [at * 10, at * 10, at * 10, 255]);
+        }
+        assert_eq!(images.len(), 6);
+    }
+
+    #[test]
+    fn the_first_picture_that_fails_says_why() {
+        let broken = |bytes: &'static [u8]| Found {
+            bytes: bytes.into(),
+            kind: Kind::Png,
+            texels: 1,
+            color: true,
+        };
+        let png = [found(1, 0), broken(b"no"), broken(b""), found(2, 0)];
+        let why = side_by_side(&png, &Limits::default()).unwrap_err();
+        assert_eq!(
+            why,
+            side_by_side(&png[1..2], &Limits::default()).unwrap_err()
+        );
     }
 
     #[test]

@@ -230,6 +230,10 @@ fn encode(generation: u64, settings: &Settings, path: &Path) -> Result<Vec<u8>, 
 /// Replace the file in one step: the bytes go to a file beside it, reach
 /// the disk, and take its name. A full disk or a crash part way leaves the
 /// settings that were there.
+///
+/// On Unix the file is its owner's alone, and one an earlier build left
+/// wider becomes so: the arguments and addresses of the MCP servers in it
+/// often hold a key.
 fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     // A link is followed, so the file it names is the one replaced.
@@ -244,8 +248,13 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
     ));
     let temp = target.with_file_name(name);
     let written = (|| {
-        let mut file = fs::File::create(&temp)?;
-        // Who may read the file stays as the user set it.
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&temp)?;
+        // Elsewhere who may read the file stays as the user set it.
+        #[cfg(not(unix))]
         if let Ok(before) = fs::metadata(&target) {
             file.set_permissions(before.permissions())?;
         }
@@ -473,7 +482,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_save_keeps_who_may_read_the_file_and_follows_a_link() {
+    fn a_save_leaves_a_private_file_private_and_follows_a_link() {
         use std::os::unix::fs::PermissionsExt;
         let temp = Temp::new();
         let real = temp.path.join("real.json");
@@ -486,6 +495,21 @@ mod tests {
         assert_eq!(load(&real).unwrap().generation, 2);
         let mode = fs::metadata(&real).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_reads_a_saved_file_even_one_left_wider() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new();
+        let path = temp.path.join("settings.json");
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        save(&path, 0, &Settings::default()).unwrap();
+        assert_eq!(mode(), 0o600);
+        // As a build before this one wrote it.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        save(&path, 1, &Settings::default()).unwrap();
+        assert_eq!(mode(), 0o600);
     }
 
     #[test]

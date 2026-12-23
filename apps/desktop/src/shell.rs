@@ -1749,7 +1749,7 @@ impl Shell {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(failed)?;
         }
-        std::fs::write(path, notes).map_err(failed)
+        cutlass_agent::write_private(path, notes).map_err(failed)
     }
 
     /// The looks saved with "Save as preset", oldest first.
@@ -20039,6 +20039,20 @@ mod tests {
             desktop.undo().unwrap();
         }
         assert!(!desktop.setting_keyed(color));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_reads_the_assistants_notes() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new();
+        let file = temp.path.join("home").join("Assistant").join("notes.md");
+        let mut desktop = one_letter_title(&temp);
+        desktop.keep_notes_file(file.clone());
+        desktop.set_assistant_notes("call the client Ama").unwrap();
+        assert_eq!(desktop.assistant_notes(), "call the client Ama");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

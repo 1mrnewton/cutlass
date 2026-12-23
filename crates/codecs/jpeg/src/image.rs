@@ -767,7 +767,7 @@ fn exif_orientation(body: &[u8]) -> Option<u16> {
 }
 
 fn read_u16(bytes: &[u8], offset: usize, le: bool) -> Option<u16> {
-    let pair: [u8; 2] = bytes.get(offset..offset + 2)?.try_into().ok()?;
+    let pair: [u8; 2] = bytes.get(offset..)?.get(..2)?.try_into().ok()?;
     Some(if le {
         u16::from_le_bytes(pair)
     } else {
@@ -776,7 +776,7 @@ fn read_u16(bytes: &[u8], offset: usize, le: bool) -> Option<u16> {
 }
 
 fn read_u32(bytes: &[u8], offset: usize, le: bool) -> Option<u32> {
-    let word: [u8; 4] = bytes.get(offset..offset + 4)?.try_into().ok()?;
+    let word: [u8; 4] = bytes.get(offset..)?.get(..4)?.try_into().ok()?;
     Some(if le {
         u32::from_le_bytes(word)
     } else {

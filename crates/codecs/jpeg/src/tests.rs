@@ -379,6 +379,11 @@ fn a_broken_exif_block_does_not_fail_the_picture() {
     let image = decode(&file).expect("exif");
     assert_flat(&image, 128);
     assert_eq!(read_jpeg_info(&file).expect("info").orientation, None);
+
+    // An offset at the top of the range: adding to it wraps in 32 bits.
+    let junk = segment(0xe1, b"Exif\0\0II*\0\xff\xff\xff\xff");
+    let file = [&file[..2], &junk, &file[2..]].concat();
+    assert_flat(&decode(&file).expect("exif offset"), 128);
 }
 
 #[test]

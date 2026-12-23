@@ -323,7 +323,7 @@ struct TypeInfo {
     subtype: Guid,
 }
 
-type Slot = unsafe extern "system" fn();
+pub(super) type Slot = unsafe extern "system" fn();
 
 macro_rules! com {
     ($object:expr, $index:expr, fn($($arg:ty),*), $($value:expr),* $(,)?) => {{
@@ -385,6 +385,12 @@ impl Com {
 
     pub(super) fn raw(&self) -> *mut c_void {
         self.0
+    }
+
+    /// Another reference to the same object.
+    fn share(&self) -> Com {
+        let _ = com!(self.0, 1, fn(),);
+        Com(self.0)
     }
 
     /// Another interface on the same object.
@@ -805,8 +811,21 @@ pub fn enumerate(category: &Guid, flags: u32, input: &TypePair, output: &TypePai
 /// A major type and a subtype, as `MFT_REGISTER_TYPE_INFO` holds them.
 pub type TypePair = (Guid, Guid);
 
-/// Make the transform an `IMFActivate` names.
-pub fn activate(activate: &Com) -> Result<Com, Hresult> {
+/// Shuts down the transform an `IMFActivate` made when it is dropped.
+/// Microsoft's page on `IMFActivate::ShutdownObject` gives that to whoever
+/// called `ActivateObject`. The transform must not be used afterwards, only
+/// released.
+pub struct Activated(Com);
+
+impl Drop for Activated {
+    fn drop(&mut self) {
+        // A transform with nothing to shut down may say so.
+        let _ = com!(self.0.raw(), 34, fn(),);
+    }
+}
+
+/// Make the transform an `IMFActivate` names, with what shuts it down.
+pub fn activate(activate: &Com) -> Result<(Com, Activated), Hresult> {
     let mut out = ptr::null_mut();
     let code = com!(
         activate.raw(),
@@ -815,7 +834,8 @@ pub fn activate(activate: &Com) -> Result<Com, Hresult> {
         &IID_IMF_TRANSFORM,
         &mut out
     );
-    owned(code, out)
+    let transform = owned(code, out)?;
+    Ok((transform, Activated(activate.share())))
 }
 
 /// The transform's own attribute store.

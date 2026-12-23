@@ -14,7 +14,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::com::{self, Com, DeviceManager, Hresult};
+use super::com::{self, Activated, Com, DeviceManager, Hresult};
 
 /// Output samples one call may read before the loop gives up on a
 /// transform that never asks for more input.
@@ -35,6 +35,8 @@ pub struct Transform {
     provides: bool,
     size: usize,
     hardware: bool,
+    /// Shuts the transform down, for one an `IMFActivate` made.
+    _activated: Option<Activated>,
     /// Dropped after the transform that holds it.
     _device: Option<DeviceManager>,
 }
@@ -54,8 +56,15 @@ impl Transform {
             provides: false,
             size: 0,
             hardware,
+            _activated: None,
             _device: device,
         })
+    }
+
+    /// Shut the transform down when this is dropped.
+    pub fn activated_by(mut self, activated: Activated) -> Self {
+        self._activated = Some(activated);
+        self
     }
 
     pub fn mft(&self) -> &Com {

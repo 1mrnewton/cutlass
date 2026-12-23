@@ -239,12 +239,14 @@ impl Candidate {
                 Self::with_device(mft, *dxva)
             }
             Self::Activate(activate, dxva) => {
-                let mft = com::activate(activate)?;
-                Self::with_device(mft, *dxva)
+                let (mft, activated) = com::activate(activate)?;
+                let (transform, hardware) = Self::with_device(mft, *dxva)?;
+                Ok((transform.activated_by(activated), hardware))
             }
             Self::Hardware(activate) => {
-                let mft = com::activate(activate)?;
-                Ok((Transform::new(mft, true, None)?, true))
+                let (mft, activated) = com::activate(activate)?;
+                let transform = Transform::new(mft, true, None)?;
+                Ok((transform.activated_by(activated), true))
             }
         }
     }

@@ -27,6 +27,9 @@ struct TemplatePage: View {
     @State private var systemPlaces: TemplatePlaces?
     @State private var systemPicking = false
     @State private var systemPicked: [PhotosPickerItem] = []
+    /// Picks of the system's picker that no place takes, for the alert.
+    @State private var unused: UnusedPicks?
+    @State private var showsUnused = false
     /// What to do once the library has gone.
     @State private var afterPicking: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
@@ -118,18 +121,30 @@ struct TemplatePage: View {
         }
         .photosPicker(
             isPresented: $systemPicking, selection: $systemPicked,
-            maxSelectionCount: systemPlaces?.places.count, selectionBehavior: .ordered,
-            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+            maxSelectionCount: systemPlaces?.separate, selectionBehavior: .ordered,
+            matching: (systemPlaces?.kinds ?? .all).filter, preferredItemEncoding: .current)
         .onChange(of: systemPicked) { _, items in
             guard !items.isEmpty, let places = systemPlaces else { return }
             systemPicked = []
             systemPlaces = nil
-            for (index, item) in items.enumerated() {
-                let media = PickedMedia.system(item)
-                _ = places.tap(media, id: item.itemIdentifier ?? "\(index)", video: media.isVideo)
-            }
-            use(places)
+            put(items.map { .system($0) }, in: places)
         }
+        .alert(unused?.title ?? "", isPresented: $showsUnused, presenting: unused) { unused in
+            if !unused.places.picked.isEmpty {
+                Button("Use the rest") { use(unused.places) }
+            }
+            Button("Pick again") { attempt { pickWithSystem(try TemplatePlaces(template)) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { unused in
+            Text(unused.message)
+        }
+        #if DEBUG
+        .onAppear {
+            TemplateBench.pick = { files in
+                attempt { put(files.map { .file($0) }, in: try TemplatePlaces(template)) }
+            }
+        }
+        #endif
     }
 
     // MARK: Player
@@ -272,6 +287,21 @@ struct TemplatePage: View {
         systemPicking = true
     }
 
+    /// Put what the system's picker gave in the places, and go on when all
+    /// of it went in. What does not fit is told first.
+    private func put(_ items: [PickedMedia], in places: TemplatePlaces) {
+        var left: [PickedMedia] = []
+        for (index, media) in items.enumerated() {
+            switch places.putWhereItFits(media, id: media.libraryId ?? "\(index)") {
+            case .filled, .askLinked: break
+            case .full, .refused: left.append(media)
+            }
+        }
+        if left.isEmpty { return use(places) }
+        unused = UnusedPicks(places: places, count: items.count, left: left)
+        showsUnused = true
+    }
+
     /// Start a new project from the template and open it with the picks.
     private func use(_ places: TemplatePlaces) {
         attempt {
@@ -294,5 +324,23 @@ struct TemplatePage: View {
         } catch {
             failure = error.localizedDescription
         }
+    }
+}
+
+/// Items picked for a template that none of its empty places takes.
+private struct UnusedPicks {
+    let places: TemplatePlaces
+    /// How many were picked in all.
+    let count: Int
+    let left: [PickedMedia]
+
+    var title: String {
+        if left.count == count { return count == 1 ? "Your pick does not fit" : "None of your picks fit" }
+        return left.count == 1 ? "1 of \(count) picks does not fit" : "\(left.count) of \(count) picks do not fit"
+    }
+
+    var message: String {
+        if places.current == nil { return "Every clip of the template is filled." }
+        return "The clips still empty take only \(left.contains(where: \.isVideo) ? "photos" : "videos")."
     }
 }

@@ -767,7 +767,7 @@ enum ScreenBench {
         return read == KERN_SUCCESS ? Int(info.phys_footprint >> 20) : 0
     }
 
-    private static func photo(_ name: String, hue: CGFloat, size: CGSize = CGSize(width: 1280, height: 720)) -> URL {
+    static func photo(_ name: String, hue: CGFloat, size: CGSize = CGSize(width: 1280, height: 720)) -> URL {
         let file = URL.temporaryDirectory.appending(path: name + ".png")
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -1109,6 +1109,18 @@ enum ScreenBench {
         return (window, shown.view)
     }
 
+    /// Whether a sheet or a cover is over the first screen.
+    static var covered: Bool {
+        guard let over = top?.window.rootViewController?.presentedViewController else { return false }
+        return !(over is UIAlertController) && !over.isBeingDismissed
+    }
+
+    /// Close whatever is over the first screen.
+    static func dismissAll() async {
+        top?.window.rootViewController?.dismiss(animated: false)
+        await nap(1)
+    }
+
     private static func turn(_ way: UIInterfaceOrientationMask) async {
         scene?.requestGeometryUpdate(.iOS(interfaceOrientations: way)) { say("did not turn: \($0)") }
         await nap(3)
@@ -1265,7 +1277,7 @@ enum ScreenBench {
         }
     }
 
-    private static func find(_ matches: (NSObject) -> Bool) -> NSObject? {
+    static func find(_ matches: (NSObject) -> Bool) -> NSObject? {
         top.flatMap { elements($0.view).first(where: matches) }
     }
 

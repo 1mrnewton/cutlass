@@ -67,6 +67,17 @@ final class TemplatePlaces: Identifiable {
         return pick.tap(id: id, video: video, lengthUs: lengthUs)
     }
 
+    /// Put an item picked where the places were not on screen in the first
+    /// empty place that takes it.
+    func putWhereItFits(_ item: PickedMedia, id: String) -> PlaceTap {
+        media[id] = item
+        defer { read() }
+        return pick.putWhereItFits(id: id, video: item.isVideo, lengthUs: nil)
+    }
+
+    /// How many items fill every place, linked places sharing one.
+    var separate: Int { Int(pick.separate()) }
+
     func choose(_ index: Int) { pick.choose(at: UInt32(index)); read() }
     func takeOut(_ index: Int) { pick.takeOut(at: UInt32(index)); read() }
     func replaceLinked() { pick.replaceLinked(); read() }
@@ -95,6 +106,15 @@ extension MediaLibrary.Kinds {
         case .either: .all
         case .video: .videos
         case .photo, .sticker: .photos
+        }
+    }
+
+    /// What the system's picker shows.
+    var filter: PHPickerFilter {
+        switch self {
+        case .all: .any(of: [.images, .videos])
+        case .videos: .videos
+        case .photos: .images
         }
     }
 }

@@ -8,6 +8,10 @@ use crate::LottieError;
 
 /// The largest file read, in bytes.
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// JSON objects in the file. A key is one and its two handles are two
+/// more, in 100 bytes or so, and a file of nothing else at the byte limit
+/// has about this many.
+pub const MAX_OBJECTS: usize = 500_000;
 /// Layers in the file, every precomposition counted.
 pub const MAX_LAYERS: usize = 4_096;
 /// Shape items in the file.

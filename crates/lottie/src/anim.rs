@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use crate::LottieError;
-use crate::limits::{Limits, MAX_BYTES, MAX_EDGE};
+use crate::limits::{Limits, MAX_BYTES, MAX_EDGE, MAX_OBJECTS};
 use crate::prop::{Prop, number_prop, shape_prop};
 use crate::shape::{Item, PathShape, parse_items};
 use crate::transform::Transform;
@@ -103,6 +103,7 @@ impl Animation {
         if bytes.len() > MAX_BYTES {
             return Err(LottieError::Limit("file size"));
         }
+        objects(bytes)?;
         let root: Value =
             serde_json::from_slice(bytes).map_err(|error| LottieError::Json(error.to_string()))?;
         let Value::Object(object) = &root else {
@@ -205,6 +206,35 @@ impl Animation {
         };
         self.in_point + within * self.frame_rate
     }
+}
+
+/// Refuse `bytes` when it opens more objects than an animation has. Read,
+/// an object of a few bytes takes hundreds, so a file inside the byte
+/// limit could take over a gigabyte before anything in it is looked at.
+fn objects(bytes: &[u8]) -> Result<(), LottieError> {
+    let mut left = MAX_OBJECTS;
+    let mut quoted = false;
+    let mut escaped = false;
+    for byte in bytes {
+        if escaped {
+            escaped = false;
+        } else if quoted {
+            match byte {
+                b'\\' => escaped = true,
+                b'"' => quoted = false,
+                _ => {}
+            }
+        } else {
+            match byte {
+                b'"' => quoted = true,
+                b'{' => {
+                    left = left.checked_sub(1).ok_or(LottieError::Limit("objects"))?;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 fn parse_layers(

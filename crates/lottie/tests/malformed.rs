@@ -1,7 +1,7 @@
 //! Hostile and broken files fail closed: an error, never a panic, and no
 //! frame past the limits.
 
-use cutlass_lottie::limits::{MAX_BYTES, MAX_DEPTH, MAX_LAYERS, MAX_PATH_POINTS};
+use cutlass_lottie::limits::{MAX_BYTES, MAX_DEPTH, MAX_LAYERS, MAX_OBJECTS, MAX_PATH_POINTS};
 use cutlass_lottie::{Animation, LottieError, rasterize};
 
 const STICKER: &str = include_str!("fixtures/sticker.json");
@@ -85,6 +85,25 @@ fn wrong_types_everywhere_are_skipped_not_trusted() {
 fn a_file_past_the_byte_limit_is_refused_unread() {
     let big = vec![b' '; MAX_BYTES + 1];
     assert_eq!(Animation::parse(&big), Err(LottieError::Limit("file size")));
+}
+
+#[test]
+fn a_file_of_small_objects_is_refused_before_it_is_read() {
+    let file = |objects: usize, more: &str| {
+        format!(
+            r#"{{"w":10,"h":10,"fr":30,"ip":0,"op":30,"layers":[],"x":[{}{more}]}}"#,
+            vec![r#"{"":0}"#; objects].join(",")
+        )
+    };
+    // One more is the file's own.
+    assert!(Animation::parse(file(MAX_OBJECTS - 1, "").as_bytes()).is_ok());
+    assert_eq!(
+        Animation::parse(file(MAX_OBJECTS, "").as_bytes()),
+        Err(LottieError::Limit("objects"))
+    );
+    // Braces inside text are not objects, and a quote may be in one.
+    let text = format!(r#",0,"\"{}\\""#, "{".repeat(MAX_OBJECTS));
+    assert!(Animation::parse(file(1, &text).as_bytes()).is_ok());
 }
 
 #[test]

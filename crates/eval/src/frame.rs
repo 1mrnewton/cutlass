@@ -138,7 +138,7 @@ impl<E: fmt::Display> fmt::Display for EvalError<E> {
 
 impl<E: std::error::Error> std::error::Error for EvalError<E> {}
 
-fn canvas_extent(draft: &Draft) -> Option<Extent> {
+pub(crate) fn canvas_extent(draft: &Draft) -> Option<Extent> {
     let width = u32::try_from(draft.canvas_config.width).ok()?;
     let height = u32::try_from(draft.canvas_config.height).ok()?;
     let extent = Extent { width, height };

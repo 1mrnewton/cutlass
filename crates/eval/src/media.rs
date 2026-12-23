@@ -236,6 +236,8 @@ pub struct OpenClips {
     /// The longest edge a photo's picture is made at. See
     /// [`Self::set_still_edge`].
     still_edge: u32,
+    /// See [`Self::set_shown_scale`].
+    shown_scale: f64,
     /// Lottie files by stored path; `None` is a file that did not read.
     lotties: HashMap<String, Option<Arc<cutlass_lottie::Animation>>>,
     /// Steadied clips' plans, by segment.
@@ -284,6 +286,7 @@ impl OpenClips {
             shapes: HashMap::new(),
             patient: true,
             still_edge: cutlass_gpu::MAX_EDGE,
+            shown_scale: 1.0,
             lotties: HashMap::new(),
             steadies: HashMap::new(),
             reframes: HashMap::new(),
@@ -397,6 +400,26 @@ impl OpenClips {
         self.nests.clear();
         self.used.clear();
         self.worked.clear();
+    }
+
+    /// How many times its size each way the canvas is shown at, for a
+    /// renderer that draws the frame's layers larger than the canvas:
+    /// titles, captions and shapes are drawn with that many more pixels, so
+    /// they stay sharp. 1, as it starts, for the canvas's own size or less.
+    pub fn set_shown_scale(&mut self, scale: f64) {
+        self.shown_scale = if scale.is_finite() {
+            scale.max(1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// The [`Self::set_shown_scale`] for a compound's clips, whose own
+    /// canvas is `child` and which is drawn on one of size `canvas`.
+    pub(crate) fn shown_scale_in(&self, canvas: (u32, u32), child: (u32, u32)) -> f64 {
+        let scale = self.shown_scale;
+        let shown = (f64::from(canvas.0) * scale, f64::from(canvas.1) * scale);
+        cutlass_gpu::grown_by(scale, shown, child)
     }
 
     /// The longest edge a photo's picture is made at.
@@ -646,9 +669,9 @@ impl OpenClips {
         &mut self.faces
     }
 
-    /// Shape rasters, kept across revisions.
-    pub(crate) fn shapes(&mut self) -> &mut HashMap<SegmentId, KeptShape> {
-        &mut self.shapes
+    /// Shape rasters, kept across revisions, and how many times its size the canvas is shown at.
+    pub(crate) fn shapes(&mut self) -> (&mut HashMap<SegmentId, KeptShape>, f64) {
+        (&mut self.shapes, self.shown_scale)
     }
 
     /// Title and caption rasters kept for this revision.
@@ -656,6 +679,7 @@ impl OpenClips {
         crate::text::KeptText {
             titles: &mut self.texts,
             captions: &mut self.captions,
+            shown_scale: self.shown_scale,
         }
     }
 
@@ -2950,7 +2974,7 @@ fn frame_at(
             })
             .flatten();
         let shape = keyed.as_ref().unwrap_or(stored);
-        let wanted = crate::lottie::shape_wanted(shape, &clip, &uniform, transform, canvas);
+        let wanted = crate::lottie::shape_wanted(shape, &clip, &uniform, transform, canvas, 1.0);
         return shape_frame(shape, transform, wanted, canvas);
     }
     // The picture as it is drawn: a cropped clip (a fill, or a crop by

@@ -162,6 +162,8 @@ pub(crate) struct KeptText<'a> {
     /// A caption's last picture, with a key for what went into it and the
     /// density it was drawn at.
     pub(crate) captions: &'a mut HashMap<SegmentId, (u64, f64, CpuBytes)>,
+    /// How many times its size the canvas is shown at, 1 or more.
+    pub(crate) shown_scale: f64,
 }
 
 /// The glyph images and layouts every draft's text shares. They are kept
@@ -208,6 +210,7 @@ pub(crate) fn text_layers(
     let KeptText {
         titles: rasters,
         captions,
+        shown_scale,
     } = kept;
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
@@ -261,7 +264,7 @@ pub(crate) fn text_layers(
                 continue;
             }
             let (raster, part, transform) = if words_present(material) {
-                let mut wanted = density(&clip, &uniform, material.font_size);
+                let mut wanted = density(&clip, &uniform, shown_scale, material.font_size);
                 let most = most_density(material.font_size);
                 // A caption in 3D is drawn as large as its camera shows
                 // it, sized by its last picture, else by a first one.
@@ -273,7 +276,8 @@ pub(crate) fn text_layers(
                         edge
                     };
                     let base = (base(bytes.width()), base(bytes.height()));
-                    let stretch = crate::media::camera_stretch(transform, base, (width, height));
+                    let stretch = crate::media::camera_stretch(transform, base, (width, height))
+                        .map(|stretch| stretch * shown_scale);
                     crate::media::stretched_density(wanted, stretch, most)
                 };
                 if in_3d && let Some((_, drawn, bytes)) = captions.get(&segment.id) {
@@ -310,14 +314,16 @@ pub(crate) fn text_layers(
                 let streak = Streaking::at(draft, segment, &clip, &uniform, time);
                 (streak.apply(bytes, drawn), None, transform.dense(drawn))
             } else {
-                let mut wanted = shown_density(&clip, &uniform);
+                let mut wanted = shown_density(&clip, &uniform, shown_scale);
                 // A title in 3D is drawn as large as its camera shows it.
                 if transform.depth().is_some() {
                     let canvas = (width, height);
                     let stretch =
                         title_size(draft, fonts, segment, material, time).and_then(|base| {
-                            let most = crate::media::camera_stretch(transform, base, canvas)?;
-                            let seen = crate::media::seen_stretch(transform, base, canvas);
+                            let most = crate::media::camera_stretch(transform, base, canvas)?
+                                * shown_scale;
+                            let seen = crate::media::seen_stretch(transform, base, canvas)
+                                .map(|seen| seen * shown_scale);
                             // No picture is drawn larger than whole ones are
                             // for what is off the canvas.
                             let whole = most_density(material.font_size);
@@ -657,18 +663,19 @@ struct Motion {
 /// Picture pixels per shown pixel for a text drawn whole at this clip
 /// scale: [`shown_density`] up to [`MAX_DENSITY`], with the face kept to
 /// [`MAX_FACE_PX`].
-fn density(clip: &Clip, uniform: &UniformScale, font_size: f64) -> f64 {
-    shown_density(clip, uniform).min(most_density(font_size))
+fn density(clip: &Clip, uniform: &UniformScale, shown_scale: f64, font_size: f64) -> f64 {
+    shown_density(clip, uniform, shown_scale).min(most_density(font_size))
 }
 
-/// Picture pixels per shown pixel that leave a text at this clip scale
-/// sharp: the larger scale, [`stepped`], and at least 1.
-fn shown_density(clip: &Clip, uniform: &UniformScale) -> f64 {
+/// Picture pixels per canvas pixel that leave a text at this clip scale
+/// sharp on a canvas shown at `shown_scale` times its size: the larger
+/// scale, [`stepped`], and at least 1.
+fn shown_density(clip: &Clip, uniform: &UniformScale, shown_scale: f64) -> f64 {
     let scale = if uniform.on {
         uniform.value.abs()
     } else {
         clip.scale.x.abs().max(clip.scale.y.abs())
-    };
+    } * shown_scale;
     if !scale.is_finite() || scale <= 1.0 {
         return 1.0;
     }
@@ -1692,6 +1699,7 @@ mod tests {
                         super::KeptText {
                             titles: &mut titles,
                             captions: &mut captions,
+                            shown_scale: 1.0,
                         },
                     );
                     let key = captions
@@ -1737,6 +1745,7 @@ mod tests {
                         super::KeptText {
                             titles: &mut titles,
                             captions: &mut captions,
+                            shown_scale: 1.0,
                         },
                     );
                     layers[0].placed.raster.clone()
@@ -2432,6 +2441,7 @@ mod tests {
                 super::KeptText {
                     titles: &mut std::collections::HashMap::new(),
                     captions: &mut std::collections::HashMap::new(),
+                    shown_scale: 1.0,
                 },
             );
             let extent = layers[0].placed.raster.extent();
@@ -2473,6 +2483,7 @@ mod tests {
                 super::KeptText {
                     titles: &mut std::collections::HashMap::new(),
                     captions,
+                    shown_scale: 1.0,
                 },
             );
             layers[0].placed.raster.width()

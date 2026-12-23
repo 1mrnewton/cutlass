@@ -418,6 +418,8 @@ fn child_frame<D: Device>(
     pass: &mut NestPass<'_, D>,
 ) -> Result<Option<crate::Frame>, EvalError<D::Error>> {
     let child_clips = pass.clips.child(segment);
+    // This frame is drawn at the child's own size, however it is shown.
+    child_clips.set_shown_scale(1.0);
     let chain = descend(pass.ancestors, &draft.id);
     match compose(
         &Snapshot::with_fonts_and_packages(child, pass.fonts, pass.packages),
@@ -442,7 +444,13 @@ fn child_layers<D: Device>(
     time: Micros,
     pass: &mut NestPass<'_, D>,
 ) -> Result<Option<FrameLayers>, EvalError<D::Error>> {
+    let Some(size) = crate::frame::canvas_extent(child) else {
+        return Ok(None);
+    };
+    let canvas = (pass.width, pass.height);
+    let shown = pass.clips.shown_scale_in(canvas, (size.width, size.height));
     let child_clips = pass.clips.child(segment);
+    child_clips.set_shown_scale(shown);
     let chain = descend(pass.ancestors, &draft.id);
     match compose_layers(
         &Snapshot::with_fonts_and_packages(child, pass.fonts, pass.packages),

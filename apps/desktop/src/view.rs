@@ -8,6 +8,7 @@ use egui::{
 };
 
 use cutlass_editor::ruler_ticks;
+use cutlass_i18n::t;
 use cutlass_model::{FrameRate, Micros, SegmentId, TrackId};
 use cutlass_session::TrimEdge;
 
@@ -1994,6 +1995,7 @@ fn settings_window(
                 });
                 match view.settings_tab {
                     SettingsTab::General => {
+                        language_setting(ui, &mut settings.language);
                         settings_heading(ui, "Playback");
                         ui.add(ui::Check::new(&mut settings.playback.loop_playback, "Loop at the end"));
                         ui.add(ui::Check::new(
@@ -2615,6 +2617,42 @@ fn assistant_settings(
     }
     *add_folder = ui.add(ui::Button::new("Add folder…")).clicked();
     (notes_changed, key_changed)
+}
+
+/// The language the app is shown in: the system's, or one chosen by its own
+/// name, which reads the same whatever the app is in now.
+fn language_setting(ui: &mut Ui, setting: &mut String) {
+    let chosen = crate::language::chosen(setting);
+    let system = t!(
+        "settings-language-system",
+        language = crate::language::system().name()
+    );
+    ui.add_space(10.0);
+    choice_row(ui, t!("settings-language"), |ui| {
+        let list = egui::ComboBox::from_id_salt("app-language")
+            .selected_text(chosen.map_or(system.as_str(), |language| language.name()))
+            .height(420.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .add(ui::Choice::new(chosen.is_none(), system.as_str()).wide())
+                    .clicked()
+                {
+                    setting.clear();
+                }
+                for language in cutlass_i18n::languages() {
+                    if ui
+                        .add(ui::Choice::new(chosen == Some(*language), language.name()).wide())
+                        .clicked()
+                    {
+                        language.tag().clone_into(setting);
+                    }
+                }
+            });
+        // The row's name is painted, so a screen reader is told it here.
+        ui.ctx().accesskit_node_builder(list.response.id, |node| {
+            node.set_label(t!("settings-language"));
+        });
+    });
 }
 
 /// The cloud model's service, name and key, while it is on. True when the
@@ -23258,6 +23296,9 @@ mod tests {
             .unwrap();
         shell.offer_update(offer);
         let mut view = ViewState::new();
+        // No projects, not the ones of whoever runs the test.
+        view.projects_root =
+            Some(std::env::temp_dir().join(format!("cutlass-offer-{}", std::process::id())));
         let ctx = egui::Context::default();
         let run = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
@@ -23284,6 +23325,25 @@ mod tests {
         assert!(shell.job().is_none(), "nothing downloads");
 
         view.settings_open = true;
+        run(&mut shell, &mut view, Vec::new());
+        // The switch is at the end of the page, so the page is scrolled down.
+        run(
+            &mut shell,
+            &mut view,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(640.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -1000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::default(),
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        for _ in 0..30 {
+            run(&mut shell, &mut view, Vec::new());
+        }
         let painted = painted_text(&run(&mut shell, &mut view, Vec::new()));
         assert!(painted.contains("Check for updates"), "{painted}");
     }

@@ -102,6 +102,8 @@ egui-winit = { version = "0.37", default-features = false, features = [
     "arboard",
     "bytemuck",
 ] }
+# The languages the user's system is set to, the preferred one first.
+sys-locale = "0.3.2"
 rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
 cutlass-model = { version = "0.9.1", path = "../../crates/model" }
 egui = "0.37"

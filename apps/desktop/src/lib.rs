@@ -11,6 +11,7 @@ mod gpu;
 pub mod gpu_trust;
 pub mod icons;
 pub mod jobs;
+pub mod language;
 pub mod mcp;
 pub mod mcp_servers;
 mod menu;

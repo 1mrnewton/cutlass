@@ -218,6 +218,9 @@ pub enum ExportError {
     Cancelled,
     /// The movie file could not be written or moved into place.
     File(String),
+    /// The picture has a 3D model, which only a graphics processor draws,
+    /// and there is none: the model's file name and why there is none.
+    Model { name: String, reason: String },
 }
 
 impl fmt::Display for ExportError {
@@ -259,6 +262,10 @@ impl fmt::Display for ExportError {
             Self::PixelMismatch => formatter.write_str("playback and export pixels differ"),
             Self::Cancelled => formatter.write_str("export was stopped"),
             Self::File(message) => write!(formatter, "the movie could not be written: {message}"),
+            Self::Model { name, reason } => write!(
+                formatter,
+                "the 3D model {name} is drawn on a graphics processor (GPU), and {reason}"
+            ),
         }
     }
 }

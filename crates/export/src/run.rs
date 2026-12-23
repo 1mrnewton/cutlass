@@ -161,6 +161,23 @@ pub fn same_software_pixels(
     Ok(())
 }
 
+/// Refuses a picture of `range` of `draft` that shows a 3D model, for an
+/// export with no GPU to draw it on: a film without its subject is no use,
+/// so it is said before any of it is written.
+fn drawn_without_gpu(draft: &Draft, range: &TimeRange) -> Result<(), ExportError> {
+    match cutlass_eval::model_clips(draft, range).first() {
+        Some(clip) => Err(no_gpu(draft, clip)),
+        None => Ok(()),
+    }
+}
+
+fn no_gpu(draft: &Draft, clip: &SegmentId) -> ExportError {
+    ExportError::Model {
+        name: cutlass_eval::model_name(draft, clip),
+        reason: "this computer gave none".to_owned(),
+    }
+}
+
 /// Evaluates `draft` over the request range, encodes, and muxes.
 ///
 /// The draft is borrowed and not written. `audio` supplies PCM for each
@@ -176,6 +193,9 @@ where
     F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, ExportError>,
 {
     validate(run.request)?;
+    if run.renderer.is_none() {
+        drawn_without_gpu(run.draft, &run.request.range)?;
+    }
     if run.mux.family() != run.request.container {
         return Err(ExportError::Container);
     }
@@ -916,13 +936,15 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
     let snapshot = Snapshot::with_fonts(draft, fonts);
     let picture = match renderer {
         Some(renderer) => {
-            let layers =
-                layers_in(&snapshot, time, device, media, clips, 0, root).map_err(map_eval)?;
+            let layers = layers_in(&snapshot, time, device, media, clips, 0, root)
+                .map_err(|error| map_eval(draft, error))?;
             drawn(renderer, &layers)?
         }
-        None => frame_in(&snapshot, time, device, media, clips, 0, root).map_err(map_eval)?,
+        None => frame_in(&snapshot, time, device, media, clips, 0, root)
+            .map_err(|error| map_eval(draft, error))?,
     };
-    let picture = wait_export_frame::<D::Error>(time, ready_at, picture).map_err(map_eval)?;
+    let picture = wait_export_frame::<D::Error>(time, ready_at, picture)
+        .map_err(|error| map_eval(draft, error))?;
     let width = u32::try_from(draft.canvas_config.width).map_err(|_| ExportError::Canvas)?;
     let height = u32::try_from(draft.canvas_config.height).map_err(|_| ExportError::Canvas)?;
     if picture.extent.width != width || picture.extent.height != height {
@@ -987,11 +1009,12 @@ fn drawing(error: RenderError) -> ExportError {
     ExportError::Picture(error.to_string())
 }
 
-fn map_eval<E: std::fmt::Display>(error: EvalError<E>) -> ExportError {
+fn map_eval<E: std::fmt::Display>(draft: &Draft, error: EvalError<E>) -> ExportError {
     match error {
         EvalError::Canvas => ExportError::Canvas,
         EvalError::Wait => ExportError::Wait,
         EvalError::Compose(error) => ExportError::Picture(error.to_string()),
+        EvalError::Model(clip) => no_gpu(draft, &clip),
     }
 }
 
@@ -3670,6 +3693,66 @@ mod tests {
         .expect_err("limit");
         assert_eq!(error, ExportError::Limit);
         assert_eq!(draft, before);
+    }
+
+    #[test]
+    fn a_film_showing_a_model_is_refused_without_a_gpu_and_one_that_does_not_is_not() {
+        let mut draft = Draft::empty("draft");
+        (draft.canvas_config.width, draft.canvas_config.height) = (320, 180);
+        draft.duration = Micros(2_000_000);
+        draft.materials.videos.push(cutlass_model::MaterialVideo {
+            id: "m".into(),
+            path: "/nowhere/robot.glb".to_owned(),
+            ..cutlass_model::MaterialVideo::default()
+        });
+        let mut segment = Segment::new("a", "m", TimeRange::new(1_000_000, 1_000_000));
+        segment.source_range = Some(TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(segment);
+        let run = |range: TimeRange| {
+            let request = gif_request(range);
+            let mut mux = MuxDraft::new(
+                ContainerId::Isobmff,
+                MuxMode::Progressive,
+                IndexPlace::End,
+                Limits::standard(),
+            );
+            let mut device = SoftwareDevice::new();
+            let factory = factory();
+            export(
+                ExportRun {
+                    draft: &draft,
+                    device: &mut device,
+                    request: &request,
+                    factory: &factory,
+                    readers: readers(),
+                    mux: &mut mux,
+                    destination: None,
+                    root: None,
+                    fonts: &cutlass_eval::NoFonts,
+                    renderer: None,
+                    progress: None,
+                },
+                |_, _, _, _| Ok(ClipPcm::Missing),
+            )
+        };
+        let error = run(TimeRange::new(500_000, 1_000_000)).expect_err("a model");
+        assert_eq!(
+            error.to_string(),
+            "the 3D model robot.glb is drawn on a graphics processor (GPU), \
+             and this computer gave none"
+        );
+        assert!(run(TimeRange::new(0, 1_000_000)).is_ok());
+        // One frame alone is refused the same way, as the backstop.
+        let still = super::still_rgba(
+            &draft,
+            &mut SoftwareDevice::new(),
+            Micros(1_500_000),
+            readers(),
+            None,
+            &cutlass_eval::NoFonts,
+            None,
+        );
+        assert_eq!(still.expect_err("a model"), error);
     }
 
     const SAMPLE_TTF: &[u8] = include_bytes!("../../font/fixtures/sample.ttf");

@@ -16,6 +16,7 @@ use cutlass_model::{
 use super::linkage::drop_pairs_where;
 use super::locate;
 use super::speed::curve_points;
+use super::track::lane_fits;
 use super::{EditError, ensure_unlocked};
 
 /// What a new compound clip is called.
@@ -334,7 +335,9 @@ fn is_template(draft: &Draft, segment: &Segment) -> bool {
 /// Put the clips a compound clip `segment_id` shows back on the timeline
 /// in its place. Its inside main row goes on its row; another row goes
 /// back on the row of its id when that is still here and has room, and on
-/// a new row just above otherwise. A compound clip played at another speed is refused.
+/// a new row otherwise: over or under the compound's as it was inside, and
+/// always on its kind's side of the main row. A compound clip played at
+/// another speed is refused.
 pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError> {
     let (host, index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[host].attribute)?;
@@ -439,7 +442,9 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         .iter()
         .position(|row| row.id == draft.tracks[host].id && row.kind == draft.tracks[host].kind)
         .unwrap_or(0);
-    let mut above = host + 1;
+    // The compound's own row, which rows opened over it push down.
+    let mut host = host;
+    let mut under = host + 1;
     for (row_index, mut pieces) in rows {
         pieces.iter_mut().for_each(rename);
         let row = &inside.tracks[row_index];
@@ -486,8 +491,31 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         };
         track.segments.sort_by_key(|segment| segment.target.start.0);
         ensure_apart(&track)?;
-        draft.tracks.insert(above, track);
-        above += 1;
+        // A project has one main row, so another opens as an overlay.
+        if track.is_main() && draft.tracks.iter().any(Track::is_main) {
+            track.flag = TrackFlag::SubVideo;
+        }
+        let over = row_index < host_row;
+        let wanted = if over { host } else { under };
+        let index = if lane_fits(&draft.tracks, &track.kind, wanted) {
+            wanted
+        } else if track.kind == TrackType::Audio {
+            draft.tracks.len()
+        } else {
+            // Just over the main row, under the rows already put there.
+            draft
+                .tracks
+                .iter()
+                .position(Track::is_main)
+                .unwrap_or(draft.tracks.len())
+        };
+        draft.tracks.insert(index, track);
+        if index <= host {
+            host += 1;
+        }
+        if index <= under {
+            under += 1;
+        }
     }
     // The compound itself may have been a matte's source.
     drop_lost_mattes(draft);

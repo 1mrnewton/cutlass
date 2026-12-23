@@ -358,3 +358,78 @@ fn a_matte_follows_a_clip_that_comes_out_of_a_compound_renamed() {
     .unwrap();
     assert_eq!(source(&cut), None);
 }
+
+#[test]
+fn ungrouping_opens_each_row_on_its_side_of_the_main_row() {
+    // On the main row: the filter's own row went when the compound was made.
+    let mut session = session();
+    apply(
+        &mut session,
+        &[
+            place("main", "b", "film", 0, 2_000_000),
+            Request::AddFilter {
+                track_id: "looks".into(),
+                segment_id: "look".into(),
+                material_id: "look-filter".into(),
+                start: Micros(0),
+                duration: Micros(1_000_000),
+                filter_id: "look/warm".to_owned(),
+            },
+            Request::CreateCompound {
+                segment_ids: vec!["look".into(), "b".into()],
+                segment_id: "nest".into(),
+                material_id: "inside".into(),
+            },
+            Request::Ungroup {
+                segment_id: "nest".into(),
+            },
+        ],
+    )
+    .unwrap();
+    assert_sides(session.draft());
+
+    // On an overlay: the clip from the main row has no room there now.
+    let mut session = self::session();
+    apply(
+        &mut session,
+        &[
+            place("over", "a", "film", 0, 2_000_000),
+            place("main", "b", "film", 0, 2_000_000),
+            place("music", "s", "song", 0, 2_000_000),
+            Request::CreateCompound {
+                segment_ids: vec!["a".into(), "b".into(), "s".into()],
+                segment_id: "nest".into(),
+                material_id: "inside".into(),
+            },
+            place("main", "c", "film", 1_000_000, 2_000_000),
+            Request::Ungroup {
+                segment_id: "nest".into(),
+            },
+        ],
+    )
+    .unwrap();
+    assert_sides(session.draft());
+    let row = |id: &str| {
+        session
+            .draft()
+            .tracks
+            .iter()
+            .position(|track| track.segments.iter().any(|clip| clip.id.as_str() == id))
+            .unwrap()
+    };
+    assert!(row("a") < row("b") && row("b") < row("c"));
+}
+
+/// One main row, sound rows under it and every other row over it.
+fn assert_sides(draft: &Draft) {
+    let rows: Vec<_> = draft
+        .tracks
+        .iter()
+        .map(|track| (track.id.as_str(), &track.kind, track.is_main()))
+        .collect();
+    assert_eq!(rows.iter().filter(|row| row.2).count(), 1, "{rows:?}");
+    let main = rows.iter().position(|row| row.2).unwrap();
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(*row.1 == TrackType::Audio, index > main, "{rows:?}");
+    }
+}

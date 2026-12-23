@@ -197,6 +197,8 @@ fn bands<'a, T>(a: &'a mut [T], stride: usize, cuts: &[usize]) -> Vec<Band<'a, T
 /// planes.
 struct FrameBand<'a, P> {
     mi: Band<'a, MiInfo>,
+    /// None for a frame without loop filter deltas.
+    delta_lf: Option<Band<'a, [i8; 4]>>,
     uv_modes: Band<'a, u8>,
     tx_types: Band<'a, u8>,
     inter_tx_sizes: Band<'a, u8>,
@@ -267,6 +269,17 @@ fn copy_tiles<P: Pixel>(
             .into_iter()
         })
         .collect();
+    // As the tiles do (see TileDec::write_mode_info), sized only for a
+    // frame that has them: this thread may have decoded no tile.
+    let deltas: &mut [[i8; 4]] = if hdr.delta_lf_present {
+        fs.delta_lf.resize(fs.mi.len(), [0; 4]);
+        &mut fs.delta_lf
+    } else {
+        &mut []
+    };
+    let mut delta_lf = hdr
+        .delta_lf_present
+        .then(|| bands(deltas, st, &cuts).into_iter());
     let mut mi = bands(&mut fs.mi, st, &cuts).into_iter();
     let mut uv = bands(&mut fs.uv_modes, st, &cuts).into_iter();
     let mut tx = bands(&mut fs.tx_types, st, &cuts).into_iter();
@@ -281,6 +294,7 @@ fn copy_tiles<P: Pixel>(
         };
         parts.push(FrameBand {
             mi,
+            delta_lf: delta_lf.as_mut().and_then(Iterator::next),
             uv_modes,
             tx_types,
             inter_tx_sizes,
@@ -295,6 +309,9 @@ fn copy_tiles<P: Pixel>(
             let from = &shells[k];
             let (r, c) = a.span((0, 0), false, st, mi_height);
             b.mi.copy(&from.fs.mi, &r, &c);
+            if let Some(band) = &mut b.delta_lf {
+                band.copy(&from.fs.delta_lf, &r, &c);
+            }
             b.uv_modes.copy(&from.fs.uv_modes, &r, &c);
             b.tx_types.copy(&from.fs.tx_types, &r, &c);
             b.inter_tx_sizes.copy(&from.fs.inter_tx_sizes, &r, &c);

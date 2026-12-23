@@ -161,9 +161,9 @@ environment variables override encoder constants.
 cargo test --release -p cutlass-av1
 ```
 
-- `tests/fixtures.rs` decodes every stream in `fixtures/` (181 files, 90
+- `tests/fixtures.rs` decodes every stream in `fixtures/` (182 files, 91
   streams; each `.ivf` is one stream, and `name_N.obu` files are one stream
-  with a packet per file) through `Av1Decoder`. Each shown frame of 89 streams
+  with a packet per file) through `Av1Decoder`. Each shown frame of 90 streams
   must match the libdav1d digest stored in `tests/libdav1d-digests.txt`. The
   last stream, `wide.ivf` (16448x64), must be refused with `Limit`. This needs
   no FFmpeg, so it runs in CI.

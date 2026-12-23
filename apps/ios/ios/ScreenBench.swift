@@ -51,8 +51,14 @@ import UIKit
 /// - `memory`: a memory warning from the system, and the way to the
 ///   background, close the clips the preview holds open and let the voice
 ///   model go, and what is on screen is drawn again after.
+/// - `taps`: play tapped again right after a pause plays, and a pause right
+///   after play leaves nothing playing.
+/// - `words`: words typed into a template's text are in the project once the
+///   app has left the screen, with the field still open. It prints `BENCH
+///   screen leave now`, twice: bring another app to the front then, and this
+///   one back some seconds later (`simctl launch` does both).
 ///
-/// `export`, `panels`, `access`, `importing`, `broken`, `missing`, `unsaved` and `noaccess` read the accessibility tree, which the system builds only
+/// `export`, `panels`, `access`, `importing`, `broken`, `missing`, `unsaved`, `noaccess` and `words` read the accessibility tree, which the system builds only
 /// when asked. In the simulator, before the launch:
 /// `simctl spawn <device> defaults write com.apple.Accessibility
 /// ApplicationAccessibilityEnabled -bool true`.
@@ -78,19 +84,41 @@ enum ScreenBench {
     }()
 
     private static let projectName = "Screen test"
+    /// The project `words` makes from a template of the test project.
+    private static let filledName = "Screen words"
 
     /// The test project, made afresh each launch.
     static func summary() -> ProjectSummary? {
         guard check != nil else { return nil }
         let root = Places.root
-        for found in listProjects(root: root) where found.name == projectName {
+        for found in listProjects(root: root) where [projectName, filledName].contains(found.name) {
             try? deleteProject(root: root, project: found.path)
         }
         guard let path = try? createProject(root: root) else { return nil }
         try? renameProject(root: root, project: path, name: projectName)
         let made = listProjects(root: root).first { $0.name == projectName }
         if check == "broken" { spoil(path) }
+        if check == "words" {
+            do { return try filled(from: path) } catch { say("no project from a template: \(error)") }
+        }
         return made
+    }
+
+    /// Put a photo and a title in the project at `path`, and make a project
+    /// from it as a template.
+    private static func filled(from path: String) throws -> ProjectSummary? {
+        let root = Places.root
+        let editor = try Editor.open(root: root, bundle: Places.bundle, project: path)
+        _ = try editor.append(materialId: editor.import(path: photo("photo 1", hue: 0.3).path(percentEncoded: false)))
+        let title = try editor.typeText(clipId: nil, content: "Hello there", face: "", atUs: 0)
+        try editor.setAllReplaceable(on: true)
+        if let title { try editor.setTemplateMark(clipId: title, mark: .text) }
+        try editor.save()
+        let template = try editor.saveTemplate(name: "Bench words", coverUs: 0, sound: true, flexible: true)
+        defer { try? deleteTemplate(root: root, template: template) }
+        let made = try useTemplate(root: root, template: template)
+        try renameProject(root: root, project: made, name: filledName)
+        return listProjects(root: root).first { $0.name == filledName }
     }
 
     /// Make the project at `path` one that does not open.
@@ -121,6 +149,10 @@ enum ScreenBench {
             await broken(model)
             return end()
         }
+        if check == "words" {
+            await words(model, hands)
+            return end()
+        }
         await fill(model)
         let main = clips(model)
         expect(main.count == 3, "the project has three clips")
@@ -138,6 +170,7 @@ enum ScreenBench {
             case "sticker": await sticker(model)
             case "memory": await memory(model)
             case "missing": await missing(hands)
+            case "taps": await taps(model)
             case "unsaved": await unsaved(hands, says: "Photos did not take the movie")
             case "noaccess": await unsaved(hands, says: "Photos access is off")
             case "refused": await refused(model)
@@ -168,6 +201,116 @@ enum ScreenBench {
         await nap(2)
         model.selectedClip = nil
         await nap(0.5)
+    }
+
+    // MARK: Play
+
+    private static func taps(_ model: EditorModel) async {
+        for gap in [0, 10, 30, 60, 100] {
+            var (lost, still) = (0, 0)
+            for _ in 0..<30 {
+                model.seek(0)
+                model.play()
+                await nap(0.25)
+                model.pause()
+                if gap > 0 { await nap(Double(gap) / 1000) }
+                model.play()
+                await nap(0.25)
+                let at = model.playheadUs
+                await nap(0.1)
+                if !model.isPlaying { lost += 1 } else if model.playheadUs == at { still += 1 }
+                model.pause()
+                await nap(0.05)
+            }
+            expect(lost == 0 && still == 0, "play \(gap) ms after a pause: \(lost) of 30 lost, \(still) standing still")
+        }
+        var on = 0
+        for wait in 0..<30 {
+            model.play()
+            await nap(Double(wait) / 1000)
+            model.pause()
+            await nap(0.2)
+            if (try? await model.answer { try $0.isPlaying() }) != false { on += 1 }
+        }
+        expect(on == 0, "a pause right after play: \(on) of 30 still playing")
+    }
+
+    // MARK: A template's words
+
+    private static func words(_ model: EditorModel, _ hands: Hands) async {
+        await nap(2)
+        _ = find { $0.accessibilityLabel == "Text" }?.accessibilityActivate()
+        await nap(1)
+        _ = find { $0.accessibilityLabel == "Hello there" }?.accessibilityActivate()
+        await nap(1.5)
+        await typed(model, " friend", into: "the result's field", all: "Hello there friend")
+        await picture("words")
+        _ = find { $0.accessibilityLabel == "Done" }?.accessibilityActivate()
+        await nap(1)
+        expect(await written(model) == "Hello there friend", "closing the field keeps them")
+        model.undo()
+        await nap(1)
+        expect(await written(model) == "Hello there", "one undo takes them back")
+
+        _ = find { $0.accessibilityLabel == "Edit" }?.accessibilityActivate()
+        await nap(1.5)
+        model.selectedClip = clips(model).first?.id
+        await nap(0.5)
+        hands.panel(.template)
+        await nap(1.5)
+        let field = fields(top?.view).first { ($0 as? UITextField)?.text == "Hello there" }
+        field?.becomeFirstResponder()
+        await nap(1)
+        await typed(model, " again", into: "the timeline's field", all: "Hello there again")
+        field?.becomeFirstResponder()
+        await nap(0.5)
+        (field as? UITextField)?.insertText("!")
+        await nap(0.5)
+        hands.panel(nil)
+        await nap(1)
+        expect(await written(model) == "Hello there again!", "closing the panel keeps what was typed")
+    }
+
+    /// Type `text` where the keyboard is, leave the app and look at the
+    /// project then, and come back.
+    private static func typed(_ model: EditorModel, _ text: String, into name: String, all: String) async {
+        guard let field = fields(top?.view).first(where: \.isFirstResponder) as? UITextInput else {
+            return expect(false, "\(name) has the keyboard")
+        }
+        field.selectedTextRange = field.textRange(from: field.endOfDocument, to: field.endOfDocument)
+        field.insertText(text)
+        await nap(1)
+        let task = UIApplication.shared.beginBackgroundTask()
+        say("leave now")
+        while UIApplication.shared.applicationState != .background { await nap(0.05) }
+        await nap(1)
+        let kept = await written(model)
+        expect(kept == all, "\(name), the app left: the project says \(kept ?? "nothing")")
+        while UIApplication.shared.applicationState != .active { await nap(0.05) }
+        UIApplication.shared.endBackgroundTask(task)
+        await nap(1)
+        let shown = (fields(top?.view).first(where: \.isFirstResponder) as? UITextInput)
+            .flatMap { field in field.textRange(from: field.beginningOfDocument, to: field.endOfDocument).flatMap(field.text) }
+        expect(shown == nil || shown == all, "back, the field still says \(shown ?? "nothing")")
+    }
+
+    /// The words of the template's text in the files on the disk, as a
+    /// launch after the app was removed would read them.
+    private static func written(_ model: EditorModel) async -> String? {
+        let root = Places.root
+        guard let project = listProjects(root: root).first(where: { $0.name == filledName }),
+              let copy = try? duplicateProject(root: root, project: project.path)
+        else { return nil }
+        defer { try? deleteProject(root: root, project: copy) }
+        guard let clip = clips(model).first?.id,
+              let editor = try? Editor.open(root: root, bundle: Places.bundle, project: copy)
+        else { return nil }
+        return try? editor.templateResult(clipId: clip)?.texts.first?.words
+    }
+
+    private static func fields(_ view: UIView?) -> [UIView] {
+        guard let view else { return [] }
+        return (view is UITextField || view is UITextView ? [view] : []) + view.subviews.flatMap { fields($0) }
     }
 
     /// Look through large photos, then have the system ask for memory. The

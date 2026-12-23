@@ -2916,9 +2916,15 @@ impl Shell {
     }
 
     /// Open the clips playback reaches within [`PREROLL`] and start decoding
-    /// them, so a cut does not open a file on the frame it lands.
+    /// them, so a cut does not open a file on the frame it lands. A render
+    /// that plays all of that needs none of them.
     fn preroll(&self) {
         if !self.playing {
+            return;
+        }
+        let until = self.playhead.0.saturating_add(PREROLL.0);
+        let until = Micros(until.min(self.cut_duration().0));
+        if self.rendered_through(self.playhead, until) {
             return;
         }
         if let Some(session) = self.session.as_ref() {

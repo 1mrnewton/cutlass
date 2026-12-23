@@ -132,6 +132,14 @@ impl Shell {
         self.renders.at(self.render_key_now()?, time)
     }
 
+    /// Whether one render plays from `from` to `until`, so that nothing of
+    /// the timeline itself is drawn there.
+    pub(super) fn rendered_through(&self, from: Micros, until: Micros) -> bool {
+        self.rendered_at(from).is_some_and(|render| {
+            render.range.start.0.saturating_add(render.range.duration.0) >= until.0
+        })
+    }
+
     /// The key [`Renders::at`] takes, without asking when there is no render.
     pub(crate) fn render_key_if_any(&self) -> Option<u64> {
         if self.renders.list.is_empty() {
@@ -266,7 +274,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use cutlass_model::{Micros, SegmentId};
+    use cutlass_model::{Micros, SegmentId, TimeRange};
 
     use crate::shell::tests::{Temp, land_job, movie_project, shell};
 
@@ -341,5 +349,31 @@ mod tests {
         again.select(Some(SegmentId::new("two")));
         again.render_selected(false).unwrap();
         assert!(again.job().is_none(), "a kept render is taken at once");
+    }
+
+    /// The models under a render were read, and sent to the GPU, for a
+    /// picture nobody draws.
+    #[test]
+    fn nothing_is_read_ahead_where_a_render_plays_until_its_end() {
+        let temp = Temp::new();
+        let mut desktop = crate::shell::model3d::tests::open(&temp);
+        let car = temp.path.join("car.glb").canonicalize().unwrap();
+        let asked =
+            || cutlass_eval::model_reading(&car) || cutlass_eval::held_model(&car).is_some();
+        let movie = temp.path.join("render.mov");
+        std::fs::write(&movie, b"a movie").unwrap();
+        let key = desktop.render_key_now().unwrap();
+        let draft = desktop.draft().unwrap().clone();
+        let end = desktop.cut_duration().0;
+        let render = |length| super::rendered(&draft, &movie, key, TimeRange::new(0, length), 480);
+        desktop.playing = true;
+        desktop.keep_render(render(end));
+        desktop.preroll();
+        assert!(!asked());
+        // One that ends sooner is played on from by the timeline.
+        desktop.renders.list.clear();
+        desktop.keep_render(render(end / 2));
+        desktop.preroll();
+        assert!(asked());
     }
 }

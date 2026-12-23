@@ -173,6 +173,15 @@ pub(crate) fn advance_if_playing(shell: &mut Shell, last_time: &mut Option<f64>,
     *last_time = Some(now);
 }
 
+/// What runs before every pass, the window shown or not: the close button
+/// is caught even while the window is minimised, and while it is minimised
+/// or covered, when no ui runs, the work the ui would have done for other
+/// hosts, finished jobs and saving goes on.
+pub(crate) fn logic(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context) {
+    crate::view::close_to_projects(shell, view, ctx);
+    crate::unseen::work(shell, view, ctx);
+}
+
 struct DesktopWindow {
     shell: Shell,
     view: ViewState,
@@ -189,10 +198,8 @@ impl eframe::App for DesktopWindow {
         [0.0; 4]
     }
 
-    /// Runs before every pass, the window shown or not, so the close
-    /// button is caught even while the window is minimised.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        crate::view::close_to_projects(&mut self.shell, &mut self.view, ctx);
+        logic(&mut self.shell, &mut self.view, ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

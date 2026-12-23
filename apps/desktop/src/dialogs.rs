@@ -162,7 +162,7 @@ impl Dialogs {
             dialog
                 .save_file()
                 .await
-                .map(|file| with_extension(file.path(), extension))
+                .map(|file| new_with_extension(file.path(), extension))
         });
     }
 
@@ -262,7 +262,7 @@ impl Dialogs {
                 if known {
                     path.to_path_buf()
                 } else {
-                    with_extension(path, "png")
+                    new_with_extension(path, "png")
                 }
             })
         });
@@ -314,6 +314,24 @@ impl Dialogs {
     }
 }
 
+/// [`with_extension`] for a file written without asking again. The dialog
+/// asked about the name as it was typed; when the extension was added here
+/// and that file is there already, it stays, and the new one is numbered.
+fn new_with_extension(path: &std::path::Path, extension: &str) -> PathBuf {
+    let named = with_extension(path, extension);
+    if named == path || !cutlass_files::is_taken(&named) {
+        return named;
+    }
+    (2_u32..)
+        .map(|number| {
+            let mut typed = path.as_os_str().to_owned();
+            typed.push(format!(" {number}.{extension}"));
+            PathBuf::from(typed)
+        })
+        .find(|numbered| !cutlass_files::is_taken(numbered))
+        .unwrap_or(named)
+}
+
 /// `path`, ending in `.extension` whatever case it was typed in.
 fn with_extension(path: &std::path::Path, extension: &str) -> PathBuf {
     let has = path
@@ -339,6 +357,23 @@ fn dialog(parent: Option<&eframe::Frame>) -> rfd::AsyncFileDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_the_dialog_did_not_ask_about_never_covers_a_file() {
+        let dir = std::env::temp_dir().join(format!("cutlass-dialogs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let typed = dir.join("photo");
+        assert_eq!(new_with_extension(&typed, "png"), dir.join("photo.png"));
+        std::fs::write(dir.join("photo.png"), b"mine").unwrap();
+        assert_eq!(new_with_extension(&typed, "png"), dir.join("photo 2.png"));
+        std::fs::write(dir.join("photo 2.png"), b"mine").unwrap();
+        assert_eq!(new_with_extension(&typed, "png"), dir.join("photo 3.png"));
+        // Typed whole, the dialog asked whether to replace it.
+        let whole = dir.join("photo.png");
+        assert_eq!(new_with_extension(&whole, "png"), whole);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_chosen_export_name_gets_its_extension_once() {

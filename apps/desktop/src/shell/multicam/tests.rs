@@ -369,7 +369,7 @@ fn clocks_place_cameras_that_heard_nothing_alike() {
 }
 
 #[test]
-fn a_clip_that_cannot_be_an_angle_stays_and_is_counted() {
+fn a_clip_that_cannot_be_an_angle_stays_and_is_named_with_why() {
     let temp = Temp::new();
     cameras(&temp.path);
     let mut desktop = opened(&temp, &["wide", "close", "mic"]);
@@ -385,7 +385,7 @@ fn a_clip_that_cannot_be_an_angle_stays_and_is_counted() {
     assert!(
         desktop
             .notice()
-            .ends_with("; 1 clip that cannot be an angle stayed"),
+            .ends_with("; left out mic.wav (it plays in reverse; turn that off first)"),
         "{}",
         desktop.notice()
     );
@@ -946,7 +946,7 @@ fn drift_and_a_dated_guess_are_said_when_the_clip_is_made() {
             lined(5_000_000, Method::Created, 1, 0.2),
         ],
     };
-    desktop.land_multicam(&picked, 0, &up).unwrap();
+    desktop.land_multicam(&picked, None, &up).unwrap();
     assert_eq!(
         desktop.notice(),
         "Made a multi-camera clip with 3 angles; Camera 2 lined up by sound; \

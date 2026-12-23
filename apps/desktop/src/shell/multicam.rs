@@ -504,7 +504,7 @@ impl Shell {
             });
         }
         self.ensure_files(&picked)?;
-        let left_out = plan.left_out.len();
+        let left_out = super::sync::left_out_words(draft, &plan.left_out, "it cannot be lined up");
         let readers = self.readers.clone();
         self.start_job("Multi-camera", move |progress| {
             let takes: Vec<Take> = picked.iter().map(|clip| clip.source.clone()).collect();
@@ -527,7 +527,7 @@ impl Shell {
             Box::new(move |shell: &mut Shell| match up {
                 Err(LineUpMiss::Cancelled) => Ok(()),
                 Err(miss) => Err(ShellError::Unavailable(miss.to_string())),
-                Ok(up) => shell.land_multicam(&picked, left_out, &up),
+                Ok(up) => shell.land_multicam(&picked, left_out.as_deref(), &up),
             })
         })
     }
@@ -553,7 +553,7 @@ impl Shell {
     fn land_multicam(
         &mut self,
         picked: &[Picked],
-        left_out: usize,
+        left_out: Option<&str>,
         up: &LineUp,
     ) -> Result<(), ShellError> {
         let draft = self.session_draft()?;
@@ -642,7 +642,7 @@ impl Shell {
         made: &cutlass_editor::PlannedAngles,
         placed: &[PlacedTake],
         up: &LineUp,
-        left_out: usize,
+        left_out: Option<&str>,
     ) -> String {
         let view = self.multicam();
         let names: Vec<String> = view
@@ -724,10 +724,9 @@ impl Shell {
         if let Some(words) = view.as_ref().and_then(|view| self.no_picture_words(view)) {
             said.push_str(&words);
         }
-        match left_out {
-            0 => {}
-            1 => said.push_str("; 1 clip that cannot be an angle stayed"),
-            more => said.push_str(&format!("; {more} clips that cannot be angles stayed")),
+        if let Some(left_out) = left_out {
+            said.push_str("; ");
+            said.push_str(left_out);
         }
         said
     }

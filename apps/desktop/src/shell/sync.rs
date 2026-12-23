@@ -87,6 +87,13 @@ impl Shell {
         };
         let mut clips = vec![clip(&plan.reference)?];
         clips.extend(plan.others.iter().filter_map(|id| clip(id).ok()));
+        let unused: Vec<SegmentId> = self
+            .selection()
+            .iter()
+            .filter(|id| clips.iter().all(|clip| clip.id != **id))
+            .cloned()
+            .collect();
+        let left_out = left_out_words(draft, &unused, "it has no file of its own to match");
         if clips.len() < 2 {
             return Err(ShellError::Unavailable(
                 cutlass_editor::SyncMiss::TooFew.to_string(),
@@ -114,16 +121,18 @@ impl Shell {
             Box::new(move |shell: &mut Shell| match up {
                 Err(LineUpMiss::Cancelled) => Ok(()),
                 Err(miss) => Err(ShellError::Unavailable(miss.to_string())),
-                Ok(up) => shell.land_sync(&clips, &up, mute_camera),
+                Ok(up) => shell.land_sync(&clips, left_out.as_deref(), &up, mute_camera),
             })
         })
     }
 
     /// Move the clips to where a sync found they belong, as one undo step,
-    /// and say what happened. The first of `clips` is the one that stays.
+    /// and say what happened. The first of `clips` is the one that stays, and
+    /// `left_out` says which of the picked clips are not among them.
     fn land_sync(
         &mut self,
         clips: &[SyncClip],
+        left_out: Option<&str>,
         up: &LineUp,
         mute_camera: bool,
     ) -> Result<(), ShellError> {
@@ -231,6 +240,10 @@ impl Shell {
                 (apart + 500) / 1_000
             ));
         }
+        if let Some(left_out) = left_out {
+            said.push_str("; ");
+            said.push_str(left_out);
+        }
         // A clip cut at the timeline's start goes by another id after it.
         requests.splice(0..0, mute);
         if !requests.is_empty() {
@@ -256,7 +269,7 @@ fn by_its_timecode(link: &&LinedUp) -> bool {
 }
 
 /// A clip's name for a notice, cut when it is long.
-fn name_of(draft: &Draft, id: &SegmentId) -> String {
+pub(super) fn name_of(draft: &Draft, id: &SegmentId) -> String {
     let name = draft
         .tracks
         .iter()
@@ -270,6 +283,17 @@ fn name_of(draft: &Draft, id: &SegmentId) -> String {
     let mut cut: String = name.chars().take(NAME_LENGTH - 1).collect();
     cut.push('\u{2026}');
     cut
+}
+
+/// The picked clips `ids` that a job does not use, each with why:
+/// "left out b.mp4 (it plays in reverse; turn that off first)". `otherwise`
+/// is why when nothing about the clip itself says so. `None` for none.
+pub(super) fn left_out_words(draft: &Draft, ids: &[SegmentId], otherwise: &str) -> Option<String> {
+    let clips = ids.iter().map(|id| {
+        let why = super::agent_sync::why_not(draft, id).unwrap_or(otherwise);
+        format!("{} ({why})", name_of(draft, id))
+    });
+    (!ids.is_empty()).then(|| format!("left out {}", list(clips)))
 }
 
 /// What was cut off clips that began before the timeline, each with how
@@ -359,6 +383,8 @@ pub(crate) mod tests {
 
     use cutlass_audio::NoMatch;
     use cutlass_speech::{Drift, LineUp, LinedUp, Method, SoundMiss};
+
+    use cutlass_session::Request;
 
     use super::{SyncClip, Take, stayed_words};
     use crate::shell::Shell;
@@ -570,6 +596,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_picked_clip_a_sync_cannot_use_is_named_with_why() {
+        let temp = Temp::new();
+        project(&temp.path);
+        let mut desktop = opened(&temp, &["video", "take", "elsewhere"]);
+        desktop
+            .apply(Request::SetReverse {
+                segment_id: "elsewhere".into(),
+                reverse: true,
+                path: String::new(),
+            })
+            .unwrap();
+        sync(&mut desktop, false);
+        assert_eq!(
+            desktop.notice(),
+            "Synced 1 clip to the video; left out elsewhere.wav (it plays in reverse; turn that off first)"
+        );
+    }
+
+    #[test]
     fn sound_that_matches_nowhere_or_cannot_be_read_moves_nothing() {
         let temp = Temp::new();
         project(&temp.path);
@@ -714,7 +759,7 @@ pub(crate) mod tests {
             ],
         };
         desktop
-            .land_sync(&clips, &up(-90.0, 45_000), false)
+            .land_sync(&clips, None, &up(-90.0, 45_000), false)
             .unwrap();
         assert_eq!(start_of(&desktop, "take"), 3_000_000);
         assert_eq!(
@@ -722,7 +767,9 @@ pub(crate) mod tests {
             "Synced 1 clip to the video; the recorders' clocks differ, by 45 ms at the clip's ends"
         );
         // Ten milliseconds from end to end is not worth saying.
-        desktop.land_sync(&clips, &up(20.0, 5_000), false).unwrap();
+        desktop
+            .land_sync(&clips, None, &up(20.0, 5_000), false)
+            .unwrap();
         assert_eq!(desktop.notice(), "The clips were already in sync");
     }
 
@@ -748,7 +795,7 @@ pub(crate) mod tests {
         };
         up.clips[2].against = Some(1);
         let clips = heard(&desktop, &["video", "take", "elsewhere"]);
-        assert!(desktop.land_sync(&clips, &up, true).is_err());
+        assert!(desktop.land_sync(&clips, None, &up, true).is_err());
         assert_eq!(desktop.draft().unwrap(), &before);
 
         // The same in whole files: two silent movies made 3 seconds apart.
@@ -815,7 +862,7 @@ pub(crate) mod tests {
         project(&temp.path);
         let mut desktop = opened(&temp, &["video", "take"]);
         desktop
-            .apply(cutlass_session::Request::ExtractAudio {
+            .apply(Request::ExtractAudio {
                 source_id: "video".into(),
                 track_id: "own".into(),
                 segment_id: "own-sound".into(),

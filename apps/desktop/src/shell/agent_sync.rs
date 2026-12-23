@@ -38,7 +38,7 @@ struct AgentSync {
 
 /// Why the clip `id` cannot be lined up. `None` when nothing about it
 /// itself says so.
-fn why_not(draft: &Draft, id: &SegmentId) -> Option<&'static str> {
+pub(super) fn why_not(draft: &Draft, id: &SegmentId) -> Option<&'static str> {
     let found = draft
         .tracks
         .iter()

@@ -287,6 +287,15 @@ pub(crate) fn first_drawn(draft: &Draft, track: usize, place: usize) -> Option<M
     Some(into.map_or(start, |window| Micros(window.start)))
 }
 
+/// Where segment `place` of track `track` stops being drawn: the end of the
+/// transition out of it, or else its own end.
+pub(crate) fn drawn_until(draft: &Draft, track: usize, place: usize) -> Option<Micros> {
+    let target = &draft.tracks.get(track)?.segments.get(place)?.target;
+    let end = target.start.0.checked_add(target.duration.0)?;
+    let out = window_from(draft, track, place).map_or(end, |window| window.end);
+    Some(Micros(out.max(end)))
+}
+
 struct Window {
     outgoing: usize,
     incoming: usize,
@@ -377,6 +386,11 @@ fn transition_on(
 ) -> Option<&MaterialTransition> {
     let segment = draft.tracks.get(track_index)?.segments.get(segment_index)?;
     first_transition(draft, segment)
+}
+
+/// Whether a transition leads out of `segment`.
+pub(crate) fn has_transition(draft: &Draft, segment: &Segment) -> bool {
+    first_transition(draft, segment).is_some()
 }
 
 fn first_transition<'a>(draft: &'a Draft, segment: &Segment) -> Option<&'a MaterialTransition> {

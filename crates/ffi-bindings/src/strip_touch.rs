@@ -150,9 +150,10 @@ impl StripTouch {
     }
 
     /// A finger took hold of `clip_id` with the playhead at `playhead_us`.
-    /// Nil, and nothing is held, when the clip has gone, is locked, or is on
-    /// main and would be moved. Otherwise ask `Editor.drag_snap` for its
-    /// snapping, off the main thread, and pass that to `give_snap`.
+    /// Nil, and nothing is held, when the clip has gone, is locked, is on
+    /// main and would be moved, or is off it and would be reordered.
+    /// Otherwise, but for a reorder, ask `Editor.drag_snap` for its snapping,
+    /// off the main thread, and pass that to `give_snap`.
     pub fn begin(&self, clip_id: String, grab: StripGrab, playhead_us: i64) -> Option<HeldStart> {
         self.strip()
             .begin(&SegmentId::new(clip_id), grab.into(), Micros(playhead_us))
@@ -182,8 +183,9 @@ impl StripTouch {
         self.strip().look(Micros(playhead_us)).map(Into::into)
     }
 
-    /// `seconds` have gone by since the last frame of sliding time. Seek to
-    /// `seek_us`, then ask `look` with the playhead that leaves.
+    /// `seconds` have gone by since the last frame of sliding. Seek to
+    /// `seek_us`, if any, then ask `look` with the playhead that leaves,
+    /// after the last tick too.
     pub fn tick(&self, seconds: f64, playhead_us: i64) -> StripTick {
         self.strip().tick(seconds, Micros(playhead_us)).into()
     }

@@ -3925,7 +3925,7 @@ mod tests {
         }
     }
 
-    fn pattern() -> String {
+    pub(crate) fn pattern() -> String {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../engine/fixtures/pattern.png")
             .display()

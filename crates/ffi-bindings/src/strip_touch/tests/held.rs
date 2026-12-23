@@ -1,14 +1,14 @@
 use super::super::held::HeldPlace;
 use super::*;
 use crate::Editor;
-use crate::tests::Temp;
+use crate::tests::{Temp, pattern};
 
 /// A title held and dragged as a phone does it, up to the lift: 90 points
 /// right at 60 a second.
 fn hold(editor: &Editor, strip: &StripTouch, clip: &str, grab: StripGrab) -> (HeldStart, HeldLook) {
     let begun = strip.begin(clip.to_owned(), grab, 0).unwrap();
     let edge = match grab {
-        StripGrab::Move => None,
+        StripGrab::Move | StripGrab::Reorder => None,
         StripGrab::TrimStart => Some(true),
         StripGrab::TrimEnd => Some(false),
     };
@@ -123,4 +123,56 @@ fn time_slides_until_the_drag_is_cancelled() {
     assert_eq!(strip.look(0), None);
     assert_eq!(strip.drop_held(90.0, 0.0, 0), Dropped::Nothing);
     assert!(strip.begin("gone".to_owned(), StripGrab::Move, 0).is_none());
+}
+
+#[test]
+fn a_reorder_goes_through_the_editor_and_back_in_one_undo() {
+    let temp = Temp::new();
+    let editor = temp.open();
+    let ids = [(); 3].map(|()| editor.append(editor.import(pattern()).unwrap()).unwrap());
+    let order = || -> Vec<String> {
+        let lanes = editor.lanes().unwrap();
+        let main = lanes.into_iter().find(|lane| lane.main).unwrap();
+        main.clips.into_iter().map(|clip| clip.id).collect()
+    };
+    assert_eq!(order(), ids);
+    let strip = StripTouch::new();
+    strip.set_view(390.0, 300.0, 60.0 / 1_000_000.0);
+    strip.set_lanes(editor.lanes().unwrap(), None);
+    let begun = strip.begin(ids[0].clone(), StripGrab::Reorder, 0).unwrap();
+    let look = strip.drag(116.0, 0.0, 389.0, 0).unwrap();
+    assert_eq!((look.line_us, look.ticking), (None, false));
+    let HeldPlace::Reorder {
+        middle,
+        first,
+        place,
+        square,
+        step,
+    } = look.place
+    else {
+        panic!("{look:?}")
+    };
+    // Three squares are 168 wide: they end at the add button's margin.
+    assert_eq!((first, middle), (154.0, 296.0));
+    assert_eq!((place, square, step), (2, 52.0, 58.0));
+    let still = StripTick {
+        seek_us: None,
+        going: false,
+    };
+    assert_eq!(strip.tick(0.1, 0), still);
+    let Dropped::Reorder { clip_id, place } = strip.drop_held(116.0, 0.0, 0) else {
+        panic!()
+    };
+    assert_eq!((&clip_id, place), (&ids[0], 2));
+    editor.reorder(clip_id, place).unwrap();
+    strip.set_lanes(editor.lanes().unwrap(), None);
+    assert!(strip.landed(begun.look.drag));
+    assert_eq!(order(), [&ids[1], &ids[2], &ids[0]].map(Clone::clone));
+    editor.undo().unwrap();
+    assert_eq!(order(), ids);
+
+    // Not for a clip off main.
+    let title = editor.add_text("Hi".to_owned(), String::new(), 0).unwrap();
+    strip.set_lanes(editor.lanes().unwrap(), None);
+    assert!(strip.begin(title, StripGrab::Reorder, 0).is_none());
 }

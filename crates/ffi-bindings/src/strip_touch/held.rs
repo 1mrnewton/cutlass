@@ -1,7 +1,7 @@
 //! A held clip as the phones read it: small and flat, as it crosses on every
 //! finger move.
 
-use super::DropSpot;
+use super::{DropSpot, count};
 
 /// What a finger took hold of on a clip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -10,6 +10,8 @@ pub enum StripGrab {
     Move,
     TrimStart,
     TrimEnd,
+    /// A clip on main, to change its place. It asks for no snapping.
+    Reorder,
 }
 
 impl From<StripGrab> for cutlass_ffi::Grab {
@@ -18,6 +20,7 @@ impl From<StripGrab> for cutlass_ffi::Grab {
             StripGrab::Move => Self::Move,
             StripGrab::TrimStart => Self::TrimStart,
             StripGrab::TrimEnd => Self::TrimEnd,
+            StripGrab::Reorder => Self::Reorder,
         }
     }
 }
@@ -25,7 +28,7 @@ impl From<StripGrab> for cutlass_ffi::Grab {
 /// A drag that has begun.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct HeldStart {
-    /// What to ask `Editor.drag_snap` with.
+    /// What to ask `Editor.drag_snap` with, but for a reorder.
     pub snap_us: i64,
     pub look: HeldLook,
 }
@@ -37,12 +40,14 @@ pub struct HeldLook {
     pub drag: u64,
     /// The time of the line the clip or edge is pulled to.
     pub line_us: Option<i64>,
-    /// Time is sliding under the finger: call `tick` each frame.
+    /// Time, or the row of squares, is sliding under the finger: call `tick`
+    /// each frame.
     pub ticking: bool,
     pub place: HeldPlace,
 }
 
-/// Where the held clip shows, in points, or dp, from where it rests.
+/// Where the held clip shows, in points, or dp: from where it rests, or for
+/// a reorder from the strip's left side.
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum HeldPlace {
     Move {
@@ -67,12 +72,26 @@ pub enum HeldPlace {
         /// Where the edge is, for the frames the trim would show.
         edge_us: i64,
     },
+    /// Main is folded into squares, one for each clip. The place at `n` has
+    /// its left edge at `first + n * step`.
+    Reorder {
+        /// The middle of the held square.
+        middle: f64,
+        first: f64,
+        /// The place left open for it. The other clips take the rest in
+        /// their order.
+        place: u32,
+        /// The side of a square.
+        square: f64,
+        step: f64,
+    },
 }
 
 /// What one frame of sliding time does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct StripTick {
-    /// Where to seek. A seek stops at the ends of the timeline.
+    /// Where to seek. A seek stops at the ends of the timeline. Nil when it
+    /// is the squares that slide.
     pub seek_us: Option<i64>,
     /// Whether to tick again.
     pub going: bool,
@@ -95,6 +114,11 @@ pub enum Dropped {
         start_edge: bool,
         time_us: i64,
         snap_us: i64,
+    },
+    /// For `Editor.reorder`.
+    Reorder {
+        clip_id: String,
+        place: u32,
     },
 }
 
@@ -129,6 +153,19 @@ impl From<cutlass_ffi::HeldLook> for HeldLook {
                     push,
                     lead,
                     edge_us: edge.0,
+                },
+                cutlass_ffi::HeldPlace::Reorder {
+                    middle,
+                    first,
+                    place,
+                    square,
+                    step,
+                } => HeldPlace::Reorder {
+                    middle,
+                    first,
+                    place: count(place),
+                    square,
+                    step,
                 },
             },
         }
@@ -169,6 +206,10 @@ impl From<cutlass_ffi::Dropped> for Dropped {
                 start_edge,
                 time_us: time.0,
                 snap_us: snap.0,
+            },
+            cutlass_ffi::Dropped::Reorder { clip, place } => Self::Reorder {
+                clip_id: clip.as_str().to_owned(),
+                place: count(place),
             },
         }
     }

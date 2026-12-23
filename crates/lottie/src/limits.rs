@@ -55,10 +55,10 @@ pub const MAX_FRAME_FILL_PIXELS: u64 = 1 << 31;
 /// Line edges in one frame.
 pub const MAX_FRAME_EDGES: usize = 1 << 20;
 /// Pixel rows the edges of one frame reach, each edge's counted. A row is
-/// drawn from every edge across it, so a million edges as tall as the frame
-/// are minutes of work and a million small ones a second. This is a
-/// thousand shapes as tall as a 4K frame.
-pub const MAX_FRAME_EDGE_ROWS: u64 = 1 << 22;
+/// drawn from every edge across it, so a million edges as tall as a 1080
+/// high frame took most of a minute; this many rows take under a second.
+/// It is over three thousand shapes as tall as a 4K frame.
+pub const MAX_FRAME_EDGE_ROWS: u64 = 1 << 24;
 
 /// What a file has used so far.
 #[derive(Debug, Default)]

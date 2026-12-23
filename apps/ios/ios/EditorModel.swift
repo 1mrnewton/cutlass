@@ -1150,12 +1150,18 @@ final class EditorModel {
                 return editor.ownStickerPoster(fileName: sticker.fileName, side: 128)?.image
             }
             let url = URL(fileURLWithPath: sticker.path) as CFURL
-            return CGImageSourceCreateWithURL(url, nil).flatMap {
-                CGImageSourceCreateThumbnailAtIndex($0, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 128,
-                ] as CFDictionary)
-            }
+            // The whole picture is decoded for its tile. Rust refuses one
+            // too large to draw, but an earlier version may have kept one.
+            guard let source = CGImageSourceCreateWithURL(url, nil),
+                  let known = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = known[kCGImagePropertyPixelWidth] as? Double,
+                  let height = known[kCGImagePropertyPixelHeight] as? Double,
+                  width * height <= 8192 * 8192
+            else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 128,
+            ] as CFDictionary)
         }, then: { image in
             if let image { self.posters[key] = image }
         })

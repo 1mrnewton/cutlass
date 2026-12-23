@@ -192,11 +192,12 @@ pub(crate) fn own_sticker_at_requests(
 ) -> Result<(Vec<Request>, SegmentId), FfiError> {
     let sticker = cutlass_stickers::own_sticker(folder, file_name)
         .ok_or_else(|| refused("that sticker is not in Yours"))?;
-    let stored = sticker
-        .write_into(project)
-        .map_err(|reason| FfiError::Refused { reason })?;
+    // Read first, so one that is refused leaves no copy in the project.
     let size = sticker
         .size()
+        .map_err(|reason| FfiError::Refused { reason })?;
+    let stored = sticker
+        .write_into(project)
         .map_err(|reason| FfiError::Refused { reason })?;
     placed_sticker(draft, &stored, size, sticker.seconds(), at, linkage)
 }

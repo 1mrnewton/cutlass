@@ -138,12 +138,21 @@ fn warm_rest(renderer: &Arc<Renderer>) {
     }
 }
 
-/// Keep marks of pipeline builds in `folder`, so a group whose build
-/// killed the process twice in a row (a GPU driver's shader compiler can
-/// crash) is left out from then on instead of the app dying at every
+/// On Android, keep marks of pipeline builds in `folder`, so a group whose
+/// build killed the process twice in a row (a GPU driver's shader compiler
+/// can crash) is left out from then on instead of the app dying at every
 /// launch. Call before [`warm_up_gpu`].
+///
+/// Elsewhere nothing is marked. A mark cannot tell a crash from an app that
+/// was swiped away or ended by the system mid-build, and two of those in a
+/// row would leave filters, effects or masks out of the preview and every
+/// export until the next version. Android's drivers have crashed there; on
+/// an iPhone Metal compiles shaders in a process of its own, so a compiler
+/// that crashes does not take the app with it.
 pub fn guard_gpu_pipelines(folder: &std::path::Path) {
-    cutlass_render::guard_pipelines(folder);
+    if cfg!(target_os = "android") {
+        cutlass_render::guard_pipelines(folder);
+    }
 }
 
 /// Start opening this process's GPU on a thread of its own, if it is not
@@ -171,6 +180,34 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::Warm;
+
+    /// Two launches that end while pipelines are built left marks, and the
+    /// groups they name were off until the next version.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn launches_that_ended_while_pipelines_were_built_turn_nothing_off() {
+        let folder = std::env::temp_dir().join(format!("cutlass-ended-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for group in ["blurs", "colours", "cuts", "effects", "keep"] {
+            let mark = format!("{}\n1\n", env!("CARGO_PKG_VERSION"));
+            std::fs::write(folder.join(format!("{group}.building")), mark).unwrap();
+        }
+        super::guard_gpu_pipelines(&folder);
+        let Some(renderer) = cutlass_render::Renderer::for_test().unwrap() else {
+            return;
+        };
+        renderer.warm();
+        assert_eq!(cutlass_render::pipelines_turned_off(), Vec::<&str>::new());
+        let built: Vec<_> = renderer
+            .pipeline_times()
+            .iter()
+            .map(|time| time.0)
+            .collect();
+        for group in ["blurs", "colours", "cuts", "effects", "keep"] {
+            assert!(built.contains(&group), "{group} was not built");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn start_returns_before_the_build_ends_and_wait_gets_its_value() {

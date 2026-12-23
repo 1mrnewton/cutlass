@@ -459,11 +459,8 @@ impl LookShelf {
         let Some(file) = &self.file else {
             return Ok(());
         };
-        let failed = |error: std::io::Error| format!("the presets were not saved: {error}");
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
-        }
-        std::fs::write(file, write_looks(&self.looks)).map_err(failed)
+        crate::write_preset_file(file, &write_looks(&self.looks))
+            .map_err(|error| format!("the presets were not saved: {error}"))
     }
 }
 
@@ -620,7 +617,12 @@ mod tests {
         assert_eq!(again.looks(), shelf.looks());
         shelf.forget(0).unwrap();
         assert!(shelf.forget(0).is_err());
-        assert!(super::LookShelf::open(file).looks().is_empty());
+        assert!(super::LookShelf::open(file.clone()).looks().is_empty());
+        // One cut short reads as empty, and the next save keeps it beside.
+        std::fs::write(&file, b"{\"looks\": [{").unwrap();
+        let mut cut = super::LookShelf::open(file.clone());
+        cut.keep(&draft, &title).unwrap();
+        assert!(file.with_file_name("text.json.damaged").exists());
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

@@ -1673,13 +1673,10 @@ impl Shell {
         let Some(path) = &self.grades_file else {
             return Ok(());
         };
-        let failed = |error: std::io::Error| {
+        let bytes = cutlass_editor::write_grades(&self.saved_grades);
+        cutlass_editor::write_preset_file(path, &bytes).map_err(|error| {
             ShellError::Unavailable(format!("the presets were not saved: {error}"))
-        };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
-        }
-        std::fs::write(path, cutlass_editor::write_grades(&self.saved_grades)).map_err(failed)
+        })
     }
 
     /// Keep the assistant's notes at `path` from now on.
@@ -20597,8 +20594,13 @@ mod tests {
         assert!(other.set_grade_preset(3).is_err());
         other.delete_grade_preset(0).unwrap();
         let mut again = shell();
-        again.keep_grades_file(file);
+        again.keep_grades_file(file.clone());
         assert!(again.saved_grades().is_empty());
+
+        // A file cut short is kept beside when the next preset is saved.
+        std::fs::write(&file, b"{\"presets\": [{").unwrap();
+        other.save_grade_preset().unwrap();
+        assert!(file.with_file_name("colour.json.damaged").exists());
     }
 
     #[test]

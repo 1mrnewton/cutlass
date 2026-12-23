@@ -37,6 +37,7 @@ mod upgrade;
 use std::fmt;
 use std::path::PathBuf;
 
+pub use atomic::write_atomic;
 pub use backup::copy_backup;
 pub use bundle::{
     BUNDLE_EXTENSION, BUNDLE_FORMAT_VERSION, BundleInfo, export_template, install_bundle, is_bundle,

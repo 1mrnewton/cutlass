@@ -471,13 +471,15 @@ private func nothing(_ text: String) -> some View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
 }
 
-/// One text's words over the keyboard. They are kept however it is closed.
+/// One text's words over the keyboard. They are kept however it is closed,
+/// and when the app leaves the screen: iOS may remove it there.
 private struct WordsField: View {
     let words: String
     let close: () -> Void
     let set: (String) -> Void
     @State private var typed: String
     @FocusState private var focused: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     init(words: String, close: @escaping () -> Void, set: @escaping (String) -> Void) {
         self.words = words
@@ -496,7 +498,14 @@ private struct WordsField: View {
                 .background(Palette.bar, in: RoundedRectangle(cornerRadius: 8))
         }
         .onAppear { focused = true }
-        .onDisappear { if typed != words { set(typed) } }
+        .onDisappear(perform: keep)
+        .onChange(of: scenePhase) { was, _ in
+            if was == .active { keep() }
+        }
+    }
+
+    private func keep() {
+        if typed != words { set(typed) }
     }
 }
 

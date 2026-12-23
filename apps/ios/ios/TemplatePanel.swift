@@ -71,8 +71,11 @@ struct TemplatePanel: View {
     /// What the place being filled takes, so the browser shows only that.
     @State private var fillingKinds = MediaLibrary.Kinds.all
     @State private var choosingMusic = false
+    /// The words typed, and those of them the project was given, by text.
     @State private var words: [String: String] = [:]
+    @State private var given: [String: String] = [:]
     @State private var volume = 1.0
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let _ = model.edits
@@ -87,11 +90,7 @@ struct TemplatePanel: View {
                             text: Binding(
                                 get: { words[text.textId] ?? text.words },
                                 set: { words[text.textId] = $0 }),
-                            onCommit: {
-                                if let typed = words[text.textId] {
-                                    model.setTemplateText(clip, text.textId, typed)
-                                }
-                            }
+                            onCommit: keepWords
                         )
                         .textFieldStyle(.roundedBorder)
                         .submitLabel(.done)
@@ -103,6 +102,10 @@ struct TemplatePanel: View {
             } else {
                 Text("Select a template clip").font(.footnote).foregroundStyle(Palette.muted)
             }
+        }
+        .onDisappear(perform: keepWords)
+        .onChange(of: scenePhase) { was, _ in
+            if was == .active { keepWords() }
         }
         .mediaBrowser(isPresented: $picking, most: 1, kinds: fillingKinds) { fill($0) }
         .fileImporter(
@@ -193,6 +196,19 @@ struct TemplatePanel: View {
             Text("\(Int((volume * 100).rounded()))")
                 .font(.footnote.monospacedDigit())
                 .frame(width: 36, alignment: .trailing)
+        }
+    }
+
+    /// Give the project the words typed since it was last given any: on
+    /// Done, when the panel closes, and when the app leaves the screen,
+    /// where iOS may remove it.
+    private func keepWords() {
+        // Closed because its clip went, or while an export has the project.
+        guard model.takesEdits, model.lanes.contains(where: { $0.clips.contains { $0.id == clip } })
+        else { return }
+        for (text, typed) in words where given[text] != typed {
+            given[text] = typed
+            model.setTemplateText(clip, text, typed)
         }
     }
 

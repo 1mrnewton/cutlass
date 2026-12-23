@@ -36,6 +36,8 @@ pub(crate) struct Reach {
     joints: Vec<(u16, Bounds)>,
     /// Around what each morph target adds.
     morphs: Vec<Bounds>,
+    /// Around the mesh with each morph target fully on.
+    morphed: Vec<Bounds>,
 }
 
 /// One for each mesh.
@@ -66,15 +68,18 @@ impl Reach {
             stiff: Bounds::EMPTY,
             joints: Vec::new(),
             morphs: vec![Bounds::EMPTY; targets],
+            morphed: vec![Bounds::EMPTY; targets],
         };
         for primitive in &mesh.primitives {
             for position in &primitive.positions {
                 out.all.add(*position);
             }
-            for (bounds, morph) in out.morphs.iter_mut().zip(&primitive.morphs) {
-                match &morph.positions {
-                    Some(deltas) => deltas.iter().for_each(|delta| bounds.add(*delta)),
-                    None => bounds.add([0.0; 3]),
+            let boxes = out.morphs.iter_mut().zip(&mut out.morphed);
+            for ((adds, ends), morph) in boxes.zip(&primitive.morphs) {
+                for (at, position) in primitive.positions.iter().enumerate() {
+                    let delta = morph.positions.as_ref().map_or([0.0; 3], |list| list[at]);
+                    adds.add(delta);
+                    ends.add([0, 1, 2].map(|side| position[side] + delta[side]));
                 }
             }
             let Some(influences) = &primitive.influences else {
@@ -123,28 +128,59 @@ impl Reach {
                 high[side] += one.max(other);
             }
         }
-        let mut around = |bounds: &Bounds, matrix: &Mat4| {
+        let grown = |bounds: &Bounds| Bounds {
+            min: [0, 1, 2].map(|side| bounds.min[side] + low[side]),
+            max: [0, 1, 2].map(|side| bounds.max[side] + high[side]),
+        };
+        let mut around = |bounds: Bounds, matrix: &Mat4| {
             if bounds.min[0] > bounds.max[0] {
                 return;
             }
             for at in 0..8 {
                 let point = [0, 1, 2].map(|side| {
                     if at >> side & 1 == 0 {
-                        bounds.min[side] + low[side]
+                        bounds.min[side]
                     } else {
-                        bounds.max[side] + high[side]
+                        bounds.max[side]
                     }
                 });
                 corner(transform(matrix, point));
             }
         };
         if joints.is_empty() {
-            around(&self.all, global);
+            around(self.morphed(weights, grown(&self.all)), global);
             return;
         }
-        around(&self.stiff, global);
+        around(grown(&self.stiff), global);
         for (joint, bounds) in &self.joints {
-            around(bounds, &joints[usize::from(*joint)]);
+            around(grown(bounds), &joints[usize::from(*joint)]);
+        }
+    }
+
+    /// `grown`, the box when each part of the mesh may be moved the most any
+    /// is, cut to a second box that holds it too: what the morph targets
+    /// make is a mix of the mesh and of the mesh with each one fully on.
+    /// That one fits closely when one target is on at a time.
+    fn morphed(&self, weights: &[f32], grown: Bounds) -> Bounds {
+        if weights.iter().all(|weight| *weight == 0.0) {
+            return grown;
+        }
+        let rest = 1.0 - weights.iter().sum::<f32>();
+        let (mut min, mut max) = ([0.0; 3], [0.0; 3]);
+        let ends = self.morphed.iter().zip(weights.iter().copied());
+        for (bounds, share) in ends.chain([(&self.all, rest)]) {
+            for side in 0..3 {
+                let (one, other) = (bounds.min[side] * share, bounds.max[side] * share);
+                min[side] += one.min(other);
+                max[side] += one.max(other);
+            }
+        }
+        let low = [0, 1, 2].map(|side| grown.min[side].max(min[side]));
+        let high = [0, 1, 2].map(|side| grown.max[side].min(max[side]));
+        // Rounding may put the sides of a flat one past each other.
+        Bounds {
+            min: [0, 1, 2].map(|side| low[side].min(high[side])),
+            max: [0, 1, 2].map(|side| low[side].max(high[side])),
         }
     }
 }

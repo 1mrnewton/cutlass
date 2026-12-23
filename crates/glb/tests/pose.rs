@@ -485,6 +485,55 @@ fn the_box_of_every_moment_holds_every_vertex() {
 }
 
 #[test]
+fn the_box_of_a_morph_fully_on_fits() {
+    // The far corner comes in to the middle. Adding the most any part moves
+    // to every part would put the box at x -1.
+    let mut glb = triangle();
+    let pull = glb.floats(&[[0.0; 3], [-1.0, 0.0, 0.0], [0.0; 3]]);
+    let mesh = &mut glb.json["meshes"][0];
+    mesh["primitives"][0]["targets"] = json!([{"POSITION": pull}]);
+    animate(
+        &mut glb,
+        (0, "weights"),
+        &[0.0, 1.0],
+        &[[0.0], [1.0]],
+        "LINEAR",
+    );
+    let model = read(&glb).unwrap();
+    for (seconds, right) in [(0.0, 1.0), (0.5, 0.5), (1.0, 0.0)] {
+        let bounds = model.pose(seconds, Play::First, false).bounds;
+        assert_eq!(
+            bounds,
+            Bounds {
+                min: [0.0; 3],
+                max: [right, 1.0, 0.0]
+            },
+            "at {seconds}"
+        );
+    }
+}
+
+#[test]
+fn a_flat_model_that_morphs_keeps_its_box() {
+    // All of it at one x, which rounding must not turn inside out.
+    let mut glb = Glb::new();
+    let places = glb.floats(&[[0.1, 0.0, 0.0], [0.1, 1.0, 0.0], [0.1, 0.0, 1.0]]);
+    let targets = [0.7, 0.3].map(|x| json!({"POSITION": glb.floats(&[[x, 0.0, 0.0]; 3])}));
+    let mesh = glb.mesh(json!([{"attributes": {"POSITION": places}, "targets": targets}]));
+    let node = glb.root(json!({"mesh": mesh}));
+    let weights = [[0.0], [0.9], [0.8], [0.1]];
+    animate(&mut glb, (node, "weights"), &[0.0, 1.0], &weights, "LINEAR");
+    let model = read(&glb).unwrap();
+    for step in 0..=1_000 {
+        let along = step as f32 / 1_000.0;
+        let pose = model.pose(f64::from(along), Play::First, false);
+        let x = 0.1 + along * 0.8 * 0.7 + (0.9 - along * 0.8) * 0.3;
+        assert!(close(pose.bounds.min, [x, 0.0, 0.0]), "{step}: {pose:?}");
+        assert!(close(pose.bounds.max, [x, 1.0, 1.0]), "{step}: {pose:?}");
+    }
+}
+
+#[test]
 fn an_animation_may_shrink_a_model_to_nothing() {
     let mut glb = triangle();
     animate(

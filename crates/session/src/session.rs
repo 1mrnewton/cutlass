@@ -1548,7 +1548,7 @@ mod tests {
     #[test]
     fn the_undo_stack_stays_in_its_byte_budget_and_drops_the_oldest_steps_last() {
         let (mut stack, track) = session();
-        let step = crate::history::json_bytes(stack.draft());
+        let step = crate::history::draft_bytes(stack.draft());
         // Room for about three steps of this size.
         stack.history.set_byte_budget(step * 3 + step / 2);
         for index in 0..6_u64 {

@@ -34,8 +34,8 @@ struct RecordedStep {
 /// length; the oldest step goes first.
 pub const UNDO_LIMIT: usize = 100;
 
-/// Bytes the undo steps may hold, and the redo steps, measured as each
-/// step's draft or patch written as JSON. Past it the oldest drafts become
+/// Bytes of memory the undo steps may hold, and the redo steps, counted
+/// from what each step is as JSON ([`DRAFT_HELD`], [`PATCH_HELD`]). Past it the oldest drafts become
 /// patches, so a big project keeps its [`UNDO_LIMIT`] steps; if the patches
 /// alone are more than this the oldest go. The newest step always stays a
 /// draft. A phone holds less, beside its decoders and pictures: a captioned
@@ -45,6 +45,14 @@ pub const UNDO_BYTES: usize = if cfg!(any(target_os = "android", target_os = "io
 } else {
     256 * 1024 * 1024
 };
+
+/// Bytes of memory a draft takes for each byte of it as JSON. Measured in
+/// drafts of clips, effects, colours and 2,400 captions: 1.0 to 2.2.
+const DRAFT_HELD: usize = 2;
+
+/// Bytes of memory a patch takes for each byte of it as JSON: its values
+/// are held as maps. Measured on the same drafts: 6.8 to 8.0.
+const PATCH_HELD: usize = 8;
 
 /// Bytes of patches a saved history holds, newest first; the older steps
 /// past it are left out of the file. A step that replaced a whole draft is
@@ -81,7 +89,7 @@ struct Worked {
 #[derive(Clone, Debug)]
 struct Step {
     kept: Kept,
-    /// Its size as JSON, counted for the steps of a [`History`].
+    /// The memory it takes, counted for the steps of a [`History`].
     bytes: usize,
     worked: Arc<Mutex<Option<Worked>>>,
 }
@@ -97,14 +105,14 @@ impl Step {
 
     fn measured(draft: Arc<Draft>) -> Self {
         Self {
-            bytes: json_bytes(&*draft),
+            bytes: draft_bytes(&draft),
             ..Self::of(draft)
         }
     }
 
     fn saved(patch: Patch) -> Self {
         Self {
-            bytes: json_bytes(&patch),
+            bytes: patch_bytes(&patch),
             kept: Kept::Saved(Arc::new(patch)),
             worked: Arc::default(),
         }
@@ -123,7 +131,7 @@ impl Step {
             None => Arc::new(diff_drafts(above, draft).ok()?.unwrap_or_default()),
         };
         Some(Self {
-            bytes: json_bytes(&*patch),
+            bytes: patch_bytes(&patch),
             kept: Kept::Saved(patch),
             worked: Arc::default(),
         })
@@ -248,9 +256,19 @@ fn fit(steps: &mut Vec<Step>, budget: usize) {
     }
 }
 
+/// The memory `draft` takes, near enough for a budget.
+pub(crate) fn draft_bytes(draft: &Draft) -> usize {
+    json_bytes(draft).saturating_mul(DRAFT_HELD)
+}
+
+/// As [`draft_bytes`], for a patch.
+fn patch_bytes(patch: &Patch) -> usize {
+    json_bytes(patch).saturating_mul(PATCH_HELD)
+}
+
 /// How many bytes `value` takes written as JSON, counted without keeping
 /// them. A value that cannot be written counts as nothing.
-pub(crate) fn json_bytes<T: Serialize + ?Sized>(value: &T) -> usize {
+fn json_bytes<T: Serialize + ?Sized>(value: &T) -> usize {
     struct Count(usize);
     impl std::io::Write for Count {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -616,6 +634,7 @@ mod tests {
     use serde_json::Value;
 
     use super::{History, Kept, Step, worked_out};
+    use crate::draft_diff::diff_drafts;
     use crate::edit::EditError;
     use crate::{Request, Session};
 
@@ -982,7 +1001,7 @@ mod tests {
             .collect();
         session.apply(0, &places).unwrap();
         let mut session = Session::open(session.draft().clone());
-        let room = super::json_bytes(session.draft()) * 7 / 2;
+        let room = super::draft_bytes(session.draft()) * 7 / 2;
         session.history.set_byte_budget(room);
         let mut drafts = vec![session.draft().clone()];
         for edit in 0..edits {
@@ -1081,9 +1100,26 @@ mod tests {
     }
 
     #[test]
+    fn a_step_counts_for_the_memory_it_takes_and_not_for_its_json() {
+        let (session, _) = crowded(1, false);
+        let step = &session.history.undo[0];
+        let Kept::Draft(draft) = &step.kept else {
+            panic!("the newest step is a draft");
+        };
+        // The clips alone, without the words and lists each points to.
+        let clips = draft.tracks[0].segments.len() * size_of::<Segment>();
+        let json = super::json_bytes(&**draft);
+        assert!(step.bytes >= clips && step.bytes >= json * 2);
+        // A patch's values are maps, which take far more than their text.
+        let patch = diff_drafts(&Draft::empty("D"), draft).unwrap().unwrap();
+        let json = super::json_bytes(&patch);
+        assert!(Step::saved(patch).bytes >= json * 7);
+    }
+
+    #[test]
     fn a_step_that_changed_nothing_is_still_a_step_once_packed() {
         let mut history = History::default();
-        history.set_byte_budget(super::json_bytes(&named("same")) * 3 / 2);
+        history.set_byte_budget(super::draft_bytes(&named("same")) * 3 / 2);
         for name in ["first", "same", "same", "last"] {
             history.push_undo(named(name));
         }

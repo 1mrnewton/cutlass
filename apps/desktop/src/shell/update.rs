@@ -84,6 +84,18 @@ pub(crate) fn fetch_and_install<T: Transport>(
 }
 
 impl Shell {
+    /// At launch: say when the update this start came from did not install,
+    /// as its file in the updates folder `folder` tells.
+    pub fn say_failed_install(&mut self, folder: &Path) {
+        let failed = Version::parse(RUNNING_VERSION)
+            .and_then(|running| cutlass_update::take_failed_install(folder, &running));
+        if let Some(version) = failed {
+            self.notice_error(&format!(
+                "Cutlass {version} did not install. Close any other Cutlass and try again."
+            ));
+        }
+    }
+
     /// At launch: look for an update when the switch is on and a day has
     /// passed since the last look.
     pub fn check_updates_at_launch(&mut self) {
@@ -382,6 +394,24 @@ mod tests {
         assert!(shell.update_offer().is_none());
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(count.load(Ordering::SeqCst), 0, "the feed was asked");
+    }
+
+    #[test]
+    fn an_update_that_did_not_install_is_said_at_the_next_start() {
+        let dir =
+            std::env::temp_dir().join(format!("cutlass-desktop-failed-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("99.0.0")).unwrap();
+        let mut shell = new_shell(Settings::default());
+        shell.say_failed_install(&dir);
+        assert!(shell.notice().is_empty(), "{}", shell.notice());
+        std::fs::write(dir.join("99.0.0/not-installed.txt"), "2").unwrap();
+        shell.say_failed_install(&dir);
+        assert!(
+            shell.notice().contains("99.0.0 did not install"),
+            "{}",
+            shell.notice()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -85,6 +85,7 @@ pub fn run() -> eframe::Result {
             shell.keep_effects_folder(Shell::home().effect_presets());
             shell.keep_notes_file(Shell::home().assistant_notes_file());
             // At most once a day, and never with the switch off.
+            shell.say_failed_install(&Shell::home().updates());
             shell.check_updates_at_launch();
             // A project folder or files named on the command line, as a
             // file association passes them.

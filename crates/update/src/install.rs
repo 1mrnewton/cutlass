@@ -119,15 +119,23 @@ impl Relaunch {
     }
 
     /// Windows: wait for `pid`, run `installer` silently into `folder`, then
-    /// start `folder\cutlass.exe`, through PowerShell.
+    /// start `folder\cutlass.exe`, through PowerShell. An installer that
+    /// ends with anything but 0, or does not start, leaves the
+    /// [`NOT_INSTALLED`] file beside it, and the version still there starts:
+    /// a silent install shows nothing itself.
     #[must_use]
     pub fn windows_installer(pid: u32, installer: &Path, folder: &Path) -> Self {
         let folder_text = single_quoted(folder);
+        // Without a process to ask, `ExitCode` is empty, which is not 0.
         let script = format!(
             "Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue; \
-             Start-Process -Wait -FilePath '{}' -ArgumentList '/S','/D={folder_text}'; \
+             $done = Start-Process -Wait -PassThru -FilePath '{}' \
+             -ArgumentList '/S','/D={folder_text}'; \
+             if ($done.ExitCode -ne 0) {{ \
+             Set-Content -LiteralPath '{}' -Value $done.ExitCode }}; \
              Start-Process -FilePath '{folder_text}\\cutlass.exe'",
             single_quoted(installer),
+            single_quoted(&installer.with_file_name(NOT_INSTALLED)),
         );
         Self {
             program: "powershell.exe".into(),
@@ -170,6 +178,28 @@ impl Relaunch {
         }
         command.spawn().map(drop)
     }
+}
+
+/// The file a failed Windows install leaves in its version's folder of the
+/// updates folder, holding the installer's exit code: 1 when it was
+/// cancelled and 2 when it gave up
+/// (<https://nsis.sourceforge.io/Docs/AppendixD.html>).
+const NOT_INSTALLED: &str = "not-installed.txt";
+
+/// The newer version whose install into this app failed, from the updates
+/// folder `folder`. It is said once: the file that tells it is removed.
+#[must_use]
+pub fn take_failed_install(folder: &Path, running: &Version) -> Option<Version> {
+    let mut failed = None;
+    for entry in fs::read_dir(folder).ok()?.flatten() {
+        let mark = entry.path().join(NOT_INSTALLED);
+        if !mark.is_file() || fs::remove_file(&mark).is_err() {
+            continue;
+        }
+        let version = entry.file_name().to_str().and_then(Version::parse);
+        failed = failed.max(version.filter(|version| version > running));
+    }
+    failed
 }
 
 /// `path` as it is written between single quotes in a PowerShell script.
@@ -407,8 +437,8 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{Installed, Relaunch};
-    use crate::{Platform, UpdateError};
+    use super::{Installed, NOT_INSTALLED, Relaunch, take_failed_install};
+    use crate::{Platform, UpdateError, Version};
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -541,13 +571,38 @@ mod tests {
             "{script}"
         );
         // The install waits; the relaunch comes after it.
-        let waits = script.find("Start-Process -Wait").unwrap();
+        let waits = script.find("Start-Process -Wait -PassThru").unwrap();
         let starts = script.rfind("Start-Process -FilePath").unwrap();
         assert!(waits < starts);
         assert!(
             script[starts..].contains(r"Cutlass\cutlass.exe'"),
             "{script}"
         );
+        // Between them, how the installer ended.
+        let ended = script.find("if ($done.ExitCode -ne 0) { ").unwrap();
+        assert!(waits < ended && ended < starts, "{script}");
+        assert!(script[ended..starts].contains("not-installed.txt' -Value"));
+    }
+
+    #[test]
+    fn an_install_that_failed_is_said_once() {
+        let dir = scratch("failed-install");
+        let running = Version::parse("0.9.1").unwrap();
+        assert_eq!(take_failed_install(&dir.join("none"), &running), None);
+        for version in ["0.9.1", "0.10.0", "not a version"] {
+            fs::create_dir_all(dir.join(version)).unwrap();
+        }
+        assert_eq!(take_failed_install(&dir, &running), None);
+        for version in ["0.9.1", "0.10.0", "not a version"] {
+            fs::write(dir.join(version).join(NOT_INSTALLED), "2").unwrap();
+        }
+        // The version that runs did install, whatever an older file says.
+        assert_eq!(
+            take_failed_install(&dir, &running),
+            Version::parse("0.10.0")
+        );
+        assert_eq!(take_failed_install(&dir, &running), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

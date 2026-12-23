@@ -210,6 +210,9 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::TemplateMark) => {
                 formatter.write_str("that template mark does not fit this clip")
             }
+            Self::Edit(EditError::CompoundDepth) => {
+                formatter.write_str("compound clips nest at most 16 deep")
+            }
             Self::Edit(EditError::ClosedTemplate) => {
                 formatter.write_str("a template stays one clip")
             }

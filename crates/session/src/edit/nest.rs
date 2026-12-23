@@ -21,6 +21,20 @@ use super::{EditError, ensure_unlocked};
 /// What a new compound clip is called.
 pub const COMPOUND_NAME: &str = "Compound clip";
 
+/// The most compound clips inside each other. A project file reads back
+/// 127 levels of JSON and each compound clip takes four, but reading it
+/// also takes stack: 24 deep passed the 512 KB a phone gives a thread.
+pub(crate) const MAX_COMPOUND_DEPTH: usize = 16;
+
+/// How many compound clips are inside each other in `draft`, 0 for none.
+pub(crate) fn depth(draft: &Draft) -> usize {
+    let insides = draft.materials.drafts.iter();
+    insides
+        .map(|material| 1 + material.draft.as_deref().map_or(0, depth))
+        .max()
+        .unwrap_or(0)
+}
+
 /// The ids of the materials `segments` use.
 fn used(segments: &[&Segment]) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
@@ -585,6 +599,7 @@ mod tests {
         Track, TrackType,
     };
 
+    use super::{MAX_COMPOUND_DEPTH, depth};
     use crate::edit::EditError;
     use crate::request::Request;
     use crate::session::Session;
@@ -870,6 +885,61 @@ mod tests {
                 .unwrap_err(),
             EditError::Compound
         );
+    }
+
+    #[test]
+    fn compound_clips_nest_only_as_deep_as_a_saved_project_reads_back() {
+        let mut session = session();
+        let wrap = |session: &mut Session, clip: &str, level: usize| {
+            session.apply(
+                session.revision(),
+                &[Request::CreateCompound {
+                    segment_ids: vec![clip.into()],
+                    segment_id: format!("c{level}").into(),
+                    material_id: format!("m{level}").into(),
+                }],
+            )
+        };
+        wrap(&mut session, "a", 1).unwrap();
+        for level in 2..=MAX_COMPOUND_DEPTH {
+            wrap(&mut session, &format!("c{}", level - 1), level).unwrap();
+        }
+        assert_eq!(depth(session.draft()), MAX_COMPOUND_DEPTH);
+        let last = format!("c{MAX_COMPOUND_DEPTH}");
+        let full = session.draft().clone();
+        assert_eq!(
+            wrap(&mut session, &last, 99).unwrap_err(),
+            EditError::CompoundDepth
+        );
+        assert_eq!(session.draft(), &full);
+        // Nor by the inside of one.
+        let deeper = Request::SetInside {
+            material_id: format!("m{MAX_COMPOUND_DEPTH}").into(),
+            inside: Box::new(full.clone()),
+        };
+        let revision = session.revision();
+        assert_eq!(
+            session.apply(revision, &[deeper]).unwrap_err(),
+            EditError::CompoundDepth
+        );
+        // Another clip still groups, and a project saved deeper is still
+        // edited.
+        wrap(&mut session, "b", 100).unwrap();
+        let mut old = full.clone();
+        old.id = "old".into();
+        let mut outer = full;
+        outer.materials.drafts[0].draft = Some(Box::new(old));
+        let mut session = Session::open(outer);
+        assert_eq!(depth(session.draft()), MAX_COMPOUND_DEPTH + 1);
+        session
+            .apply(
+                0,
+                &[Request::SetOpacity {
+                    segment_id: last.into(),
+                    opacity: 0.5,
+                }],
+            )
+            .unwrap();
     }
 
     /// An inside built by hand or by an assistant names no protocol, as

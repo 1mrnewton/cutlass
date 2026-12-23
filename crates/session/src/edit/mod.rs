@@ -354,6 +354,9 @@ pub enum EditError {
     /// The clip is not a compound clip, or it plays its inside at another
     /// speed, or a cut inside would split a speed curve.
     Compound,
+    /// The edit would nest compound clips more than 16 deep
+    /// (`nest::MAX_COMPOUND_DEPTH`).
+    CompoundDepth,
     /// The clip is not an effect, a filter, or an adjustment.
     NotEffect,
     /// A mask goes on a clip whose row takes one: `row` is the kind of row
@@ -568,6 +571,9 @@ impl std::fmt::Display for EditError {
             Self::AlreadyExtracted => "the clip's sound is already its own clip",
             Self::SoundNotSeparate => "the clip still has its own sound",
             Self::TemplateMark => "that template mark does not fit this kind of clip",
+            Self::CompoundDepth => {
+                "compound clips nest at most 16 deep; group the clips without putting them in one more"
+            }
             Self::ClosedTemplate => "a template stays one clip and is not ungrouped",
             Self::InsideProtocol => {
                 "the inside draft's new_version is not one this version reads; leave it out or use the project's"
@@ -2011,6 +2017,7 @@ pub fn apply_all(
     requests: &[Request],
     linkage: &LinkageSettings,
 ) -> Result<(), EditError> {
+    let depth = nest::depth(draft);
     let mut held = BTreeSet::new();
     note_held_lanes(draft, &mut held);
     let blended = transition::on_cuts(draft);
@@ -2045,6 +2052,10 @@ pub fn apply_all(
     transition::drop_parted(draft, &blended);
     drop_emptied_lanes(draft, &held);
     check_lengths(draft)?;
+    // A project already deeper, from before the limit, is still edited.
+    if nest::depth(draft) > depth.max(nest::MAX_COMPOUND_DEPTH) {
+        return Err(EditError::CompoundDepth);
+    }
     sync_duration(draft);
     Ok(())
 }

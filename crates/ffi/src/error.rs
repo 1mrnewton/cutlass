@@ -143,6 +143,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::AlreadyExtracted => "the sound is already on its own clip".to_owned(),
         EditError::SoundNotSeparate => "the clip still has its sound".to_owned(),
         EditError::TemplateMark => "that template mark does not fit this clip".to_owned(),
+        EditError::CompoundDepth => "compound clips nest at most 16 deep".to_owned(),
         EditError::ClosedTemplate => "a template stays one clip".to_owned(),
         EditError::Angle => "the rotation is not a finite number of degrees".to_owned(),
         EditError::Space => "the depth or a tilt is not a finite number".to_owned(),

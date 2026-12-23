@@ -19,7 +19,7 @@ pub use edit::{
     AngleClip, AngleCut, BOLD_WIDTH, CANVAS_SHAPES, CAPTION_KIND, CanvasShape, ClipAttributes,
     EditError, GradePart, ITALIC_DEGREE, LOCK_BLUR, MAX_ANGLE_CUTS, MAX_ANGLE_NAME, MAX_ANGLES,
     MAX_CAPTION_STAGGER_MS, MAX_FIT_ZOOM, MAX_TIMELINE, MAX_TRANSLATED_LINE, MulticamError,
-    NEW_TEXT_SIZE, NewAngle, SPREAD_BLUR, TextPattern, canvas_for, follow_first_picture,
+    NEW_TEXT_SIZE, NewAngle, RollError, SPREAD_BLUR, TextPattern, canvas_for, follow_first_picture,
     grade_parts, lane_fits, layer_stack, new_lane_index, ratio_request, text_range_color,
     text_range_pattern, unlocked, words_over,
 };

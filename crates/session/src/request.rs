@@ -1598,6 +1598,13 @@ pub enum Request {
         angle: String,
         name: String,
     },
+    /// Move the cut between two clips that touch on one row to `at`: one
+    /// gives up what the other plays on into, and nothing else moves.
+    RollCut {
+        left_id: SegmentId,
+        right_id: SegmentId,
+        at: Micros,
+    },
     /// Play `material_id` in `segment_id` in place of its media, keeping
     /// the clip's edits. A picture takes a picture, a sound a sound.
     ReplaceMedia {

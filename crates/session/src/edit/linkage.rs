@@ -295,7 +295,37 @@ fn on_split(
     Ok(())
 }
 
-fn following(draft: &Draft, owner: &SegmentId, settings: &LinkageSettings) -> Vec<SegmentId> {
+/// Link each clip of `owner` that no longer plays under any of it, but does
+/// under `other`, to that one.
+pub(super) fn hand_over(
+    draft: &mut Draft,
+    owner: &SegmentId,
+    other: &SegmentId,
+) -> Result<(), EditError> {
+    for dependent in dependent_ids(draft, owner) {
+        if &dependent == other
+            || !owner_excludes(draft, owner, &dependent)?
+            || owner_excludes(draft, other, &dependent)?
+        {
+            continue;
+        }
+        drop_pair(draft, owner, &dependent);
+        push_pair(
+            draft,
+            LinkPair {
+                owner: other.clone(),
+                dependent,
+            },
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn following(
+    draft: &Draft,
+    owner: &SegmentId,
+    settings: &LinkageSettings,
+) -> Vec<SegmentId> {
     if !settings.enabled {
         return Vec::new();
     }

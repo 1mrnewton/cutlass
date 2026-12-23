@@ -1136,6 +1136,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetMulticamSound { .. } => "set_multicam_sound",
         Request::SlideAngle { .. } => "slide_angle",
         Request::RenameAngle { .. } => "rename_angle",
+        Request::RollCut { .. } => "roll_cut",
         Request::InsertTrack { .. } => "insert_track",
         Request::InsertTrackAt { .. } => "insert_track_at",
         Request::RemoveTrack { .. } => "remove_track",

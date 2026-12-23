@@ -45,6 +45,7 @@ mod placement;
 mod rate;
 mod replace;
 mod reverse;
+mod roll;
 mod rotate;
 mod shape;
 mod slip;
@@ -80,6 +81,7 @@ pub use multicam::{
 };
 pub use place::place;
 pub(crate) use place::{may_run_short, short_source};
+pub use roll::RollError;
 pub use text::{
     BOLD_WIDTH, ITALIC_DEGREE, MAX_CAPTION_STAGGER_MS, NEW_TEXT_SIZE, Pattern as TextPattern,
     text_range_color, text_range_pattern,
@@ -440,6 +442,8 @@ pub enum EditError {
     NothingToSlip,
     /// A request on a multi-camera clip, for the reason inside.
     Multicam(MulticamError),
+    /// A cut was not moved.
+    Roll(RollError),
 }
 
 /// Whether `past` microseconds is less than half a frame of `draft`: a
@@ -846,6 +850,7 @@ impl std::fmt::Display for EditError {
                 );
             }
             Self::Multicam(why) => return why.fmt(formatter),
+            Self::Roll(why) => return why.fmt(formatter),
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
         };
         formatter.write_str(text)
@@ -1952,6 +1957,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             angle,
             name,
         } => multicam::rename_angle(draft, segment_id, angle, name),
+        Request::RollCut {
+            left_id,
+            right_id,
+            at,
+        } => roll::roll_cut(draft, left_id, right_id, *at),
         Request::InsertTrack { track_id, kind } => {
             track::insert_track(draft, track_id, kind)?;
             draft.config.lanes_kept = true;
@@ -2060,12 +2070,13 @@ pub fn apply_all(
         let before = linkage::segments_of(draft);
         let named = name_record(draft, request);
         apply_request(draft, named.as_ref().unwrap_or(request))?;
-        // A cut between angles moves nothing and hands its links on itself.
-        if !matches!(
-            request,
-            Request::SwitchAngle { .. } | Request::CutAngles { .. }
-        ) {
-            linkage::after_request(draft, &before, linkage)?;
+        match request {
+            // A cut between angles moves nothing and hands its links on itself.
+            Request::SwitchAngle { .. } | Request::CutAngles { .. } => {}
+            Request::RollCut {
+                left_id, right_id, ..
+            } => roll::follow(draft, &before, left_id, right_id, linkage)?,
+            _ => linkage::after_request(draft, &before, linkage)?,
         }
         magnet::pack(draft, linkage)?;
         note_held_lanes(draft, &mut held);

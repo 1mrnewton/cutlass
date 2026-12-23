@@ -10,6 +10,8 @@ use super::*;
 use crate::request::Request;
 use crate::session::Session;
 
+mod roll;
+
 const S: i64 = 1_000_000;
 
 /// A project folder that goes when the test is done with it.

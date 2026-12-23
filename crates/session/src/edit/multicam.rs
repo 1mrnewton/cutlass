@@ -970,10 +970,15 @@ fn join_cuts(
 /// Whether `right` starts where `left` ends, on the timeline and in what it
 /// plays, and looks the same: one clip that was cut in two.
 fn plays_on(draft: &Draft, left: &Segment, right: &Segment) -> bool {
-    if left.material_id != right.material_id
-        || end(&left.target) != right.target.start.0
-        || left.reverse != right.reverse
-    {
+    left.material_id == right.material_id
+        && runs_on(draft, left, right)
+        && same_look(draft, left, right)
+}
+
+/// Whether `right`, which plays the same media as `left`, starts where that
+/// ends, on the timeline and in the media, with the speed unbroken.
+pub(super) fn runs_on(draft: &Draft, left: &Segment, right: &Segment) -> bool {
+    if end(&left.target) != right.target.start.0 || left.reverse != right.reverse {
         return false;
     }
     let (Some(before), Some(after)) = (&left.source_range, &right.source_range) else {
@@ -988,15 +993,14 @@ fn plays_on(draft: &Draft, left: &Segment, right: &Segment) -> bool {
     if gap.abs() > 1 {
         return false;
     }
-    let curves = match (curve_points(draft, left), curve_points(draft, right)) {
+    match (curve_points(draft, left), curve_points(draft, right)) {
         (None, None) => true,
         (Some((_, a)), Some((_, b))) => {
             let (out, into) = (speed_at(a, 1.0), speed_at(b, 0.0));
             (out - into).abs() <= 1e-6 * out.abs().max(into.abs())
         }
         _ => false,
-    };
-    curves && same_look(draft, left, right)
+    }
 }
 
 /// How fast the curve `points` plays at the share `x` of its clip.
@@ -1047,7 +1051,7 @@ fn same_look(draft: &Draft, left: &Segment, right: &Segment) -> bool {
 
 /// The speed curve of the clips of `run` as one curve over all of them, and
 /// the material to keep it in. `None` when they play at a steady speed.
-fn join_curves(
+pub(super) fn join_curves(
     draft: &Draft,
     run: &[Segment],
     start: i64,

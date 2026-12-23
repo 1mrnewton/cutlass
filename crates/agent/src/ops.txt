@@ -513,6 +513,9 @@ slide_angle: Move one angle of the multi-camera clip segment_id in time against 
 rename_angle: Name an angle of the multi-camera clip segment_id, for all its cuts; names over 80 letters are cut short, and an empty one goes back to Camera or Sound and its number. The angle's id stays.
 {"op":"rename_angle","segment_id":"cam-1","angle":"close","name":"Guest"}
 
+roll_cut: Move the cut between two clips that touch on one track, left_id ending where right_id starts, to timeline time at in microseconds: one clip gets shorter by what the other grows, both keep playing the same footage at the same times, and nothing else moves, on the main track too. For angle cuts, video, sounds and titles, at any speed or reversed. Sound linked to the two clips and cut at the same place moves with it. Refused when at is not inside the two clips, when the clip that grows has no more footage, or when a clip gets too short for its transitions. Use this rather than two trims.
+{"op":"roll_cut","left_id":"a","right_id":"b","at":4500000}
+
 replace_media: Play material_id (already in the library) in clip segment_id in place of its media, keeping the clip's edits; picture for picture, sound for sound; the new media must be at least as long as the part the clip plays.
 {"op":"replace_media","segment_id":"a","material_id":"m-c"}
 

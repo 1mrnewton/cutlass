@@ -196,6 +196,39 @@ pub(super) fn join_time_marks(
     Ok(())
 }
 
+/// Move the marks of the clip at `track_index`, `segment_index` `by`, when
+/// its start moved the other way, so each stays on its moment. One whose
+/// moment the clip no longer plays goes, as a split gives it away.
+pub(super) fn shift_time_marks(
+    draft: &mut Draft,
+    track_index: usize,
+    segment_index: usize,
+    by: i64,
+) -> Result<(), EditError> {
+    let segment = &draft.tracks[track_index].segments[segment_index];
+    let Some(id) = mark_id(&draft.materials, segment).filter(|_| by != 0) else {
+        return Ok(());
+    };
+    let id = super::own::own(draft, track_index, segment_index, &id)?;
+    let Some(index) = draft.materials.time_marks.iter().position(|m| m.id == id) else {
+        return Ok(());
+    };
+    let mut items = time_mark_items(&draft.materials.time_marks[index]);
+    for item in &mut items {
+        item.start = Micros(item.start.0.saturating_add(by));
+    }
+    items.retain(|item| item.start.0 >= 0);
+    if items.is_empty() {
+        draft.materials.time_marks.remove(index);
+        draft.tracks[track_index].segments[segment_index]
+            .extra_material_refs
+            .retain(|kept| kept != &id);
+    } else {
+        set_time_mark_items(&mut draft.materials.time_marks[index], &items);
+    }
+    Ok(())
+}
+
 /// Move every mark on the ruler `by`.
 pub(super) fn shift_ruler(draft: &mut Draft, by: i64) {
     let ruler: Vec<usize> = (0..draft.materials.time_marks.len())

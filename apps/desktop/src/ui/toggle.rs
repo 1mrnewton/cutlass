@@ -21,6 +21,7 @@ pub struct Check<'a> {
     on: &'a mut bool,
     label: String,
     name: Option<String>,
+    wrap: bool,
 }
 
 impl<'a> Check<'a> {
@@ -30,6 +31,7 @@ impl<'a> Check<'a> {
             on,
             label: label.into(),
             name: None,
+            wrap: false,
         }
     }
 
@@ -37,6 +39,13 @@ impl<'a> Check<'a> {
     /// name is beside it.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+
+    /// Go on in the next line where the label is longer than the room the
+    /// layout has, for a box with a row to itself.
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
         self
     }
 }
@@ -67,8 +76,15 @@ fn check_look(on: bool, enabled: bool, hovered: bool) -> (Color32, Color32, Colo
 impl Widget for Check<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let font = FontId::proportional(tokens::TYPE_SIZE);
-        let galley = (!self.label.is_empty())
-            .then(|| ui.painter().layout_no_wrap(self.label, font, tokens::TEXT));
+        let room = if self.wrap {
+            ui.available_width() - tokens::CHECK_SIZE - tokens::TOGGLE_GAP
+        } else {
+            f32::INFINITY
+        };
+        let galley = (!self.label.is_empty()).then(|| {
+            ui.painter()
+                .layout(self.label, font, tokens::TEXT, room.max(0.0))
+        });
         let text = galley.as_ref().map_or(Vec2::ZERO, |galley| galley.size());
         let gap = if galley.is_some() {
             tokens::TOGGLE_GAP
@@ -282,6 +298,26 @@ mod tests {
         });
         assert!(changed && on.get());
         assert!(rect.width() > tokens::CHECK_SIZE + 40.0, "{rect:?}");
+    }
+
+    #[test]
+    fn a_label_longer_than_the_row_goes_on_below_only_when_asked() {
+        let words = "Remember what was said before across every conversation there was";
+        let size = |label: &'static str, wrap: bool| {
+            let (_, rect) = click_frames(|ui| {
+                ui.set_max_width(200.0);
+                let mut value = false;
+                let check = Check::new(&mut value, label);
+                ui.add(if wrap { check.wrap() } else { check })
+            });
+            rect.size()
+        };
+        assert!(size(words, false).x > 200.0);
+        let wrapped = size(words, true);
+        assert!(wrapped.x <= 200.0, "{wrapped:?}");
+        assert!(wrapped.y > tokens::TOGGLE_ROW, "{wrapped:?}");
+        // One that fits is the same either way.
+        assert_eq!(size("Loop", true), size("Loop", false));
     }
 
     #[test]

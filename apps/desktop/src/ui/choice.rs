@@ -131,17 +131,32 @@ pub struct Segmented;
 impl Segmented {
     /// Lay `add` out in a row inside the well.
     pub fn show<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+        Self::well().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(tokens::SEGMENT_GAP);
+                add(ui)
+            })
+            .inner
+        })
+    }
+
+    /// The same, with the choices that do not fit the row in a next one.
+    /// Only for a layout that runs from the left.
+    pub fn wrapped<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+        Self::well().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(tokens::SEGMENT_GAP);
+                add(ui)
+            })
+            .inner
+        })
+    }
+
+    fn well() -> crate::ui::Surface {
         crate::ui::Surface::inset()
             .fill(tokens::SEGMENT_WELL)
             .radius(tokens::RADIUS_MD)
             .padding(tokens::SEGMENT_PAD)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::splat(tokens::SEGMENT_GAP);
-                    add(ui)
-                })
-                .inner
-            })
     }
 }
 
@@ -187,6 +202,37 @@ mod tests {
         );
         assert_eq!(look(false, true, true, false).0, tokens::CHOICE_HOVER);
         assert_eq!(look(true, false, false, false).1, tokens::FAINT);
+    }
+
+    #[test]
+    fn choices_past_the_row_go_on_below_in_the_same_well() {
+        let shown = |width: f32, wrapped: bool| {
+            let mut found = (Rect::NOTHING, Vec::new());
+            run(|ui| {
+                ui.set_max_width(width);
+                ui.horizontal(|ui| {
+                    let mut choices = Vec::new();
+                    let add = |ui: &mut Ui| {
+                        for name in ["Complete", "Elevated", "Middling", "Reduced"] {
+                            choices.push(ui.add(Choice::new(false, name)).rect);
+                        }
+                    };
+                    let well = if wrapped {
+                        Segmented::wrapped(ui, add)
+                    } else {
+                        Segmented::show(ui, add)
+                    };
+                    found = (well.response.rect, choices);
+                });
+            });
+            found
+        };
+        let (well, choices) = shown(200.0, true);
+        assert!(well.width() <= 200.0, "{well:?}");
+        assert!(choices.iter().all(|choice| well.contains_rect(*choice)));
+        assert!(choices[3].top() >= choices[0].bottom());
+        // With room for all, it is the plain well.
+        assert_eq!(shown(380.0, true), shown(380.0, false));
     }
 
     #[test]

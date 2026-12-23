@@ -26,13 +26,12 @@ const OWNER: &str = "crates/i18n";
 pub(crate) const EXEMPT: &str = "i18n: not shown";
 
 /// Macros whose words go to a log, a terminal, a programmer or the compiler.
-const QUIET_MACROS: [&str; 29] = [
+const QUIET_MACROS: [&str; 28] = [
     "assert",
     "assert_eq",
     "assert_ne",
     "cfg",
     "compile_error",
-    "concat",
     "debug",
     "debug_assert",
     "debug_assert_eq",
@@ -613,7 +612,7 @@ impl Walk<'_> {
                         && !self.silent.hold(start)
                         && !compared(&tokens, at)
                     {
-                        self.literal(&text, quiet);
+                        self.words(text.value(), text.span(), quiet);
                     }
                 }
                 TokenTree::Group(group) if !is_attribute(&tokens, at) => {
@@ -654,6 +653,14 @@ impl Walk<'_> {
                         let how = How::Declared;
                         self.source.uses.push(Use { line, id, how });
                     }
+                }
+                return Quiet::All;
+            }
+            if name == "concat" {
+                // One text in pieces: it is read, and judged, as a whole.
+                let span = group.span();
+                if !self.silent.hold(span.start()) {
+                    self.words(joined(group.stream()), span, nested);
                 }
                 return Quiet::All;
             }
@@ -741,8 +748,8 @@ impl Walk<'_> {
         self.source.uses.push(Use { line, id, how });
     }
 
-    fn literal(&mut self, literal: &syn::LitStr, quiet: Quiet) {
-        let text = literal.value();
+    /// Notes `text`, written at `span`, if a user reads it.
+    fn words(&mut self, text: String, span: Span, quiet: Quiet) {
         let shown = match quiet {
             Quiet::No => true,
             // `" and "` goes between words; a folder has no space at its ends.
@@ -752,12 +759,36 @@ impl Walk<'_> {
         if !shown || !reads_as_words(&text) {
             return;
         }
-        let span = literal.span();
         let line = span.start().line;
         if !self.remarks.exempt(line) && !self.remarks.exempt(span.end().line) {
             self.source.literals.push(Literal { line, text });
         }
     }
+}
+
+/// The text a `concat!` of `pieces` makes, less what only the compiler knows,
+/// such as an `env!`.
+fn joined(pieces: TokenStream) -> String {
+    let tokens: Vec<TokenTree> = pieces.into_iter().collect();
+    let mut text = String::new();
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            TokenTree::Literal(literal) => match syn::Lit::new(literal.clone()) {
+                syn::Lit::Str(piece) => text.push_str(&piece.value()),
+                syn::Lit::Char(piece) => text.push(piece.value()),
+                _ => text.push_str(&literal.to_string()),
+            },
+            TokenTree::Group(group)
+                if at >= 2
+                    && is_mark(tokens.get(at - 1), '!')
+                    && is_word(&tokens[at - 2], "concat") =>
+            {
+                text.push_str(&joined(group.stream()));
+            }
+            _ => {}
+        }
+    }
+    text
 }
 
 fn is_mark(token: Option<&TokenTree>, mark: char) -> bool {
@@ -973,6 +1004,46 @@ impl Display for Unmade { fn fmt(&self) { f.write_str("not an error") } }
             ]
         );
         assert_eq!(words(text)[1].0, 4);
+    }
+
+    /// A text in pieces is one text, however little of it is in each.
+    #[test]
+    fn words_put_together_by_the_compiler_are_found() {
+        for (code, shown) in [
+            (
+                r#"ui.label(concat!("Mu ", "eleven here"));"#,
+                "Mu eleven here",
+            ),
+            (r#"ui.label(concat!("no ", "clips"));"#, "no clips"),
+            (
+                r#"let x = concat!("Add ", 2, ' ', concat!("more", " clips"));"#,
+                "Add 2 more clips",
+            ),
+            (
+                r#"ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));"#,
+                "Version ",
+            ),
+            (
+                r#"format!(concat!("{} of ", "{} clips"), 1, 2);"#,
+                "{} of {} clips",
+            ),
+        ] {
+            let found: Vec<String> = words(&format!("fn f() {{ {code} }}"))
+                .into_iter()
+                .map(|(_, words)| words)
+                .collect();
+            assert_eq!(found, [shown], "{code}");
+        }
+        // As quiet as what it is given to, and with a reason like any other.
+        none(r#"fn f() { include_bytes!(concat!(env!("OUT_DIR"), "/Some words.bin")); }"#);
+        none(r#"fn f() { info!(concat!("Now ", "open")); x.expect(concat!("It is ", "there")); }"#);
+        none(r#"fn f() { Path::new(concat!("Application ", "Support")); concat!("a", "/b"); }"#);
+        none(
+            "fn f() {\n// i18n: not shown: the thread's name.\nx(concat!(\"Cover \", \"strip\"));\n}",
+        );
+        none(
+            r#"impl Display for IconError { fn fmt(&self) { f.write_str(concat!("No such ", "icon")) } }"#,
+        );
     }
 
     #[test]

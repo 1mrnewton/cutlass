@@ -761,3 +761,22 @@ fn a_still_that_starts_at_the_end_of_time_takes_other_media() {
     let source = clip(session.draft(), "a").source_range.clone();
     assert_eq!(source, Some(TimeRange::new(0, 1_000_000)));
 }
+
+#[test]
+fn holding_a_frame_of_a_colour_makes_no_video_of_the_colours_id() {
+    let mut session = session();
+    let colour = Request::AddColor {
+        track_id: "main".into(),
+        segment_id: "a".into(),
+        material_id: "colour".into(),
+        start: Micros(0),
+        duration: Micros(1_000_000),
+        color: "#ffffff".to_owned(),
+    };
+    apply(&mut session, &[colour]).unwrap();
+    let held = Request::SetFreeze {
+        segment_id: "a".into(),
+        freeze: Some(cutlass_model::FreezeInfo::default()),
+    };
+    assert_eq!(apply(&mut session, &[held]), Err(EditError::NotVideo));
+}

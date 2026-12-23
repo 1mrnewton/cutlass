@@ -4,9 +4,11 @@
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use cutlass_agent::KeptModel;
-use cutlass_probe::{ModelFile, Probed, model_file, probe};
+use cutlass_glb::Model;
+use cutlass_probe::{ModelFile, Probed, describe_model, model_file, probe};
 
 use super::{CopyGuard, ShellError, copy_reporting, place_in_project, resource_file};
 use crate::jobs::Progress;
@@ -32,7 +34,6 @@ pub(super) fn bring_in(
         }
     };
     stage("Reading");
-    let read = |path: &Path| probe(path).map_err(|error| ShellError::Probe(error.to_string()));
     match model_file(source) {
         Some(ModelFile::Gltf) => {
             let bytes =
@@ -40,11 +41,13 @@ pub(super) fn bring_in(
             stage("Packing");
             let (stored, copy) = one_file(project, source, |path| write(path, &bytes, progress))?;
             drop(bytes);
-            let probed = read(&project.join(&stored))?;
+            let packed = project.join(&stored);
+            let (probed, model) = read_glb(&packed)?;
+            lend(project, &packed, &stored, model);
             Ok((probed, stored, copy))
         }
         Some(ModelFile::Glb) if !named_glb(source) => {
-            let probed = read(source)?;
+            let (probed, model) = read_glb(source)?;
             stage("Copying");
             let (stored, copy) = one_file(project, source, |path| match progress {
                 Some(progress) => copy_reporting(source, path, progress),
@@ -52,14 +55,47 @@ pub(super) fn bring_in(
                     .map(drop)
                     .map_err(|error| ShellError::Io(error.to_string())),
             })?;
+            lend(project, source, &stored, model);
             Ok((probed, stored, copy))
         }
-        Some(ModelFile::Glb) | None => {
+        Some(ModelFile::Glb) => {
+            let (probed, model) = read_glb(source)?;
+            stage("Copying");
+            let (stored, copied) = place_in_project(project, source, progress, link)?;
+            lend(project, source, &stored, model);
+            Ok((probed, stored, CopyGuard(copied)))
+        }
+        None => {
             let probed = read(source)?;
             stage("Copying");
             let (stored, copied) = place_in_project(project, source, progress, link)?;
             Ok((probed, stored, CopyGuard(copied)))
         }
+    }
+}
+
+fn read(path: &Path) -> Result<Probed, ShellError> {
+    probe(path).map_err(|error| ShellError::Probe(error.to_string()))
+}
+
+/// What is in the GLB file at `path`, and the model, which the store that
+/// the preview and the library picture ask has now too.
+fn read_glb(path: &Path) -> Result<(Probed, Option<Arc<Model>>), ShellError> {
+    // The store knows a file by its full name.
+    let whole = path.canonicalize();
+    match whole.map(|path| cutlass_eval::read_model(&path)) {
+        Ok(Ok(model)) => Ok((describe_model(&model), Some(model))),
+        // The probe has the words for what is wrong with it.
+        _ => Ok((read(path)?, None)),
+    }
+}
+
+/// Hold `model`, read from `source`, until its library picture and the
+/// preview ask for it by the file `stored` names in `project`.
+fn lend(project: &Path, source: &Path, stored: &str, model: Option<Arc<Model>>) {
+    let files = (source.canonicalize(), project.join(stored).canonicalize());
+    if let (Some(model), (Ok(source), Ok(stored))) = (model, files) {
+        cutlass_eval::lend_model(project, &source, &stored, model);
     }
 }
 

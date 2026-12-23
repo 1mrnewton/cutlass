@@ -69,12 +69,19 @@ pub(crate) fn model(path: &Path, header: &[u8]) -> Result<Option<Probed>, ProbeE
     // It gives a file that is one already back as it is.
     let bytes = cutlass_glb::pack(path).map_err(refused)?;
     let model = Model::parse(&bytes).map_err(refused)?;
+    Ok(Some(describe_model(&model)))
+}
+
+/// What [`crate::probe`] says of the file `model` was read from, for a
+/// caller that needs the model too and so reads the file itself.
+#[must_use]
+pub fn describe_model(model: &Model) -> Probed {
     let (width, height) = model.picture_size();
     let edge = |side: u32| i32::try_from(side).unwrap_or(1);
-    Ok(Some(Probed::Model {
+    Probed::Model {
         width: edge(width),
         height: edge(height),
-        duration: placed_length(&model),
+        duration: placed_length(model),
         animations: model
             .animations
             .iter()
@@ -84,7 +91,7 @@ pub(crate) fn model(path: &Path, header: &[u8]) -> Result<Option<Probed>, ProbeE
                 duration: micros(animation.seconds),
             })
             .collect(),
-    }))
+    }
 }
 
 /// The length a clip of `model` is placed at: its longest animation, whole

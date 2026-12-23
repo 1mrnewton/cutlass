@@ -6,7 +6,8 @@
 //! somebody does: [`Models`] keeps those of one open draft, across its
 //! revisions and shared with its compounds, so an edit elsewhere never reads
 //! a file again and closing the project lets them go. A file that did not
-//! read is remembered with why, until it changes on disk.
+//! read is remembered with why, until it changes on disk. The one exception
+//! is a model just imported, which [`lent`] holds until it is asked for.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -20,6 +21,9 @@ use cutlass_glb::limits::Limits;
 use cutlass_model::{Draft, Micros, TimeRange};
 
 use crate::model3d::ModelMotion;
+
+mod lent;
+pub use lent::{lend_model, recall_models};
 
 /// The most files read at once off the caller's thread. A model takes many
 /// times its file while it is read.
@@ -109,6 +113,10 @@ struct Store {
     /// The animations of the files read lately, kept when the model itself
     /// is gone so that a picker need not have it read again.
     motions: HashMap<PathBuf, (Stamp, Arc<[ModelMotion]>)>,
+    /// Held for whoever asks next, the last one lent last.
+    lent: Vec<lent::Lent>,
+    /// A thread waits for the time of those to be up.
+    timing: bool,
     /// How often each file was read, for tests.
     #[cfg(test)]
     reads: HashMap<PathBuf, usize>,

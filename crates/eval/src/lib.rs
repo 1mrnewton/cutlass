@@ -91,8 +91,8 @@ pub use matte::{
 pub use media::OpenClips;
 pub use model_rig::{ModelPanel, ModelRig, ModelRoom};
 pub use model_store::{
-    ModelGate, has_model, held_model, model_motions, model_problem, model_reading,
-    read_model, read_model_motions,
+    ModelGate, has_model, held_model, lend_model, model_motions, model_problem, model_reading,
+    read_model, read_model_motions, recall_models,
 };
 pub use model3d::{
     ModelClip, ModelMotion, model_clips, model_fills, model_layer, model_name, model_path,

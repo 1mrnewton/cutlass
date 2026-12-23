@@ -16,7 +16,7 @@ use std::path::Path;
 
 use cutlass_model::MetaType;
 
-pub use model::{ModelFile, model_file};
+pub use model::{ModelFile, describe_model, model_file};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeError {

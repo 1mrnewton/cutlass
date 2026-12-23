@@ -1920,6 +1920,9 @@ impl Shell {
         self.renders.cache.borrow_mut().clear();
         self.precompiled.forget();
         self.forget_lent();
+        if let Some(project) = self.path.as_ref() {
+            cutlass_eval::recall_models(project);
+        }
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.rest();
         }

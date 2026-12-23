@@ -88,6 +88,15 @@ impl Model {
         self.id
     }
 
+    /// About how much memory the model takes: its pictures and its meshes,
+    /// which are nearly all of it.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        let pictures = self.images.iter().map(|image| image.rgba.len());
+        let meshes = self.meshes.iter().flat_map(|mesh| &mesh.primitives);
+        pictures.sum::<usize>() + meshes.map(Primitive::bytes).sum::<usize>()
+    }
+
     /// The width and height of the model's picture: as wide as the model is
     /// across or deep, whichever is more, so that turning it round keeps it
     /// inside, and as tall as it is. The longer side is 1000.
@@ -111,6 +120,26 @@ impl Model {
             .flat_map(|mesh| &mesh.primitives)
             .map(|primitive| primitive.indices.len() / 3)
             .sum()
+    }
+}
+
+impl Primitive {
+    fn bytes(&self) -> usize {
+        let moved = |list: &Option<Vec<[f32; 3]>>| list.as_ref().map_or(0, |list| list.len() * 12);
+        let morphs = self.morphs.iter().map(|morph| {
+            moved(&morph.positions) + moved(&morph.normals) + moved(&morph.tangents)
+        });
+        let wide = |list: &Option<Vec<[f32; 4]>>| list.as_ref().map_or(0, |list| list.len() * 16);
+        let uvs = self.uvs.iter().flatten().map(|set| set.len() * 8);
+        let joints = self.influences.as_ref();
+        self.positions.len() * 12
+            + self.normals.len() * 12
+            + wide(&self.tangents)
+            + wide(&self.colors)
+            + uvs.sum::<usize>()
+            + joints.map_or(0, |list| list.joints.len() * 2 + list.weights.len() * 4)
+            + self.indices.len() * 4
+            + morphs.sum::<usize>()
     }
 }
 

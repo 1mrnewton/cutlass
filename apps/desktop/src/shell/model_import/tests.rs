@@ -212,6 +212,39 @@ fn a_gltf_becomes_one_file_that_outlives_its_folder_linked_or_not() {
     }
 }
 
+/// Puts a model's files outside the project and names the one to bring in.
+type Bring = fn(&Temp) -> PathBuf;
+
+/// Its library picture and the preview want the model after the import, and
+/// reading a large one takes seconds.
+#[test]
+fn an_imported_model_is_held_for_its_picture_and_the_preview() {
+    let ways: [(&str, Bring); 3] = [
+        ("glb", |temp| outside(temp, "robot.glb", &robot().bytes())),
+        ("other name", |temp| {
+            outside(temp, "robot.bin", &robot().bytes())
+        }),
+        ("gltf", |temp| gltf(temp, "robot", &robot())),
+    ];
+    for (kind, bring) in ways {
+        for link in [false, true] {
+            let temp = Temp::new();
+            let mut desktop = open(&temp);
+            desktop.update_settings(|settings| settings.import.link = link);
+            let source = bring(&temp);
+            place(&mut desktop, &source);
+            let file = file_of(&desktop, 0);
+            let held = cutlass_eval::held_model(&file).map(|model| model.id());
+            assert!(held.is_some(), "{kind}, linked {link}");
+            // A model read again is another one, by its number.
+            let read = cutlass_eval::read_model(&file).unwrap().id();
+            assert_eq!(Some(read), held, "{kind}, linked {link}");
+            desktop.close_project().unwrap();
+            assert!(cutlass_eval::held_model(&file).is_none(), "{kind}");
+        }
+    }
+}
+
 /// All of a `.gltf`'s files picked and dragged in at once, in the order the
 /// file browser gives them.
 #[test]

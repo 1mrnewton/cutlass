@@ -1075,13 +1075,12 @@ final class EditorModel {
     /// Bring in an SRT or LRC file from Files as captions.
     func importCaptions(at url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let text = try String(contentsOf: url, encoding: .utf8)
-            let name = url.lastPathComponent
-            edit { try $0.importSubtitles(fileName: name, text: text) }
-        } catch {
-            show(error)
+        let path = url.path(percentEncoded: false)
+        // The file stays open to the app until Rust has read it.
+        edit {
+            try $0.importSubtitleFile(path: path)
+        } read: {
+            if scoped { url.stopAccessingSecurityScopedResource() }
         }
     }
 

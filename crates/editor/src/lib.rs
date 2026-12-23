@@ -61,6 +61,7 @@ mod stable_level;
 mod stage;
 mod stage_space;
 mod sticker_place;
+mod subtitle_text;
 mod subtitles;
 mod sync;
 mod template_fill;
@@ -206,6 +207,7 @@ pub use stage::{
 pub use sticker_place::{
     STICKER_LENGTH, STICKER_SCALE, StickerFile, StickerPlace, sticker_length, sticker_requests,
 };
+pub use subtitle_text::subtitle_text;
 pub use subtitles::{SubtitleFormat, SubtitleMiss, subtitle_request};
 pub use sync::{SyncMiss, SyncPlan, sync_plan, sync_requests};
 pub use template_fill::{

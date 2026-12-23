@@ -2876,6 +2876,14 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// [`Self::import_subtitles`] with the picked file at `path`: Rust
+    /// reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+    /// 8 MB.
+    pub fn import_subtitle_file(&self, path: String) -> Result<(), EditorError> {
+        self.run(move |host| host.import_subtitle_file(&PathBuf::from(path)))?
+            .map_err(EditorError::from)
+    }
+
     /// Change what a text clip says, as one undo step.
     pub fn set_text(&self, clip_id: String, content: String) -> Result<(), EditorError> {
         self.run(move |host| host.set_text(&SegmentId::new(clip_id), &content))?

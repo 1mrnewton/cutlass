@@ -29,12 +29,13 @@ import UIKit
 ///   over it, is two clips with a file each, and a write to a name in use
 ///   leaves the file there. Needs a video in the photo library and leave to
 ///   read it.
+/// - `captions`: a subtitle file in Windows-1252 comes in with its letters.
 /// - `missing`: with the second clip's file gone, Export says which it is and
 ///   writes no movie.
 /// - `sticker`: a small PNG file of 144 megapixels is refused as a sticker,
 ///   and one kept by an earlier build is not decoded for its tile.
 ///
-/// All but `replace`, `notice`, `twins` and `sticker` read the accessibility tree, which the system builds only
+/// All but `replace`, `notice`, `twins`, `captions` and `sticker` read the accessibility tree, which the system builds only
 /// when asked. In the simulator, before the launch:
 /// `simctl spawn <device> defaults write com.apple.Accessibility
 /// ApplicationAccessibilityEnabled -bool true`.
@@ -113,6 +114,7 @@ enum ScreenBench {
             case "notice": await notice(model)
             case "importing": await importing(model)
             case "twins": await twins(model)
+            case "captions": await captions(model)
             case "sticker": await sticker(model)
             case "missing": await missing(hands)
             default: expect(false, "a check named \(check ?? "")")
@@ -218,6 +220,19 @@ enum ScreenBench {
         expect(refused, "a write to a name in use is refused")
         expect((try? Data(contentsOf: taken)) == Data("another item".utf8), "the file under that name stays")
         try? FileManager.default.removeItem(at: taken)
+    }
+
+    private static func captions(_ model: EditorModel) async {
+        let file = URL.temporaryDirectory.appending(path: "bench.srt")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let text = "1\r\n00:00:00,000 --> 00:00:02,000\r\nCafé déjà vu\r\n"
+        try? text.data(using: .windowsCP1252)?.write(to: file)
+        let before = Set(model.lanes.flatMap(\.clips).map(\.id))
+        model.importCaptions(at: file)
+        await nap(1)
+        let new = model.lanes.flatMap(\.clips).filter { !before.contains($0.id) }
+        say("said \(model.notice?.text ?? "nothing"), new \(new.map(\.name))")
+        expect(new.map(\.name) == ["Café déjà vu"], "the caption came in with its letters")
     }
 
     private static func sticker(_ model: EditorModel) async {

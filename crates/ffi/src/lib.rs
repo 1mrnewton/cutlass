@@ -166,10 +166,10 @@ pub use mask::{PhoneBrush, PhoneMask, PhoneMaskHandles, PhoneMaskShape, mask_sha
 pub use mastering::PhoneMastering;
 pub use move_blur::MAX_MOVE_BLUR;
 pub use picks::{
-    FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
-    PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, UNCUT, check_follow, custom_on_video,
-    download_pick_models, follow_ms, load_select_model, pick_models_question, pick_models_ready,
-    set_bench_auto_side,
+    FOLLOW_LIMIT_MS, PhoneMattesDue, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob,
+    PhonePickRow, PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, UNCUT, check_follow,
+    custom_on_video, download_pick_models, follow_ms, load_select_model, pick_models_question,
+    pick_models_ready, set_bench_auto_side,
 };
 pub use place::{LARGEST_SCALE, PhoneLayerCard, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;

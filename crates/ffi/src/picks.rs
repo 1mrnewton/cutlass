@@ -359,6 +359,32 @@ enum Making {
     Removed(RemoveAsk),
 }
 
+/// The models that make `ask`'s matte on a phone.
+fn matte_models(ask: &MatteAsk) -> &'static [PickModel] {
+    match ask.matting.mode {
+        MattingMode::Auto => phone_auto(ask.still),
+        MattingMode::Custom => &[PickModel::Follow],
+    }
+}
+
+/// The feature whose models make `ask`'s matte, to ask for their download.
+fn feature_of(ask: &MatteAsk) -> PhonePickFeature {
+    match (ask.matting.mode, ask.still) {
+        (MattingMode::Auto, true) => PhonePickFeature::AutoRemovalPhoto,
+        (MattingMode::Auto, false) => PhonePickFeature::AutoRemoval,
+        (MattingMode::Custom, _) => PhonePickFeature::CustomRemoval,
+    }
+}
+
+/// What an export has to cut out before its frames.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhoneMattesDue {
+    /// The mattes the movie draws with that the project lacks.
+    pub count: usize,
+    /// The features whose models are not on this phone yet.
+    pub needs: Vec<PhonePickFeature>,
+}
+
 /// A clip's matte or filled video to make, off the editor's thread.
 pub struct PhonePickJob {
     making: Making,
@@ -374,6 +400,16 @@ impl PhonePickJob {
     #[must_use]
     pub fn removes(&self) -> bool {
         matches!(self.making, Making::Removed(_))
+    }
+
+    /// Whether its matte is in the project already, as when a job before
+    /// it in a sweep made the same one.
+    #[must_use]
+    pub fn made(&self) -> bool {
+        match &self.making {
+            Making::Matte(ask) => cutlass_eval::made_matte(&self.root, ask).is_some(),
+            Making::Removed(_) => false,
+        }
     }
 
     /// Make the file, on `compute`. Slow: run it off the editor's thread.
@@ -638,6 +674,74 @@ impl PhoneHost {
         }
     }
 
+    /// The mattes the movie draws with that the project lacks, each once,
+    /// with those of clips inside compound clips and templates, which have
+    /// no Remove BG panel of their own to make them from: a template used
+    /// with new media in a cut-out place, or one whose mattes did not come
+    /// with it.
+    fn uncut(&self) -> Vec<MatteAsk> {
+        let end = self.draft().duration.0.max(0);
+        let shown = TimeRange::new(0, end);
+        let mut asks: Vec<MatteAsk> = Vec::new();
+        for missing in cutlass_eval::missing_mattes(self.draft(), self.root(), Some(&shown)) {
+            if !missing.body && !asks.contains(&missing.ask) {
+                asks.push(missing.ask);
+            }
+        }
+        asks
+    }
+
+    /// How many mattes an export has to make first, and the features
+    /// whose models this phone lacks for them. A compound open for
+    /// editing is closed, as the export does.
+    ///
+    /// # Errors
+    ///
+    /// A compound that cannot be closed.
+    pub fn mattes_due(&mut self, home: &Home) -> Result<PhoneMattesDue, FfiError> {
+        self.close_all_compounds()?;
+        let asks = self.uncut();
+        let mut needs: Vec<PhonePickFeature> = Vec::new();
+        for ask in &asks {
+            let feature = feature_of(ask);
+            if !needs.contains(&feature) && !all_ready(matte_models(ask), &home.models()) {
+                needs.push(feature);
+            }
+        }
+        Ok(PhoneMattesDue {
+            count: asks.len(),
+            needs,
+        })
+    }
+
+    /// The jobs making every matte [`Self::mattes_due`] counts, for the
+    /// export to run before its frames; none when nothing is missing.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Refused`] when a model one needs is not on this phone,
+    /// or a compound cannot be closed.
+    pub fn sweeping_mattes(&mut self, home: &Home) -> Result<Vec<PhonePickJob>, FfiError> {
+        self.close_all_compounds()?;
+        let asks = self.uncut();
+        if asks
+            .iter()
+            .any(|ask| !all_ready(matte_models(ask), &home.models()))
+        {
+            return Err(refused("the Remove BG model is not on this phone"));
+        }
+        Ok(asks
+            .into_iter()
+            .map(|ask| PhonePickJob {
+                making: Making::Matte(ask),
+                root: self.root().to_path_buf(),
+                models: home.models(),
+                checks: home.gpu_checks(),
+                readers: self.preview.readers().clone(),
+            })
+            .collect())
+    }
+
     /// The job making clip `segment_id`'s matte when the project lacks it
     /// and its model is on this phone; `None` when there is nothing to
     /// make.
@@ -663,11 +767,7 @@ impl PhoneHost {
         if cutlass_eval::made_matte(self.root(), &ask).is_some() {
             return Ok(None);
         }
-        let models = match ask.matting.mode {
-            MattingMode::Auto => phone_auto(ask.still),
-            MattingMode::Custom => &[PickModel::Follow],
-        };
-        if !all_ready(models, &home.models()) {
+        if !all_ready(matte_models(&ask), &home.models()) {
             return Err(refused("the Remove BG model is not on this phone"));
         }
         Ok(Some(PhonePickJob {

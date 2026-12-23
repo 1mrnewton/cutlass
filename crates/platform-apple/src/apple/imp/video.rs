@@ -2129,7 +2129,9 @@ fn hevc_config(format: *const std::ffi::c_void) -> Result<Vec<u8>, CodecError> {
         };
         nals.push(bytes);
     }
-    nal::write_hevc_envelope(&nals)
+    // A real `hvcC`: the file writers store these bytes as they are, and
+    // no other player reads the private envelope.
+    nal::write_hevc_config(&nals)
 }
 
 fn parameter_set(format: *const std::ffi::c_void, index: usize, h264: bool) -> Option<Vec<u8>> {
@@ -2282,6 +2284,22 @@ mod tests {
         assert_eq!(&packet[..3], &[0, 0, 1]);
         assert_eq!(access_unit(CodecId::H264, &packet).unwrap(), packet);
         assert_eq!(in_band_config(CodecId::H264, &packet).unwrap(), None);
+    }
+
+    /// The encoder's HEVC configuration is the record a file holds as its
+    /// `hvcC`, the three kinds of parameter set in it, and not the private
+    /// envelope, which only this app reads.
+    #[test]
+    fn an_hevc_config_is_a_real_hvcc() {
+        let Some((_, config)) = encoded(CodecId::Hevc, 2) else {
+            return;
+        };
+        assert!(!config.starts_with(nal::HEVC_ENVELOPE));
+        assert_eq!(config[0], 1, "configurationVersion");
+        let sets = nal::hevc_config(&config).expect("a strict hvcC parse");
+        assert_eq!(sets.length_size, 4);
+        let kinds: Vec<_> = sets.nals.iter().map(|set| nal::hevc_type(set)).collect();
+        assert_eq!(kinds, [Some(32), Some(33), Some(34)]);
     }
 
     fn encoded(codec: CodecId, frames: i64) -> Option<(Vec<Packet>, Vec<u8>)> {

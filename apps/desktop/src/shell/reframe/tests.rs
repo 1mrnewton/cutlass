@@ -114,3 +114,21 @@ fn a_photo_nothing_selected_a_missing_file_or_a_wrong_setting_is_refused() {
     assert_eq!(shell.reframe(), None);
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn a_reframed_clips_mask_handles_sit_on_the_window_it_is_drawn_through() {
+    let (mut shell, temp) = open("handles", Some(b"a movie"));
+    keep_track(&shell, &temp);
+    shell.select(Some("v".into()));
+    let shape = |shell: &Shell| shell.mask_frame().unwrap().1;
+    let whole = shape(&shell);
+    assert!((whole - 16.0 / 9.0).abs() < 0.01, "{whole}");
+    shell
+        .set_reframe("9:16", Reframe::DEFAULT, Reframe::DEFAULT)
+        .unwrap();
+    let cut = shape(&shell);
+    assert!((cut - 9.0 / 16.0).abs() < 0.02, "{cut}");
+    shell.undo().unwrap();
+    assert!((shape(&shell) - whole).abs() < 1e-9);
+    let _ = std::fs::remove_dir_all(&temp);
+}

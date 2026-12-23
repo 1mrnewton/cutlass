@@ -946,6 +946,8 @@ pub struct Shell {
     proxies: proxy::Proxies,
     /// The lanes as last built, with the revision they were built at.
     lanes_cache: RefCell<Option<(u64, Arc<[LaneView]>)>>,
+    /// The draft as Auto reframe cuts it, for handles and clicks.
+    cut_draft: RefCell<cutlass_eval::CutDraft>,
     /// The transitions on cuts, kept with the lanes: built again when the
     /// revision moves and dropped wherever the lanes are.
     bars_cache: RefCell<Option<(u64, Arc<[cutlass_editor::TransitionBar]>)>>,
@@ -1219,6 +1221,7 @@ impl Shell {
             precompiled: precompile::Precompiled::default(),
             proxies: proxy::Proxies::new(proxy::home_folder()),
             lanes_cache: RefCell::new(None),
+            cut_draft: RefCell::default(),
             bars_cache: RefCell::new(None),
             settings,
             settings_file: None,
@@ -1923,6 +1926,7 @@ impl Shell {
         self.waiting_imports.clear();
         self.failed_job.take_if(|failed| !failed.anywhere);
         self.lanes_cache.replace(None);
+        self.cut_draft.take();
         self.bars_cache.replace(None);
         self.card_waves.clear();
         self.folder = None;
@@ -2045,6 +2049,7 @@ impl Shell {
         self.session = Some(session);
         self.follow_faces();
         self.lanes_cache.replace(None);
+        self.cut_draft.take();
         self.bars_cache.replace(None);
         Ok(())
     }
@@ -2143,6 +2148,7 @@ impl Shell {
         self.saved = Some((session.revision(), Instant::now()));
         self.session = Some(session);
         self.lanes_cache.replace(None);
+        self.cut_draft.take();
         self.bars_cache.replace(None);
         self.folder = Some(opened.folder);
         self.library_edits = 0;

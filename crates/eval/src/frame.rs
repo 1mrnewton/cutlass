@@ -845,6 +845,17 @@ fn with_layers<D: Device, T>(
         .collect();
     let prepared =
         crate::transition::prepare(draft, snapshot.packages(), pass.time, &unplaced, &mut pass)?;
+    // Masks and cut-outs are measured over what shows of a clip, which for
+    // a reframed one is its window now.
+    let partners: Vec<_> = prepared.cuts().iter().map(|cut| cut.partner()).collect();
+    let windows = crate::reframe::windows_at(
+        pass.clips,
+        draft,
+        pass.time,
+        &partners,
+        (extent.width, extent.height),
+    );
+    let mut cut = std::mem::take(pass.clips.cut());
     let mut lotties = lottie_layers(draft, extent.width, extent.height, pass.time, pass.clips);
     // Shapes are vector scenes too, drawn and placed the same way.
     lotties.extend(shape_layers(
@@ -884,6 +895,9 @@ fn with_layers<D: Device, T>(
     );
     // Lottie stickers and shapes join in their place among the other clips.
     add_lotties(&mut layers, lotties);
+    // From here on the draft is read for what each clip's own work is
+    // measured over.
+    let draft = cut.of(draft, revision, windows);
     apply_transitions(
         draft,
         snapshot.packages(),
@@ -904,7 +918,10 @@ fn with_layers<D: Device, T>(
                 .is_none_or(|segment| !consumed.contains(&segment.id))
         })
     };
-    finish(draft, pass.device, extent, &layers, &sources)
+    let finished = finish(draft, pass.device, extent, &layers, &sources);
+    drop((layers, sources));
+    *pass.clips.cut() = cut;
+    finished
 }
 
 fn stack_of<'a>(

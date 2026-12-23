@@ -7,7 +7,7 @@
 
 use cutlass_ai::AiModel;
 use cutlass_eval::{ReframeAsk, reframe_ask};
-use cutlass_model::{MaterialRef, Reframe, SegmentId};
+use cutlass_model::{Draft, MaterialRef, Micros, Reframe, Segment, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::load_subject_path;
 
@@ -120,6 +120,22 @@ impl Shell {
             });
             landing
         })
+    }
+
+    /// What `read` finds in the open draft with clip `segment_id` cropped as
+    /// it is drawn at `time`, to its window when it is reframed: where its
+    /// masks and cut-out are measured. `None` when the clip is gone.
+    pub(super) fn as_drawn<T>(
+        &self,
+        segment_id: &SegmentId,
+        time: Micros,
+        read: impl FnOnce(&Draft, &Segment) -> T,
+    ) -> Option<T> {
+        let (draft, revision) = (self.draft()?, self.revision()?);
+        let mut cut = self.cut_draft.borrow_mut();
+        let draft = cut.at(draft, revision, self.path.as_deref(), segment_id, time);
+        let (segment, _) = super::placed(draft, segment_id)?;
+        Some(read(draft, segment))
     }
 
     /// The selected clip's Auto reframe, `None` when it is off.

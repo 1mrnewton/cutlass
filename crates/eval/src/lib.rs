@@ -89,7 +89,7 @@ pub use matte::{
 pub use media::{FailedOpen, OpenClips};
 pub use media_files::{MediaFile, media_files};
 pub use nested::{Missing, NestedClip, nested_clips};
-pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
+pub use reframe::{CutDraft, REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
 pub use relight::{RELIGHT_MODEL, RelightAsk, missing_depths, relight_ask};
 pub use removal::{
     REMOVE_METHOD, REMOVE_STILL_METHOD, RemoveAsk, missing_removed, removal_ask, removal_ask_with,

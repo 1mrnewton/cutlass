@@ -387,6 +387,7 @@ impl Shell {
     fn swapped(&mut self, playhead: Micros) {
         self.pause();
         self.lanes_cache.replace(None);
+        self.cut_draft.take();
         self.bars_cache.replace(None);
         self.preview_cache.borrow_mut().clear();
         self.forget_lent();

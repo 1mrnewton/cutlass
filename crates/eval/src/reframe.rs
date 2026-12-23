@@ -10,6 +10,7 @@
 //! frame takes the place of the clip's crop, in preview and export alike.
 //! Until the track is there the clip keeps its own crop.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -131,22 +132,33 @@ pub(crate) fn crop_at(
     time: Micros,
     canvas: (u32, u32),
 ) -> Option<Crop> {
+    let root = clips.root()?.to_path_buf();
+    window_at(clips.reframes(), &root, draft, segment, time, canvas)
+}
+
+/// [`crop_at`] in project folder `root`, its plans kept in `plans`.
+fn window_at(
+    plans: &mut HashMap<SegmentId, Arc<Reframed>>,
+    root: &Path,
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    canvas: (u32, u32),
+) -> Option<Crop> {
     let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
         return None;
     };
     let reframe = video.reframe()?;
-    let root = clips.root()?.to_path_buf();
-    let ask = reframe_ask(draft, Some(&root), &segment.id).ok()?;
-    let kept = clips
-        .reframes()
+    let ask = reframe_ask(draft, Some(root), &segment.id).ok()?;
+    let kept = plans
         .get(&segment.id)
         .filter(|kept| kept.ask == ask && kept.reframe == reframe && kept.canvas == canvas)
         .cloned();
     let kept = match kept {
         Some(kept) => kept,
         None => {
-            let kept = Arc::new(plan(&root, ask, reframe, canvas));
-            clips.reframes().insert(segment.id.clone(), kept.clone());
+            let kept = Arc::new(plan(root, ask, reframe, canvas));
+            plans.insert(segment.id.clone(), kept.clone());
             kept
         }
     };
@@ -194,6 +206,11 @@ fn plan(project: &Path, ask: ReframeAsk, reframe: Reframe, canvas: (u32, u32)) -
     reframed.middles = plan_reframe(&path.subjects, reframed.ask.rate, reframed.size, follow);
     reframed
 }
+
+mod cut;
+
+pub use cut::CutDraft;
+pub(crate) use cut::{Cut, windows_at};
 
 #[cfg(test)]
 mod tests;

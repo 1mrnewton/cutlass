@@ -242,6 +242,9 @@ pub struct OpenClips {
     steadies: HashMap<SegmentId, Arc<crate::steady::Steady>>,
     /// Reframed clips' planned windows, by segment.
     reframes: HashMap<SegmentId, Arc<crate::reframe::Reframed>>,
+    /// The draft with those windows as crops, for the masks and cut-outs
+    /// measured over them.
+    cut: crate::reframe::Cut,
     /// Retouched clips' kept faces, by segment.
     faces: HashMap<SegmentId, Arc<crate::retouch::Faced>>,
     /// Photos with their own work done, shared with the compounds' clips.
@@ -284,6 +287,7 @@ impl OpenClips {
             lotties: HashMap::new(),
             steadies: HashMap::new(),
             reframes: HashMap::new(),
+            cut: crate::reframe::Cut::default(),
             faces: HashMap::new(),
             worked: Arc::default(),
             nested: false,
@@ -623,6 +627,11 @@ impl OpenClips {
     /// Reframed clips' planned windows, kept until the clips are dropped.
     pub(crate) fn reframes(&mut self) -> &mut HashMap<SegmentId, Arc<crate::reframe::Reframed>> {
         &mut self.reframes
+    }
+
+    /// The draft as its reframed clips' windows cut it.
+    pub(crate) fn cut(&mut self) -> &mut crate::reframe::Cut {
+        &mut self.cut
     }
 
     /// Read retouched clips' faces from the project again: a search

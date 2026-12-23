@@ -87,6 +87,10 @@ pub fn after_request(
     for (id, old) in before_segments {
         match after_segments.get(id) {
             None => removed.push(id.clone()),
+            // Nothing follows a clip that stayed as long and where it was.
+            Some(new)
+                if new.target.start == old.target.start
+                    && new.target.duration == old.target.duration => {}
             Some(new) => edits.push((old.clone(), new.clone())),
         }
     }
@@ -156,9 +160,11 @@ fn on_edit(
 /// on the main lane with it. Followers move only while linkage is on;
 /// a group moves either way. `moved` holds the groups this pack has
 /// shifted already, so one with two clips on the main lane moves once.
+/// `group` is the clip's own.
 pub(super) fn follow_pack_shift(
     draft: &mut Draft,
     owner: &SegmentId,
+    group: &str,
     delta: i64,
     settings: &LinkageSettings,
     moved: &mut BTreeSet<String>,
@@ -167,9 +173,9 @@ pub(super) fn follow_pack_shift(
         return Ok(());
     }
     let mut ids = BTreeSet::new();
-    if let Some(packed) = segment(draft, owner).cloned()
-        && !packed.group_id.is_empty()
-        && moved.insert(packed.group_id.clone())
+    if !group.is_empty()
+        && moved.insert(group.to_owned())
+        && let Some(packed) = segment(draft, owner).cloned()
     {
         ids = group_mates(draft, &packed);
     }

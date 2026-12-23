@@ -2238,6 +2238,8 @@ pub(super) fn overlap(range: &TimeRange, other: &cutlass_model::Segment) -> Edit
 }
 
 #[cfg(test)]
+mod long_row_tests;
+#[cfg(test)]
 mod refusal_tests;
 #[cfg(test)]
 mod shorthand_tests;

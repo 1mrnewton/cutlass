@@ -165,7 +165,7 @@ impl Shell {
     /// end, for the ruler.
     #[must_use]
     pub fn rendered_spans(&self) -> Vec<(Micros, Micros)> {
-        let Some(key) = self.render_key_now() else {
+        let Some(key) = self.render_key_if_any() else {
             return Vec::new();
         };
         self.renders
@@ -306,6 +306,27 @@ mod tests {
         land_job(&mut desktop);
         assert_eq!(desktop.notice(), "Rendered");
         assert_eq!(desktop.rendered_spans().len(), 1);
+    }
+
+    /// Every frame of a drag is a new revision, so a key worked out here
+    /// writes the whole project as JSON each frame, for nothing.
+    #[test]
+    fn a_project_with_no_render_is_not_keyed_for_the_ruler() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        let mut desktop = shell();
+        desktop.set_renders_folder(temp.path.join("renders"));
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some(SegmentId::new("two")));
+        desktop.remove_selected().unwrap();
+        let keyed = |desktop: &crate::shell::Shell| {
+            let revision = desktop.session.as_ref().unwrap().revision();
+            let memo = desktop.renders.memo.borrow();
+            memo.as_ref().is_some_and(|(_, at, _)| *at == revision)
+        };
+        assert!(!keyed(&desktop), "nothing has asked yet");
+        assert!(desktop.rendered_spans().is_empty());
+        assert!(!keyed(&desktop), "the ruler asked with nothing to show");
     }
 
     #[test]

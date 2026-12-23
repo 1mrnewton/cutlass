@@ -137,13 +137,14 @@ extension EditorModel {
         voiceListener = listener
         let root = Places.root
         let memory = Self.phoneMemory
-        StayAwake.keep("voices", true)
+        LongDownload.begin("voices", "Downloading the voice model") { listener.stop() }
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try downloadVoiceModel(root: root, memory: memory, progress: listener)
             }
+            await LongDownload.end("voices", done: result.isSuccess)
+            await LongDownload.onScreen()
             await MainActor.run {
-                StayAwake.keep("voices", false)
                 self.voiceWork = nil
                 self.voiceListener = nil
                 switch result {
@@ -238,7 +239,10 @@ extension EditorModel {
                     now.lines = lines
                     if stage != .speaking { now.fraction = 0 }
                 }
-                if let fraction { now.fraction = fraction }
+                if let fraction {
+                    now.fraction = fraction
+                    LongDownload.progress("voices", fraction)
+                }
                 self.voiceWork = now
             }
         }

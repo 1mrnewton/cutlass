@@ -333,9 +333,13 @@ struct ExportSheet: View {
                 guard case let .cleaning(was, shown) = phase else { return }
                 // The download names no steps of its own.
                 phase = .cleaning(download ? was : (step ?? was), step == nil ? (share ?? shown) : nil)
+                if download, let share { LongDownload.progress("export model", share) }
             }
         }
         cleaner = listener
+        if download {
+            LongDownload.begin("export model", "Downloading the model") { listener.stop() }
+        }
         let root = Places.root
         Task {
             let made = await Task.detached(priority: .userInitiated) {
@@ -347,6 +351,8 @@ struct ExportSheet: View {
                     }
                 }
             }.value
+            LongDownload.end("export model", done: made.isSuccess)
+            await LongDownload.onScreen()
             cleaner = nil
             switch made {
             case .success:
@@ -400,9 +406,13 @@ struct ExportSheet: View {
             Task { @MainActor in
                 guard case let .cleaning(was, shown) = phase else { return }
                 phase = .cleaning(was, share ?? shown)
+                if downloading, let share { LongDownload.progress("export model", share) }
             }
         }
         cleaner = listener
+        if downloading {
+            LongDownload.begin("export model", "Downloading the model") { listener.stop() }
+        }
         let root = Places.root
         Task {
             let made = await Task.detached(priority: .userInitiated) {
@@ -416,6 +426,8 @@ struct ExportSheet: View {
                     }
                 }
             }.value
+            LongDownload.end("export model", done: made.isSuccess)
+            await LongDownload.onScreen()
             cleaner = nil
             switch made {
             case .success:

@@ -118,12 +118,15 @@ extension EditorModel {
         speech = SpeechWork(stage: .downloading, fraction: 0)
         let listener = makeSpeechListener()
         speechListener = listener
+        LongDownload.begin("speech model", "Downloading the speech model") { listener.stop() }
         let root = Places.root
         let wanted = chosenSpeechModel.id
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try downloadSpeechModelOf(root: root, model: wanted, progress: listener)
             }
+            await LongDownload.end("speech model", done: result.isSuccess)
+            await LongDownload.onScreen()
             await MainActor.run {
                 switch result {
                 case .success: self.transcribe(clip)
@@ -174,7 +177,10 @@ extension EditorModel {
             Task { @MainActor in
                 guard let self, var now = self.speech else { return }
                 if let stage, stage != now.stage { now = SpeechWork(stage: stage) }
-                if let fraction, now.stage == .downloading { now.fraction = fraction }
+                if let fraction, now.stage == .downloading {
+                    now.fraction = fraction
+                    LongDownload.progress("speech model", fraction)
+                }
                 self.speech = now
             }
         }

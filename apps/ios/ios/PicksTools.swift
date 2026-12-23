@@ -120,14 +120,15 @@ extension EditorModel {
         ai = AIWork(tool: "Download", clip: "", stage: "Downloading", fraction: 0)
         let listener = picksListener()
         aiListener = listener
-        StayAwake.keep("models", true)
+        LongDownload.begin("models", "Downloading the model") { listener.stop() }
         let root = Places.root
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try downloadPickModels(root: root, feature: ask.feature, progress: listener)
             }
+            await LongDownload.end("models", done: result.isSuccess)
+            await LongDownload.onScreen()
             await MainActor.run {
-                StayAwake.keep("models", false)
                 self.ai = nil
                 self.aiListener = nil
                 switch result {
@@ -192,7 +193,10 @@ extension EditorModel {
             Task { @MainActor in
                 guard let self, var now = self.ai else { return }
                 if let stage { now.stage = stage; now.fraction = nil }
-                if let fraction { now.fraction = fraction }
+                if let fraction {
+                    now.fraction = fraction
+                    LongDownload.progress("models", fraction)
+                }
                 self.ai = now
             }
         }

@@ -1,0 +1,93 @@
+# The word this language uses for each editing term. What a term means is in
+# locales/en/glossary.txt.
+
+# The project
+
+project = progetto
+media = contenuti multimediali
+library = libreria
+timeline = timeline
+clip = clip
+track = traccia
+main track = traccia principale
+playhead = indicatore di riproduzione
+preview = anteprima
+canvas = area di lavoro
+cover = copertina
+template = modello
+compound clip = clip composta
+export = esportare
+import = importare
+
+# Editing on the timeline
+
+split = dividere
+trim = accorciare
+crop = ritagliare
+ripple delete = eliminare e chiudere lo spazio
+slip = spostare il contenuto
+freeze frame = fermo immagine
+marker = marcatore
+mark in = punto di attacco
+mark out = punto di stacco
+snap = agganciare
+magnet = calamita
+linkage = collegamento
+group = raggruppare
+ungroup = separare
+undo = annullare
+redo = ripristinare
+
+# The picture
+
+keyframe = fotogramma chiave
+transition = transizione
+effect = effetto
+filter = filtro
+adjustment = regolazione
+overlay = sovrapposizione
+opacity = opacità
+blend mode = metodo di fusione
+mask = maschera
+matte = mascherino
+chroma key = chroma key
+cutout = scontorno
+stabilize = stabilizzare
+tracking = tracciamento
+motion blur = effetto movimento
+aspect ratio = proporzioni
+reframe = reinquadrare
+frame = fotogramma
+frame rate = frequenza fotogrammi
+speed curve = curva di velocità
+reverse = invertire
+LUT = LUT
+stroke = contorno
+letterbox = bande nere
+still = immagine fissa
+
+# Words on the picture
+
+title = titolo
+caption = sottotitolo
+sticker = adesivo
+text style = stile di testo
+
+# Sound
+
+volume = volume
+fade = dissolvenza
+mute = disattivare l’audio
+solo = solo
+beat = battuta
+voiceover = voce fuori campo
+loudness = loudness
+limiter = limitatore
+
+# Files and speed
+
+proxy = proxy
+render = renderizzare
+bitrate = bitrate
+codec = codec
+resolution = risoluzione

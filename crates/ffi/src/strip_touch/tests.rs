@@ -181,9 +181,21 @@ fn the_rows_are_the_ones_the_phones_drew() {
         let name = case["name"].as_str().unwrap();
         let answer = chosen(&case["answer"]);
         let (strip, rows) = strip(&case);
-        assert_eq!(json!(rows.add_audio), answer["add_audio"], "{name}");
-        assert_eq!(json!(rows.add_text), answer["add_text"], "{name}");
+        assert_eq!(
+            json!(rows.add_audio.is_some()),
+            answer["add_audio"],
+            "{name}"
+        );
+        assert_eq!(json!(rows.add_text.is_some()), answer["add_text"], "{name}");
         near(rows.height, &answer["rows_height"], name);
+        // The phones stacked the "+ Add" rows under the others.
+        let last = rows.rows.last();
+        let mut under = last.map_or(0.0, |row| row.top + row.height + ROW_GAP);
+        for add in [rows.add_audio, rows.add_text].into_iter().flatten() {
+            assert_eq!((add.top, add.height), (under, 34.0), "{name}");
+            under += add.height + ROW_GAP;
+        }
+        assert_eq!(under, rows.height, "{name}");
         near(strip.scroll, &answer["scroll"], name);
         assert_eq!(rows.rows.len(), list(&answer["rows"]).len(), "{name}");
         for (index, row) in rows.rows.iter().enumerate() {
@@ -280,10 +292,11 @@ fn an_open_kind_shows_no_add_rows() {
         main_lane(vec![clip("m", 0, 100)]),
     ];
     let all = strip.set_lanes(lanes, None);
-    assert!(all.add_audio && all.add_text);
+    let add = |top| Some(StripAdd { top, height: 34.0 });
+    assert_eq!((all.add_audio, all.add_text), (add(112.0), add(154.0)));
     assert_eq!(all.height, 56.0 + 8.0 + 40.0 + 8.0 + 2.0 * (34.0 + 8.0));
     let open = strip.set_focus(Some(RowGroup::Overlays));
-    assert!(!open.add_audio && !open.add_text);
+    assert_eq!((open.add_audio, open.add_text), (None, None));
     assert_eq!(open.height, 56.0 + 8.0 + 40.0 + 8.0);
 }
 

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cutlass_ffi::{Micros, PhoneClip, PhoneLane, SegmentId, TrackId, TrackType};
 
-use crate::{Clip, Lane, LaneKind, LineSpan, RowGroup, TimelineLine, lane_record};
+use crate::{Clip, Lane, LaneKind, RowGroup, lane_record};
 
 /// A row the strip draws: one lane, or every lane of a group on one line.
 /// Heights are points, or dp, down from the top of main.
@@ -29,6 +29,31 @@ pub struct StripRow {
     pub stacked: Vec<String>,
 }
 
+/// An "+ Add" row, shown under the others while no lane holds its kind.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct StripAdd {
+    /// Its top before any scroll. It scrolls with the rows.
+    pub top: f64,
+    pub height: f64,
+}
+
+/// A kind drawn as a thin line by main while another kind is in focus.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TimelineLine {
+    pub group: RowGroup,
+    /// Drawn above main; audio is drawn below it.
+    pub above: bool,
+    /// The time its clips cover, in time order, as few spans as cover it.
+    pub spans: Vec<LineSpan>,
+}
+
+/// Time from `start_us` to `end_us` that a line marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LineSpan {
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
 /// What the strip draws again when its rows change.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct StripRows {
@@ -37,10 +62,10 @@ pub struct StripRows {
     /// The kinds drawn as lines by main while another is in focus. Those
     /// above main come first, top first, then audio's below it.
     pub lines: Vec<TimelineLine>,
-    /// Whether an "+ Add audio" row shows under the others.
-    pub add_audio: bool,
-    /// Whether an "+ Add text" row shows, under the one for audio.
-    pub add_text: bool,
+    /// The "+ Add audio" row, when it shows.
+    pub add_audio: Option<StripAdd>,
+    /// The "+ Add text" row, when it shows, under the one for audio.
+    pub add_text: Option<StripAdd>,
     /// The whole height, "+ Add" rows and the gap under the last included.
     pub height: f64,
     /// The scroll, kept in the limits these rows set: zero or less.
@@ -178,10 +203,17 @@ fn strip_rows(rows: cutlass_ffi::StripRows) -> StripRows {
                     .collect(),
             })
             .collect(),
-        add_audio: rows.add_audio,
-        add_text: rows.add_text,
+        add_audio: rows.add_audio.map(add_row),
+        add_text: rows.add_text.map(add_row),
         height: rows.height,
         scroll: rows.scroll,
+    }
+}
+
+fn add_row(row: cutlass_ffi::StripAdd) -> StripAdd {
+    StripAdd {
+        top: row.top,
+        height: row.height,
     }
 }
 
@@ -303,7 +335,7 @@ mod tests {
         );
         assert_eq!(format!("{merged:?}"), format!("{expected:?}"));
         assert_eq!(rows.rows[2].stacked, ["star"]);
-        assert!(!rows.add_audio && !rows.add_text);
+        assert!(rows.add_audio.is_none() && rows.add_text.is_none());
         assert_eq!((rows.height, rows.scroll), (160.0, 0.0));
 
         let open = strip.set_focus(Some(RowGroup::TextAndStickers));
@@ -319,6 +351,51 @@ mod tests {
                 end_us: 50
             }]
         );
+    }
+
+    #[test]
+    fn the_rows_follow_the_focus_the_selection_gives() {
+        let strip = StripTouch::new();
+        strip.set_lanes(lanes(), None);
+        let shown = |rows: &StripRows| -> Vec<Vec<u32>> {
+            rows.rows.iter().map(|row| row.lanes.clone()).collect()
+        };
+        let focus = strip.focus_after(Some("star".to_owned()));
+        assert_eq!(focus, Some(RowGroup::TextAndStickers));
+        assert_eq!(
+            shown(&strip.set_focus(None)),
+            [vec![2], vec![3], vec![0, 1]]
+        );
+        assert_eq!(shown(&strip.set_focus(focus)), [[2], [0], [1]]);
+        assert_eq!(strip.focus_after(Some("film".to_owned())), focus);
+        assert_eq!(strip.focus_after(None), None);
+        assert_eq!(strip.focus_after(Some("gone".to_owned())), None);
+
+        // With audio open instead, text's clips are the line above main.
+        let audio = strip.set_focus(Some(RowGroup::Audio));
+        assert_eq!(audio.lines.len(), 1);
+        assert_eq!(audio.lines[0].group, RowGroup::TextAndStickers);
+        assert!(audio.lines[0].above);
+        let spans: Vec<_> = audio.lines[0]
+            .spans
+            .iter()
+            .map(|span| (span.start_us, span.end_us))
+            .collect();
+        assert_eq!(spans, [(0, 2), (5, 15)]);
+    }
+
+    #[test]
+    fn an_add_row_comes_back_with_its_place() {
+        let strip = StripTouch::new();
+        let mut only = lanes();
+        only.truncate(3);
+        let rows = strip.set_lanes(only, None);
+        let add = StripAdd {
+            top: 112.0,
+            height: 34.0,
+        };
+        assert_eq!((rows.add_audio, rows.add_text), (Some(add), None));
+        assert_eq!(rows.height, 154.0);
     }
 
     #[test]

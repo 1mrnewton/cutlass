@@ -31,7 +31,7 @@ struct TimelineStrip: View {
     /// Where the moved clip would land as Rust last read it, and the spot
     /// and start it was asked about. A new row it would open shows as a line.
     @State private var landing: MoveLanding?
-    @State private var landingAsked: (row: Int, between: Bool, startUs: Int64)?
+    @State private var landingAsked: (spot: DropSpot, startUs: Int64)?
     /// The edge being trimmed and how far it has gone, in points.
     @State private var trimming: (id: String, startEdge: Bool, dx: CGFloat)?
     /// The clip whose media a slip is sliding, and how far the finger has gone.
@@ -42,9 +42,7 @@ struct TimelineStrip: View {
     /// near a side, in points; the loop that scrolls them.
     @State private var rowShift: CGFloat = 0
     @State private var rowScroll: Task<Void, Never>?
-    /// How far the rows are scrolled up, in points: 0 or less.
-    @State private var scrollY: CGFloat = 0
-    /// Where `scrollY` was when a mostly upright drag began.
+    /// Where the rows were scrolled to when a mostly upright drag began.
     @State private var scrollStart: CGFloat?
     /// The playhead when a clip move or trim began; time slid under the
     /// finger since then counts toward the drag.
@@ -57,37 +55,38 @@ struct TimelineStrip: View {
     @State private var stripWidth: CGFloat = 0
 
     private let rulerHeight: CGFloat = 26
-    private let laneGap: CGFloat = 8
     /// Room between the ruler and main, where the lines of the kinds not
     /// open are drawn.
     private let mainTop: CGFloat = 10
+    /// How far under main the strip's own colour goes, over the rows
+    /// scrolled behind it.
+    private let mainFoot: CGFloat = 4
     private let square: CGFloat = 52
 
     var body: some View {
         GeometryReader { geometry in
             let middle = geometry.size.width / 2
             let shown = geometry.size.height - rulerHeight - mainTop
+            let scrollY = model.scrollY
             ZStack(alignment: .topLeading) {
                 Color.clear.contentShape(Rectangle())
                 TimelineRuler(model: model, middle: middle, width: geometry.size.width)
                     .frame(height: rulerHeight)
                     .allowsHitTesting(false)
-                VStack(alignment: .leading, spacing: laneGap) {
+                // Each row sits where Rust laid it out.
+                ZStack(alignment: .topLeading) {
                     ForEach(Array(model.rows.enumerated()), id: \.offset) { index, shownRow in
                         let lane = shownRow.lane
                         // The held clip's row stays under the squares: it
                         // owns the gesture, which ends only while it is there.
                         let folded = lane.main && reordering != nil
                         PlayheadSlide(model: model, middle: middle) {
-                            row(
-                                lane, index: index, group: shownRow.group,
-                                summary: shownRow.summary, stacked: shownRow.stacked
-                            )
+                            row(shownRow, index: index)
                         }
                             .opacity(folded ? 0 : 1)
                             .overlay(alignment: .topLeading) {
                                 if folded, let reordering {
-                                    squares(lane, reordering: reordering)
+                                    squares(lane, height: shownRow.height, reordering: reordering)
                                         .allowsHitTesting(false)
                                 }
                             }
@@ -97,34 +96,34 @@ struct TimelineStrip: View {
                                 if lane.main {
                                     Color(white: 0.09)
                                         .padding(.top, -mainTop)
-                                        .padding(.bottom, -laneGap / 2)
+                                        .padding(.bottom, -mainFoot)
                                         .padding(.horizontal, -geometry.size.width)
                                 }
                             }
-                            .offset(y: lane.main ? 0 : scrollY)
+                            .offset(y: shownRow.top + (lane.main ? 0 : scrollY))
                             // A clip being moved rides over every row, main too.
                             .zIndex(movingIn(lane) ? 3 : lane.main ? 2 : 0)
                     }
-                    if addRows > 0, !focused, !model.lanes.contains(where: { $0.kind == .audio }) {
+                    if let add = model.addAudioRow {
                         PlayheadSlide(model: model, middle: middle) {
-                            addRow("Add audio", icon: "audio", action: addAudio)
+                            addRow("Add audio", icon: "audio", height: add.height, action: addAudio)
                         }
-                        .offset(y: scrollY)
+                        .offset(y: add.top + scrollY)
                     }
-                    if addRows > 0, !focused, !model.lanes.contains(where: { $0.kind == .text }) {
+                    if let add = model.addTextRow {
                         PlayheadSlide(model: model, middle: middle) {
-                            addRow("Add text", icon: "text", action: addText)
+                            addRow("Add text", icon: "text", height: add.height, action: addText)
                         }
-                        .offset(y: scrollY)
+                        .offset(y: add.top + scrollY)
                     }
                 }
                 .overlay(alignment: .topLeading) {
                     // Where a held clip would open a row of its own.
-                    if moving != nil, let landing, landing.opens {
+                    if let moving, let landing, landing.opens {
                         Capsule()
                             .fill(.white)
                             .frame(height: 3)
-                            .offset(y: gapY(Int(landing.row)) - 1.5)
+                            .offset(y: model.strip.gapY(clipId: moving.id, lane: landing.row) - 1.5)
                             .allowsHitTesting(false)
                     }
                 }
@@ -165,21 +164,23 @@ struct TimelineStrip: View {
             }
             .onAppear {
                 stripWidth = geometry.size.width
+                model.measureStrip(width: geometry.size.width, shown: shown)
                 model.refreshStrip(halfWidth: middle)
             }
-            .onChange(of: model.pixelSize) { model.refreshStrip(halfWidth: middle) }
+            .onChange(of: model.pixelSize) {
+                model.measureStrip(width: geometry.size.width, shown: shown)
+                model.refreshStrip(halfWidth: middle)
+            }
             // Time sliding under a held edge moves the edge too.
             .onChange(of: model.playheadUs) {
                 updateSnap()
                 if trimming != nil { askTrimFilm() }
             }
-            .onChange(of: model.rows) {
-                model.refreshStrip(halfWidth: middle)
-                scrollY = clamped(scrollY, shown: shown)
-            }
-            .onChange(of: shown) { scrollY = clamped(scrollY, shown: shown) }
+            .onChange(of: model.rows) { model.refreshStrip(halfWidth: middle) }
+            .onChange(of: shown) { model.measureStrip(width: geometry.size.width, shown: shown) }
             .onChange(of: geometry.size.width) {
                 stripWidth = geometry.size.width
+                model.measureStrip(width: geometry.size.width, shown: shown)
                 model.refreshStrip(halfWidth: middle)
             }
         }
@@ -197,34 +198,6 @@ struct TimelineStrip: View {
 
     /// Points a snap reaches, as time at this zoom.
     private var snapUs: Int64 { micros(10) }
-
-    private func rowHeight(_ lane: Lane) -> CGFloat { lane.main ? 56 : 40 }
-
-    /// The rows' whole height, with a gap below the last.
-    private var rowsHeight: CGFloat {
-        model.rows.reduce(0) { $0 + rowHeight($1.lane) + laneGap }
-            + CGFloat(focused ? 0 : addRows) * (34 + laneGap)
-    }
-
-    /// Whether one kind's own rows are shown, rather than every kind.
-    private var focused: Bool {
-        guard let focus = model.rowFocus else { return false }
-        return model.rows.contains { $0.group == focus }
-    }
-
-    /// How many "+ Add" rows show under the others.
-    private var addRows: Int {
-        guard model.hasClips else { return 0 }
-        return (model.lanes.contains { $0.kind == .audio } ? 0 : 1)
-            + (model.lanes.contains { $0.kind == .text } ? 0 : 1)
-    }
-
-    /// `offset` kept between the rows under main starting right under it
-    /// and the last row at the bottom of `shown` points. Main itself never
-    /// moves.
-    private func clamped(_ offset: CGFloat, shown: CGFloat) -> CGFloat {
-        min(0, max(offset, min(0, shown - rowsHeight)))
-    }
 
     /// Points time has slid under a held clip or edge since it was taken.
     private var slid: CGFloat {
@@ -353,17 +326,15 @@ struct TimelineStrip: View {
 
     // MARK: Rows
 
-    private func row(
-        _ lane: Lane, index: Int, group: RowGroup?, summary: Bool = false,
-        stacked: Set<String> = []
-    ) -> some View {
-        let height = rowHeight(lane)
+    private func row(_ shown: ShownRow, index: Int) -> some View {
+        let lane = shown.lane
+        let height = shown.height
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: height)
             ForEach(lane.clips, id: \.id) { clip in
                 clipView(
                     clip, lane: lane, index: index, height: height,
-                    summary: summary, stacked: stacked.contains(clip.id)
+                    summary: shown.summary, stacked: shown.stacked.contains(clip.id)
                 )
                 // A row turned off from its icon is faded along its length.
                 .opacity(lane.off ? 0.4 : 1)
@@ -386,7 +357,7 @@ struct TimelineStrip: View {
                 muteButton(lane)
                     .offset(x: -50 + lead, y: (height - 40) / 2)
             }
-            if let group {
+            if let group = shown.group {
                 groupButton(group, off: lane.off, row: index)
                     .offset(x: -48, y: (height - 36) / 2)
             }
@@ -636,7 +607,7 @@ struct TimelineStrip: View {
 
     /// A row with nothing on it yet: a button that adds the first clip of
     /// its kind, from time zero.
-    private func addRow(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func addRow(_ label: String, icon: String, height: CGFloat, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 HugeIcon(icon, size: 16)
@@ -644,7 +615,7 @@ struct TimelineStrip: View {
             }
             .foregroundStyle(.white.opacity(0.75))
             .padding(.horizontal, 12)
-            .frame(height: 34)
+            .frame(height: height)
             .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 6))
         }
         .accessibilityLabel(label)
@@ -795,13 +766,13 @@ struct TimelineStrip: View {
                     return
                 }
                 let ended = moving
-                let spot = model.laneSpot(
-                    dropped: drawnSpot(from: row, dy: drag.translation.height), from: row, clip: clip.id
+                let spot = model.strip.dropSpot(
+                    clipId: clip.id, fromRow: UInt32(row), dy: drag.translation.height
                 )
                 // The clip stays where the finger left it until it is read
                 // back in its new place, so it does not jump back.
                 model.moveClip(
-                    clip.id, row: spot.row, between: spot.between,
+                    clip.id, to: spot,
                     startUs: clip.startUs + micros(drag.translation.width + slid), snapUs: snapUs
                 ) {
                     if let now = moving, let ended, now == ended {
@@ -817,81 +788,15 @@ struct TimelineStrip: View {
     /// Ask Rust where the held clip would land, when the spot under it or
     /// its start has moved by a few points since the last ask.
     private func askLanding(_ clip: Clip, row: Int, drag: CGSize) {
-        let spot = model.laneSpot(dropped: drawnSpot(from: row, dy: drag.height), from: row, clip: clip.id)
+        let spot = model.strip.dropSpot(clipId: clip.id, fromRow: UInt32(row), dy: drag.height)
         let startUs = clip.startUs + micros(drag.width + slid)
-        if let asked = landingAsked, asked.row == spot.row, asked.between == spot.between,
-           abs(x(asked.startUs) - x(startUs)) < 4
-        {
-            return
-        }
-        landingAsked = (spot.row, spot.between, startUs)
-        model.moveLanding(
-            clip.id, row: spot.row, between: spot.between, startUs: startUs, snapUs: snapUs
-        ) { answer in
+        if let asked = landingAsked, asked.spot == spot, abs(x(asked.startUs) - x(startUs)) < 4 { return }
+        landingAsked = (spot, startUs)
+        model.moveLanding(clip.id, to: spot, startUs: startUs, snapUs: snapUs) { answer in
             // A later ask, or a lifted finger, wins over this answer.
-            guard moving?.id == clip.id, let asked = landingAsked, asked.row == spot.row,
-                  asked.between == spot.between, asked.startUs == startUs
-            else { return }
+            guard moving?.id == clip.id, let asked = landingAsked, asked == (spot, startUs) else { return }
             landing = answer
         }
-    }
-
-    /// How far into a row, from its top or bottom, a held clip is between
-    /// rows. With the gap itself, about half of a 40-point row's pitch.
-    private let rowEdge: CGFloat = 8
-
-    /// The tops of the drawn rows, as they show: main where it is pinned,
-    /// the others scrolled by `scrollY`.
-    private func drawnTops() -> [CGFloat] {
-        var tops: [CGFloat] = []
-        var top: CGFloat = 0
-        for shown in model.rows {
-            tops.append(top + (shown.lane.main ? 0 : scrollY))
-            top += rowHeight(shown.lane) + laneGap
-        }
-        return tops
-    }
-
-    /// What the middle of a clip on drawn row `row`, dragged down by `dy`,
-    /// is over: a drawn row, or the gap above drawn row `row` (the row
-    /// count is under the last). Main covers the rows scrolled behind it,
-    /// and the gap under it is the gap above the row after it.
-    private func drawnSpot(from row: Int, dy: CGFloat) -> (row: Int, between: Bool) {
-        let rows = model.rows
-        guard rows.indices.contains(row) else { return (row, false) }
-        let tops = drawnTops()
-        let finger = tops[row] + rowHeight(rows[row].lane) / 2 + dy
-        var below: CGFloat = -.infinity
-        if let main = rows.firstIndex(where: \.lane.main) {
-            let bottom = tops[main] + rowHeight(rows[main].lane)
-            if finger <= bottom - rowEdge { return (main, false) }
-            if finger <= bottom + laneGap { return (main + 1, true) }
-            below = bottom + laneGap
-        }
-        for (index, shown) in rows.enumerated() where !shown.lane.main {
-            let top = tops[index]
-            let bottom = top + rowHeight(shown.lane)
-            // Hidden behind main.
-            if bottom <= below { continue }
-            if finger < top + rowEdge { return (index, true) }
-            if finger <= bottom - rowEdge { return (index, false) }
-            if finger <= bottom + laneGap { return (index + 1, true) }
-        }
-        return (rows.count, true)
-    }
-
-    /// The middle of the drawn gap where a new lane at `lane` for the held
-    /// clip shows, as the rows show.
-    private func gapY(_ lane: Int) -> CGFloat {
-        let rows = model.rows
-        let kind = moving.flatMap { held in
-            model.lanes.first { $0.clips.contains { $0.id == held.id } }
-        }?.group
-        let drawn = model.drawnGap(lane: lane, kind: kind)
-        guard drawn > 0, !rows.isEmpty else { return 0 }
-        let tops = drawnTops()
-        let above = drawn - 1
-        return tops[above] + rowHeight(rows[above].lane) + laneGap / 2
     }
 
     // MARK: Reorder main
@@ -1034,7 +939,7 @@ struct TimelineStrip: View {
     }
 
     private func squares(
-        _ lane: Lane, reordering held: (id: String, pressX: CGFloat, fingerX: CGFloat)
+        _ lane: Lane, height: CGFloat, reordering held: (id: String, pressX: CGFloat, fingerX: CGFloat)
     ) -> some View {
         let start = lane.clips.firstIndex { $0.id == held.id } ?? 0
         let place = landing(held, count: lane.clips.count, from: lane)
@@ -1043,7 +948,7 @@ struct TimelineStrip: View {
             held.pressX + rowShift + CGFloat(index - start) * (square + 6) - square / 2
         }
         return ZStack(alignment: .topLeading) {
-            Color.clear.frame(height: rowHeight(lane))
+            Color.clear.frame(height: height)
             ForEach(Array(others.enumerated()), id: \.element.id) { index, clip in
                 SquareClip(clip: clip, tile: model.films[clip.id]?.first, thumbs: model.thumbs)
                     .frame(width: square, height: square)
@@ -1061,7 +966,7 @@ struct TimelineStrip: View {
                     .zIndex(1)
             }
         }
-        .frame(height: rowHeight(lane))
+        .frame(height: height)
         .animation(.easeOut(duration: 0.15), value: place)
     }
 
@@ -1076,8 +981,8 @@ struct TimelineStrip: View {
                 guard reordering == nil, moving == nil else { return }
                 if dragStart == nil, scrollStart == nil {
                     let upright = abs(drag.translation.height) > abs(drag.translation.width)
-                    if upright, rowsHeight > shown {
-                        scrollStart = scrollY
+                    if upright, model.allRowsHeight > shown {
+                        scrollStart = model.scrollY
                     } else {
                         model.stopCoast()
                         model.pause()
@@ -1086,7 +991,7 @@ struct TimelineStrip: View {
                     }
                 }
                 if let scrollStart {
-                    scrollY = clamped(scrollStart + drag.translation.height, shown: shown)
+                    model.scrollRows(to: scrollStart + drag.translation.height)
                     return
                 }
                 let start = dragStart ?? model.playheadUs
@@ -1115,7 +1020,7 @@ struct TimelineStrip: View {
             dragStart = nil
         }
         if let start = scrollStart {
-            scrollY = start
+            model.scrollRows(to: start)
             scrollStart = nil
         }
     }

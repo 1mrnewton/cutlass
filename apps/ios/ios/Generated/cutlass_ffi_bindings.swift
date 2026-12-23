@@ -15650,6 +15650,69 @@ nonisolated public func FfiConverterTypeStickerSetCard_lower(_ value: StickerSet
 
 
 /**
+ * An "+ Add" row, shown under the others while no lane holds its kind.
+ */
+nonisolated public struct StripAdd: Equatable, Hashable {
+    /**
+     * Its top before any scroll. It scrolls with the rows.
+     */
+    public var top: Double
+    public var height: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Its top before any scroll. It scrolls with the rows.
+         */top: Double, height: Double) {
+        self.top = top
+        self.height = height
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension StripAdd: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStripAdd: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StripAdd {
+        return
+            try StripAdd(
+                top: FfiConverterDouble.read(from: &buf), 
+                height: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StripAdd, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.top, into: &buf)
+        FfiConverterDouble.write(value.height, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripAdd_lift(_ buf: RustBuffer) throws -> StripAdd {
+    return try FfiConverterTypeStripAdd.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripAdd_lower(_ value: StripAdd) -> RustBuffer {
+    return FfiConverterTypeStripAdd.lower(value)
+}
+
+
+/**
  * A row the strip draws: one lane, or every lane of a group on one line.
  * Heights are points, or dp, down from the top of main.
  */
@@ -15783,13 +15846,13 @@ nonisolated public struct StripRows: Equatable, Hashable {
      */
     public var lines: [TimelineLine]
     /**
-     * Whether an "+ Add audio" row shows under the others.
+     * The "+ Add audio" row, when it shows.
      */
-    public var addAudio: Bool
+    public var addAudio: StripAdd?
     /**
-     * Whether an "+ Add text" row shows, under the one for audio.
+     * The "+ Add text" row, when it shows, under the one for audio.
      */
-    public var addText: Bool
+    public var addText: StripAdd?
     /**
      * The whole height, "+ Add" rows and the gap under the last included.
      */
@@ -15810,11 +15873,11 @@ nonisolated public struct StripRows: Equatable, Hashable {
          * above main come first, top first, then audio's below it.
          */lines: [TimelineLine], 
         /**
-         * Whether an "+ Add audio" row shows under the others.
-         */addAudio: Bool, 
+         * The "+ Add audio" row, when it shows.
+         */addAudio: StripAdd?, 
         /**
-         * Whether an "+ Add text" row shows, under the one for audio.
-         */addText: Bool, 
+         * The "+ Add text" row, when it shows, under the one for audio.
+         */addText: StripAdd?, 
         /**
          * The whole height, "+ Add" rows and the gap under the last included.
          */height: Double, 
@@ -15847,8 +15910,8 @@ nonisolated public struct FfiConverterTypeStripRows: FfiConverterRustBuffer {
             try StripRows(
                 rows: FfiConverterSequenceTypeStripRow.read(from: &buf), 
                 lines: FfiConverterSequenceTypeTimelineLine.read(from: &buf), 
-                addAudio: FfiConverterBool.read(from: &buf), 
-                addText: FfiConverterBool.read(from: &buf), 
+                addAudio: FfiConverterOptionTypeStripAdd.read(from: &buf), 
+                addText: FfiConverterOptionTypeStripAdd.read(from: &buf), 
                 height: FfiConverterDouble.read(from: &buf), 
                 scroll: FfiConverterDouble.read(from: &buf)
         )
@@ -15857,8 +15920,8 @@ nonisolated public struct FfiConverterTypeStripRows: FfiConverterRustBuffer {
     public static func write(_ value: StripRows, into buf: inout [UInt8]) {
         FfiConverterSequenceTypeStripRow.write(value.rows, into: &buf)
         FfiConverterSequenceTypeTimelineLine.write(value.lines, into: &buf)
-        FfiConverterBool.write(value.addAudio, into: &buf)
-        FfiConverterBool.write(value.addText, into: &buf)
+        FfiConverterOptionTypeStripAdd.write(value.addAudio, into: &buf)
+        FfiConverterOptionTypeStripAdd.write(value.addText, into: &buf)
         FfiConverterDouble.write(value.height, into: &buf)
         FfiConverterDouble.write(value.scroll, into: &buf)
     }
@@ -17149,110 +17212,6 @@ nonisolated public func FfiConverterTypeTimelineLine_lift(_ buf: RustBuffer) thr
 #endif
 nonisolated public func FfiConverterTypeTimelineLine_lower(_ value: TimelineLine) -> RustBuffer {
     return FfiConverterTypeTimelineLine.lower(value)
-}
-
-
-/**
- * A row the timeline draws: one lane, or every lane of a group on one
- * line.
- */
-nonisolated public struct TimelineRow: Equatable, Hashable {
-    /**
-     * The lanes it draws, by their index in the lane list, top first.
-     */
-    public var lanes: [UInt32]
-    /**
-     * The group it stands for; nil for main and a row no group takes.
-     */
-    public var group: RowGroup?
-    /**
-     * More than one lane on one line: a clip on it moves in time only.
-     */
-    public var summary: Bool
-    /**
-     * On a summary row, its clips' ids in the order to draw them, bottom
-     * first; empty on a row of one lane, which draws its clips in place.
-     */
-    public var order: [String]
-    /**
-     * On a summary row, the clips drawn over another of the same start
-     * and end: each shows the edge of a card behind it.
-     */
-    public var stacked: [String]
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(
-        /**
-         * The lanes it draws, by their index in the lane list, top first.
-         */lanes: [UInt32], 
-        /**
-         * The group it stands for; nil for main and a row no group takes.
-         */group: RowGroup?, 
-        /**
-         * More than one lane on one line: a clip on it moves in time only.
-         */summary: Bool, 
-        /**
-         * On a summary row, its clips' ids in the order to draw them, bottom
-         * first; empty on a row of one lane, which draws its clips in place.
-         */order: [String], 
-        /**
-         * On a summary row, the clips drawn over another of the same start
-         * and end: each shows the edge of a card behind it.
-         */stacked: [String]) {
-        self.lanes = lanes
-        self.group = group
-        self.summary = summary
-        self.order = order
-        self.stacked = stacked
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-nonisolated extension TimelineRow: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public struct FfiConverterTypeTimelineRow: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TimelineRow {
-        return
-            try TimelineRow(
-                lanes: FfiConverterSequenceUInt32.read(from: &buf), 
-                group: FfiConverterOptionTypeRowGroup.read(from: &buf), 
-                summary: FfiConverterBool.read(from: &buf), 
-                order: FfiConverterSequenceString.read(from: &buf), 
-                stacked: FfiConverterSequenceString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: TimelineRow, into buf: inout [UInt8]) {
-        FfiConverterSequenceUInt32.write(value.lanes, into: &buf)
-        FfiConverterOptionTypeRowGroup.write(value.group, into: &buf)
-        FfiConverterBool.write(value.summary, into: &buf)
-        FfiConverterSequenceString.write(value.order, into: &buf)
-        FfiConverterSequenceString.write(value.stacked, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeTimelineRow_lift(_ buf: RustBuffer) throws -> TimelineRow {
-    return try FfiConverterTypeTimelineRow.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeTimelineRow_lower(_ value: TimelineRow) -> RustBuffer {
-    return FfiConverterTypeTimelineRow.lower(value)
 }
 
 
@@ -22050,6 +22009,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeStage: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeStripAdd: FfiConverterRustBuffer {
+    typealias SwiftType = StripAdd?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeStripAdd.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeStripAdd.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeTemplateResult: FfiConverterRustBuffer {
     typealias SwiftType = TemplateResult?
 
@@ -23914,31 +23897,6 @@ nonisolated fileprivate struct FfiConverterSequenceTypeTimelineLine: FfiConverte
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-nonisolated fileprivate struct FfiConverterSequenceTypeTimelineRow: FfiConverterRustBuffer {
-    typealias SwiftType = [TimelineRow]
-
-    public static func write(_ value: [TimelineRow], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeTimelineRow.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TimelineRow] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [TimelineRow]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeTimelineRow.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeToolItem: FfiConverterRustBuffer {
     typealias SwiftType = [ToolItem]
 
@@ -24344,21 +24302,6 @@ nonisolated public func flingStep(velocity: Double, elapsed: Double) -> Fling  {
 })
 }
 /**
- * The focus once `clip_id` is selected, after `previous`: nil with no
- * clip, kept for a main clip, and the clip's own group otherwise. A clip
- * no lane holds counts as none.
- */
-nonisolated public func focusAfterSelect(lanes: [Lane], previous: RowGroup?, clipId: String?) -> RowGroup?  {
-    return try!  FfiConverterOptionTypeRowGroup.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_func_focus_after_select(
-        FfiConverterSequenceTypeLane.lower(lanes),
-        FfiConverterOptionTypeRowGroup.lower(previous),
-        FfiConverterOptionString.lower(clipId),uniffiCallStatus
-    )
-})
-}
-/**
  * The Graphs panel's curves, in its order after None.
  */
 nonisolated public func graphCurves() -> [GraphCurve]  {
@@ -24648,34 +24591,6 @@ nonisolated public func tileSide() -> UInt32  {
     return try!  FfiConverterUInt32.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_tile_side(uniffiCallStatus
-    )
-})
-}
-/**
- * The kinds drawn as lines by main for `lanes` with `focus` in focus:
- * every kind with a lane but the one in focus, none without a focus. The
- * lines above main come first, top first, then audio's below it.
- */
-nonisolated public func timelineLines(lanes: [Lane], focus: RowGroup?) -> [TimelineLine]  {
-    return try!  FfiConverterSequenceTypeTimelineLine.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(
-        FfiConverterSequenceTypeLane.lower(lanes),
-        FfiConverterOptionTypeRowGroup.lower(focus),uniffiCallStatus
-    )
-})
-}
-/**
- * The rows to draw for `lanes`, top first, with `focus` in focus: main
- * and one row per group with none, main and the group's own rows with
- * one. A focus no lane holds draws as none.
- */
-nonisolated public func timelineRows(lanes: [Lane], focus: RowGroup?) -> [TimelineRow]  {
-    return try!  FfiConverterSequenceTypeTimelineRow.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_func_timeline_rows(
-        FfiConverterSequenceTypeLane.lower(lanes),
-        FfiConverterOptionTypeRowGroup.lower(focus),uniffiCallStatus
     )
 })
 }
@@ -25693,9 +25608,6 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_fling_step() != 37021) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_focus_after_select() != 38696) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_graph_curves() != 9398) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25769,12 +25681,6 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_tile_side() != 59523) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines() != 48026) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows() != 35858) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() != 18374) {

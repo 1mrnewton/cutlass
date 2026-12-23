@@ -112,10 +112,7 @@ pub use cutlass_editor::{
     drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
     volume_at, volume_position,
 };
-pub use cutlass_editor::{
-    GroupedRow, KindLine, RowGroup, StackClip, focus_after_select, grouped_rows, kind_lines,
-    merge_spans, stack_clips,
-};
+pub use cutlass_editor::{RowGroup, StackClip, grouped_rows, stack_clips};
 pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
@@ -196,7 +193,7 @@ pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
 pub use stable::PhoneSteadying;
 pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
-pub use strip_touch::{DropSpot, StripLine, StripRow, StripRows, StripTouch, StripView};
+pub use strip_touch::{DropSpot, StripAdd, StripLine, StripRow, StripRows, StripTouch, StripView};
 pub use template::PhoneTemplateMark;
 pub use template_make::{MakeClip, MakeSound, MakeText, PhoneTemplateMaking};
 pub use template_pick::{PickItem, PickPlace, PlaceTap, TemplatePick, place_length};

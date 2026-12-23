@@ -66,6 +66,14 @@ pub struct StripLine {
     pub spans: Vec<(Micros, Micros)>,
 }
 
+/// An "+ Add" row, shown under the others while no lane holds its kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StripAdd {
+    /// Its top before any scroll.
+    pub top: f64,
+    pub height: f64,
+}
+
 /// Everything about the rows that a phone draws again when they change.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StripRows {
@@ -73,10 +81,10 @@ pub struct StripRows {
     pub rows: Vec<StripRow>,
     /// Those above main first, top first, then audio's below it.
     pub lines: Vec<StripLine>,
-    /// Whether an "+ Add audio" row shows under the others.
-    pub add_audio: bool,
-    /// Whether an "+ Add text" row shows, under the one for audio.
-    pub add_text: bool,
+    /// The "+ Add audio" row, when it shows.
+    pub add_audio: Option<StripAdd>,
+    /// The "+ Add text" row, when it shows, under the one for audio.
+    pub add_text: Option<StripAdd>,
     /// The whole height, "+ Add" rows and the gap under the last included.
     pub height: f64,
     /// The scroll, kept in the limits these rows set.
@@ -257,10 +265,20 @@ impl StripTouch {
         let focused =
             self.focus.is_some() && self.rows.iter().any(|row| row.grouped.group == self.focus);
         let offers = !focused && self.lanes.iter().any(|lane| !lane.clips.is_empty());
-        let add_audio = offers && !self.lanes.iter().any(|lane| lane.kind == TrackType::Audio);
-        let add_text = offers && !self.lanes.iter().any(|lane| lane.kind == TrackType::Text);
-        let adds = f64::from(u8::from(add_audio) + u8::from(add_text));
-        self.height = top + adds * (ADD_HEIGHT + ROW_GAP);
+        let mut offer = |kind: TrackType| {
+            let shows = offers && !self.lanes.iter().any(|lane| lane.kind == kind);
+            shows.then(|| {
+                let row = StripAdd {
+                    top,
+                    height: ADD_HEIGHT,
+                };
+                top += ADD_HEIGHT + ROW_GAP;
+                row
+            })
+        };
+        let add_audio = offer(TrackType::Audio);
+        let add_text = offer(TrackType::Text);
+        self.height = top;
         self.scroll_to(self.scroll);
 
         StripRows {

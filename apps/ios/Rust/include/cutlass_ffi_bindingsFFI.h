@@ -2192,11 +2192,6 @@ double uniffi_cutlass_ffi_bindings_fn_func_fling_start(double velocity, RustCall
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_fling_step(double velocity, double elapsed, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_FOCUS_AFTER_SELECT
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_FOCUS_AFTER_SELECT
-RustBuffer uniffi_cutlass_ffi_bindings_fn_func_focus_after_select(RustBuffer lanes, RustBuffer previous, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRAPH_CURVES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRAPH_CURVES
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_graph_curves(RustCallStatus *_Nonnull out_status
@@ -2332,16 +2327,6 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_text_style_ranges(RustCallStatus 
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TILE_SIDE
 uint32_t uniffi_cutlass_ffi_bindings_fn_func_tile_side(RustCallStatus *_Nonnull out_status
     
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TIMELINE_LINES
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TIMELINE_LINES
-RustBuffer uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(RustBuffer lanes, RustBuffer focus, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TIMELINE_ROWS
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TIMELINE_ROWS
-RustBuffer uniffi_cutlass_ffi_bindings_fn_func_timeline_rows(RustBuffer lanes, RustBuffer focus, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TOOL_BAR
@@ -3158,12 +3143,6 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_fling_step(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_FOCUS_AFTER_SELECT
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_FOCUS_AFTER_SELECT
-uint16_t uniffi_cutlass_ffi_bindings_checksum_func_focus_after_select(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRAPH_CURVES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRAPH_CURVES
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_graph_curves(void
@@ -3311,18 +3290,6 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TILE_SIDE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TILE_SIDE
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_tile_side(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TIMELINE_LINES
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TIMELINE_LINES
-uint16_t uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TIMELINE_ROWS
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TIMELINE_ROWS
-uint16_t uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows(void
     
 );
 #endif

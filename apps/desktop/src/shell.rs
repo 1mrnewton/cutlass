@@ -5956,7 +5956,9 @@ impl Shell {
         ))
     }
 
-    /// The selected clip is a picture or a sound, so Reverse can flip it.
+    /// The selected clip is a picture or a sound, so Reverse can flip it. A
+    /// 3D model that plays nothing has nothing to flip, but one flipped
+    /// already can be put back.
     #[must_use]
     pub fn reverse_enabled(&self) -> bool {
         let Some(draft) = self.draft() else {
@@ -5968,7 +5970,7 @@ impl Shell {
         matches!(
             draft.materials.get(segment.material_id.as_str()),
             Some(MaterialRef::Video(_) | MaterialRef::Audio(_))
-        )
+        ) && (segment.reverse || self.model_stands_still().is_none())
     }
 
     /// The selected picture or sound plays backward.

@@ -422,7 +422,10 @@ fn model_panel(
             blend(shell, ui, state, inspection, true);
             super::track_matte::track_matte(shell, ui, state);
         }
-        1 => super::speed::speed_tab(shell, ui, state, inspection),
+        1 => match shell.model_stands_still() {
+            Some(why) => note(ui, why),
+            None => super::speed::speed_tab(shell, ui, state, inspection),
+        },
         2 => animation_tab(shell, ui, state, &["In", "Out", "Loop"], VIDEO_MOTIONS),
         4 => super::follow::follow_tab(shell, ui, state),
         _ => adjust_tab(shell, ui, state, inspection),

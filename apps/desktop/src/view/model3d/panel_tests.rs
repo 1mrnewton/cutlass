@@ -394,6 +394,68 @@ fn the_assistant_knows_how_high_each_light_goes() {
 }
 
 #[test]
+fn the_speed_tab_says_why_speed_does_nothing_to_a_model_that_plays_nothing() {
+    let shown = |folder: &Project, change: &dyn Fn(&mut Shell)| {
+        let mut shell = open(folder);
+        shell.select(Some(SegmentId::new("robot")));
+        change(&mut shell);
+        while shell.model_motions().is_none() {
+            std::thread::yield_now();
+        }
+        let reversible = shell.reverse_enabled();
+        let clip = shell.selected().unwrap().as_str().to_owned();
+        let mut harness = window(shell, &clip, TALL);
+        harness.state_mut().1.inspector.tab = 1;
+        harness.run_steps(3);
+        if let Some(folder) = std::env::var_os("CUTLASS_RENDER_DIR") {
+            let name = format!("model-speed-{clip}-{reversible}.png");
+            let picture = harness.render().unwrap();
+            picture
+                .save(std::path::Path::new(&folder).join(name))
+                .unwrap();
+        }
+        (labels(&harness), reversible)
+    };
+    let says = |labels: &[String], part: &str| labels.iter().any(|label| label.contains(part));
+    let still = project("speed-still", &[], false);
+    let moving = project("speed-moving", &["Walk"], false);
+    let none = |shell: &mut Shell| {
+        let look = ModelLook {
+            animation: ModelAnimation::Still,
+            ..ModelLook::default()
+        };
+        shell.set_model_look(&look).unwrap();
+    };
+    let frozen = |shell: &mut Shell| {
+        shell.seek(Micros(1_500_000));
+        shell.freeze_frame().unwrap();
+    };
+    let (labels, reversible) = shown(&moving, &|_| {});
+    assert!(has(&labels, "Speed") && has(&labels, "Curve") && reversible);
+    type Change<'a> = &'a dyn Fn(&mut Shell);
+    let silent: [(&Project, Change<'_>, &str); 3] = [
+        (&still, &|_| {}, "has no animation"),
+        (&moving, &none, "animation is set to None"),
+        (&moving, &frozen, "holds one moment"),
+    ];
+    for (folder, change, why) in silent {
+        let (labels, reversible) = shown(folder, change);
+        assert!(says(&labels, why), "{why}: {labels:?}");
+        assert!(!has(&labels, "Curve"), "{why}: {labels:?}");
+        assert!(!reversible, "{why}");
+    }
+    // One that plays backward already can be put back.
+    let (_, reversible) = shown(&moving, &|shell| {
+        shell.toggle_reverse().unwrap();
+        none(shell);
+    });
+    assert!(reversible);
+    // And the Model section says a file has none, where the picker would be.
+    let harness = window(open(&still), "robot", TALL);
+    assert!(says(&self::labels(&harness), "has no animation"));
+}
+
+#[test]
 fn the_sections_own_reset_puts_everything_back_in_one_step() {
     let folder = project("reset", &["Walk"], false);
     let mut harness = window(open(&folder), "robot", TALL);

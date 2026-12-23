@@ -237,6 +237,7 @@ fn animation_rows(shell: &Shell, ui: &mut Ui, look: &ModelLook, wanted: &mut Mod
         return;
     };
     let Some(first) = motions.first() else {
+        note(ui, "This model has no animation.");
         return;
     };
     // A number the file lacks plays the first.

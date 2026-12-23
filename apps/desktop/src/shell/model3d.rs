@@ -142,6 +142,29 @@ impl Shell {
         cutlass_eval::model_motions(&self.media_file(Some(&stored))?)
     }
 
+    /// Why speed and direction change nothing in the selected model's
+    /// picture, when they do not: they move its file's animation, and none
+    /// plays. `None` for any other clip, and while its file is being read.
+    #[must_use]
+    pub fn model_stands_still(&self) -> Option<&'static str> {
+        let look = self.model_look()?;
+        if self
+            .selected_video()
+            .is_some_and(|video| video.freeze.is_some())
+        {
+            return Some("This frozen model holds one moment, so it has no speed.");
+        }
+        if look.animation == ModelAnimation::Still {
+            return Some("The model's animation is set to None, so it has no speed.");
+        }
+        if self.model_problem().is_some() {
+            return None;
+        }
+        self.model_motions()
+            .is_some_and(|motions| motions.is_empty())
+            .then_some("This model has no animation, so it has no speed.")
+    }
+
     /// Why the selected model's file does not show, when it is missing or
     /// was refused.
     #[must_use]

@@ -23220,7 +23220,7 @@ mod tests {
             let button = harness
                 .query_all_by_label("Export")
                 .map(|node| node.rect())
-                .last()
+                .next_back()
                 .expect("an Export button");
             assert!(
                 button.bottom() <= window.y - 16.0,
@@ -23267,7 +23267,7 @@ mod tests {
         let button = harness
             .query_all_by_label("Export")
             .map(|node| node.rect())
-            .last()
+            .next_back()
             .expect("an Export button");
         let question = harness
             .output()

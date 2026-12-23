@@ -8,9 +8,7 @@
 //! [`egui::Sense::CLICK`] without being focusable: Tab would stop there
 //! with nothing for a key to press.
 
-use egui::{
-    Context, CornerRadius, FocusDirection, Id, Key, Rect, Response, Stroke, StrokeKind, Ui,
-};
+use egui::{Context, CornerRadius, FocusDirection, Id, Key, Response, Stroke, StrokeKind, Ui};
 
 use crate::tokens;
 
@@ -146,7 +144,7 @@ impl Follow {
 mod tests {
     use super::*;
     use crate::ui;
-    use egui::{Event, Modifiers, Pos2, Shape, vec2};
+    use egui::{Event, Modifiers, Pos2, Rect, Shape, vec2};
 
     fn key(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {

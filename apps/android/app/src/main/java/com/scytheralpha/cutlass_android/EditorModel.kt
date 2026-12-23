@@ -160,6 +160,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         private set
     var isPlaying by mutableStateOf(false)
         private set
+
+    /** Until the project is open and its clips and length are read. */
     var isOpening by mutableStateOf(true)
         private set
     var isImporting by mutableStateOf(false)
@@ -375,12 +377,19 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 opened = watched
                 queue = RustQueue(watched)
                 fonts = faces
-                reload()
+                // Open once the project is read: the screen then seeks to
+                // the playhead it kept, which needs the project's length.
+                queue?.send({ it.editor.snapshot() }) {
+                    applySnapshot(it)
+                    isOpening = false
+                }
                 // A surface laid out while the project opened is shown on now.
                 tellView()
                 findMissingFaces()
-            }.onFailure { show(it) }
-            isOpening = false
+            }.onFailure {
+                show(it)
+                isOpening = false
+            }
         }
     }
 

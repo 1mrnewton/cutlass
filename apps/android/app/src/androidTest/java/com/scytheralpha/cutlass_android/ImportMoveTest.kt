@@ -1,5 +1,6 @@
 package com.scytheralpha.cutlass_android
 
+import android.os.Process
 import android.system.Os
 import android.util.Log
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -73,6 +74,20 @@ class ImportMoveTest {
 
     private fun inode(file: File): Long = Os.stat(file.path).st_ino
 
+    /**
+     * Android counts an app's storage by group. A file made in the cache
+     * folder has the app's cache group and keeps it when moved, so a moved
+     * video went on counting as Cache in the phone's storage page. One in
+     * the project must have the app's own group, the same number as its user.
+     */
+    private fun assertCountedAsTheAppsOwn(file: File) {
+        assertEquals(
+            "${file.name} in the project is counted as the app's data, not its cache",
+            Process.myUid(),
+            Os.stat(file.path).st_gid,
+        )
+    }
+
     /** The file in the project that is `inode`, wherever it is. */
     private fun inProject(inode: Long): File? =
         File(project).walkTopDown().firstOrNull { it.isFile && inode(it) == inode }
@@ -82,6 +97,7 @@ class ImportMoveTest {
         val picked = scratch("pattern.png")
         instrumentation.context.assets.open("pattern.png").use { input -> picked.outputStream().use { input.copyTo(it) } }
         val was = inode(picked)
+        Log.i("cutlass-import", "GROUP in the cache folder ${Os.stat(picked.path).st_gid}, the app's own ${Process.myUid()}")
 
         compose.runOnUiThread { model.importScratch(picked) }
         settle()
@@ -92,6 +108,7 @@ class ImportMoveTest {
         assertTrue("the project holds the very file that was written, not a second copy of it", kept != null)
         assertEquals("pattern.png", kept?.name)
         assertEquals("Resources", kept?.parentFile?.name)
+        assertCountedAsTheAppsOwn(kept!!)
 
         // A second item of the same name gets the next free name, as before.
         val again = scratch("pattern.png")
@@ -100,6 +117,7 @@ class ImportMoveTest {
         compose.runOnUiThread { model.importScratch(again, overlay = true) }
         settle()
         assertEquals("pattern 2.png", inProject(second)?.name)
+        assertCountedAsTheAppsOwn(inProject(second)!!)
         assertEquals("the first is untouched", was, inode(kept!!))
     }
 
@@ -171,6 +189,7 @@ class ImportMoveTest {
         val wrote = written().first - before.first
         Log.i("cutlass-import", "REPLACE with $size bytes wrote $wrote bytes")
         assertEquals("the clip plays the very file that was picked", "other.wav", inProject(was)?.name)
+        assertCountedAsTheAppsOwn(inProject(was)!!)
         assertTrue("the replace writes none of the file again ($wrote bytes)", wrote < size / 8)
         picked.parentFile?.deleteRecursively()
     }

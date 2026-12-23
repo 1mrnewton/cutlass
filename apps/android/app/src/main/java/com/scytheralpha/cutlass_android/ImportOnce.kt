@@ -1,5 +1,8 @@
 package com.scytheralpha.cutlass_android
 
+import android.os.Process
+import android.system.Os
+import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -59,13 +62,39 @@ internal fun <T> EditorInterface.movedIn(scratch: File, use: (String) -> T): T {
     }
 }
 
-/** Move `file` to `place`, which must be free. False, with `file` still there, when it could not be. */
-private fun moved(file: File, place: File): Boolean = try {
-    // No REPLACE_EXISTING: a place taken in between is not written over.
-    Files.move(file.toPath(), place.toPath())
-    true
-} catch (_: IOException) {
-    false
-} catch (_: SecurityException) {
-    false
+/**
+ * Move `file` to `place`, which must be free. False, with `file` still there, when it could not be.
+ *
+ * `own` then gives the file the app's own group. Android counts an app's
+ * storage by group: a file made in the cache folder gets the app's cache
+ * group and keeps it when it is moved, so every imported video went on
+ * showing as Cache in the phone's storage page for as long as its project
+ * was kept. A copy never had this, as it makes a new file in the project.
+ */
+internal fun moved(file: File, place: File, own: (File) -> Unit = ::ownGroup): Boolean {
+    try {
+        // No REPLACE_EXISTING: a place taken in between is not written over.
+        Files.move(file.toPath(), place.toPath())
+    } catch (_: IOException) {
+        return false
+    } catch (_: SecurityException) {
+        return false
+    }
+    own(place)
+    return true
+}
+
+/**
+ * Give `file` the group every file the app makes outside its cache folder
+ * has: the app's own, the same number as its user. The file is the app's,
+ * so Android allows it. Where it does not, the file stays where it was
+ * moved to and is still counted as cache, which loses nothing.
+ */
+private fun ownGroup(file: File) {
+    try {
+        Os.chown(file.path, -1, Process.myUid())
+    } catch (error: Exception) {
+        // ErrnoException on a phone; off a phone (the JVM tests) Android's calls are stubs.
+        runCatching { Log.w("cutlass-import", "${file.name} keeps the cache folder's group: $error") }
+    }
 }

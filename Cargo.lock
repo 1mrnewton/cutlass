@@ -986,6 +986,7 @@ dependencies = [
  "cutlass-pcm",
  "cutlass-picture",
  "cutlass-playback",
+ "cutlass-png",
  "cutlass-render",
  "cutlass-renderer-software",
  "cutlass-riff",

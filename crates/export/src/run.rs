@@ -70,6 +70,9 @@ pub struct ExportedFrame {
 /// One evaluated picture with its pixels, on its way to the encoder.
 struct Evaluated {
     frame: ExportedFrame,
+    /// The size of the pixels: the canvas's, or the output's for a picture
+    /// drawn larger than the canvas.
+    size: (u32, u32),
     rgba: Vec<u8>,
 }
 
@@ -975,8 +978,9 @@ where
         root: run.root,
         fonts: run.fonts,
         renderer: run.renderer,
+        output: Some(output),
     })?;
-    let ExportedFrame { width, height, .. } = evaluated.frame;
+    let (width, height) = evaluated.size;
     let bytes = if (width, height) == output {
         evaluated.rgba
     } else {
@@ -1047,6 +1051,31 @@ struct FrameInputs<'a, D> {
     root: Option<&'a Path>,
     fonts: &'a dyn Fonts,
     renderer: Option<&'a Renderer>,
+    /// The size the picture is written at, when it is not the canvas's.
+    output: Option<(u32, u32)>,
+}
+
+/// The size `renderer` draws a `canvas` sized picture at when it is written
+/// at `output`: that size when it is larger, so a clip with more pixels
+/// than the canvas, a title and a shape show them. A smaller one is drawn
+/// at the canvas's and averaged down, and so is one past what the GPU's
+/// textures hold.
+fn drawn_size(
+    renderer: Option<&Renderer>,
+    canvas: (u32, u32),
+    output: Option<(u32, u32)>,
+) -> (u32, u32) {
+    match (renderer, output) {
+        (Some(renderer), Some(output))
+            if output.0 > canvas.0
+                && output.1 > canvas.1
+                && output.0.max(output.1)
+                    <= renderer.device().limits().max_texture_dimension_2d =>
+        {
+            output
+        }
+        _ => canvas,
+    }
 }
 
 fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, ExportError> {
@@ -1060,13 +1089,18 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
         root,
         fonts,
         renderer,
+        output,
     } = input;
+    let width = u32::try_from(draft.canvas_config.width).map_err(|_| ExportError::Canvas)?;
+    let height = u32::try_from(draft.canvas_config.height).map_err(|_| ExportError::Canvas)?;
+    let size = drawn_size(renderer, (width, height), output);
+    clips.set_shown_scale(f64::from(size.0) / f64::from(width.max(1)));
     let snapshot = Snapshot::with_fonts(draft, fonts);
     let picture = match renderer {
         Some(renderer) => {
             let layers =
                 layers_in(&snapshot, time, device, media, clips, 0, root).map_err(map_eval)?;
-            drawn(renderer, &layers)?
+            drawn(renderer, &layers, size)?
         }
         None => frame_in(&snapshot, time, device, media, clips, 0, root).map_err(map_eval)?,
     };
@@ -1081,9 +1115,7 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
         )));
     }
     let picture = wait_export_frame::<D::Error>(time, ready_at, picture).map_err(map_eval)?;
-    let width = u32::try_from(draft.canvas_config.width).map_err(|_| ExportError::Canvas)?;
-    let height = u32::try_from(draft.canvas_config.height).map_err(|_| ExportError::Canvas)?;
-    if picture.extent.width != width || picture.extent.height != height {
+    if (picture.extent.width, picture.extent.height) != size {
         return Err(ExportError::Picture("canvas size".to_owned()));
     }
     Ok(Evaluated {
@@ -1092,6 +1124,7 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
             width,
             height,
         },
+        size,
         rgba: picture.rgba,
     })
 }
@@ -1118,6 +1151,7 @@ pub(crate) fn still_rgba<D: Device>(
         root,
         fonts,
         renderer,
+        output: None,
     })?;
     Ok((
         evaluated.frame.width,
@@ -1126,16 +1160,20 @@ pub(crate) fn still_rgba<D: Device>(
     ))
 }
 
-/// `layers` drawn on the GPU and read back.
-fn drawn(renderer: &Renderer, layers: &cutlass_eval::FrameLayers) -> Result<Frame, ExportError> {
-    let canvas = renderer
-        .canvas(layers.width, layers.height)
+/// `layers` drawn on the GPU at `size` and read back.
+fn drawn(
+    renderer: &Renderer,
+    layers: &cutlass_eval::FrameLayers,
+    size: (u32, u32),
+) -> Result<Frame, ExportError> {
+    let canvas = renderer.canvas(size.0, size.1).map_err(drawing)?;
+    renderer
+        .draw_frame_scaled(&canvas, layers)
         .map_err(drawing)?;
-    renderer.draw_frame(&canvas, layers).map_err(drawing)?;
     Ok(Frame {
         extent: Extent {
-            width: layers.width,
-            height: layers.height,
+            width: size.0,
+            height: size.1,
         },
         rgba: renderer.read(&canvas).map_err(drawing)?,
     })
@@ -1448,6 +1486,8 @@ pub(crate) fn stop<M: Mux>(mux: &mut M, error: ExportError) -> ExportError {
 
 #[cfg(test)]
 mod cuts;
+#[cfg(test)]
+mod larger;
 
 #[cfg(test)]
 mod tests {
@@ -3934,6 +3974,7 @@ mod tests {
             root: None,
             fonts: &cutlass_eval::NoFonts,
             renderer: None,
+            output: None,
         })
         .expect("bare");
         let mut clips = OpenClips::new();
@@ -3947,6 +3988,7 @@ mod tests {
             root: None,
             fonts: &SampleFace,
             renderer: None,
+            output: None,
         })
         .expect("drawn");
         assert!(bare.rgba.iter().all(|byte| *byte == 0));

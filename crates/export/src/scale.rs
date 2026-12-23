@@ -1,4 +1,5 @@
-//! An export's picture at a size other than the canvas's.
+//! An export's picture at a size other than the one it was drawn at: a
+//! smaller file's, or a larger one's when no GPU draws it that large.
 //!
 //! The rows are worked out side by side, as this ran on the thread that
 //! feeds the encoder and took most of an export at another size.

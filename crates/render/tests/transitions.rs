@@ -124,6 +124,58 @@ fn a_transition_matches_on_the_gpu_on_either_side_of_the_cut() {
 }
 
 #[test]
+fn a_graded_clip_in_a_transition_matches_on_the_gpu_and_keeps_its_grade_to_itself() {
+    let Some(renderer) = Renderer::for_test().expect("a GPU is required") else {
+        eprintln!("skipped: no GPU");
+        return;
+    };
+    let brightness = cutlass_effects::AdjustKey::Brightness.keyframe();
+    for kind in kinds() {
+        for graded in [0, 1] {
+            let mut draft = scene(kind);
+            let segment = &mut draft.tracks[0].segments[graded];
+            let start = segment.target.start;
+            cutlass_model::put_key(segment, brightness, start, -1.0);
+            for time in [CUT - 60_000, CUT + 60_000] {
+                let label = format!("{kind:?}, clip {graded} graded, at {time}");
+                let (gpu, cpu, layers) = both(&renderer, &draft, time);
+                assert_eq!(mixes(&layers), 1, "{label}: {:?}", layers.layers);
+                // The grade is a pass on its own side, never over the mix.
+                assert!(
+                    !layers
+                        .layers
+                        .iter()
+                        .any(|layer| matches!(layer.source, GpuSource::Colour { .. })),
+                    "{label}: {:?}",
+                    layers.layers
+                );
+                agree(&label, &gpu, &cpu);
+            }
+        }
+    }
+    // A dissolve is the same picture just before and just after the cut,
+    // where the clip that covers the time changes: nothing jumps there.
+    for graded in [0, 1] {
+        let mut draft = scene(TransitionKind::Dissolve);
+        let segment = &mut draft.tracks[0].segments[graded];
+        let start = segment.target.start;
+        cutlass_model::put_key(segment, brightness, start, -1.0);
+        let before = both(&renderer, &draft, CUT - 1).0;
+        let after = both(&renderer, &draft, CUT).0;
+        let step = before
+            .iter()
+            .zip(&after)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            step <= 3,
+            "clip {graded} graded: a step of {step} at the cut"
+        );
+    }
+}
+
+#[test]
 fn a_transition_between_compounds_matches_on_the_gpu() {
     let Some(renderer) = Renderer::for_test().expect("a GPU is required") else {
         eprintln!("skipped: no GPU");

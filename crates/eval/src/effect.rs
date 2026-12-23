@@ -53,9 +53,10 @@ pub(crate) struct StackLayer<'a> {
 
 /// How much of a clip's own work its picture already has. In a transition
 /// each side is cut by its own masks before the mix, so the clip's masks
-/// are not run over the mix again; and when a side has round corners or a
-/// border, each side has its colour work and selection by then too, as
-/// they run under the border.
+/// are not run over the mix again; and when a side has colour work, a
+/// selection, round corners or a border, each side has its colour work
+/// and selection by then too, as they are that clip's alone and run under
+/// the border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Done {
     Nothing,
@@ -1467,6 +1468,19 @@ fn clip_adjust(
         time,
     );
     (!colour.is_identity()).then_some(colour)
+}
+
+/// Whether the clip has colour work at `time` or a cut-out: the work of
+/// its own, besides its masks, that would otherwise run over a transition's
+/// mix.
+pub(crate) fn has_own_look(
+    draft: &Draft,
+    track_index: usize,
+    segment_index: usize,
+    time: Micros,
+) -> bool {
+    clip_adjust(draft, track_index, segment_index, time).is_some()
+        || clip_has_selection(draft, track_index, segment_index)
 }
 
 fn clip_masks(

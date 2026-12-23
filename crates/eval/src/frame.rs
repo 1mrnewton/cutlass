@@ -1060,12 +1060,19 @@ fn apply_transitions(
         };
         // Each side is cut by its own masks before the mix, each at its
         // own time, so a masked clip keeps its shape through the
-        // transition and its mask does not cut the other side. With round
-        // corners or a border on either, each has all its own work by
-        // then, so no colour work or cut-out runs over a border.
+        // transition and its mask does not cut the other side. When
+        // either has colour work or a cut-out of its own, each has all
+        // its own work by then: run over the mix, the covering clip's
+        // look would be painted on the other clip until the cut and the
+        // other clip's left out. The same with round corners or a border
+        // on either, so no colour work or cut-out runs over a border.
         let covering_edge = layers[index].edge(draft, time, extent);
         let partner_edge = prepared.edge(partner_track, partner_segment);
-        let done = if covering_edge.is_some() || partner_edge.is_some() {
+        let done = if covering_edge.is_some()
+            || partner_edge.is_some()
+            || crate::effect::has_own_look(draft, cover_track, cover_segment, time)
+            || crate::effect::has_own_look(draft, partner_track, partner_segment, partner_time)
+        {
             Done::All
         } else {
             Done::Masks

@@ -83,6 +83,9 @@ fn angle_line(row: &AngleRow<'_>, clock: Option<&Clock>) -> String {
         written(&angle.id),
         Value::from(angle.name.as_str())
     );
+    if row.turned_down {
+        line.push_str(" volume=0");
+    }
     let clips = &row.row.segments;
     let mut spans: Vec<String> = clips
         .iter()

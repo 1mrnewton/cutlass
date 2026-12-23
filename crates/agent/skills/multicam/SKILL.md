@@ -16,7 +16,7 @@ Line the clips up with sync.start and sync.poll, make them one multi-camera clip
 6. Write the whole list in one request, so one undo takes it all back. The first cut, at the clip's own start, sets the first angle. replace true starts over from any cut of the clip, so to change the edit send the whole new list again.
    {"op":"cut_angles","segment_id":"cam-1","cuts":[{"at":0,"angle":"angle-1"},{"at":2000000,"angle":"angle-2"},{"at":4000000,"angle":"angle-1"}],"replace":true}
 7. Check it. draft.query "track <id>" lists the cuts as id@start+length[angle=id]. player.look a little before and a little after each cut. Move one cut with roll_cut, take one out with join_cuts, and change what one shows with set_angle.
-8. Choose the sound. One angle is heard under every cut: a recorder if there is one, else the clearest camera. follow true hears the angle each cut shows instead, which jumps in tone from one camera to the next, so use it only when asked.
+8. Choose the sound. One angle is heard under every cut: a recorder if there is one, else the clearest camera. follow true hears the angle each cut shows instead, which jumps in tone from one camera to the next, so use it only when asked. A camera marked volume=0 was muted; choosing it turns it back up.
    {"op":"set_multicam_sound","segment_id":"cam-1","angle":"angle-3","follow":false}
 9. Leave it as a multi-camera clip, so the user can still switch angles. Only when they ask for plain clips, flatten it; it looks and sounds the same.
    {"op":"flatten_multicam","segment_id":"cam-1","sound_track_id":"kept-sound","prefix":"flat"}

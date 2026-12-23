@@ -919,6 +919,10 @@ pub fn create_multicam(draft: &mut Draft, new: &NewMulticam<'_>) -> Result<(), E
         }
         None => longest(&multicam, &inside).ok_or(MulticamError::NoPicture)?,
     };
+    // Only for a sound that was asked for: one picked here is left as it is.
+    if new.sound.is_some() || new.follow {
+        turn_up(&multicam, &mut inside);
+    }
     multicam.mute_unheard(&mut inside);
     let mut material = MaterialDraft::compound(new.material_id.clone(), MULTICAM_NAME, inside);
     if let Some(inside) = material.draft.as_deref_mut() {
@@ -1560,8 +1564,41 @@ fn change(
     }
 }
 
+/// Turn the angles `multicam` is asked to sound back up where all of their
+/// sound is at volume 0, as muting the videos of a sync leaves it: the one
+/// kept, or with `follow` each one with a picture.
+fn turn_up(multicam: &Multicam, inside: &mut Draft) {
+    let heard: Vec<TrackId> = if multicam.follow {
+        let angles = multicam.rows_played(inside).into_iter();
+        angles
+            .filter(|angle| angle.picture && angle.turned_down)
+            .map(|angle| angle.row.id.clone())
+            .collect()
+    } else {
+        multicam
+            .kept_sound(inside)
+            .filter(|angle| multicam.turned_down(inside, &angle.id))
+            .map(|angle| angle.track.clone())
+            .into_iter()
+            .collect()
+    };
+    let rows = inside.tracks.iter_mut();
+    for clip in rows
+        .filter(|row| heard.contains(&row.id))
+        .flat_map(|row| &mut row.segments)
+    {
+        clip.common_keyframes.retain(|group| !is_volume(group));
+        clip.volume = if clip.last_nonzero_volume > 0.0 {
+            clip.last_nonzero_volume
+        } else {
+            1.0
+        };
+    }
+}
+
 /// Hear `angle` under every cut of the clip `segment_id`, or with `follow`
 /// the sound of the angle each cut shows. `None` keeps the angle there is.
+/// One that is then heard and was turned down to nothing is turned back up.
 pub fn set_multicam_sound(
     draft: &mut Draft,
     segment_id: &SegmentId,
@@ -1575,11 +1612,12 @@ pub fn set_multicam_sound(
         ensure_sounds(multicam, inside, angle)?;
     }
     let ids = copies_of(draft, material)?;
-    change(draft, &ids, |multicam, _| {
+    change(draft, &ids, |multicam, inside| {
         if let Some(angle) = angle {
             multicam.sound = Some(angle.to_owned());
         }
         multicam.follow = follow;
+        turn_up(multicam, inside);
     });
     Ok(())
 }

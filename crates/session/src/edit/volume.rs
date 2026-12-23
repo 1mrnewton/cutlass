@@ -4,14 +4,19 @@ use super::locate;
 use super::{EditError, ensure_unlocked};
 
 /// Set the segment gain. Mute and solo are track bits, not this number. A
-/// negative gain, or one that is not finite, is refused.
+/// negative gain, or one that is not finite, is refused. Silenced, the clip
+/// keeps what it was at, to be turned back up to.
 pub fn set_volume(draft: &mut Draft, segment_id: &SegmentId, volume: f64) -> Result<(), EditError> {
     if !volume.is_finite() || volume < 0.0 {
         return Err(EditError::Volume);
     }
     let (track_index, segment_index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track_index].attribute)?;
-    draft.tracks[track_index].segments[segment_index].volume = volume;
+    let segment = &mut draft.tracks[track_index].segments[segment_index];
+    if volume == 0.0 && segment.volume > 0.0 {
+        segment.last_nonzero_volume = segment.volume;
+    }
+    segment.volume = volume;
     Ok(())
 }
 

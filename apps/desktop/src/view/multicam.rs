@@ -266,6 +266,7 @@ fn sound(shell: &mut Shell, ui: &mut Ui, view: &MulticamView) {
         send(shell, |shell| shell.set_multicam_sound(None, follow));
     }
     if view.follow {
+        turned_down(shell, ui, view);
         return;
     }
     let mut picked = None;
@@ -281,12 +282,34 @@ fn sound(shell: &mut Shell, ui: &mut Ui, view: &MulticamView) {
     if let Some(angle) = picked {
         send(shell, |shell| shell.set_multicam_sound(Some(&angle), false));
     }
+    turned_down(shell, ui, view);
     let heard = sounding
         .iter()
         .find(|angle| Some(&angle.id) == view.sound.as_ref());
     if let Some(missing) = heard.and_then(|angle| angle.missing.as_ref()) {
         missing_line(ui, &format!("Silent {} of this cut", missing.when()));
     }
+}
+
+/// Which of the angles chosen to be heard are at volume 0, and the way to
+/// hear them.
+fn turned_down(shell: &mut Shell, ui: &mut Ui, view: &MulticamView) {
+    let quiet = view.heard_at_nothing();
+    let (Some(first), more) = (quiet.first(), quiet.len().saturating_sub(1)) else {
+        return;
+    };
+    let line = match more {
+        0 => format!("{first} is at volume 0, so it is not heard"),
+        more => format!("{first} and {more} more are at volume 0, so they are not heard"),
+    };
+    missing_line(ui, &line);
+    let button = ui::Button::new("Turn up")
+        .text_size(12.0)
+        .tip("Give them the volume they had before");
+    if ui.add(button).clicked() {
+        send(shell, |shell| shell.set_multicam_sound(None, view.follow));
+    }
+    ui.add_space(ROW_GAP);
 }
 
 /// One angle: its name to type over, its file, and how it was lined up.
@@ -705,6 +728,32 @@ mod tests {
         harness.run_steps(3);
         assert!(harness.state().0.multicam().is_none());
         keep(&mut harness, "multicam-flat");
+    }
+
+    #[test]
+    fn the_panel_says_the_angle_heard_is_at_volume_0_and_turns_it_up() {
+        let temp = Temp::new();
+        cameras(&temp.path);
+        let mut desktop = opened(&temp, &["wide", "close"]);
+        for id in ["wide", "close"] {
+            desktop
+                .apply(cutlass_session::Request::SetVolume {
+                    segment_id: id.into(),
+                    volume: 0.0,
+                })
+                .unwrap();
+        }
+        desktop.start_multicam().unwrap();
+        land_job(&mut desktop);
+        desktop.set_notice("");
+        let mut harness = window(desktop, Vec2::new(1280.0, 1200.0));
+        keep(&mut harness, "multicam-turned-down");
+        let line = "Camera 1 is at volume 0, so it is not heard";
+        assert!(text_pos(harness.output(), line).is_some());
+        harness.get_by_label("Turn up").click();
+        harness.run_steps(3);
+        assert!(text_pos(harness.output(), line).is_none());
+        assert!(angles(&harness).heard_at_nothing().is_empty());
     }
 
     #[test]

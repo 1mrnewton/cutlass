@@ -1185,3 +1185,61 @@ fn an_edit_inside_that_keeps_every_angle_says_nothing() {
     );
     assert_eq!(said, "");
 }
+
+#[test]
+fn a_camera_muted_by_a_sync_is_heard_again_when_it_is_chosen() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &["wide", "close", "mic"]);
+    desktop.start_sync(true).unwrap();
+    land_job(&mut desktop);
+    assert!(desktop.notice().contains("muted"), "{}", desktop.notice());
+    desktop.start_multicam().unwrap();
+    land_job(&mut desktop);
+    let quiet = |desktop: &Shell| -> Vec<bool> {
+        let view = view(desktop);
+        view.angles.iter().map(|angle| angle.turned_down).collect()
+    };
+    assert_eq!(quiet(&desktop), [true, true, false]);
+    assert_eq!(view(&desktop).sound.as_deref(), Some("angle-3"));
+    assert!(view(&desktop).heard_at_nothing().is_empty());
+    let made = desktop.draft().unwrap().clone();
+    one_step(&mut desktop, |desktop| {
+        desktop.set_multicam_sound(None, true).unwrap();
+        assert_eq!(
+            desktop.notice(),
+            "Turned Camera 1 and Camera 2 back up, as they were muted"
+        );
+    });
+    assert_eq!(quiet(&desktop), [false; 3]);
+    desktop.undo().unwrap();
+    assert!(desktop.draft().unwrap() == &made);
+    desktop.set_multicam_sound(Some("angle-1"), false).unwrap();
+    assert_eq!(desktop.notice(), "Turned Camera 1 back up, as it was muted");
+    // Heard, not only marked: the clip is as loud as a recording.
+    let id = desktop.selected().unwrap().clone();
+    assert!(desktop.clip_loudness_now(&id).unwrap() > -60.0);
+}
+
+#[test]
+fn cameras_all_at_volume_0_are_said_to_be_silent_and_can_be_turned_up() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &["wide", "close"]);
+    for id in ["wide", "close"] {
+        desktop
+            .apply(Request::SetVolume {
+                segment_id: id.into(),
+                volume: 0.0,
+            })
+            .unwrap();
+    }
+    desktop.start_multicam().unwrap();
+    land_job(&mut desktop);
+    let heard = "Camera 1 is the one heard, and its volume is 0, so nothing is";
+    assert!(desktop.notice().contains(heard), "{}", desktop.notice());
+    assert_eq!(view(&desktop).heard_at_nothing(), ["Camera 1"]);
+    // Asking for the same angle again is not nothing to do.
+    desktop.set_multicam_sound(None, false).unwrap();
+    assert!(view(&desktop).heard_at_nothing().is_empty());
+}

@@ -356,6 +356,30 @@ fn the_query_lists_the_angles_and_what_each_cut_shows() {
     assert!(!cut.contains("/media/"), "{cut}");
     assert!(cut.len() < 1_500, "{} letters: {cut}", cut.len());
 
+    // A camera muted for a recorder is marked, and turned up when asked for.
+    let muted = |registry: &mut TestRegistry| {
+        let cut = call(registry, "draft.query", "segment cut-2").unwrap();
+        cut.contains("has=picture+sound volume=0 plays=0")
+    };
+    assert!(!muted(&mut registry));
+    let track = |registry: &TestRegistry| {
+        let draft = registry.draft.session().draft();
+        let inside = draft.materials.drafts[0].draft.clone().unwrap();
+        let mut rows = inside.tracks.iter();
+        let row = rows.position(|row| row.name == "Camera 1").unwrap();
+        (inside, row)
+    };
+    let (mut inside, row) = track(&registry);
+    inside.tracks[row].segments[0].volume = 0.0;
+    let input = serde_json::json!({ "expected_revision": registry.draft.session().revision(),
+        "requests": [{"op":"set_inside","material_id":"cam-draft","inside":inside}] });
+    call(&mut registry, "draft.apply", &input.to_string()).unwrap();
+    assert!(muted(&mut registry));
+    let input = serde_json::json!({ "expected_revision": registry.draft.session().revision(),
+        "requests": [{"op":"set_multicam_sound","segment_id":"cam","angle":"angle-1"}] });
+    call(&mut registry, "draft.apply", &input.to_string()).unwrap();
+    assert!(!muted(&mut registry));
+
     // Sped up, the times are the timeline's; in reverse they are inside.
     let input = serde_json::json!({ "expected_revision": registry.draft.session().revision(),
         "requests": [

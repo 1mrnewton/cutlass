@@ -48,6 +48,8 @@ pub struct AngleView {
     pub picture: bool,
     /// It can be heard.
     pub sounds: bool,
+    /// It has sound, all of it at volume 0.
+    pub turned_down: bool,
     /// How it was lined up, in words.
     pub how: String,
     /// Its place is a guess, to be checked.
@@ -187,6 +189,23 @@ impl MulticamView {
     pub fn pictures(&self) -> impl Iterator<Item = &AngleView> {
         self.angles.iter().filter(|angle| angle.picture)
     }
+
+    /// The angles that are chosen to be heard and are at volume 0, by name.
+    #[must_use]
+    pub fn heard_at_nothing(&self) -> Vec<&str> {
+        self.angles
+            .iter()
+            .filter(|angle| angle.turned_down)
+            .filter(|angle| {
+                if self.follow {
+                    angle.picture
+                } else {
+                    self.sound.as_ref() == Some(&angle.id)
+                }
+            })
+            .map(|angle| angle.name.as_str())
+            .collect()
+    }
 }
 
 /// The multi-camera material and inside `segment` plays.
@@ -273,6 +292,7 @@ fn angle_view(
         file,
         picture: multicam.has_picture(inside, &angle.id),
         sounds: multicam.has_sound(inside, &angle.id),
+        turned_down: multicam.turned_down(inside, &angle.id),
         how,
         guess,
         starts: first.map_or(Micros(0), |clip| clip.target.start),
@@ -679,6 +699,15 @@ impl Shell {
                 ));
             }
         }
+        if let Some(view) = &view
+            && let quiet = view.heard_at_nothing()
+            && !quiet.is_empty()
+        {
+            said.push_str(&format!(
+                "; {} is the one heard, and its volume is 0, so nothing is",
+                list(&quiet)
+            ));
+        }
         let heard = view.as_ref().and_then(|view| {
             let mut angles = view.angles.iter();
             angles.find(|angle| Some(&angle.id) == view.sound.as_ref())
@@ -915,24 +944,44 @@ impl Shell {
     }
 
     /// Hear `angle` under every cut of the picked clip, or with `follow`
-    /// the angle each cut shows. `None` keeps the angle there is.
+    /// the angle each cut shows. `None` keeps the angle there is. A camera
+    /// that was muted, as Sync can do, is turned back up, and that is said.
     pub fn set_multicam_sound(
         &mut self,
         angle: Option<&str>,
         follow: bool,
     ) -> Result<(), ShellError> {
         let view = self.picked_multicam()?;
-        if view.follow == follow && angle.is_none_or(|angle| view.sound.as_deref() == Some(angle)) {
+        if view.follow == follow
+            && angle.is_none_or(|angle| view.sound.as_deref() == Some(angle))
+            && view.heard_at_nothing().is_empty()
+        {
             return Ok(());
         }
         if let Some(angle) = angle {
             self.ensure_heard(&view.segment_id, angle)?;
         }
         self.apply(Request::SetMulticamSound {
-            segment_id: view.segment_id,
+            segment_id: view.segment_id.clone(),
             angle: angle.map(str::to_owned),
             follow,
-        })
+        })?;
+        let now = self.multicam();
+        let up: Vec<&str> = view
+            .angles
+            .iter()
+            .zip(now.iter().flat_map(|now| &now.angles))
+            .filter(|(was, now)| was.turned_down && !now.turned_down)
+            .map(|(was, _)| was.name.as_str())
+            .collect();
+        if !up.is_empty() {
+            self.set_notice(format!(
+                "Turned {} back up, as {} muted",
+                list(&up),
+                if up.len() == 1 { "it was" } else { "they were" }
+            ));
+        }
+        Ok(())
     }
 
     /// Make the picked multi-camera clip, with every cut it touches, plain

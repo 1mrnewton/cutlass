@@ -1565,6 +1565,67 @@ fn the_sound_choice_is_kept_with_the_mute_marks_inside() {
 }
 
 #[test]
+fn a_camera_muted_for_a_recorder_is_turned_back_up_when_it_is_asked_for() {
+    let muted = || {
+        let mut bench = Bench::new(footage(true));
+        for id in ["one", "two"] {
+            bench.given(Request::SetVolume {
+                segment_id: id.into(),
+                volume: 0.4,
+            });
+            bench.given(Request::SetVolume {
+                segment_id: id.into(),
+                volume: 0.0,
+            });
+        }
+        // Keyed down to nothing is as silent, and keyed up is not.
+        let keyed = |id: &str, points: &[(i64, f64)]| Request::SetKeyframes {
+            segment_id: id.into(),
+            keyframes: vec![volume_group(points)],
+        };
+        bench.given(keyed("two", &[(0, 0.0), (S, 0.0)]));
+        bench.given(keyed("three", &[(0, 0.0), (S, 0.7)]));
+        bench
+    };
+    let volume = |bench: &Bench, id: &str| {
+        let row = &bench.cams().angle(id).unwrap().track;
+        let mut rows = bench.inside().tracks.iter();
+        let clip = &rows.find(|r| r.id == *row).unwrap().segments[0];
+        (clip.volume, volume_points(clip).len())
+    };
+    let made = |sound: Option<&str>, follow: bool| {
+        let mut bench = muted();
+        bench.apply(Request::CreateMulticam {
+            segment_id: "cam".into(),
+            material_id: "cams".into(),
+            angles: all(),
+            angle: None,
+            sound: sound.map(str::to_owned),
+            follow,
+        });
+        bench
+    };
+    // Nothing is turned up by itself, or for the recorder.
+    let mut bench = made(None, false);
+    assert_eq!(bench.cams().sound.as_deref(), Some("t"));
+    let quiet = |bench: &Bench| {
+        let cams = bench.cams();
+        ["a", "b", "c", "t"].map(|id| cams.turned_down(bench.inside(), id))
+    };
+    assert_eq!(quiet(&bench), [true, true, false, false]);
+    bench.apply(sound(Some("a"), false));
+    assert_eq!(quiet(&bench), [false, true, false, false]);
+    assert!((volume(&bench, "a").0 - 0.4).abs() < 1e-9);
+    bench.apply(sound(None, true));
+    assert_eq!(quiet(&bench), [false; 4]);
+    assert_eq!(volume(&bench, "b").1, 0);
+    assert_eq!(volume(&bench, "c").1, 2, "one that sounds is left alone");
+    // Asked for when the clip is made.
+    assert_eq!(quiet(&made(Some("b"), false)), [true, false, false, false]);
+    assert_eq!(quiet(&made(None, true)), [false; 4]);
+}
+
+#[test]
 fn an_angle_is_renamed_for_every_cut() {
     let mut bench = filmed();
     bench.apply(rename("b", "  Close   up "));

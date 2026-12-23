@@ -22,6 +22,7 @@ use serde_json::{Map, Value};
 use crate::draft::Draft;
 use crate::enums::{TrackAttribute, TrackType};
 use crate::id::TrackId;
+use crate::keyframe::VOLUME_KEY;
 use crate::materials::{MaterialDraft, MaterialRef};
 use crate::segment::Segment;
 use crate::time::TimeRange;
@@ -197,6 +198,33 @@ fn sound_on(inside: &Draft, row: &Track) -> Sound {
         .unwrap_or(Sound::None)
 }
 
+/// Whether `clip` plays at no volume all through. Volume keys play in place
+/// of the stored volume.
+fn at_no_volume(clip: &Segment) -> bool {
+    let mut keys = clip
+        .common_keyframes
+        .iter()
+        .filter(|group| matches!(group.property_type.as_str(), VOLUME_KEY | "volume"))
+        .flat_map(|group| &group.keyframe_list)
+        .filter_map(|key| key.values.first())
+        .peekable();
+    if keys.peek().is_some() {
+        keys.all(|volume| *volume <= 0.0)
+    } else {
+        clip.volume <= 0.0
+    }
+}
+
+/// Whether `row` has sound, and every clip of it is turned down to nothing.
+fn turned_down(inside: &Draft, row: &Track) -> bool {
+    sound_on(inside, row) != Sound::None
+        && row
+            .segments
+            .iter()
+            .filter(|clip| clip.visible)
+            .all(at_no_volume)
+}
+
 /// Whether `row` is one an angle's pictures sit on, with some on it.
 fn pictured(row: &Track) -> bool {
     matches!(row.kind, TrackType::Video | TrackType::Mixed) && !row.segments.is_empty()
@@ -212,6 +240,9 @@ pub struct AngleRow<'a> {
     pub picture: bool,
     /// It has sound, or a movie not known to have none.
     pub sound: bool,
+    /// It has sound, and all of it is at volume 0, as muting the videos of a
+    /// sync leaves it.
+    pub turned_down: bool,
 }
 
 impl Multicam {
@@ -224,6 +255,7 @@ impl Multicam {
                 row,
                 picture: pictured(row),
                 sound: sound_on(inside, row) != Sound::None,
+                turned_down: turned_down(inside, row),
             })
             .collect()
     }
@@ -274,6 +306,14 @@ impl Multicam {
     pub fn surely_sounds(&self, inside: &Draft, id: &str) -> bool {
         self.row(inside, id)
             .is_some_and(|row| sound_on(inside, row) == Sound::Known)
+    }
+
+    /// Whether the angle `id` has sound that is all at volume 0, so hearing
+    /// it is hearing nothing.
+    #[must_use]
+    pub fn turned_down(&self, inside: &Draft, id: &str) -> bool {
+        self.row(inside, id)
+            .is_some_and(|row| turned_down(inside, row))
     }
 
     /// The stretches of `within`, a time inside the clip, that the angle `id`

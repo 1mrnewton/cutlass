@@ -6,6 +6,7 @@
 //! file's animations it plays, and its shadow. Each change is one request
 //! and one undo step.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use cutlass_eval::{ModelClip, ModelMotion};
@@ -16,6 +17,9 @@ use super::{Shell, ShellError, Unmade};
 
 /// How many models a message names before it counts the rest.
 const NAMED: usize = 3;
+
+/// Why a file that is not there is not shown.
+const MISSING: &str = "the file is missing";
 
 /// The models `clips` of `draft` by their files' names, each once: the
 /// first few and a count of the rest.
@@ -47,7 +51,58 @@ fn are(clips: &[ModelClip]) -> String {
     }
 }
 
+/// The 3D models a job draws ahead for the preview to play, each by its name
+/// and its file, which is `None` when there is none.
+pub(super) struct DrawnAhead(Vec<(String, Option<PathBuf>)>);
+
+impl DrawnAhead {
+    /// Read each model that nobody has read yet, before anything is drawn.
+    /// What is drawn ahead is kept by the project alone, so one drawn without
+    /// a model would go on playing once its file is put right.
+    pub(super) fn read(&self) -> Result<(), ShellError> {
+        self.each(|file| cutlass_eval::read_model_motions(file).err())
+    }
+
+    /// Whether all of them are still there once it is drawn.
+    pub(super) fn check(&self) -> Result<(), ShellError> {
+        self.each(cutlass_eval::model_problem)
+    }
+
+    fn each(&self, problem: impl Fn(&std::path::Path) -> Option<String>) -> Result<(), ShellError> {
+        for (name, file) in &self.0 {
+            let found = match file {
+                Some(file) => problem(file),
+                None => Some(MISSING.to_owned()),
+            };
+            if let Some(found) = found {
+                return Err(ShellError::Unavailable(format!(
+                    "{name} cannot be shown: {found}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Shell {
+    /// The 3D models a job that draws `range` of `draft` ahead needs.
+    /// Refused when there is no GPU to draw them on.
+    pub(super) fn models_ahead(
+        &self,
+        draft: &Draft,
+        range: &TimeRange,
+    ) -> Result<DrawnAhead, ShellError> {
+        self.refuse_undrawn_models(draft, &[range])?;
+        let mut models: Vec<(String, Option<PathBuf>)> = Vec::new();
+        for clip in cutlass_eval::model_clips(draft, range) {
+            let model = (clip.name(), self.media_file(Some(&clip.path)));
+            if !models.contains(&model) {
+                models.push(model);
+            }
+        }
+        Ok(DrawnAhead(models))
+    }
+
     /// The picture of `draft`, which shows a 3D model, at the start of `at`:
     /// premultiplied RGBA, as the CPU's pictures are.
     pub(super) fn drawn_with_models(
@@ -127,7 +182,7 @@ impl Shell {
     fn why_undrawn(&self, clip: &ModelClip) -> Option<String> {
         match self.media_file(Some(&clip.path)) {
             Some(file) => cutlass_eval::model_problem(&file),
-            None => Some("the file is missing".to_owned()),
+            None => Some(MISSING.to_owned()),
         }
     }
 
@@ -235,7 +290,7 @@ impl Shell {
         let stored = cutlass_eval::model_path(draft, self.selected()?)?;
         match self.media_file(Some(&stored)) {
             Some(file) => cutlass_eval::model_problem(&file),
-            None => Some("the file is missing".to_owned()),
+            None => Some(MISSING.to_owned()),
         }
     }
 
@@ -708,5 +763,59 @@ pub(super) mod tests {
         desktop.auto_adjust().unwrap();
         desktop.toggle_color_correction().unwrap();
         assert!(desktop.inspection().unwrap().correction.is_some());
+    }
+
+    /// What is drawn ahead is found again by the project alone, so one drawn
+    /// without its model would play on when the file is back.
+    #[test]
+    fn nothing_is_drawn_ahead_without_its_model() {
+        let Some(state) = window_gpu() else { return };
+        type Ahead = fn(&mut Shell) -> Result<(), crate::shell::ShellError>;
+        let render: Ahead = |desktop| desktop.render_selected(false);
+        let whole: Ahead = Shell::precompile_selected;
+        for (ahead, done) in [(render, "Rendered"), (whole, "Pre-processed")] {
+            let temp = Temp::new();
+            let renders = temp.path.join("renders");
+            let file = temp.path.join("car.glb");
+            let mut desktop = open(&temp);
+            desktop.set_renders_folder(renders.clone());
+            desktop.attach_gpu(&state);
+            boxed(&mut desktop);
+            let kept = || std::fs::read_dir(&renders).map_or(0, Iterator::count);
+            for (bytes, why) in [
+                (None, "car.glb cannot be shown: the file is missing"),
+                (
+                    Some(b"not a model"),
+                    "car.glb cannot be shown: this is not a GLB file",
+                ),
+            ] {
+                match bytes {
+                    None => std::fs::remove_file(&file).unwrap(),
+                    Some(bytes) => std::fs::write(&file, bytes).unwrap(),
+                }
+                ahead(&mut desktop).unwrap();
+                land_job(&mut desktop);
+                assert!(desktop.notice().contains(why), "{}", desktop.notice());
+                assert_eq!(kept(), 0);
+            }
+            std::fs::write(&file, triangle().bytes()).unwrap();
+            ahead(&mut desktop).unwrap();
+            land_job(&mut desktop);
+            assert_eq!(desktop.notice(), done);
+            assert_eq!(kept(), 1);
+        }
+    }
+
+    /// A file that goes while the frames are drawn.
+    #[test]
+    fn what_was_drawn_as_its_model_went_is_not_kept() {
+        let temp = Temp::new();
+        let file = temp.path.join("car.glb");
+        std::fs::write(&file, triangle().bytes()).unwrap();
+        let models = super::DrawnAhead(vec![("car.glb".to_owned(), Some(file.clone()))]);
+        models.read().unwrap();
+        models.check().unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(models.check().is_err() && models.read().is_err());
     }
 }

@@ -138,6 +138,7 @@ impl Shell {
             prores: cutlass_export::ProresProfile::Standard,
         };
         cutlass_export::validate(&request).map_err(export_failure)?;
+        let models = self.models_ahead(&inside, &request.range)?;
         std::fs::create_dir_all(&folder).map_err(|error| ShellError::Io(error.to_string()))?;
         let root = self.path.clone();
         let readers = self.readers.clone();
@@ -165,10 +166,15 @@ impl Shell {
                 renderer: renderer.as_ref(),
                 encoders: &encoders,
             };
-            let written =
-                cutlass_export::write_animation(&sources, &request, false, &path, &mut report);
+            let written = models.read().and_then(|()| {
+                cutlass_export::write_animation(&sources, &request, false, &path, &mut report)
+                    .map_err(export_failure)?;
+                models
+                    .check()
+                    .inspect_err(|_| super::render::drop_file(&path))
+            });
             Box::new(move |shell: &mut Shell| {
-                written.map_err(export_failure)?;
+                written?;
                 shell.precompiled.forget();
                 shell.set_notice("Pre-processed".to_owned());
                 Ok(())

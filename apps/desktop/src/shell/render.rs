@@ -97,6 +97,13 @@ fn rendered(
     }
 }
 
+/// Take away a file drawn ahead that is not to be played.
+pub(super) fn drop_file(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path) {
+        cutlass_logger::warn!("{} was not removed: {error}", path.display());
+    }
+}
+
 impl Shell {
     /// The key of the project as the window shows it now.
     fn render_key_now(&self) -> Option<u64> {
@@ -194,6 +201,7 @@ impl Shell {
         if let Err(error) = self.encoders.open(&params) {
             return Err(ShellError::CodecDeclined(error.to_string()));
         }
+        let models = self.models_ahead(&draft, &range)?;
         std::fs::create_dir_all(&self.renders.folder)
             .map_err(|error| ShellError::Io(error.to_string()))?;
         let root = self.path.clone();
@@ -221,9 +229,13 @@ impl Shell {
                 renderer: renderer.as_ref(),
                 encoders: &encoders,
             };
-            let written = cutlass_export::write_movie(&sources, &request, &path, &mut report);
+            let written = models.read().and_then(|()| {
+                cutlass_export::write_movie(&sources, &request, &path, &mut report)
+                    .map_err(export_failure)?;
+                models.check().inspect_err(|_| drop_file(&path))
+            });
             Box::new(move |shell: &mut Shell| {
-                written.map_err(export_failure)?;
+                written?;
                 shell.keep_render(rendered(&draft, &path, key, range, side));
                 shell.set_notice("Rendered".to_owned());
                 Ok(())

@@ -24,6 +24,7 @@ struct TemplateMakeCover: View {
 
     var body: some View {
         TemplateMakeScreen(model: model, name: name, close: close, saved: saved)
+            .onDisappear { model.pause() }
             .onChange(of: scenePhase) { _, phase in
                 // iOS refuses GPU work in the background: let the layer go.
                 if phase == .background {

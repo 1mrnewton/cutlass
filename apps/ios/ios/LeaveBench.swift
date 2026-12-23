@@ -8,8 +8,9 @@ import UIKit
 /// project, plays it and prints `BENCH leave now`. Bring another app to the
 /// front then, and this one back some seconds later (`simctl launch` does
 /// both). The playhead must stand still from the moment the app is in the
-/// background, and play must not be on when it is back. It prints what it
-/// saw, then `BENCH leave PASS` or `FAIL`, and quits.
+/// background, and play must not be on when it is back. The screen must be
+/// kept on while it plays, and not once it is paused or has reached the
+/// end. It prints what it saw, then `BENCH leave PASS` or `FAIL`, and quits.
 @MainActor
 enum LeaveBench {
     nonisolated static let project: String? = {
@@ -32,6 +33,7 @@ enum LeaveBench {
         model.play()
         try? await Task.sleep(for: .seconds(1))
         let played = model.isPlaying && model.playheadUs > 0
+        let lit = kept
         // Keep running there for a while, so a play that goes on is seen.
         let task = UIApplication.shared.beginBackgroundTask()
         print("BENCH leave now: playing \(played)")
@@ -44,6 +46,7 @@ enum LeaveBench {
         try? await Task.sleep(for: .seconds(1))
         let moved = model.playheadUs - left
         let back = model.isPlaying
+        let idle = kept
         print(
             "BENCH leave: in the background playing \(away) at \(left / 1000) ms, "
                 + "back playing \(back), moved \(moved / 1000) ms")
@@ -53,11 +56,25 @@ enum LeaveBench {
         let again = model.isPlaying && model.playheadUs > left
         model.pause()
         print("BENCH leave: plays again \(again)")
-        let passed = played && !away && !back && moved == 0 && again
+        // The last half second, to its end.
+        let paused = kept
+        model.seek(max(model.durationUs - 500_000, 0))
+        model.play()
+        try? await Task.sleep(for: .milliseconds(200))
+        let near = kept
+        try? await Task.sleep(for: .seconds(2))
+        let ended = !model.isPlaying
+        print(
+            "BENCH leave: screen kept on playing \(lit) and \(near), paused \(paused), "
+                + "back \(idle), at the end \(kept), ended \(ended)")
+        let screen = lit && near && !paused && !idle && !kept && ended
+        let passed = played && !away && !back && moved == 0 && again && screen
         print(passed ? "BENCH leave PASS" : "BENCH leave FAIL")
         print("BENCH DONE")
         exit(passed ? 0 : 1)
     }
+
+    private static var kept: Bool { UIApplication.shared.isIdleTimerDisabled }
 
     private static func reach(_ state: UIApplication.State) async {
         while UIApplication.shared.applicationState != state {

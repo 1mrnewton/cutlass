@@ -485,10 +485,14 @@ final class EditorModel {
     /// iOS lets it go when another app or a video preview takes the sound,
     /// and Rust starts its stopped output again on play. Play pauses when
     /// the sound is taken away: see `SoundWatch`.
+    ///
+    /// The screen stays on meanwhile. iOS does that for its own video
+    /// player only, and a project watched with no touch would dim and lock.
     func play() {
         guard let editor, durationUs > 0 else { return }
         stopCoast()
         isPlaying = true
+        StayAwake.keep(playJob, true)
         soundWatch = SoundWatch { [weak self] in self?.pause() }
         playback = Task.detached(priority: .userInitiated) { [weak self] in
             try? AVAudioSession.sharedInstance().setActive(true)
@@ -565,7 +569,12 @@ final class EditorModel {
         soundWatch?.end()
         soundWatch = nil
         isPlaying = false
+        StayAwake.keep(playJob, false)
     }
+
+    /// Play's name in `StayAwake`, of this project's own: a template's page
+    /// can play over an editor that stops.
+    private var playJob: String { "play \(ObjectIdentifier(self))" }
 
     // MARK: Export
 

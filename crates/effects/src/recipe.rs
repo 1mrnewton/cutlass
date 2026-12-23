@@ -2441,6 +2441,10 @@ impl Recipe {
             let range_ok = numbers.iter().all(|value| value.is_finite())
                 && control.min <= control.default
                 && control.default <= control.max;
+            // Before anything is held inside the range: that needs one.
+            if !range_ok {
+                return refuse();
+            }
             let name_ok = !control.name.trim().is_empty() && control.name.chars().count() <= 32;
             // A colour is a whole number from black to white, and only
             // ever set: scaled, it would be another colour.
@@ -2468,7 +2472,6 @@ impl Recipe {
                 || !reverse_ok
                 || !unset_ok
                 || repeated
-                || !range_ok
                 || !name_ok
                 || !colour_ok
                 || (control.speed && control.min <= 0.0)
@@ -4084,6 +4087,20 @@ mod tests {
                 assert!(changes, "{} {} does nothing", recipe.id, control.id);
             }
         }
+    }
+
+    #[test]
+    fn a_control_whose_range_is_backwards_is_refused() {
+        let with = |min: f32, max: f32| {
+            read(&format!(
+                r#"{{"version":7,"id":"a","name":"A","controls":[{{"id":"c","name":"C",
+                    "min":{min},"max":{max},"default":0.3,"unset":0.3,"unit":"percent",
+                    "scale":[[0,"amount"]]}}],
+                    "passes":[{{"block":"flash","params":{{"amount":0.5}}}}]}}"#
+            ))
+        };
+        assert!(with(0.1, 0.3).is_ok());
+        assert!(matches!(with(0.3, 0.1), Err(RecipeError::Control(id)) if id == "c"));
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::StorageError;
 
@@ -262,22 +263,69 @@ const fn current_host() -> Host {
 ///
 /// macOS: `~/Library/Application Support/Cutlass`. Windows:
 /// `%APPDATA%\Cutlass`. Elsewhere: `$XDG_DATA_HOME/cutlass`, else
-/// `~/.local/share/cutlass`. When the variables it needs are unset, a
-/// `cutlass` folder in the temporary directory. A phone passes its app
-/// container to [`Home::open`] instead.
+/// `~/.local/share/cutlass`. A relative `$XDG_DATA_HOME` counts as unset, as
+/// its specification says, and with no `$HOME` the system is asked for the
+/// user's home folder. With none of these, a folder of this user's in the
+/// temporary directory, which other users can also write in, so the folder
+/// is one they cannot have made. A phone passes its app container to
+/// [`Home::open`] instead.
 #[must_use]
 pub fn desktop_home() -> Home {
     let root = root_from(
         current_host(),
-        variable("HOME").as_deref(),
+        variable("HOME")
+            .filter(|home| home.is_absolute())
+            .or_else(env::home_dir)
+            .as_deref(),
         variable("APPDATA").as_deref(),
         variable("XDG_DATA_HOME").as_deref(),
     )
     .unwrap_or_else(|| {
-        let temp = env::temp_dir().join("cutlass");
-        std::path::absolute(&temp).unwrap_or(temp)
+        static LAST: OnceLock<PathBuf> = OnceLock::new();
+        LAST.get_or_init(|| {
+            let temp = env::temp_dir();
+            own_folder(&std::path::absolute(&temp).unwrap_or(temp))
+        })
+        .clone()
     });
     Home { root }
+}
+
+/// A `cutlass` folder in `temp` that is this user's and closed to others:
+/// the first of a few names that is, made when it is not there.
+fn own_folder(temp: &Path) -> PathBuf {
+    let probe = temp.join(format!("cutlass-{}", std::process::id()));
+    (1..100)
+        .map(|number| match number {
+            1 => temp.join("cutlass"),
+            _ => temp.join(format!("cutlass-{number}")),
+        })
+        .find(|folder| is_own(folder, &probe))
+        .unwrap_or(probe)
+}
+
+/// Whether `folder` could be made for this user only, or was made so before.
+/// `probe` is a folder made and removed to learn who this user is.
+#[cfg(unix)]
+fn is_own(folder: &Path, probe: &Path) -> bool {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let make = |path: &Path| fs::DirBuilder::new().mode(0o700).create(path);
+    if make(folder).is_ok() {
+        return true;
+    }
+    let Ok(there) = folder.symlink_metadata() else {
+        return false;
+    };
+    let _ = make(probe);
+    let user = probe.symlink_metadata().map(|made| made.uid());
+    let _ = fs::remove_dir(probe);
+    there.is_dir() && there.mode() & 0o022 == 0 && user.is_ok_and(|user| user == there.uid())
+}
+
+/// The temporary directory is each user's own on Windows.
+#[cfg(not(unix))]
+fn is_own(_: &Path, _: &Path) -> bool {
+    true
 }
 
 fn root_from(
@@ -295,7 +343,7 @@ fn root_from(
             Some(app_data) => app_data.join("Cutlass"),
             None => home?.join("AppData").join("Roaming").join("Cutlass"),
         },
-        Host::Other => match xdg_data {
+        Host::Other => match xdg_data.filter(|xdg| xdg.is_absolute()) {
             Some(xdg) => xdg.join("cutlass"),
             None => home?.join(".local").join("share").join("cutlass"),
         },
@@ -315,6 +363,8 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[cfg(unix)]
+    use super::own_folder;
     use super::{Home, Host, desktop_home, root_from};
     use crate::StorageError;
 
@@ -394,6 +444,36 @@ mod tests {
         };
         assert!(matches!(error, StorageError::NotAbsolute { .. }));
         assert!(Home::open("").is_err());
+    }
+
+    #[test]
+    fn a_relative_data_folder_counts_as_unset() {
+        let home = std::env::temp_dir();
+        assert_eq!(
+            root_from(Host::Other, Some(&home), None, Some(Path::new("data"))),
+            Some(home.join(".local").join("share").join("cutlass"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_last_folder_is_never_one_another_user_could_have_made() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = Temp::new();
+        fs::create_dir_all(&temp.0).unwrap();
+        let elsewhere = temp.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        symlink(&elsewhere, temp.0.join("cutlass")).unwrap();
+        let open = temp.0.join("cutlass-2");
+        fs::create_dir(&open).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+        let own = own_folder(&temp.0);
+        assert_eq!(own, temp.0.join("cutlass-3"));
+        let mode = fs::metadata(&own).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // The next start finds the same one.
+        assert_eq!(own_folder(&temp.0), own);
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 4);
     }
 
     #[test]

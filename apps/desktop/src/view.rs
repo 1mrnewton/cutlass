@@ -5843,14 +5843,7 @@ const STAGE_SEEN: usize = 8;
 /// selected since then, or a picture from a render, takes the box the draft
 /// gives now.
 fn shown_stage_boxes(shell: &Shell, view: &mut ViewState) -> Vec<cutlass_editor::StageBox> {
-    let mut ids: Vec<SegmentId> = shell.selection().to_vec();
-    if let Some(moving) = shell.stage_moving()
-        && !ids.contains(moving)
-    {
-        ids.push(moving.clone());
-    }
-    let now: Vec<cutlass_editor::StageBox> =
-        ids.iter().filter_map(|id| shell.stage_box(id)).collect();
+    let now = shell.selected_stage_boxes();
     if let Some(revision) = shell.revision() {
         view.stage_seen.retain(|(seen, _)| *seen != revision);
         view.stage_seen.push((revision, now.clone()));
@@ -20326,6 +20319,49 @@ mod tests {
             shown_stage_boxes(&shell, &mut view);
         }
         assert_eq!(view.stage_seen.len(), STAGE_SEEN);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_long_selection_measures_only_the_clips_at_the_playhead() {
+        let (mut shell, temp) = blue_project("stage-many");
+        let mut draft = shell.draft().unwrap().clone();
+        let mut row = draft.tracks[0].clone();
+        row.id = TrackId::new("overlays");
+        row.segments.clear();
+        for at in 0..200_i64 {
+            let mut photo = cutlass_model::MaterialVideo::new(format!("p{at}"));
+            photo.kind = "photo".to_owned();
+            (photo.width, photo.height) = (64, 32);
+            draft.materials.videos.push(photo);
+            let mut clip = cutlass_model::Segment::new(
+                format!("s{at}"),
+                format!("p{at}"),
+                cutlass_model::TimeRange::new(at * 1_000_000, 1_000_000),
+            );
+            clip.source_range = Some(cutlass_model::TimeRange::new(0, 1_000_000));
+            row.segments.push(clip);
+        }
+        draft.tracks.push(row);
+        draft.duration = Micros(200_000_000);
+        shell.close_project().unwrap();
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        shell.open_folder(&temp).unwrap();
+        shell.select_all().unwrap();
+        assert_eq!(shell.selection().len(), 201);
+        shell.seek(Micros(50_500_000));
+        let mut ids: Vec<String> = shown_stage_boxes(&shell, &mut ViewState::new())
+            .iter()
+            .map(|stage| stage.segment_id.as_str().to_owned())
+            .filter(|id| Some(id.as_str()) != shell.selected().map(SegmentId::as_str))
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["s50"]);
+        // The clip selected last keeps its box wherever the playhead is.
+        shell.select(Some(SegmentId::new("s3")));
+        let boxes = shown_stage_boxes(&shell, &mut ViewState::new());
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(boxes[0].segment_id.as_str(), "s3");
         let _ = std::fs::remove_dir_all(&temp);
     }
 

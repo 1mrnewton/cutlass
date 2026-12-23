@@ -7438,6 +7438,36 @@ impl Shell {
         cutlass_editor::stage_box(draft, segment_id, self.playhead, &sizes)
     }
 
+    /// The boxes the preview draws for the selection: of every selected clip
+    /// at the playhead, and of the clip selected last and the one being
+    /// moved wherever they are. A clip elsewhere is not in the picture, and
+    /// measuring each caption of a long selection took most of a frame.
+    #[must_use]
+    pub fn selected_stage_boxes(&self) -> Vec<cutlass_editor::StageBox> {
+        let Some(seen) = self.seen_draft() else {
+            return Vec::new();
+        };
+        let first = [self.stage_moving(), self.selected()];
+        let selected: std::collections::HashSet<&SegmentId> = self.selection.iter().collect();
+        let at = self.playhead;
+        seen.tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .filter(|segment| {
+                first.contains(&Some(&segment.id))
+                    || (segment.target.start.0 <= at.0
+                        && at.0
+                            < segment
+                                .target
+                                .start
+                                .0
+                                .saturating_add(segment.target.duration.0)
+                        && selected.contains(&segment.id))
+            })
+            .filter_map(|segment| self.stage_box(&segment.id))
+            .collect()
+    }
+
     /// Start moving, scaling or turning picture or title `segment_id` on the
     /// preview, and select it. A clip with keys keys its new pose at the
     /// playhead. A gesture still open is ended first.

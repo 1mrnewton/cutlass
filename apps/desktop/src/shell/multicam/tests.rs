@@ -123,6 +123,131 @@ fn span(desktop: &Shell, id: &SegmentId) -> (i64, i64) {
     (segment.target.start.0, segment.target.end().0)
 }
 
+/// Hears one word in each stretch it is given, half a second in, and keeps
+/// how long each was.
+#[derive(Default)]
+struct OneWord(std::sync::Mutex<Vec<f64>>);
+
+impl cutlass_transcription::Recognizer for OneWord {
+    fn sample_rate(&self) -> u32 {
+        16_000
+    }
+
+    fn recognize(
+        &self,
+        pcm: &cutlass_transcription::Pcm,
+    ) -> Result<Vec<cutlass_transcription::Utterance>, cutlass_transcription::RecognizeError> {
+        let mut heard = self.0.lock().unwrap();
+        heard.push(pcm.samples.len() as f64 / 16_000.0);
+        Ok(vec![cutlass_transcription::Utterance {
+            words: vec![cutlass_transcription::RecognizedWord {
+                text: format!("word{}", heard.len()),
+                start_ms: 500,
+                end_ms: 900,
+            }],
+        }])
+    }
+}
+
+#[test]
+fn a_cut_is_captioned_from_the_sound_kept_under_it() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let sound = view(&desktop).sound.unwrap();
+    let recorder = view(&desktop)
+        .angles
+        .iter()
+        .find(|a| a.id == sound)
+        .cloned();
+    let recorder = recorder.unwrap();
+    assert!(!recorder.picture, "the recorder is kept");
+    let whole = desktop.selected().unwrap().clone();
+    let from = span(&desktop, &whole).0;
+    // The first cut ends 4 s after the recorder starts.
+    let at = from + recorder.starts.0 + 4 * SECOND;
+    let right = SegmentId::new("second-cut");
+    desktop
+        .apply(Request::SwitchAngle {
+            segment_id: whole.clone(),
+            at: Micros(at),
+            angle: "angle-2".to_owned(),
+            right_id: right.clone(),
+        })
+        .unwrap();
+    for (cut, plays, length) in [(&whole, from + recorder.starts.0, 4.0), (&right, at, 16.0)] {
+        desktop.select(Some(cut.clone()));
+        assert!(desktop.transcribe_enabled());
+        let hears = OneWord::default();
+        let readers = desktop.readers.clone();
+        let file = temp.path.join("mic.wav");
+        let before = desktop.draft().unwrap().clone();
+        desktop
+            .transcribe_with(
+                &hears,
+                &mut cutlass_speech::MediaSource::new(&readers, &file),
+            )
+            .unwrap();
+        let heard = hears.0.lock().unwrap().clone();
+        assert_eq!(heard.len(), 1);
+        assert!((heard[0] - length).abs() < 0.01, "{heard:?}");
+        let draft = desktop.draft().unwrap();
+        let caption = draft
+            .relationships
+            .iter()
+            .flat_map(|relationship| &relationship.id_to_id)
+            .find(|pair| pair.owner == *cut)
+            .map(|pair| pair.dependent.clone())
+            .expect("a caption linked to the cut");
+        let (start, _) = span(&desktop, &caption);
+        assert!(
+            (start - (plays + 500_000)).abs() <= 1_000,
+            "{start} {plays}"
+        );
+        // It can be heard again, and one undo takes it off.
+        desktop.select(Some(caption));
+        assert!(desktop.rerun_caption_enabled());
+        desktop.undo().unwrap();
+        assert!(desktop.draft().unwrap() == &before);
+    }
+}
+
+#[test]
+fn a_cut_with_no_sound_under_it_is_not_captioned() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    // The first cut ends before the recorder starts.
+    let (left, right) = cut_at(&mut desktop, 2);
+    desktop.select(Some(left));
+    assert!(!desktop.transcribe_enabled());
+    desktop.select(Some(right));
+    assert!(desktop.transcribe_enabled());
+}
+
+#[test]
+fn the_assistant_hears_a_multi_camera_clip() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    cut_at(&mut desktop, 8);
+    // Where the speech model is not on this machine it says that instead.
+    match desktop.start_hearing(0, 10 * SECOND, "", "") {
+        Ok(_) => desktop.cancel_job(),
+        Err(error) => assert!(!error.to_string().contains("nothing with sound"), "{error}"),
+    }
+}
+
+#[test]
+fn a_multi_camera_clip_is_brought_to_a_loudness() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let id = desktop.selected().unwrap().clone();
+    let loudness = desktop.clip_loudness_now(&id).unwrap();
+    assert!((-60.0..0.0).contains(&loudness), "{loudness}");
+    // The recorder has not started under this cut.
+    let (left, _) = cut_at(&mut desktop, 2);
+    let error = desktop.clip_loudness_now(&left).unwrap_err().to_string();
+    assert!(error.contains("nothing is heard while it plays"), "{error}");
+}
+
 /// `edit` is one undo step: undo puts the draft back as it was, and redo
 /// makes the edit again.
 fn one_step(desktop: &mut Shell, edit: impl FnOnce(&mut Shell)) {
@@ -707,6 +832,10 @@ fn every_refusal_is_short_and_plain() {
     let words = [
         multicam_words(&M::NoPicture),
         multicam_words(&M::ClipSpeed { clip: id() }),
+        multicam_words(&M::SoundFaded {
+            clip: "a".into(),
+            sound: "b".into(),
+        }),
         multicam_words(&M::SoundApart {
             clip: id(),
             sound: id(),
@@ -815,7 +944,3 @@ fn a_transition_stops_a_rolled_cut_where_it_still_fits() {
 }
 
 mod real_edit;
-        multicam_words(&M::SoundFaded {
-            clip: "a".into(),
-            sound: "b".into(),
-        }),

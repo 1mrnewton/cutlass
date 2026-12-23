@@ -151,7 +151,7 @@ impl Shell {
     /// say how many. Each is a time in microseconds from the start of the
     /// sound the clip plays.
     fn land_beats(&mut self, clip: &HeardClip, beats: &[i64]) -> Result<(), ShellError> {
-        self.still_heard(clip)?;
+        self.still_heard(&clip.clone().into())?;
         self.refuse_locked(&clip.source_id)?;
         // The first beat makes the clip's beats material when it has none.
         let material_id = MaterialId::new(self.fresh("beats"));

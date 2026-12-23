@@ -19,7 +19,9 @@ pub mod model;
 mod sound;
 mod sync;
 
-pub use hear::{HearError, hear, hear_or_silence, miss_message, same_sound, words_of};
+pub use hear::{
+    HearError, hear, hear_or_silence, hear_sound, miss_message, same_sound, same_sounds, words_of,
+};
 pub use languages::WHISPER_LANGUAGES;
 pub use sound::MediaSource;
 pub use sync::{

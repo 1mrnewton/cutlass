@@ -44,7 +44,9 @@ use cutlass_session::{
 use cutlass_settings::{SeekDuringPlayback, Settings};
 use cutlass_storage::Home;
 use cutlass_store::{Folder, Hold, StoreError};
-use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption_requests};
+use cutlass_transcription::{
+    HeardClip, HeardMiss, HeardSound, Pcm, PcmSource, PrepareError, Recognizer, caption_requests,
+};
 
 mod agent_sync;
 #[cfg(test)]
@@ -6412,7 +6414,27 @@ impl Shell {
         matches!(
             draft.materials.get(segment.material_id.as_str()),
             Some(MaterialRef::Video(_) | MaterialRef::Audio(_))
-        )
+        ) || self.multicam_files(&segment.id).is_some_and(|files| {
+            files
+                .iter()
+                .any(|file| self.file_sounds(file) != Some(false))
+        })
+    }
+
+    /// The files a multi-camera clip is heard from. `None` for any other
+    /// clip, and for one that sounds nothing.
+    fn multicam_files(&self, segment_id: &SegmentId) -> Option<Vec<PathBuf>> {
+        let sound = cutlass_transcription::heard_sound(self.draft()?, segment_id).ok()?;
+        if !sound.clip.path.is_empty() {
+            return None;
+        }
+        self.sound_files(&sound).ok()
+    }
+
+    /// The file each part of `sound` is read from.
+    fn sound_files(&self, sound: &HeardSound) -> Result<Vec<PathBuf>, ShellError> {
+        let files = sound.parts.iter().map(|part| self.sound_file(&part.path));
+        files.collect()
     }
 
     /// Hear the selected clip and place the words on a text track, lined up
@@ -6525,13 +6547,13 @@ impl Shell {
         (model, language)
     }
 
-    /// Hear `clip` as a job with `choice`, the speech model and the
+    /// Hear `sound` as a job with `choice`, the speech model and the
     /// language to tell it, then `land` the words and what heard them,
     /// unless the clip changed meanwhile.
     fn hear_job(
         &mut self,
         label: &str,
-        clip: HeardClip,
+        sound: HeardSound,
         choice: (&'static cutlass_speech::model::SpeechModel, Option<String>),
         land: impl FnOnce(&mut Shell, &HeardClip, WordColumns, HeardBy) -> Result<(), ShellError>
         + Send
@@ -6539,7 +6561,7 @@ impl Shell {
     ) -> Result<(), ShellError> {
         self.hear_job_then(
             label,
-            clip,
+            sound,
             choice,
             |_, _, words, heard| Ok((words, heard)),
             move |shell, clip, (words, heard)| land(shell, clip, words, heard),
@@ -6551,7 +6573,7 @@ impl Shell {
     fn hear_job_then<T: Send + 'static>(
         &mut self,
         label: &str,
-        clip: HeardClip,
+        sound: HeardSound,
         choice: (&'static cutlass_speech::model::SpeechModel, Option<String>),
         then: impl FnOnce(&crate::jobs::Progress, &HeardClip, WordColumns, HeardBy) -> Result<T, String>
         + Send
@@ -6559,7 +6581,7 @@ impl Shell {
         land: impl FnOnce(&mut Shell, &HeardClip, T) -> Result<(), ShellError> + Send + 'static,
     ) -> Result<(), ShellError> {
         // The draft keeps a copied file's path inside the project folder.
-        let file = self.sound_file(&clip.path)?;
+        let files = self.sound_files(&sound)?;
         self.refuse_busy()?;
         let (model, language) = choice;
         let loaded = self.take_speech(model)?;
@@ -6569,37 +6591,36 @@ impl Shell {
             let (recognizer, words) = match recognizer {
                 Ok(recognizer) => {
                     progress.stage("Listening");
-                    let words = heard_words(
-                        &recognizer,
-                        &mut cutlass_speech::MediaSource::new(&readers, &file),
-                        &clip,
-                    )
+                    let words = heard_words(&recognizer, &sound, &mut |at, part| {
+                        let file = files.get(at).ok_or(PrepareError::Open)?;
+                        cutlass_speech::MediaSource::new(&readers, file).read(&part.range)
+                    })
                     .map(|words| (words, recognizer.heard_by()));
                     (Some(recognizer), words)
                 }
                 Err(error) => (None, Err(error)),
             };
             let made = words.and_then(|(words, heard)| {
-                then(progress, &clip, words, heard).map_err(ShellError::Unavailable)
+                then(progress, &sound.clip, words, heard).map_err(ShellError::Unavailable)
             });
             Box::new(move |shell: &mut Shell| {
                 if recognizer.is_some() {
                     shell.speech.replace(recognizer);
                 }
                 let made = made?;
-                shell.still_heard(&clip)?;
-                land(shell, &clip, made)
+                shell.still_heard(&sound)?;
+                land(shell, &sound.clip, made)
             })
         })
     }
 
     /// The selected caption and the clip it was heard from.
-    fn rerun_target(&self) -> Result<(SegmentId, HeardClip), ShellError> {
+    fn rerun_target(&self) -> Result<(SegmentId, HeardSound), ShellError> {
         let caption = self.text_segment()?;
         self.refuse_locked(&caption)?;
         let draft = self.session_draft()?;
         let source = cutlass_transcription::caption_source(draft, &caption).map_err(heard_error)?;
-        Ok((caption, self.heard_clip(&source)?))
+        Ok((caption, self.heard_sound(&source)?))
     }
 
     fn write_rerun(
@@ -6664,9 +6685,9 @@ impl Shell {
 
     /// The clip a transcript was heard from is still the same length and
     /// speed, so the words still line up with it.
-    fn still_heard(&self, heard: &HeardClip) -> Result<(), ShellError> {
-        let now = self.heard_clip(&heard.source_id)?;
-        if !cutlass_speech::same_sound(heard, &now) {
+    fn still_heard(&self, heard: &HeardSound) -> Result<(), ShellError> {
+        let now = self.heard_sound(&heard.clip.source_id)?;
+        if !cutlass_speech::same_sounds(heard, &now) {
             return Err(ShellError::Unavailable(
                 "the clip changed while it was heard".to_owned(),
             ));
@@ -6835,9 +6856,9 @@ impl Shell {
         source: &mut dyn PcmSource,
         heard: &HeardBy,
     ) -> Result<(), ShellError> {
-        let clip = self.selected_speech()?;
-        let words = heard_words(recognizer, source, &clip)?;
-        self.write_caption(&clip, words, heard)
+        let sound = self.selected_speech()?;
+        let words = heard_words(recognizer, &sound, &mut |_, part| source.read(&part.range))?;
+        self.write_caption(&sound.clip, words, heard)
     }
 
     /// Hear the selected caption's clip again with `recognizer`. Tests pass
@@ -6848,8 +6869,9 @@ impl Shell {
         recognizer: &dyn Recognizer,
         source: &mut dyn PcmSource,
     ) -> Result<(), ShellError> {
-        let (caption, clip) = self.rerun_target()?;
-        let words = heard_words(recognizer, source, &clip)?;
+        let (caption, sound) = self.rerun_target()?;
+        let words = heard_words(recognizer, &sound, &mut |_, part| source.read(&part.range))?;
+        let clip = sound.clip;
         let Some(language) = self.translated_lane(&caption) else {
             return self.write_rerun(&caption, &clip, &words, &HeardBy::default());
         };
@@ -6866,7 +6888,7 @@ impl Shell {
         self.write_rerun_lines(&caption, &clip, lines, None)
     }
 
-    fn selected_speech(&self) -> Result<HeardClip, ShellError> {
+    fn selected_speech(&self) -> Result<HeardSound, ShellError> {
         let Some(segment_id) = self.selected().cloned() else {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
@@ -6875,7 +6897,12 @@ impl Shell {
             });
         };
         self.refuse_locked(&segment_id)?;
-        self.heard_clip(&segment_id)
+        self.heard_sound(&segment_id)
+    }
+
+    /// [`Self::heard_clip`], and for a multi-camera clip the sound under it.
+    fn heard_sound(&self, segment_id: &SegmentId) -> Result<HeardSound, ShellError> {
+        cutlass_transcription::heard_sound(self.session_draft()?, segment_id).map_err(heard_error)
     }
 
     /// The sound of clip `segment_id`, and how it maps onto the timeline.
@@ -6947,12 +6974,18 @@ impl Shell {
     }
 
     fn video_has_sound(&self, video: &MaterialVideo) -> Option<bool> {
-        let file = self.sound_file(&video.path).ok()?;
-        if let Some(known) = self.sound_known.borrow().get(&file) {
+        self.file_sounds(&self.sound_file(&video.path).ok()?)
+    }
+
+    /// Whether `file` carries sound; `None` when it cannot be read.
+    fn file_sounds(&self, file: &Path) -> Option<bool> {
+        if let Some(known) = self.sound_known.borrow().get(file) {
             return Some(*known);
         }
-        let heard = self.readers.carries_sound(&file).ok()?;
-        self.sound_known.borrow_mut().insert(file, heard);
+        let heard = self.readers.carries_sound(file).ok()?;
+        self.sound_known
+            .borrow_mut()
+            .insert(file.to_path_buf(), heard);
         Some(heard)
     }
 
@@ -9096,11 +9129,27 @@ impl Shell {
         self.notice_since.elapsed()
     }
 
+    /// How long the notice shows, its fade in and out included: long
+    /// enough to read it.
+    #[must_use]
+    pub fn notice_shown(&self) -> Duration {
+        let words = self.notice.split_whitespace().count();
+        let more = u32::try_from(words.saturating_sub(NOTICE_WORDS)).unwrap_or(u32::MAX);
+        NOTICE_SHOWN
+            .saturating_add(NOTICE_WORD.saturating_mul(more))
+            .min(NOTICE_LONGEST)
+    }
+
     /// Drop the notice once it has faded out.
     pub fn expire_notice(&mut self) {
         if self.notice_age() >= self.notice_shown() {
             self.dismiss_notice();
         }
+    }
+
+    /// Drop the notice now.
+    pub fn dismiss_notice(&mut self) {
+        self.notice.clear();
     }
 
     /// Writes the export `request` names.
@@ -9129,17 +9178,6 @@ impl Shell {
 
     /// The loudness and peaks of the whole cut's mix in the default format
     /// (48 kHz stereo), read before the file clips it at full scale: as it
-    /// How long the notice shows, its fade in and out included: long
-    /// enough to read it.
-    #[must_use]
-    pub fn notice_shown(&self) -> Duration {
-        let words = self.notice.split_whitespace().count();
-        let more = u32::try_from(words.saturating_sub(NOTICE_WORDS)).unwrap_or(u32::MAX);
-        NOTICE_SHOWN
-            .saturating_add(NOTICE_WORD.saturating_mul(more))
-            .min(NOTICE_LONGEST)
-    }
-
     /// sums, and as an export mastered with `ceiling` and `loudness` (see
     /// [`SoundFormat`]) carries it, with the gain its target took. Nothing
     /// is written.
@@ -9147,11 +9185,6 @@ impl Shell {
         &mut self,
         ceiling: Option<f32>,
         loudness: Option<f32>,
-    /// Drop the notice now.
-    pub fn dismiss_notice(&mut self) {
-        self.notice.clear();
-    }
-
     ) -> Result<(cutlass_export::Levels, cutlass_export::SoundMeasure), ShellError> {
         let raw = self.measure_mix_as(SoundFormat {
             ceiling: None,
@@ -10663,13 +10696,13 @@ fn load_speech(
 /// The words of `clip`, heard through the shared speech crate.
 fn heard_words(
     recognizer: &dyn Recognizer,
-    source: &mut dyn PcmSource,
-    clip: &HeardClip,
+    sound: &HeardSound,
+    read: &mut dyn FnMut(usize, &HeardClip) -> Result<Pcm, PrepareError>,
 ) -> Result<WordColumns, ShellError> {
-    cutlass_speech::hear(recognizer, source, clip).map_err(hear_message)
+    cutlass_speech::hear_sound(recognizer, sound, read).map_err(hear_message)
 }
 
-/// [`heard_words`], with `None` for a clip whose file has no sound in it.
+/// The words of one clip's file, with `None` for a clip whose file has no sound in it.
 fn heard_words_or_silence(
     recognizer: &dyn Recognizer,
     source: &mut dyn PcmSource,

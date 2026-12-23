@@ -192,7 +192,7 @@ pub fn caption_source(draft: &Draft, caption_id: &SegmentId) -> Result<SegmentId
         .flat_map(|relationship| &relationship.id_to_id)
         .find(|pair| &pair.dependent == caption_id)
         .map(|pair| pair.owner.clone())
-        .filter(|owner| heard_clip(draft, owner).is_ok())
+        .filter(|owner| crate::angles::heard_sound(draft, owner).is_ok())
         .ok_or(HeardMiss::NoSource)
 }
 

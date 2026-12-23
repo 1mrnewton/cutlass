@@ -1,5 +1,8 @@
 package com.scytheralpha.cutlass_android
 
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -11,8 +14,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -33,11 +39,11 @@ import uniffi.cutlass_ffi_bindings.ToolBar
 import uniffi.cutlass_ffi_bindings.createProject
 import uniffi.cutlass_ffi_bindings.deleteProject
 
-/** The tool panels where there is little height: a small phone, or one held sideways. */
+/** The tool panels and the cover sheet where there is little height: a small phone, or one held sideways. */
 @RunWith(AndroidJUnit4::class)
 class SmallScreenTest {
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val target = instrumentation.targetContext
@@ -61,6 +67,7 @@ class SmallScreenTest {
 
     @After
     fun close() {
+        compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         compose.runOnUiThread { model.close() }
         scope.cancel()
         scratch.deleteRecursively()
@@ -141,5 +148,20 @@ class SmallScreenTest {
             assertTrue("$next has no check", done.isNotEmpty())
             compose.onAllNodes(hasContentDescription("Done"))[0].assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun the_cover_frame_is_saved_with_the_phone_sideways() {
+        compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        compose.waitUntil(20_000) {
+            compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        }
+        compose.setContent { CoverSheet(model) {} }
+        compose.waitUntil(20_000) { compose.onAllNodesWithText("Cover").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        slider("Cover frame")
+        compose.onNodeWithText("Save this frame").performScrollTo().assertIsDisplayed().performClick()
+        settle()
+        assertTrue("no cover was saved", model.cover() != null)
     }
 }

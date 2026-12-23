@@ -53,9 +53,28 @@ struct ExportSheet: View {
         /// The share of the frames written, 0 to 1.
         case writing(Double)
         case saving
-        /// The file, and whether Photos took it.
-        case finished(URL, saved: Bool)
+        /// The file, and what became of it in Photos.
+        case finished(URL, InPhotos)
         case failed(String)
+    }
+
+    /// What Photos did with the finished movie.
+    enum InPhotos {
+        case saved
+        /// The person did not let the app add to Photos.
+        case noAccess
+        /// The phone has no room for the copy Photos keeps.
+        case noRoom
+        case refused
+
+        var words: String {
+            switch self {
+            case .saved: "Saved to Photos"
+            case .noAccess: "Photos access is off. Share the movie instead."
+            case .noRoom: "There is not enough space to save the movie to Photos. Share it instead."
+            case .refused: "Photos did not take the movie. Share it instead."
+            }
+        }
     }
 
     private static let sides = exportSides()
@@ -74,7 +93,7 @@ struct ExportSheet: View {
                     case let .cleaning(step, share): cleaning(step, share)
                     case let .writing(share): writing(share)
                     case .saving: writing(1)
-                    case let .finished(file, saved): finished(file, saved: saved)
+                    case let .finished(file, photos): finished(file, photos)
                     case let .failed(message): failed(message)
                     }
                 }
@@ -240,12 +259,12 @@ struct ExportSheet: View {
         .padding(.top, 12)
     }
 
-    private func finished(_ file: URL, saved: Bool) -> some View {
+    private func finished(_ file: URL, _ photos: InPhotos) -> some View {
         VStack(spacing: 16) {
             HStack(spacing: 8) {
                 HugeIcon("saved", size: 20)
-                    .foregroundStyle(saved ? Palette.accent : Palette.muted)
-                Text(saved ? "Saved to Photos" : "Photos access is off. Share the movie instead.")
+                    .foregroundStyle(photos == .saved ? Palette.accent : Palette.muted)
+                Text(photos.words)
                     .font(.subheadline)
                     .multilineTextAlignment(.center)
             }
@@ -484,8 +503,7 @@ struct ExportSheet: View {
             switch written {
             case .success:
                 phase = .saving
-                let saved = await Self.saveToPhotos(file)
-                phase = .finished(file, saved: saved)
+                phase = .finished(file, await Self.saveToPhotos(file))
             case let .failure(error):
                 if listener.stopped {
                     phase = .choosing
@@ -519,11 +537,10 @@ struct ExportSheet: View {
         return folder.appending(path: (trimmed.isEmpty ? "Cutlass" : trimmed) + ".mp4")
     }
 
-    /// Add the movie to Photos, asking first. False when the person said no
-    /// or Photos refused it.
-    private static func saveToPhotos(_ file: URL) async -> Bool {
+    /// Add the movie to Photos, asking first.
+    private static func saveToPhotos(_ file: URL) async -> InPhotos {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard status == .authorized || status == .limited else { return false }
+        guard status == .authorized || status == .limited else { return .noAccess }
         #if DEBUG
         ScreenBench.beforePhotos(file)
         #endif
@@ -531,10 +548,10 @@ struct ExportSheet: View {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: file, options: nil)
             }
-            return true
+            return .saved
         } catch {
             log.error("photos refused the movie: \(error.localizedDescription, privacy: .public)")
-            return false
+            return (error as? PHPhotosError)?.code == .notEnoughSpace ? .noRoom : .refused
         }
     }
 }

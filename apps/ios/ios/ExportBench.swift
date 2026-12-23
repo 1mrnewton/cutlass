@@ -155,10 +155,10 @@ enum ExportBench {
         say("\(name): screen kept on \(on)")
         if working, !on, !dimmed.contains(name) { dimmed.append(name) }
         switch phase {
-        case let .finished(file, saved):
+        case let .finished(file, photos):
             let size = (try? FileManager.default.attributesOfItem(
                 atPath: file.path(percentEncoded: false))[.size] as? Int) ?? 0
-            say("movie \(file.path(percentEncoded: false)), \(size) bytes, in Photos \(saved)")
+            say("movie \(file.path(percentEncoded: false)), \(size) bytes, in Photos \(photos == .saved)")
             say("frames \(self.listener?.done ?? 0), trips to the background \(trips), "
                 + "most frames written away \(writtenAway)")
             let passed = dimmed.isEmpty && (!on || StayAwake.always) && writtenAway <= 1 && size > 0

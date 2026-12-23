@@ -175,7 +175,8 @@ fn curve_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
             return;
         };
         ui.add_space(8.0);
-        if let Some(points) = curve_graph(ui, state, curve) {
+        let points = crate::direction::island_here(ui, |ui| curve_graph(ui, state, curve));
+        if let Some(points) = points {
             send(shell, |shell| shell.set_speed_curve(&points));
         }
         ui.add_space(4.0);

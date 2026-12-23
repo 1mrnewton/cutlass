@@ -612,7 +612,8 @@ pub(super) fn slot_strip(shell: &mut Shell, ui: &Ui, template: &TemplateClip, cl
             .show(ui, |ui| {
                 ui.set_max_width(room);
                 // Many slots wrap onto more rows.
-                ui.horizontal_wrapped(|ui| {
+                // The slots stand in the order they play in.
+                let slots = |ui: &mut Ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(STRIP_GAP);
                     if ui
                         .add(
@@ -629,7 +630,8 @@ pub(super) fn slot_strip(shell: &mut Shell, ui: &Ui, template: &TemplateClip, cl
                             ask = Some(slot.slot.segment_id.clone());
                         }
                     }
-                });
+                };
+                crate::direction::island_here(ui, |ui| ui.horizontal_wrapped(slots));
             });
     });
     if hide {

@@ -115,7 +115,9 @@ pub(super) fn curves_page(
             state.curve_drag = None;
             send(shell, |shell| shell.set_curve(channel, &[]));
         }
-        curve_graph(shell, ui, state, inspection, index);
+        crate::direction::island_here(ui, |ui| {
+            curve_graph(shell, ui, state, inspection, index);
+        });
         ui.add_space(8.0);
     }
 }
@@ -297,56 +299,7 @@ pub(super) fn wheels_page(
             });
             continue;
         }
-        let side = 120.0;
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
-        let centre = rect.center();
-        let radius = side / 2.0 - 6.0;
-        let painter = ui.painter_at(rect.expand(2.0));
-        for step in 0..72 {
-            #[allow(clippy::cast_precision_loss)]
-            let (from, to) = (step as f32 * 5.0, (step + 1) as f32 * 5.0);
-            let at = |degrees: f32, r: f32| {
-                let angle = degrees.to_radians();
-                pos2(centre.x + angle.cos() * r, centre.y - angle.sin() * r)
-            };
-            painter.add(Shape::convex_polygon(
-                vec![
-                    at(from, radius),
-                    at(to, radius),
-                    at(to, radius - 6.0),
-                    at(from, radius - 6.0),
-                ],
-                hue_color(from),
-                Stroke::NONE,
-            ));
-        }
-        painter.circle_filled(centre, radius - 7.0, Color32::from_rgb(0x1e, 0x1e, 0x1e));
-        let puck = pos2(
-            centre.x + setting.x * (radius - 7.0),
-            centre.y - setting.y * (radius - 7.0),
-        );
-        painter.circle_stroke(centre, 2.0, Stroke::new(1.0, GRID));
-        painter.circle_stroke(puck, 6.0, Stroke::new(2.0, Color32::WHITE));
-        let mut next = None;
-        if response.double_clicked() {
-            next = Some(WheelSetting {
-                x: 0.0,
-                y: 0.0,
-                luma: setting.luma,
-            });
-        } else if (response.dragged() || response.clicked())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let reach = radius - 7.0;
-            next = Some(
-                WheelSetting {
-                    x: (pos.x - centre.x) / reach,
-                    y: (centre.y - pos.y) / reach,
-                    luma: setting.luma,
-                }
-                .held(),
-            );
-        }
+        let mut next = crate::direction::island_here(ui, |ui| wheel_pad(ui, setting));
         let shown = (f64::from(setting.luma) * 100.0).round();
         let key = format!("wheel-{}", wheel.key());
         let changed = setting_row(shell, ui, KeyedSetting::WheelLuma(wheel), true, |ui| {
@@ -380,6 +333,62 @@ pub(super) fn wheels_page(
     })
     .response
     .on_disabled_hover_text(LATER);
+}
+
+/// The wheel to drag, with its puck where `setting` has it. Answers where the
+/// puck was put.
+fn wheel_pad(ui: &mut Ui, setting: WheelSetting) -> Option<WheelSetting> {
+    let side = 120.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
+    let centre = rect.center();
+    let radius = side / 2.0 - 6.0;
+    let painter = ui.painter_at(rect.expand(2.0));
+    for step in 0..72 {
+        #[allow(clippy::cast_precision_loss)]
+        let (from, to) = (step as f32 * 5.0, (step + 1) as f32 * 5.0);
+        let at = |degrees: f32, r: f32| {
+            let angle = degrees.to_radians();
+            pos2(centre.x + angle.cos() * r, centre.y - angle.sin() * r)
+        };
+        painter.add(Shape::convex_polygon(
+            vec![
+                at(from, radius),
+                at(to, radius),
+                at(to, radius - 6.0),
+                at(from, radius - 6.0),
+            ],
+            hue_color(from),
+            Stroke::NONE,
+        ));
+    }
+    painter.circle_filled(centre, radius - 7.0, Color32::from_rgb(0x1e, 0x1e, 0x1e));
+    let puck = pos2(
+        centre.x + setting.x * (radius - 7.0),
+        centre.y - setting.y * (radius - 7.0),
+    );
+    painter.circle_stroke(centre, 2.0, Stroke::new(1.0, GRID));
+    painter.circle_stroke(puck, 6.0, Stroke::new(2.0, Color32::WHITE));
+    let mut next = None;
+    if response.double_clicked() {
+        next = Some(WheelSetting {
+            x: 0.0,
+            y: 0.0,
+            luma: setting.luma,
+        });
+    } else if (response.dragged() || response.clicked())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let reach = radius - 7.0;
+        next = Some(
+            WheelSetting {
+                x: (pos.x - centre.x) / reach,
+                y: (centre.y - pos.y) / reach,
+                luma: setting.luma,
+            }
+            .held(),
+        );
+    }
+    next
 }
 
 /// A wheel's name as the reference shows it.

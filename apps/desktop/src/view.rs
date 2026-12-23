@@ -13,6 +13,7 @@ use cutlass_model::{FrameRate, Micros, SegmentId, TrackId};
 use cutlass_session::TrimEdge;
 
 use crate::dialogs::{Dialogs, Finished, Picker};
+use crate::direction::{island, island_here, upright};
 use crate::icons;
 use crate::shell::{ExportRequest, ListedProject, MovePreview, Shell, ShellError};
 use crate::tokens;
@@ -538,7 +539,7 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
             set_full_screen(ui, view, false);
         }
         panel(ui, full);
-        preview_panel(shell, ui, view, full);
+        island(ui, full, |ui| preview_panel(shell, ui, view, full));
         job_strip(shell, ui, full);
         shortcuts(shell, ui, view);
         if shell.playing() || shell.preview_pending() {
@@ -1230,7 +1231,7 @@ fn project_bar(
         tokens::TEXT,
     );
     let export = Rect::from_min_size(
-        bar.right_center() - Vec2::new(CAPTION_WIDTH + 12.0 + 72.0, 13.0),
+        bar.right_center() - Vec2::new(caption_width() + 12.0 + 72.0, 13.0),
         Vec2::new(72.0, 26.0),
     );
     let response = ui
@@ -1273,11 +1274,21 @@ const MENUS_LEFT: f32 = 78.0;
 #[cfg(not(target_os = "macos"))]
 const MENUS_LEFT: f32 = 8.0;
 
-/// What the window buttons take from the right end of the bar.
+/// What the window buttons take from the right end of the bar. macOS puts its
+/// own at the left whatever Cutlass's language is, and that is the bar's right
+/// end where the window is turned over.
 #[cfg(target_os = "macos")]
-const CAPTION_WIDTH: f32 = 0.0;
+fn caption_width() -> f32 {
+    if cutlass_i18n::current().rtl() {
+        MENUS_LEFT
+    } else {
+        0.0
+    }
+}
 #[cfg(not(target_os = "macos"))]
-const CAPTION_WIDTH: f32 = 3.0 * tokens::CAPTION_BUTTON;
+fn caption_width() -> f32 {
+    3.0 * tokens::CAPTION_BUTTON
+}
 
 #[cfg(not(target_os = "macos"))]
 #[derive(Clone, Copy, PartialEq)]
@@ -1313,7 +1324,7 @@ fn window_buttons(shell: &mut Shell, ui: &mut Ui, bar: Rect) {
     let size = Vec2::new(tokens::CAPTION_BUTTON, bar.height());
     let buttons = [Caption::Minimize, Caption::Maximize, Caption::Close];
     for (index, caption) in buttons.into_iter().enumerate() {
-        let left = bar.right() - CAPTION_WIDTH + index as f32 * size.x;
+        let left = bar.right() - caption_width() + index as f32 * size.x;
         let rect = Rect::from_min_size(Pos2::new(left, bar.top()), size);
         let response = ui.interact(
             rect,
@@ -2600,7 +2611,8 @@ fn assistant_settings(
     }
     settings_heading(ui, t!("settings-turns"));
     choice_row(ui, t!("settings-turns-steps"), |ui| {
-        ui.add(egui::DragValue::new(&mut settings.step_cap).range(1..=1000));
+        let steps = egui::DragValue::new(&mut settings.step_cap).range(1..=1000);
+        island_here(ui, |ui| ui.add(steps));
     });
     settings_heading(ui, t!("settings-servers"));
     let mut remove = None;
@@ -2983,7 +2995,7 @@ fn regions(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, row: Rect, size
         Vec2::new(sizes.preview, row.height()),
     );
     panel(ui, preview);
-    preview_panel(shell, ui, view, preview);
+    island(ui, preview, |ui| preview_panel(shell, ui, view, preview));
     shell.chrome.preview = true;
     if sizes.inspector <= 0.0 {
         return;
@@ -4682,14 +4694,17 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
         }
         CardLook::Shape(kind) => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
-            paint_shape_mark(painter, rect, *kind);
+            upright(painter, rect, |painter| {
+                paint_shape_mark(painter, rect, *kind);
+            });
         }
         CardLook::Camera(preset) => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
-            match card_hovered_for(painter.ctx(), &card.id) {
+            let hovered = card_hovered_for(painter.ctx(), &card.id);
+            upright(painter, rect, |painter| match hovered {
                 Some(elapsed) => paint_camera_peek(painter, rect, preset, elapsed),
                 None => paint_camera_mark(painter, rect, preset),
-            }
+            });
         }
         CardLook::Pen => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
@@ -4737,7 +4752,9 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
                 under_picture: false,
                 muted: false,
             };
-            paint_wave(painter, &wave, rect.left(), rect, rect, WaveColors::AUDIO);
+            upright(painter, rect, |painter| {
+                paint_wave(painter, &wave, rect.left(), rect, rect, WaveColors::AUDIO);
+            });
         }
     }
     let small = FontId::proportional(11.0);
@@ -6593,14 +6610,13 @@ fn quality_button(shell: &mut Shell, ui: &mut Ui, rect: Rect) {
                 }
                 if value == current {
                     let c = Pos2::new(row.left() + 16.0, row.center().y - 8.0);
-                    ui.painter().add(egui::Shape::line(
-                        vec![
-                            c + Vec2::new(-5.0, 0.0),
-                            c + Vec2::new(-1.5, 3.5),
-                            c + Vec2::new(5.0, -4.0),
-                        ],
+                    let points = [(-5.0, 0.0), (-1.5, 3.5), (5.0, -4.0)];
+                    ui::tick(
+                        ui.painter(),
+                        c,
+                        points,
                         egui::Stroke::new(2.0, tokens::ACCENT),
-                    ));
+                    );
                 }
                 ui.painter().text(
                     Pos2::new(row.left() + 32.0, row.center().y - 8.0),
@@ -7093,7 +7109,22 @@ fn timeline_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Re
         toolbar.bottom(),
         egui::Stroke::new(1.0, tokens::GAP),
     );
-    let body = Rect::from_min_max(toolbar.left_bottom(), rect.max);
+    let lanes = Rect::from_min_max(toolbar.left_bottom(), rect.max);
+    // Time runs from left to right in every language.
+    island(ui, lanes, |ui| lanes_and_meter(shell, ui, view, lanes));
+    let handle = Rect::from_min_size(
+        Pos2::new(rect.min.x, rect.min.y - tokens::SPLIT),
+        Vec2::new(rect.width(), tokens::SPLIT),
+    );
+    let window_height = ui.ctx().content_rect().height();
+    drag_gap(ui, handle, |delta| {
+        shell.drag_timeline(delta.y, window_height)
+    });
+}
+
+/// What is under the toolbar: the ruler, the lanes and the level meter, with
+/// the menus asked for on them.
+fn lanes_and_meter(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, body: Rect) {
     let meter = Rect::from_min_max(
         Pos2::new(body.right() - tokens::METER_WIDTH, body.top()),
         body.max,
@@ -7104,14 +7135,6 @@ fn timeline_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Re
     paint_clip_menu(shell, ui, view);
     paint_gap_menu(shell, ui);
     paint_track_menu(shell, ui, view);
-    let handle = Rect::from_min_size(
-        Pos2::new(rect.min.x, rect.min.y - tokens::SPLIT),
-        Vec2::new(rect.width(), tokens::SPLIT),
-    );
-    let window_height = ui.ctx().content_rect().height();
-    drag_gap(ui, handle, |delta| {
-        shell.drag_timeline(delta.y, window_height)
-    });
 }
 
 fn paint_toolbar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect) {
@@ -9036,13 +9059,9 @@ fn release_library_drop(
     ui.data_mut(|data| data.insert_temp(library_bar_id(), bar.is_some()));
     if let Some((rect, kind, name)) = bar {
         let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("library-bar"));
-        let painter = ui
-            .ctx()
-            .layer_painter(layer)
-            .with_clip_rect(Rect::from_x_y_ranges(
-                lanes_left..=tracks.right(),
-                tracks.y_range(),
-            ));
+        let painter = crate::direction::painter_over(ui.ctx(), layer).with_clip_rect(
+            Rect::from_x_y_ranges(lanes_left..=tracks.right(), tracks.y_range()),
+        );
         paint_drop_bar(&painter, rect, &kind, &name);
     }
     if !ui.input(|input| input.pointer.any_released()) {
@@ -9176,7 +9195,8 @@ fn paint_library_ghost(shell: &mut Shell, ui: &Ui) {
     });
     let rect = Rect::from_center_size(pos, card_face(file));
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("library-ghost"));
-    paint_card_face(&ui.ctx().layer_painter(layer), rect, &card);
+    let painter = crate::direction::painter_at_pointer(ui.ctx(), layer);
+    paint_card_face(&painter, rect, &card);
 }
 
 /// Whether this frame carries a library drag over the lanes as a clip bar.
@@ -11309,10 +11329,8 @@ fn paint_floating_clip(
     rect: Rect,
     lanes_left: f32,
 ) {
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("floating-clip"),
-    ));
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("floating-clip"));
+    let painter = crate::direction::painter_over(ui.ctx(), layer);
     // The whole track sheet, not this lane's band: the clip can be carried
     // into the band above main, onto main, or under it.
     let sheet = ui

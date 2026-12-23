@@ -43,7 +43,7 @@ pub fn replace_media(
             if range.duration.0 > length.0 {
                 return Err(EditError::SourceBounds);
             }
-            let start = if range.start.0 + range.duration.0 <= length.0 {
+            let start = if range.end().0 <= length.0 {
                 range.start.0
             } else {
                 0

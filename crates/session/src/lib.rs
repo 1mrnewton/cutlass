@@ -17,7 +17,7 @@ pub use cutlass_model::{
 pub use edit::masks::MAX_MASKS;
 pub use edit::{
     BOLD_WIDTH, CANVAS_SHAPES, CAPTION_KIND, CanvasShape, ClipAttributes, EditError, GradePart,
-    ITALIC_DEGREE, LOCK_BLUR, MAX_CAPTION_STAGGER_MS, MAX_FIT_ZOOM, MAX_TIMELINE,
+    ITALIC_DEGREE, LOCK_BLUR, MAX_CAPTION_STAGGER_MS, MAX_FIT_ZOOM, MAX_NESTED, MAX_TIMELINE,
     MAX_TRANSLATED_LINE, NEW_TEXT_SIZE, SPREAD_BLUR, TextPattern, canvas_for, follow_first_picture,
     grade_parts, lane_fits, layer_stack, new_lane_index, ratio_request, text_range_color,
     text_range_pattern, unlocked, words_over,

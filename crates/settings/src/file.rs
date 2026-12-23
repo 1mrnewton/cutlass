@@ -161,7 +161,8 @@ fn encode(generation: u64, settings: &Settings, path: &Path) -> Result<Vec<u8>, 
 }
 
 fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
-    fs::write(path, bytes).map_err(|error| io_error(path, error))
+    // In one step, so a full disk or a crash leaves the settings as they were.
+    cutlass_files::replace(path, bytes).map_err(|error| io_error(path, error))
 }
 
 fn json_error(path: &Path, message: impl Into<String>) -> SettingsError {
@@ -247,6 +248,22 @@ mod tests {
         assert_eq!(value["generation"], 2);
         assert_eq!(value["shortcuts"][0]["action"], "split");
         assert_eq!(value["playback"]["scrub_audio"], true);
+    }
+
+    /// Written over, the file would be cut short by a full disk. A second
+    /// name for the old file shows it was put aside and not written.
+    #[test]
+    fn a_save_never_writes_over_the_settings_there() {
+        let temp = Temp::new();
+        let path = temp.path.join("settings.json");
+        save(&path, 0, &Settings::default()).unwrap();
+        let before = fs::read(&path).unwrap();
+        let old = temp.path.join("old");
+        fs::hard_link(&path, &old).unwrap();
+        save(&path, 1, &Settings::default()).unwrap();
+        assert_eq!(load(&path).unwrap().generation, 2);
+        assert_eq!(fs::read(&old).unwrap(), before);
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 2);
     }
 
     #[test]

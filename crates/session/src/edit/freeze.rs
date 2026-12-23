@@ -54,6 +54,15 @@ pub fn set_freeze(
     let material_id = draft.tracks[track_index].segments[segment_index]
         .material_id
         .clone();
+    // Any other material would get a video of its id beside it.
+    if freeze.is_some()
+        && draft
+            .materials
+            .get(material_id.as_str())
+            .is_some_and(|material| !matches!(material, MaterialRef::Video(_)))
+    {
+        return Err(EditError::NotVideo);
+    }
     let material_id = super::own::own(draft, track_index, segment_index, &material_id)?;
     let exists = draft
         .materials

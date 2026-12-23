@@ -662,6 +662,14 @@ fn a_photo_is_filled_as_one_picture_its_clip_finds_however_it_is_trimmed() {
     let ask = cutlass_eval::removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
     assert!(ask.still);
     let readers = crate::matte_job::tests::readers_with_stills();
+    // A link left where the picture is written aside is not followed.
+    let mine = temp.0.join("mine");
+    fs::write(&mine, b"mine").unwrap();
+    #[cfg(unix)]
+    {
+        let kept = removed_file(&temp.0, &ask.key(), &ask.range).unwrap();
+        std::os::unix::fs::symlink(&mine, kept.with_extension("part")).unwrap();
+    }
     let mut heard = Vec::new();
     let mut asked = 0;
     let file = remove_with(
@@ -697,6 +705,7 @@ fn a_photo_is_filled_as_one_picture_its_clip_finds_however_it_is_trimmed() {
         &rgba[middle..middle + 4]
     );
     assert_eq!(&rgba[corner..corner + 3], &[90, 120, 150]);
+    assert_eq!(fs::read(&mine).unwrap(), b"mine");
     let leftovers = fs::read_dir(file.parent().unwrap()).unwrap().count();
     assert_eq!(leftovers, 1, "no part file is left");
 

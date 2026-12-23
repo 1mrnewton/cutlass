@@ -12,6 +12,7 @@ pub struct Session {
     revision: u64,
     history: History,
     linkage: LinkageSettings,
+    outside: usize,
 }
 
 impl Session {
@@ -25,6 +26,7 @@ impl Session {
             revision: 0,
             history: History::default(),
             linkage: LinkageSettings::default(),
+            outside: 0,
         }
     }
 
@@ -51,6 +53,15 @@ impl Session {
     #[must_use]
     pub fn starting_at(mut self, revision: u64) -> Self {
         self.revision = revision;
+        self
+    }
+
+    /// The draft is the inside of a compound clip, `levels` of them deep in
+    /// its project, so only the levels left of [`crate::MAX_NESTED`] may be
+    /// nested in it: what is made here goes back into the project whole.
+    #[must_use]
+    pub fn inside(mut self, levels: usize) -> Self {
+        self.outside = levels;
         self
     }
 
@@ -90,7 +101,7 @@ impl Session {
             return Ok(self.revision);
         }
         let mut next = self.draft.clone();
-        apply_all(&mut next, requests, &self.linkage)?;
+        apply_all(&mut next, requests, &self.linkage, self.outside)?;
         self.history
             .push_undo(std::mem::replace(&mut self.draft, next));
         self.history.clear_redo();
@@ -103,7 +114,7 @@ impl Session {
     /// outcome from it while the finger is down.
     pub fn preview(&self, requests: &[Request]) -> Result<Draft, EditError> {
         let mut next = self.draft.clone();
-        apply_all(&mut next, requests, &self.linkage)?;
+        apply_all(&mut next, requests, &self.linkage, self.outside)?;
         Ok(next)
     }
 
@@ -142,7 +153,7 @@ impl Session {
             return Ok(self.revision);
         }
         let mut next = self.draft.clone();
-        apply_all(&mut next, requests, &self.linkage)?;
+        apply_all(&mut next, requests, &self.linkage, self.outside)?;
         self.draft = next;
         self.history.clear_redo();
         self.revision = self.revision.saturating_add(1);

@@ -3,6 +3,7 @@ mod animation;
 mod beat;
 mod blend;
 mod camera;
+mod carry;
 pub use camera::SPREAD_BLUR;
 mod canvas;
 mod chroma;
@@ -11,6 +12,7 @@ mod clip_sound;
 mod color;
 mod correction;
 mod crop;
+mod early;
 mod effect;
 mod enhance;
 mod extract;
@@ -404,6 +406,8 @@ pub enum EditError {
     /// A clip would end past [`MAX_TIMELINE`], or its length or start
     /// does not fit a time at all.
     TooLong,
+    /// The edit would nest compound clips more than [`MAX_NESTED`] deep.
+    TooDeep,
     /// Clip `clip` was placed with a source range that plays `plays` of the
     /// `needs` its length takes at its speed, so it would run out before it
     /// ends and draw nothing.
@@ -448,6 +452,11 @@ fn under_half_a_frame(draft: &Draft, past: i64) -> bool {
 /// timeline is a mistake, not a film, and an end near the `i64` limit
 /// cannot be added to without saturating.
 pub const MAX_TIMELINE: i64 = 24 * 60 * 60 * 1_000_000;
+
+/// How deep compound clips may go, one inside another. Each takes four of
+/// the 128 levels a project file is read to, and what the innermost clips
+/// hold takes the rest: a deeper project was saved and never opened again.
+pub const MAX_NESTED: usize = 24;
 
 /// `time` in seconds, as few decimals as it needs: 1260000 is `1.26`.
 fn seconds(time: Micros) -> String {
@@ -839,6 +848,7 @@ impl std::fmt::Display for EditError {
                     "clip \"{clip}\" is in no group; group the clips with set_group first, or use the project scope"
                 );
             }
+            Self::TooDeep => "compound clips go at most 24 deep, one inside another",
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
         };
         formatter.write_str(text)
@@ -856,7 +866,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             if draft.materials.get(segment.material_id.as_str()).is_none() {
                 return Err(EditError::MissingMaterial);
             }
-            let segment = extract::sound_alone(draft, track_id, (**segment).clone())?;
+            let mut segment = extract::sound_alone(draft, track_id, (**segment).clone())?;
+            // A copy of a lifted clip is where it is put.
+            segment.lifted_from = None;
             let segment = place::with_source(draft, segment)?;
             place(draft, track_id, segment)
         }
@@ -1872,6 +1884,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             },
         ),
         Request::Import { medium } => import::import(draft, medium.clone()),
+        Request::RestoreMaterials { materials } => import::restore(draft, materials),
         Request::CreateCompound {
             segment_ids,
             segment_id,
@@ -2000,23 +2013,38 @@ pub fn apply_all(
     draft: &mut Draft,
     requests: &[Request],
     linkage: &LinkageSettings,
+    outside: usize,
 ) -> Result<(), EditError> {
     let mut held = BTreeSet::new();
     note_held_lanes(draft, &mut held);
     let blended = transition::on_cuts(draft);
+    let early = early_clips(draft);
+    let nested = nest::depth(draft);
+    let rows = draft.tracks.iter().map(|track| track.id.clone()).collect();
+    let mut carried = BTreeSet::new();
     for request in requests {
-        let before = linkage::segments_of(draft);
+        let before = carry::Before::of(draft);
         let named = name_record(draft, request);
         apply_request(draft, named.as_ref().unwrap_or(request))?;
-        linkage::after_request(draft, &before, linkage)?;
-        magnet::pack(draft, linkage)?;
+        let waiting = linkage::after_request(draft, &before, linkage)?;
+        magnet::pack(draft, &before, &waiting, linkage)?;
+        early::note_carried(draft, linkage, &mut carried);
         note_held_lanes(draft, &mut held);
     }
+    // A clip a project already had there does not stop every other edit.
+    let new = early_clips(draft).difference(&early).cloned().collect();
+    early::start_at_zero(draft, &new, &carried, linkage)?;
+    note_held_lanes(draft, &mut held);
+    carry::tidy(draft, &rows);
     // A blend whose two clips no longer meet goes with the edit that
     // parted them.
     transition::drop_parted(draft, &blended);
     drop_emptied_lanes(draft, &held);
     check_lengths(draft)?;
+    // A project that is deeper already opens and is edited as it was.
+    if nest::depth(draft) > nested.max(MAX_NESTED.saturating_sub(outside)) {
+        return Err(EditError::TooDeep);
+    }
     sync_duration(draft);
     Ok(())
 }
@@ -2125,6 +2153,30 @@ fn name_record(draft: &Draft, request: &Request) -> Option<Request> {
     }
     *slot = MaterialId::new(id);
     Some(named)
+}
+
+/// The clips that start before the timeline does. A trim, or a clip that
+/// follows another, may reach there on the way; the finished edit may not,
+/// and [`early::start_at_zero`] settles each one that did.
+fn early_clips(draft: &Draft) -> BTreeSet<SegmentId> {
+    draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .filter(|segment| segment.target.start.0 < 0)
+        .map(|segment| segment.id.clone())
+        .collect()
+}
+
+/// Refuse `id` for a new material when it is empty or taken.
+fn ensure_new_material(draft: &Draft, id: &MaterialId) -> Result<(), EditError> {
+    if id.is_empty() {
+        return Err(EditError::MissingMaterial);
+    }
+    if draft.materials.get(id.as_str()).is_some() {
+        return Err(EditError::duplicate_material(id.as_str()));
+    }
+    Ok(())
 }
 
 /// Refuse a draft with a clip, at any depth, that ends past

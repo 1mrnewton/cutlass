@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use cutlass_model::{Draft, LinkageSettings, Micros, Segment, SegmentId, Track, TrackAttribute};
 
+use super::carry::{Before, Waiting};
 use super::{EditError, ensure_unlocked};
 
 /// The main lane packs from zero when the magnet is on and the lane is unlocked.
@@ -36,10 +37,15 @@ pub fn set_magnet(draft: &mut Draft, on: bool) -> Result<(), EditError> {
 }
 
 /// Close gaps on the main lane. The order is the current start, and a tie
-/// keeps the order already in the lane. Followers of a clip that moved,
-/// and the clips grouped with it on other lanes, take the same extra
-/// shift.
-pub(super) fn pack(draft: &mut Draft, linkage: &LinkageSettings) -> Result<(), EditError> {
+/// keeps the order already in the lane. Followers of a clip that moved
+/// since `before`, and the clips grouped with it on other lanes, move as
+/// far, with what the edit left `waiting` for that.
+pub(super) fn pack(
+    draft: &mut Draft,
+    before: &Before,
+    waiting: &Waiting,
+    linkage: &LinkageSettings,
+) -> Result<(), EditError> {
     if !draft.config.maintrack_adsorb {
         return Ok(());
     }
@@ -49,9 +55,9 @@ pub(super) fn pack(draft: &mut Draft, linkage: &LinkageSettings) -> Result<(), E
     if draft.tracks[index].attribute.contains(TrackAttribute::LOCK) {
         return Ok(());
     }
-    let mut before: HashMap<SegmentId, i64> = HashMap::new();
+    let mut unpacked: HashMap<SegmentId, i64> = HashMap::new();
     for segment in &draft.tracks[index].segments {
-        before
+        unpacked
             .entry(segment.id.clone())
             .or_insert(segment.target.start.0);
     }
@@ -65,28 +71,7 @@ pub(super) fn pack(draft: &mut Draft, linkage: &LinkageSettings) -> Result<(), E
             .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
     }
     draft.tracks[index].segments = ordered;
-    let shifts: Vec<(SegmentId, String, i64)> = draft.tracks[index]
-        .segments
-        .iter()
-        .map(|segment| {
-            (
-                segment.id.clone(),
-                segment.group_id.clone(),
-                segment.target.start.0,
-            )
-        })
-        .collect();
-    let mut moved = std::collections::BTreeSet::new();
-    for (id, group, start) in shifts {
-        let Some(old) = before.get(&id) else {
-            continue;
-        };
-        let delta = start
-            .checked_sub(*old)
-            .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
-        super::linkage::follow_pack_shift(draft, &id, &group, delta, linkage, &mut moved)?;
-    }
-    Ok(())
+    super::carry::follow_main(draft, before, &unpacked, waiting, linkage)
 }
 
 #[cfg(test)]

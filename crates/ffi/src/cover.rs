@@ -68,7 +68,7 @@ impl PhoneHost {
             .to_ascii_lowercase();
         let kept = self.root().join(format!("{COVER_SOURCE}.{extension}"));
         if path != kept {
-            std::fs::copy(path, &kept).map_err(|error| refused(&error.to_string()))?;
+            cutlass_files::copy_here(path, &kept).map_err(|error| refused(&error.to_string()))?;
         }
         let cover = Cover::Image {
             path: kept.display().to_string(),

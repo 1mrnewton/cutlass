@@ -1517,6 +1517,14 @@ pub enum Request {
     },
     /// Add a material to the library. This does not place a segment.
     Import { medium: ImportedMedium },
+    /// Put back `materials` that went with the last clip that used them,
+    /// ahead of the paste of that clip. One whose id is in use is refused.
+    /// Not read from or written to JSON: it takes materials as they are,
+    /// and only this program's own clipboard makes one.
+    #[serde(skip)]
+    RestoreMaterials {
+        materials: Box<cutlass_model::Materials>,
+    },
     /// Make the clips `segment_ids` one compound clip `segment_id` playing
     /// a draft of their own, stored as the material `material_id`.
     CreateCompound {

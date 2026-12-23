@@ -393,10 +393,13 @@ fn drop_lock(
     let start = segment.target.start.0;
     clear_keys(segment, first - start, first + length - start);
     segment.extra_material_refs.retain(|r| r != &record.id);
-    draft
-        .materials
-        .lock_objects
-        .retain(|raw| raw.id != record.id);
+    // The other half of a split clip lists the same record.
+    if super::own::users(draft, &record.id) == 0 {
+        draft
+            .materials
+            .lock_objects
+            .retain(|raw| raw.id != record.id);
+    }
     match added {
         Some(added) if canvas_of(draft, t, s).as_ref() == Some(&added) => {
             if canvas {

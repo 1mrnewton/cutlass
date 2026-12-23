@@ -9,13 +9,14 @@
 use std::collections::BTreeSet;
 
 use cutlass_model::{
-    Draft, MaterialDraft, MaterialId, MaterialRef, Materials, Micros, Segment, SegmentId,
-    TimeRange, Track, TrackFlag, TrackId, TrackType,
+    Draft, MaterialDraft, MaterialId, MaterialRef, Micros, Segment, SegmentId, TimeRange, Track,
+    TrackFlag, TrackId, TrackType,
 };
 
 use super::linkage::drop_pairs_where;
 use super::locate;
 use super::speed::curve_points;
+use super::track::lane_fits;
 use super::{EditError, ensure_unlocked};
 
 /// What a new compound clip is called.
@@ -213,6 +214,9 @@ pub fn create_compound(
     // shapes over it. Ungrouping finds the host row by its id.
     inside.materials.retain(|id| keep.contains(id));
 
+    // A matte needs both its clips on one timeline, so one that would reach
+    // into the compound or out of it goes, as it does with its source.
+    drop_lost_mattes(&mut inside);
     drop_pairs_where(draft, |pair| {
         segment_ids.contains(&pair.owner) || segment_ids.contains(&pair.dependent)
     });
@@ -221,6 +225,7 @@ pub fn create_compound(
             .segments
             .retain(|segment| !segment_ids.contains(&segment.id));
     }
+    drop_lost_mattes(draft);
     let mut compound = Segment::new(
         segment_id.clone(),
         material_id.clone(),
@@ -258,6 +263,21 @@ pub fn create_compound(
         inside,
     ));
     Ok(())
+}
+
+/// Take the matte off each clip whose matte source `draft` does not hold.
+fn drop_lost_mattes(draft: &mut Draft) {
+    let lost: Vec<SegmentId> = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .filter_map(|segment| segment.matte.as_ref())
+        .filter(|matte| locate(draft, &matte.source).is_err())
+        .map(|matte| matte.source.clone())
+        .collect();
+    for source in &lost {
+        cutlass_model::drop_mattes_from(draft, source);
+    }
 }
 
 /// The draft a compound clip plays.
@@ -300,6 +320,8 @@ fn cut_to(
             source.duration = Micros(scaled(right - left));
         }
     }
+    // A key stays on the moment it was set on, as in a trim.
+    cutlass_model::shift_keys(&mut piece, start - left);
     piece.target = TimeRange::new(left + shift, right - left);
     Ok(Some(piece))
 }
@@ -315,7 +337,9 @@ fn is_template(draft: &Draft, segment: &Segment) -> bool {
 /// Put the clips a compound clip `segment_id` shows back on the timeline
 /// in its place. Its inside main row goes on its row; another row goes
 /// back on the row of its id when that is still here and has room, and on
-/// a new row just above otherwise. A compound clip played at another speed is refused.
+/// a new row otherwise: over or under the compound's as it was inside, and
+/// always on its kind's side of the main row. A compound clip played at
+/// another speed is refused.
 pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError> {
     let (host, index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[host].attribute)?;
@@ -334,6 +358,11 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
     let (from, to) = (window.start.0, end(&window));
     let shift = compound.target.start.0 - from;
 
+    // As when a clip goes into a compound: what followed it stays, and
+    // follows nothing. Its pairs left in, the followers would be deleted.
+    drop_pairs_where(draft, |pair| {
+        &pair.owner == segment_id || &pair.dependent == segment_id
+    });
     draft.tracks[host].segments.remove(index);
     let taken = |draft: &Draft, id: &SegmentId| locate(draft, id).is_ok();
     let mut rows: Vec<(usize, Vec<Segment>)> = Vec::new();
@@ -357,7 +386,8 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         kept.extend(pieces.iter().cloned());
         rows.push((row_index, pieces));
     }
-    // An effect bound to a clip that came out renamed stays bound to it.
+    // An effect bound to a clip that came out renamed stays bound to it,
+    // and a clip that shows through one still does.
     for piece in rows.iter_mut().flat_map(|(_, pieces)| pieces.iter_mut()) {
         let bound = piece.bound_clip();
         if let Some((_, new)) = renamed_clips
@@ -365,6 +395,14 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
             .find(|(old, _)| bound.as_ref() == Some(old))
         {
             piece.bind_to(Some(new));
+        }
+        if let Some(matte) = piece.matte.as_mut() {
+            if let Some((_, new)) = renamed_clips.iter().find(|(old, _)| old == &matte.source) {
+                matte.source = new.clone();
+            } else if !kept.iter().any(|other| other.id == matte.source) {
+                // Its source is outside the part the compound showed.
+                piece.matte = None;
+            }
         }
     }
 
@@ -378,7 +416,7 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         if draft.materials.get(id).is_none() {
             continue;
         }
-        if one_material(&draft.materials, id) == one_material(&materials, id) {
+        if draft.materials.get(id) == materials.get(id) {
             materials.remove(id);
             continue;
         }
@@ -411,7 +449,9 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         .iter()
         .position(|row| row.id == draft.tracks[host].id && row.kind == draft.tracks[host].kind)
         .unwrap_or(0);
-    let mut above = host + 1;
+    // The compound's own row, which rows opened over it push down.
+    let mut host = host;
+    let mut under = host + 1;
     for (row_index, mut pieces) in rows {
         pieces.iter_mut().for_each(rename);
         let row = &inside.tracks[row_index];
@@ -458,9 +498,34 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         };
         track.segments.sort_by_key(|segment| segment.target.start.0);
         ensure_apart(&track)?;
-        draft.tracks.insert(above, track);
-        above += 1;
+        // A project has one main row, so another opens as an overlay.
+        if track.is_main() && draft.tracks.iter().any(Track::is_main) {
+            track.flag = TrackFlag::SubVideo;
+        }
+        let over = row_index < host_row;
+        let wanted = if over { host } else { under };
+        let index = if lane_fits(&draft.tracks, &track.kind, wanted) {
+            wanted
+        } else if track.kind == TrackType::Audio {
+            draft.tracks.len()
+        } else {
+            // Just over the main row, under the rows already put there.
+            draft
+                .tracks
+                .iter()
+                .position(Track::is_main)
+                .unwrap_or(draft.tracks.len())
+        };
+        draft.tracks.insert(index, track);
+        if index <= host {
+            host += 1;
+        }
+        if index <= under {
+            under += 1;
+        }
     }
+    // The compound itself may have been a matte's source.
+    drop_lost_mattes(draft);
     Ok(())
 }
 
@@ -540,11 +605,16 @@ pub fn set_inside(
     Ok(())
 }
 
-/// The material `id` alone, written out, to compare two pools' copies.
-fn one_material(materials: &Materials, id: &str) -> Option<serde_json::Value> {
-    let mut one = materials.clone();
-    one.retain(|other| other == id);
-    serde_json::to_value(one).ok()
+/// How many compounds deep `draft` goes: 0 with none.
+pub(super) fn depth(draft: &Draft) -> usize {
+    draft
+        .materials
+        .drafts
+        .iter()
+        .filter_map(|material| material.draft.as_deref())
+        .map(|inside| 1 + depth(inside))
+        .max()
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1020,6 +1090,9 @@ mod tests {
             .find(|track| track.kind == TrackType::Sticker)
             .unwrap();
         assert_eq!(ids(sticker), ids(&before.tracks[0]));
+        // Over it still, not hidden behind it.
+        assert_eq!(draft.tracks[0].kind, TrackType::Sticker);
+        assert!(draft.tracks[1].is_main());
     }
 
     #[test]

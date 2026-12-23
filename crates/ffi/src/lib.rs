@@ -2060,16 +2060,12 @@ impl PhoneHost {
     /// already gone is passed over; a locked one refuses them all.
     pub fn remove_clips(&mut self, segment_ids: &[SegmentId]) -> Result<(), FfiError> {
         let draft = self.draft();
-        let mut requests = Vec::new();
         for id in segment_ids {
-            if clip::locate(draft, id).is_none() {
-                continue;
+            if clip::locate(draft, id).is_some() {
+                clip::unlocked(draft, id)?;
             }
-            clip::unlocked(draft, id)?;
-            requests.push(Request::Remove {
-                segment_id: id.clone(),
-            });
         }
+        let requests = cutlass_editor::delete_clips(draft, segment_ids);
         if requests.is_empty() {
             return Err(FfiError::Refused {
                 reason: "nothing is picked".to_owned(),
@@ -2461,6 +2457,34 @@ mod tests {
     impl Drop for Temp {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// A clip takes what is linked to it along, so one picked before its
+    /// title was gone with it when the title's own turn came.
+    #[test]
+    fn a_clip_picked_before_what_is_linked_to_it_goes_with_it() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        fs::create_dir_all(roots.project()).unwrap();
+        let path = crate::create_project(roots.project()).unwrap();
+        let mut host = PhoneHost::open(&path, &roots.bundle, &roots.cache, 0).unwrap();
+        assert!(host.linkage_enabled());
+        let photo = host.import(&fixture("pattern.png")).unwrap();
+        host.append(&photo).unwrap();
+        host.append(&photo).unwrap();
+        let over = host.add_overlay(&photo, Micros(0)).unwrap();
+        host.trim(&over, false, drag(0, 1_000_000)).unwrap();
+        let main = host.draft().main_track().unwrap().segments[0].id.clone();
+        let before = host.draft().clone();
+        for picked in [[main.clone(), over.clone()], [over, main]] {
+            host.remove_clips(&picked).unwrap();
+            let left = |draft: &cutlass_session::Draft| -> usize {
+                draft.tracks.iter().map(|track| track.segments.len()).sum()
+            };
+            assert_eq!(left(host.draft()), 1);
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before);
         }
     }
 
@@ -3322,6 +3346,60 @@ mod tests {
         // The magnet packs the next clip against the shorter one.
         assert_eq!(clips[1].id, second);
         assert_eq!(clips[1].start.0, 1_000_000);
+    }
+
+    /// `count` photos on main and three rows of `count` overlays of 2.5 s,
+    /// one every 4 s, made by hand in a new project of a phone. Drops the
+    /// first photo near the start, in the middle, near the end and last.
+    fn drop_the_first_of(count: i64) {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        fs::create_dir_all(roots.project()).unwrap();
+        let path = crate::create_project(roots.project()).unwrap();
+        let mut host = PhoneHost::open(&path, &roots.bundle, &roots.cache, 0).unwrap();
+        assert!(host.linkage_enabled());
+        let photo = host.import(&fixture("pattern.png")).unwrap();
+        for _ in 0..count {
+            host.append(&photo).unwrap();
+        }
+        for n in 0..count * 3 {
+            let at = (n % count) * 4_000_000 + (n / count) * 300_000;
+            let id = host.add_overlay(&photo, Micros(at)).unwrap();
+            host.trim(&id, false, drag(0, at + 2_500_000)).unwrap();
+        }
+        let before = host.draft().clone();
+        let row = before.main_track().unwrap();
+        let first = row.segments[0].id.clone();
+        let last = u32::try_from(count).unwrap() - 1;
+        for place in [1, last / 2, last - 1, last] {
+            let began = std::time::Instant::now();
+            host.reorder(&first, place)
+                .unwrap_or_else(|error| panic!("to {place}: {error}"));
+            println!(
+                "to {place}: {:?}, {} rows",
+                began.elapsed(),
+                host.draft().tracks.len()
+            );
+            let main = host.draft().main_track().unwrap();
+            assert_eq!(cutlass_editor::place_of(main, &first), Some(place as usize));
+            let clips = |draft: &cutlass_session::Draft| -> usize {
+                draft.tracks.iter().map(|track| track.segments.len()).sum()
+            };
+            assert_eq!(clips(host.draft()), clips(&before));
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before);
+        }
+    }
+
+    #[test]
+    fn the_first_main_clip_drops_anywhere_under_many_overlays() {
+        drop_the_first_of(20);
+    }
+
+    #[test]
+    #[ignore = "makes a thousand clips one by one; for a release build"]
+    fn the_first_main_clip_drops_anywhere_in_a_project_of_a_thousand_clips() {
+        drop_the_first_of(250);
     }
 
     #[test]

@@ -70,6 +70,16 @@ pub(super) fn reach(
     Ok(next)
 }
 
+/// `segment`, which starts before zero and ends after it, without the part
+/// before zero. What is left plays at the times it did.
+pub(super) fn from_zero(draft: &Draft, segment: &Segment) -> Result<Segment, EditError> {
+    let speed = super::speed::timeline_speed(draft, segment);
+    let backward = segment.plays_backward(&draft.materials);
+    let mut next = segment.clone();
+    apply_edge(&mut next, TrimEdge::Start, Micros(0), speed, backward)?;
+    Ok(next)
+}
+
 /// Move one edge of the clip. The frames the clip keeps stay at their
 /// times: forward, the start edge is the first source frame and the end
 /// edge the last; a clip that plays `backward` has them the other way

@@ -58,7 +58,9 @@ pub fn open(path: &Path) -> Result<Opened, StoreError> {
     let root = canonicalize_root(path)?;
     let mut report = Vec::new();
     if root.join(PROJECT_FILE).is_file() {
-        reconcile_main_copy(&root, &mut folder, &mut report)?;
+        if name_main_timeline(&mut folder) {
+            reconcile_main_copy(&root, &mut folder, &mut report)?;
+        }
     } else {
         folder.draft = upgrade(&folder.draft)?;
         promote_single_timeline(&root, &mut folder)?;
@@ -557,6 +559,46 @@ fn promote_single_timeline(root: &Path, folder: &mut Folder) -> Result<(), Store
     Ok(())
 }
 
+/// Name the main timeline in a project file that is damaged: one that names
+/// none, or marks its main one deleted, opened and could then not be saved.
+/// The outward cut is the main timeline's copy, so its id says which that is.
+/// Nothing is written; the next save writes the file whole. Whether the main
+/// timeline has a file of its own to hold against the outward cut.
+fn name_main_timeline(folder: &mut Folder) -> bool {
+    let id = folder.draft.id.to_string();
+    let mut own_file = true;
+    let mut listed = true;
+    if folder.project.main_timeline_id.is_empty() && component_ok(&id) {
+        own_file = match folder.timelines.get(&id) {
+            // Another cut is in its folder: nothing says which is the main.
+            Some(timeline) if timeline.id.as_str() != id => return true,
+            Some(_) => true,
+            None => {
+                folder.timelines.insert(id.clone(), folder.draft.clone());
+                false
+            }
+        };
+        folder.project.main_timeline_id = id;
+        listed = false;
+    }
+    let project = &mut folder.project;
+    let main_id = &project.main_timeline_id;
+    for entry in &mut project.timelines {
+        if &entry.id == main_id {
+            entry.is_marked_delete = false;
+            listed = true;
+        }
+    }
+    if !listed {
+        project.timelines.push(TimelineEntry {
+            id: main_id.clone(),
+            name: folder.draft.name.clone(),
+            ..TimelineEntry::default()
+        });
+    }
+    own_file
+}
+
 fn reconcile_main_copy(
     root: &Path,
     folder: &mut Folder,
@@ -729,7 +771,7 @@ pub(crate) fn write_bytes(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
     }
-    crate::atomic::write_atomic(path, bytes).map_err(|error| io_error(path, error))
+    crate::atomic::write_atomic_under(root, path, bytes).map_err(|error| io_error(path, error))
 }
 
 /// A single path component. `.`, `..`, a separator, or a null byte cannot be joined.
@@ -895,6 +937,29 @@ mod tests {
     impl Drop for Temp {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn a_damaged_project_file_opens_to_a_project_that_saves() {
+        let deleted =
+            r#"{"main_timeline_id":"D","timelines":[{"id":"D","is_marked_delete":true}]}"#;
+        for (damaged, keep_timeline) in [("{}", true), ("{}", false), (deleted, true)] {
+            let temp = Temp::new();
+            let root = temp.path.join("project");
+            Folder::new(Draft::empty("D")).save(&root).unwrap();
+            fs::write(root.join("project.json"), damaged).unwrap();
+            if !keep_timeline {
+                fs::remove_dir_all(root.join("Timelines")).unwrap();
+            }
+            let mut opened = open(&root).unwrap().folder;
+            opened.draft.name = "Edited".to_owned();
+            opened.save(&root).unwrap();
+            let again = open(&root).unwrap().folder;
+            assert_eq!(again.draft.name, "Edited", "{damaged}");
+            assert_eq!(again.project.main_timeline_id, "D");
+            assert_eq!(again.project.timelines.len(), 1);
+            assert!(!again.project.timelines[0].is_marked_delete);
         }
     }
 

@@ -26,9 +26,7 @@ pub fn add_effect(
     let Some(recipe) = find_recipe(effect_id) else {
         return Err(EditError::UnknownEffect);
     };
-    if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::duplicate_material(material_id.as_str()));
-    }
+    super::ensure_new_material(draft, material_id)?;
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Effect) {
             return Err(super::track::wrong_row(&track.kind, &TrackType::Effect));
@@ -183,9 +181,7 @@ pub fn set_effect_strength(
         if material_id.is_empty() {
             return Err(EditError::MissingMaterial);
         }
-        if draft.materials.get(material_id.as_str()).is_some() {
-            return Err(EditError::duplicate_material(material_id.as_str()));
-        }
+        super::ensure_new_material(draft, material_id)?;
         if video {
             let mut copy = draft
                 .materials
@@ -338,9 +334,7 @@ fn own_effect<'a>(
         if material_id.is_empty() {
             return Err(EditError::MissingMaterial);
         }
-        if draft.materials.get(material_id.as_str()).is_some() {
-            return Err(EditError::duplicate_material(material_id.as_str()));
-        }
+        super::ensure_new_material(draft, material_id)?;
         let mut copy = draft
             .materials
             .video_effects

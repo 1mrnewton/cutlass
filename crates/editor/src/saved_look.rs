@@ -463,7 +463,8 @@ impl LookShelf {
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent).map_err(failed)?;
         }
-        std::fs::write(file, write_looks(&self.looks)).map_err(failed)
+        // In one step, so a full disk leaves the presets as they were.
+        cutlass_files::replace(file, &write_looks(&self.looks)).map_err(failed)
     }
 }
 
@@ -618,7 +619,12 @@ mod tests {
         assert_eq!(shelf.keep(&draft, &title).as_deref(), Ok("Preset 1"));
         let again = super::LookShelf::open(file.clone());
         assert_eq!(again.looks(), shelf.looks());
+        // The file is replaced, never written over, so a full disk cannot
+        // cut it short: a second name still has the preset.
+        let old = folder.join("old");
+        std::fs::hard_link(&file, &old).unwrap();
         shelf.forget(0).unwrap();
+        assert_eq!(super::LookShelf::open(old).looks().len(), 1);
         assert!(shelf.forget(0).is_err());
         assert!(super::LookShelf::open(file).looks().is_empty());
         let _ = std::fs::remove_dir_all(&folder);

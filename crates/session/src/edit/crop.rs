@@ -67,8 +67,23 @@ fn about(canvas: (f64, f64), media: (f64, f64), point: (f64, f64)) -> Option<Cro
     Crop::window(canvas, media, at)
 }
 
-/// Store the crop quad. Ratio and scale stay as they were.
+/// Store the crop quad. Ratio and scale stay as they were. A corner that
+/// is not a number is refused: it would be written as null, and the project
+/// would not open again.
 pub fn set_crop(draft: &mut Draft, segment_id: &SegmentId, crop: Crop) -> Result<(), EditError> {
+    let corners = [
+        crop.upper_left_x,
+        crop.upper_left_y,
+        crop.upper_right_x,
+        crop.upper_right_y,
+        crop.lower_left_x,
+        crop.lower_left_y,
+        crop.lower_right_x,
+        crop.lower_right_y,
+    ];
+    if corners.iter().any(|corner| !corner.is_finite()) {
+        return Err(EditError::Position);
+    }
     let (track_index, segment_index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track_index].attribute)?;
     let material_id = draft.tracks[track_index].segments[segment_index]
@@ -97,7 +112,15 @@ pub fn set_crop(draft: &mut Draft, segment_id: &SegmentId, crop: Crop) -> Result
         .iter_mut()
         .find(|compound| compound.id == material_id)
     {
-        compound.crop = crop;
+        // The file keeps no crop for a compound's whole picture.
+        let whole = Crop {
+            upper_right_x: 1.0,
+            lower_left_y: 1.0,
+            lower_right_x: 1.0,
+            lower_right_y: 1.0,
+            ..Crop::default()
+        };
+        compound.crop = if crop == whole { Crop::default() } else { crop };
         return Ok(());
     }
     if draft.materials.get(material_id.as_str()).is_some() {

@@ -13,6 +13,7 @@ public-release = ["cutlass-logger/public-release"]
 ai-test-levels = []
 
 [dependencies]
+cutlass-files = { path = "../files", version = "0.9.1" }
 cutlass-session = { path = "../session", version = "0.9.1" }
 cutlass-store = { path = "../store", version = "0.9.1" }
 cutlass-storage = { path = "../storage", version = "0.9.1" }

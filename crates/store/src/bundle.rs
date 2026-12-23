@@ -53,7 +53,7 @@ pub fn export_template(template: &Path, file: &Path) -> Result<(), StoreError> {
     members.sort();
     let aside = file.with_extension(format!("{BUNDLE_EXTENSION}.part"));
     let written = (|| {
-        let mut out = fs::File::create(&aside).map_err(|error| io(&aside, &error))?;
+        let mut out = cutlass_files::create_fresh(&aside).map_err(|error| io(&aside, &error))?;
         let info = BundleInfo {
             format_version: BUNDLE_FORMAT_VERSION,
             kind: "template".to_owned(),
@@ -578,6 +578,20 @@ mod tests {
             })
             .count();
         assert_eq!(left, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_left_beside_the_shared_file_is_not_written_through() {
+        let temp = Temp::new();
+        let made = template(&temp);
+        let mine = temp.path.join("mine");
+        fs::write(&mine, b"mine").unwrap();
+        let file = temp.path.join("Shared.cutlassb");
+        std::os::unix::fs::symlink(&mine, temp.path.join("Shared.cutlassb.part")).unwrap();
+        export_template(&made, &file).unwrap();
+        assert_eq!(fs::read(&mine).unwrap(), b"mine");
+        assert!(file.is_file());
     }
 
     #[test]

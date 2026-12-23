@@ -1618,7 +1618,9 @@ impl Shell {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(failed)?;
         }
-        std::fs::write(path, cutlass_editor::write_grades(&self.saved_grades)).map_err(failed)
+        // In one step, so a full disk leaves the presets as they were.
+        cutlass_files::replace(path, &cutlass_editor::write_grades(&self.saved_grades))
+            .map_err(failed)
     }
 
     /// Keep the assistant's notes at `path` from now on.
@@ -1691,7 +1693,7 @@ impl Shell {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(failed)?;
         }
-        std::fs::write(path, notes).map_err(failed)
+        cutlass_files::replace(path, notes.as_bytes()).map_err(failed)
     }
 
     /// The looks saved with "Save as preset", oldest first.
@@ -5934,11 +5936,12 @@ impl Shell {
         let image =
             cutlass_eval::freeze_image(&self.readers, &self.encoders, &source, freeze.timestamp)
                 .ok_or_else(unreadable)?;
-        let resources = project.join("Resources");
-        std::fs::create_dir_all(&resources).map_err(|error| ShellError::Io(error.to_string()))?;
+        let resources = cutlass_files::folder_inside(&project, "Resources")
+            .map_err(|error| ShellError::Io(error.to_string()))?;
         let name = freeze_file_name(segment_id, freeze.timestamp);
         let destination = unique_file(&resources, std::ffi::OsStr::new(&name))?;
-        std::fs::write(&destination, &image.png)
+        cutlass_files::create_new(&destination)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &image.png))
             .map_err(|error| ShellError::Io(error.to_string()))?;
         let stored = destination
             .file_name()
@@ -8446,11 +8449,7 @@ impl Shell {
         for id in &ids {
             self.refuse_locked(id)?;
         }
-        let requests: Vec<Request> = ids
-            .iter()
-            .cloned()
-            .map(|segment_id| Request::Remove { segment_id })
-            .collect();
+        let requests = cutlass_editor::delete_clips(self.session_draft()?, &ids);
         self.apply_requests(&requests)?;
         self.selection.clear();
         if !self.has_clip() {
@@ -8477,7 +8476,8 @@ impl Shell {
         for id in &ids {
             self.refuse_locked(id)?;
         }
-        let requests = cutlass_editor::ripple_delete(self.session_draft()?, &ids);
+        let session = self.session.as_ref().ok_or(ShellError::NoProject)?;
+        let requests = cutlass_editor::ripple_delete(session.draft(), session.linkage(), &ids);
         self.apply_requests(&requests)?;
         self.selection.clear();
         Ok(())
@@ -8486,7 +8486,8 @@ impl Shell {
     /// Pull the clips after the gap at `time` on row `track_id` left by the
     /// gap's length. One undo step.
     pub fn close_gap(&mut self, track_id: &TrackId, time: Micros) -> Result<(), ShellError> {
-        let draft = self.session_draft()?;
+        let session = self.session.as_ref().ok_or(ShellError::NoProject)?;
+        let draft = session.draft();
         let locked = draft
             .tracks
             .iter()
@@ -8495,7 +8496,7 @@ impl Shell {
         if locked {
             return Err(ShellError::Locked);
         }
-        let requests = cutlass_editor::close_gap(draft, track_id, time);
+        let requests = cutlass_editor::close_gap(draft, session.linkage(), track_id, time);
         if requests.is_empty() {
             return Err(ShellError::Unavailable("there is no gap there".to_owned()));
         }
@@ -10319,7 +10320,7 @@ fn write_replaced(path: &Path, bytes: &[u8]) -> Result<(), ShellError> {
     temp_name.push(file_name);
     temp_name.push(".part");
     let temp = parent.join(temp_name);
-    if let Err(error) = std::fs::write(&temp, bytes) {
+    if let Err(error) = cutlass_files::write_fresh(&temp, bytes) {
         return Err(ShellError::Io(error.to_string()));
     }
     if let Err(error) = std::fs::rename(&temp, path) {
@@ -10988,7 +10989,7 @@ fn copy_reporting(
     let copied = (|| {
         let mut from = std::fs::File::open(source).map_err(io)?;
         let total = from.metadata().map_err(io)?.len().max(1);
-        let mut to = std::fs::File::create(destination).map_err(io)?;
+        let mut to = cutlass_files::create_new(destination).map_err(io)?;
         let mut piece = vec![0; PIECE];
         let mut done = 0_u64;
         loop {
@@ -11037,8 +11038,8 @@ fn place_in_project(
         let kept = crate::plain_path::plain(source_path);
         return Ok((kept.to_string_lossy().into_owned(), None));
     }
-    let resources = project.join("Resources");
-    std::fs::create_dir_all(&resources).map_err(|error| ShellError::Io(error.to_string()))?;
+    let resources = cutlass_files::folder_inside(&project, "Resources")
+        .map_err(|error| ShellError::Io(error.to_string()))?;
     let name = source
         .file_name()
         .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
@@ -11089,7 +11090,7 @@ fn freeze_file_name(segment_id: &SegmentId, at: Micros) -> String {
 
 fn unique_file(directory: &Path, name: &std::ffi::OsStr) -> Result<PathBuf, ShellError> {
     let candidate = directory.join(name);
-    if !candidate.exists() {
+    if !cutlass_files::is_taken(&candidate) {
         return Ok(candidate);
     }
     let parsed = Path::new(name);
@@ -11106,7 +11107,7 @@ fn unique_file(directory: &Path, name: &std::ffi::OsStr) -> Result<PathBuf, Shel
             None => format!("{stem}-{index}"),
         };
         let path = directory.join(file_name);
-        if !path.exists() {
+        if !cutlass_files::is_taken(&path) {
             return Ok(path);
         }
     }
@@ -13467,6 +13468,27 @@ mod tests {
         assert!(desktop.preview_black());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_import_is_not_written_through_a_link_in_the_project() {
+        use std::os::unix::fs::symlink;
+        let temp = Temp::new();
+        let (project, home) = (temp.path.join("project"), temp.path.join("home"));
+        std::fs::create_dir_all(project.join("Resources")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let photo = temp.path.join("photo.png");
+        std::fs::write(&photo, b"photo").unwrap();
+        // A link at nothing yet, at the name the copy would take.
+        symlink(home.join("startup"), project.join("Resources/photo.png")).unwrap();
+        let (_, copied) = super::place_in_project(&project, &photo, None, false).unwrap();
+        assert_eq!(std::fs::read(copied.unwrap()).unwrap(), b"photo");
+        // The whole folder a link out of the project.
+        std::fs::remove_dir_all(project.join("Resources")).unwrap();
+        symlink(&home, project.join("Resources")).unwrap();
+        assert!(super::place_in_project(&project, &photo, None, false).is_err());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+    }
+
     #[test]
     fn an_import_is_written_to_the_folder_without_closing_the_project() {
         let temp = Temp::new();
@@ -14659,17 +14681,20 @@ mod tests {
         );
         desktop.toggle_linkage().unwrap();
         desktop.undo().unwrap();
-        desktop.select(Some(SegmentId::new(owner)));
-        desktop.remove_selected().unwrap();
-        assert!(
-            desktop
-                .draft()
-                .unwrap()
-                .tracks
-                .iter()
-                .all(|track| track.segments.is_empty())
-        );
-        desktop.undo().unwrap();
+        // The second time what follows the clip is picked too, after it.
+        for picked in [&[owner.clone()][..], &[owner, dependent.to_owned()]] {
+            desktop.select_box(picked.iter().map(SegmentId::new), false);
+            desktop.remove_selected().unwrap();
+            assert!(
+                desktop
+                    .draft()
+                    .unwrap()
+                    .tracks
+                    .iter()
+                    .all(|track| track.segments.is_empty())
+            );
+            desktop.undo().unwrap();
+        }
         assert_eq!(desktop.draft().unwrap().tracks[0].segments.len(), 1);
         assert_eq!(desktop.draft().unwrap().tracks[1].segments.len(), 1);
     }
@@ -20199,8 +20224,14 @@ mod tests {
         let (c, _) = super::placed(draft, &SegmentId::new("c")).unwrap();
         assert!((segment_adjust(draft, c).get(AdjustKey::Contrast) - 0.5).abs() < 1e-6);
         assert!(other.set_grade_preset(3).is_err());
+        // The file is replaced, never written over, so a full disk cannot
+        // cut it short: a second name still has the preset.
+        let old = temp.path.join("old");
+        std::fs::hard_link(&file, &old).unwrap();
         other.delete_grade_preset(0).unwrap();
         let mut again = shell();
+        again.keep_grades_file(old);
+        assert_eq!(again.saved_grades().len(), 1);
         again.keep_grades_file(file);
         assert!(again.saved_grades().is_empty());
     }

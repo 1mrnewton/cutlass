@@ -7,6 +7,7 @@ license.workspace = true
 description = "The sticker catalog: Cutlass's drawn stickers and the sets downloaded into the Cutlass folder."
 
 [dependencies]
+cutlass-files = { path = "../files", version = "0.9.1" }
 cutlass-container = { path = "../container", version = "0.9.1" }
 cutlass-decode = { path = "../decode", version = "0.9.1" }
 cutlass-encode = { path = "../encode", version = "0.9.1" }

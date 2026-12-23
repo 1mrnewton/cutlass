@@ -416,15 +416,25 @@ fn swap_bundle(dmg: &Path, bundle: &Path, version: &Version) -> Result<(), Updat
 /// `appimage`.
 fn replace_appimage(package: &Path, appimage: &Path) -> Result<(), UpdateError> {
     let staged = beside(appimage, "update")?;
-    fs::copy(package, &staged).map_err(|error| io(&staged, &error))?;
     let finish = || -> Result<(), UpdateError> {
+        // The whole of it is on the disk before it takes the app's place, so
+        // a power cut leaves the old app or the new one, never half of one.
+        let copied = (|| {
+            let mut from = fs::File::open(package)?;
+            let mut to = cutlass_files::create_fresh(&staged)?;
+            std::io::copy(&mut from, &mut to)?;
+            to.sync_all()
+        })();
+        copied.map_err(|error| io(&staged, &error))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
                 .map_err(|error| io(&staged, &error))?;
         }
-        fs::rename(&staged, appimage).map_err(|error| io(appimage, &error))
+        fs::rename(&staged, appimage).map_err(|error| io(appimage, &error))?;
+        cutlass_files::sync_parent(appimage);
+        Ok(())
     };
     finish().inspect_err(|_| {
         let _ = fs::remove_file(&staged);
@@ -528,9 +538,14 @@ mod tests {
         touch(&package);
         fs::write(&package, b"new image").unwrap();
         let version = Version::parse("0.2.0").unwrap();
+        // A link left at the name the new image is staged at is not followed.
+        let mine = dir.join("mine");
+        fs::write(&mine, b"mine").unwrap();
+        std::os::unix::fs::symlink(&mine, beside(&image, "update").unwrap()).unwrap();
         let relaunch =
             install(&Installed::AppImage(image.clone()), &package, &version, 42).unwrap();
         assert_eq!(fs::read(&image).unwrap(), b"new image");
+        assert_eq!(fs::read(&mine).unwrap(), b"mine");
         assert_eq!(
             fs::metadata(&image).unwrap().permissions().mode() & 0o777,
             0o755

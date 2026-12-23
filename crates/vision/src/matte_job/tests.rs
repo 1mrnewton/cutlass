@@ -357,6 +357,14 @@ fn a_photos_matte_is_one_grey_picture_found_however_the_clip_is_trimmed() {
     video.duration = Micros(10_800_000_000);
     let ask = ask(&temp, &draft);
     assert!(ask.still);
+    // A link left where the picture is written aside is not followed.
+    let mine = temp.0.join("mine");
+    fs::write(&mine, b"mine").unwrap();
+    #[cfg(unix)]
+    {
+        let kept = matte_file(&temp.0, &ask.key(), &ask.range).unwrap();
+        std::os::unix::fs::symlink(&mine, kept.with_extension("part")).unwrap();
+    }
     let mut heard = Vec::new();
     let file = matte_clip(
         &readers_with_stills(),
@@ -384,6 +392,7 @@ fn a_photos_matte_is_one_grey_picture_found_however_the_clip_is_trimmed() {
     let row: Vec<u8> = picture.rgba()[..w * 4].chunks(4).map(|p| p[0]).collect();
     assert_eq!(row[2], 255, "{row:?}");
     assert_eq!(row[w - 3], 0, "{row:?}");
+    assert_eq!(fs::read(&mine).unwrap(), b"mine");
     let leftovers: Vec<_> = fs::read_dir(file.parent().unwrap())
         .unwrap()
         .flatten()

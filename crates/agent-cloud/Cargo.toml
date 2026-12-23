@@ -7,6 +7,7 @@ license.workspace = true
 description = "The assistant's cloud model with the user's own key."
 
 [dependencies]
+cutlass-files = { path = "../files", version = "0.9.1" }
 cutlass-agent = { path = "../agent", version = "0.9.1" }
 cutlass-download = { path = "../download", version = "0.9.1", features = ["http"] }
 cutlass-settings = { path = "../settings", version = "0.9.1" }

@@ -121,6 +121,23 @@ pub fn sync_plan(draft: &Draft, selection: &[SegmentId]) -> Result<SyncPlan, Syn
     Ok(SyncPlan { reference, others })
 }
 
+/// The clip of `ids` that stays where it is while the others move to it:
+/// the earliest picture on the main track, else the earliest picture, else
+/// the earliest sound. `None` when none of them is on the timeline.
+#[must_use]
+pub fn staying_clip(draft: &Draft, ids: &[SegmentId]) -> Option<SegmentId> {
+    draft
+        .tracks
+        .iter()
+        .flat_map(|track| track.segments.iter().map(move |segment| (track, segment)))
+        .filter(|(_, segment)| ids.contains(&segment.id))
+        .min_by_key(|(track, segment)| {
+            let sound = track.kind == TrackType::Audio;
+            (sound, !track.is_main(), segment.target.start)
+        })
+        .map(|(_, segment)| segment.id.clone())
+}
+
 /// The requests that line clips up to `reference`, as one undo step.
 ///
 /// `shifts` gives, for each clip, how long after the reference's start its
@@ -274,6 +291,19 @@ mod tests {
         let plan = sync_plan(&draft, &ids(&["take", "second"])).unwrap();
         assert_eq!(plan.reference, SegmentId::new("second"));
         assert_eq!(plan.others, ids(&["take"]));
+    }
+
+    #[test]
+    fn a_picture_stays_before_a_sound_and_the_main_track_before_another() {
+        let draft = draft();
+        let stays = |names: &[&str]| staying_clip(&draft, &ids(names));
+        assert_eq!(
+            stays(&["take", "second", "video"]),
+            Some(SegmentId::new("video"))
+        );
+        assert_eq!(stays(&["take", "second"]), Some(SegmentId::new("second")));
+        assert_eq!(stays(&["next", "take"]), Some(SegmentId::new("take")));
+        assert_eq!(stays(&["gone"]), None);
     }
 
     #[test]

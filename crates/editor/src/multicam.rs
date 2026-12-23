@@ -174,6 +174,25 @@ fn own_sounds(draft: &Draft, selection: &[SegmentId]) -> HashSet<SegmentId> {
 
 /// The clips of `selection` a multi-camera clip can be made of.
 pub fn multicam_plan(draft: &Draft, selection: &[SegmentId]) -> Result<MulticamPlan, MulticamMiss> {
+    let plan = line_up_plan(draft, selection)?;
+    if !plan.has_picture() {
+        return Err(MulticamMiss::NoPicture);
+    }
+    Ok(plan)
+}
+
+impl MulticamPlan {
+    /// Whether one of the clips has a picture, as a multi-camera clip
+    /// needs. Sound recorders alone can still be lined up.
+    #[must_use]
+    pub fn has_picture(&self) -> bool {
+        self.takes.iter().any(|take| take.picture)
+    }
+}
+
+/// The clips of `selection` that can be put on one clock, whether or not
+/// any has a picture.
+pub fn line_up_plan(draft: &Draft, selection: &[SegmentId]) -> Result<MulticamPlan, MulticamMiss> {
     // Most selections are one clip, and a menu asks on every frame.
     if selection.len() < 2 {
         return Err(MulticamMiss::TooFew);
@@ -194,9 +213,6 @@ pub fn multicam_plan(draft: &Draft, selection: &[SegmentId]) -> Result<MulticamP
     }
     if takes.len() < 2 {
         return Err(MulticamMiss::TooFew);
-    }
-    if !takes.iter().any(|(_, take)| take.picture) {
-        return Err(MulticamMiss::NoPicture);
     }
     let main = draft.tracks.iter().position(Track::is_main).unwrap_or(0);
     takes.sort_by_key(|(start, take)| (!take.picture, take.row.abs_diff(main), take.row, *start));
@@ -438,6 +454,14 @@ mod tests {
         assert_eq!(
             multicam_plan(&draft, &ids(&["r1", "r2"])),
             Err(MulticamMiss::NoPicture)
+        );
+        // Two recorders alone still go on one clock.
+        let plan = line_up_plan(&draft, &ids(&["r1", "r2"])).unwrap();
+        assert_eq!(plan.takes.len(), 2);
+        assert!(!plan.has_picture());
+        assert_eq!(
+            line_up_plan(&draft, &ids(&["r1", "gone"])),
+            Err(MulticamMiss::TooFew)
         );
     }
 

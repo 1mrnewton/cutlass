@@ -171,8 +171,8 @@ pub use mask::{
 };
 pub use media_place::{MediaPlace, extract_request, media_requests, sound_row};
 pub use multicam::{
-    AngleTake, MulticamMiss, MulticamPlan, PlacedTake, PlannedAngles, multicam_angles,
-    multicam_plan,
+    AngleTake, MulticamMiss, MulticamPlan, PlacedTake, PlannedAngles, line_up_plan,
+    multicam_angles, multicam_plan,
 };
 pub use other_names::{Shelved, font_rank, shelf_rank};
 pub use pen::{
@@ -219,7 +219,7 @@ pub use sticker_place::{
     STICKER_LENGTH, STICKER_SCALE, StickerFile, StickerPlace, sticker_length, sticker_requests,
 };
 pub use subtitles::{SubtitleFormat, SubtitleMiss, subtitle_request};
-pub use sync::{SyncMiss, SyncPlan, mute_camera_requests, sync_plan, sync_requests};
+pub use sync::{SyncMiss, SyncPlan, mute_camera_requests, staying_clip, sync_plan, sync_requests};
 pub use template_fill::{
     FillError, SlotFraming, TEMPLATE_CARD_PREFIX, TemplateFill, fits_slot, fits_slot_alone,
     slot_framing, slot_framing_request, slot_sound_requests, template_clip_fill_requests,

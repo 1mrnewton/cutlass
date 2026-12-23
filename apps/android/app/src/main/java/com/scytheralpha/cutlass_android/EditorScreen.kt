@@ -159,10 +159,20 @@ val Panel?.picks: Boolean get() = this == Panel.RemoveBg || this == Panel.AiRemo
 /** What a tool asks the system to pick. */
 enum class Pick { OVERLAY, SOUND, REPLACE, REPLACE_SOUND, EXTRACT_SOUND }
 
-/** The editor: preview on top, the transport, the timeline, then the tools. */
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * The editor: preview on top, the transport, the timeline, then the tools.
+ * All of it is laid out left to right under every language: the timeline,
+ * the preview's handles and the panels' sliders and curves place things by
+ * time and by the canvas ([LeftToRight]).
+ */
 @Composable
 fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
+    LeftToRight { EditorScreenLaidOut(project, home) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EditorScreenLaidOut(project: ProjectSummary, home: () -> Unit) {
     val scope = rememberCoroutineScope()
     val model = remember(project.path) { EditorModel(project.path, scope) }
     // Where the playhead was, kept across Android ending the process in the

@@ -112,6 +112,9 @@ fn tab_labels(panel: Panel) -> &'static [&'static str] {
         Panel::Main { .. } => &["Video", "Audio", "Speed", "Animation", "Adjust"],
         // A picture over the main row can follow what moves under it.
         Panel::Overlay { .. } => &["Video", "Audio", "Speed", "Animation", "Adjust", "Tracking"],
+        // A 3D model has no sound, and no frames to work on.
+        Panel::Model { main: true } => &["3D model", "Speed", "Animation", "Adjust"],
+        Panel::Model { main: false } => &["3D model", "Speed", "Animation", "Adjust", "Tracking"],
         // A caption's tabs lead with its list. AI avatars, generative,
         // waits for the next version.
         Panel::Caption => &[
@@ -168,6 +171,7 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
                 "template-clips",
                 "template-volume",
                 "template-text",
+                "model",
             ]
             .into_iter()
             .chain(matches!(panel, Panel::Text | Panel::Caption).then_some("blend"))
@@ -239,6 +243,7 @@ pub(super) fn clip_panel(
             video_panel(shell, ui, state, inspection, still);
             state.tab += shift;
         }
+        Panel::Model { .. } => model_panel(shell, ui, state, inspection),
         Panel::Text | Panel::Caption => {
             text_panel(shell, ui, state, inspection, panel == Panel::Caption);
         }
@@ -384,6 +389,42 @@ fn video_panel(
             animation_tab(shell, ui, state, &["In", "Out", third], VIDEO_MOTIONS);
         }
         5 => super::follow::follow_tab(shell, ui, state),
+        _ => adjust_tab(shell, ui, state, inspection),
+    }
+}
+
+/// A 3D model's tabs: a picture's, without what needs filmed frames, sound
+/// or the edges of a flat card.
+fn model_panel(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+) {
+    match state.tab {
+        0 => {
+            pages(ui, &["Basic", "Mask"], &mut state.page);
+            if state.page == 1 {
+                super::mask::mask_page(shell, ui, state, false);
+                return;
+            }
+            flat_placement(
+                shell,
+                ui,
+                state,
+                inspection,
+                "Position & Size",
+                Some("Rotate"),
+                false,
+            );
+            super::model3d::model_section(shell, ui, state);
+            super::space::space_section(shell, ui, state);
+            blend(shell, ui, state, inspection, true);
+            super::track_matte::track_matte(shell, ui, state);
+        }
+        1 => super::speed::speed_tab(shell, ui, state, inspection),
+        2 => animation_tab(shell, ui, state, &["In", "Out", "Loop"], VIDEO_MOTIONS),
+        4 => super::follow::follow_tab(shell, ui, state),
         _ => adjust_tab(shell, ui, state, inspection),
     }
 }
@@ -2188,9 +2229,12 @@ fn adjust_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
     if colour_page(shell, ui, state, inspection) {
         return;
     }
-    auto_adjust(shell, ui, state);
-    color_match(shell, ui, state);
-    color_correction(shell, ui, state, inspection);
+    // These measure the clip's own frames, and a 3D model has none.
+    if shell.model_look().is_none() {
+        auto_adjust(shell, ui, state);
+        color_match(shell, ui, state);
+        color_correction(shell, ui, state, inspection);
+    }
     lut_section(shell, ui, state, inspection);
     adjust_sliders(shell, ui, state, inspection);
     ui.add_space(8.0);
@@ -4946,7 +4990,7 @@ pub(super) fn pair_row(
     out
 }
 
-fn number_box(
+pub(super) fn number_box(
     ui: &mut Ui,
     state: &mut InspectorState,
     key: &str,
@@ -5092,7 +5136,7 @@ pub(super) fn check_box(ui: &mut Ui, on: bool, name: &str) -> egui::Response {
     ui.add(ui::Check::new(&mut shown, "").name(name))
 }
 
-fn icon_toggle(ui: &mut Ui, name: &str, tip: &str, on: bool) -> egui::Response {
+pub(super) fn icon_toggle(ui: &mut Ui, name: &str, tip: &str, on: bool) -> egui::Response {
     ui.add(
         ui::Button::icon(name)
             .on(on)

@@ -7046,7 +7046,12 @@ fn paint_toolbar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
                 } else {
                     shell.selected_track_kind()
                 };
-                let tools = left_tools(picked.as_ref());
+                let mut tools = left_tools(picked.as_ref());
+                if shell.model_look().is_some() {
+                    tools.retain(|tool| {
+                        tool.is_none_or(|(name, _)| !NOT_FOR_MODELS.contains(&name))
+                    });
+                }
                 paint_tools(shell, ui, view, &tools);
             });
         });
@@ -7659,6 +7664,10 @@ const TOOLS_CLIP: &[Option<(&str, &str)>] = &[
     Some(("transcribe", "Transcribe")),
     Some(("splitScenes", "Split scenes")),
 ];
+
+/// The ones of [`TOOLS_CLIP`] a 3D model has nothing for: no edges, no
+/// sound, no scenes.
+const NOT_FOR_MODELS: [&str; 3] = ["crop", "transcribe", "splitScenes"];
 
 /// Snap through zoom, kept at the toolbar's right edge.
 const TOOLS_RIGHT: &[Option<(&str, &str)>] = &[
@@ -8355,6 +8364,8 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
     let entries = if shell.selection().len() > 1 {
         let mix = shell.selection_mix();
         crate::menu::multi_entries(mix.sound, mix.compound)
+    } else if shell.model_look().is_some() {
+        crate::menu::MODEL
     } else {
         crate::menu::clip_entries_for(
             &kind,

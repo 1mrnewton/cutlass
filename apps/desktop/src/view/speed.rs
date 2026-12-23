@@ -34,6 +34,10 @@ pub(super) fn speed_tab(
     } else {
         normal_page(shell, ui, state, inspection);
     }
+    // A 3D model has no sound to pitch.
+    if shell.model_look().is_some() {
+        return;
+    }
     body(ui, |ui| {
         if switch_row(ui, "Change pitch", inspection.change_pitch, true)
             .on_hover_text("Let the voice go higher when faster and lower when slower")

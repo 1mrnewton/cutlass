@@ -101,6 +101,9 @@ data class VoiceWork(
             }
         }
 
+    /** The step as a screen reader hears it once: [title] without its line, as a caption's line takes a second or two. */
+    val spoken: String get() = if (stage == VoiceStage.SPEAKING && lines > 1) "Making the speech" else title
+
     /** The step has a share done to show. */
     val measured: Boolean get() = stage == VoiceStage.DOWNLOADING || stage == VoiceStage.SPEAKING
 }
@@ -133,7 +136,7 @@ internal class VoicePick {
 }
 
 /** Each open editor's Text to speech job, question and picks. */
-private val voiceJobs = mutableStateMapOf<EditorModel, VoiceWork>()
+internal val voiceJobs = mutableStateMapOf<EditorModel, VoiceWork>()
 private val voiceAsks = mutableStateMapOf<EditorModel, VoiceAsk>()
 private val voiceStops = HashMap<EditorModel, AtomicBoolean>()
 
@@ -549,56 +552,64 @@ private fun Working(model: EditorModel, work: VoiceWork) {
 @Composable
 fun VoiceBanner(model: EditorModel, hidden: Boolean, modifier: Modifier = Modifier) {
     val work = model.voiceWork
-    AnimatedVisibility(
-        visible = work != null && !hidden,
-        modifier = modifier,
-        enter = slideInVertically { -it } + fadeIn(),
-        exit = slideOutVertically { -it } + fadeOut(),
-    ) {
-        val shown = work ?: return@AnimatedVisibility
-        val view = LocalView.current
-        DisposableEffect(view) {
-            view.keepScreenOn = true
-            onDispose { view.keepScreenOn = false }
-        }
-        Row(
-            Modifier
-                .padding(top = 8.dp)
-                .semantics(mergeDescendants = true) {}
-                .background(Color.White, CircleShape)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Spoken(work?.takeIf { !hidden }?.spoken, modifier) {
+        AnimatedVisibility(
+            visible = work != null && !hidden,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
         ) {
-            CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(shown.title, color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                if (shown.measured) {
-                    Box(
-                        Modifier
-                            .padding(vertical = 3.dp)
-                            .width(160.dp)
-                            .height(4.dp)
-                            .background(Color.Black.copy(alpha = 0.12f), CircleShape),
-                    ) {
+            val shown = work ?: return@AnimatedVisibility
+            val view = LocalView.current
+            DisposableEffect(view) {
+                view.keepScreenOn = true
+                onDispose { view.keepScreenOn = false }
+            }
+            Row(
+                Modifier
+                    .padding(top = 8.dp)
+                    .semantics(mergeDescendants = true) {}
+                    .background(Color.White, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        shown.title,
+                        color = Color.Black,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier.shareOnly(shown.fraction.takeIf { shown.measured }),
+                    )
+                    if (shown.measured) {
                         Box(
                             Modifier
-                                .fillMaxWidth(shown.fraction.toFloat().coerceIn(0f, 1f))
-                                .fillMaxHeight()
-                                .background(Color.Black, CircleShape),
-                        )
+                                .padding(vertical = 3.dp)
+                                .width(160.dp)
+                                .height(4.dp)
+                                .background(Color.Black.copy(alpha = 0.12f), CircleShape),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(shown.fraction.toFloat().coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .background(Color.Black, CircleShape),
+                            )
+                        }
                     }
                 }
+                Text(
+                    "Stop",
+                    color = Color.Black,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clickable(onClick = model::stopVoice)
+                        .semantics { role = Role.Button },
+                )
             }
-            Text(
-                "Stop",
-                color = Color.Black,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clickable(onClick = model::stopVoice)
-                    .semantics { role = Role.Button },
-            )
         }
     }
 }

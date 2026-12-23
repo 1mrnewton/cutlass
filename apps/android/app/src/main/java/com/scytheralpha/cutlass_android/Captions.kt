@@ -129,6 +129,16 @@ fun SpeechModelQuestion(model: EditorModel) {
     )
 }
 
+/** The step in words. */
+private val SpeechStage.words: String
+    get() = when (this) {
+        SpeechStage.DOWNLOADING -> "Downloading the speech model"
+        SpeechStage.PREPARING -> "Preparing the speech model"
+        SpeechStage.LOADING -> "Loading the speech model"
+        SpeechStage.READYING_ON_DEVICE -> "Getting the speech model ready on this device, the first time only"
+        SpeechStage.LISTENING -> "Listening for speech"
+    }
+
 /**
  * What hearing speech is doing, with the download's share and a Stop
  * while it downloads, in a white capsule at the top. The screen stays on
@@ -137,72 +147,67 @@ fun SpeechModelQuestion(model: EditorModel) {
 @Composable
 fun SpeechBanner(model: EditorModel, modifier: Modifier = Modifier) {
     val work = model.speech
-    AnimatedVisibility(
-        visible = work != null,
-        modifier = modifier,
-        enter = slideInVertically { -it } + fadeIn(),
-        exit = slideOutVertically { -it } + fadeOut(),
-    ) {
-        val shown = work ?: return@AnimatedVisibility
-        val view = LocalView.current
-        DisposableEffect(view) {
-            view.keepScreenOn = true
-            onDispose { view.keepScreenOn = false }
-        }
-        val downloading = shown.stage == SpeechStage.DOWNLOADING
-        Row(
-            Modifier
-                .padding(top = 8.dp)
-                // Read as one, as iOS combines it; Stop stays its own button.
-                .semantics(mergeDescendants = true) {}
-                .background(Color.White, CircleShape)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Spoken(work?.stage?.words, modifier) {
+        AnimatedVisibility(
+            visible = work != null,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
         ) {
-            CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    when (shown.stage) {
-                        SpeechStage.DOWNLOADING -> "Downloading the speech model"
-                        SpeechStage.PREPARING -> "Preparing the speech model"
-                        SpeechStage.LOADING -> "Loading the speech model"
-                        SpeechStage.READYING_ON_DEVICE ->
-                            "Getting the speech model ready on this device, the first time only"
-                        SpeechStage.LISTENING -> "Listening for speech"
-                    },
-                    color = Color.Black,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                val share = shown.fraction
-                if (downloading && share != null) {
-                    Box(
-                        Modifier
-                            .padding(vertical = 3.dp)
-                            .width(140.dp)
-                            .height(4.dp)
-                            .background(Color.Black.copy(alpha = 0.12f), CircleShape),
-                    ) {
+            val shown = work ?: return@AnimatedVisibility
+            val view = LocalView.current
+            DisposableEffect(view) {
+                view.keepScreenOn = true
+                onDispose { view.keepScreenOn = false }
+            }
+            val downloading = shown.stage == SpeechStage.DOWNLOADING
+            Row(
+                Modifier
+                    .padding(top = 8.dp)
+                    // Read as one, as iOS combines it; Stop stays its own button.
+                    .semantics(mergeDescendants = true) {}
+                    .background(Color.White, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        shown.stage.words,
+                        color = Color.Black,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.shareOnly(shown.fraction?.toDouble().takeIf { downloading }),
+                    )
+                    val share = shown.fraction
+                    if (downloading && share != null) {
                         Box(
                             Modifier
-                                .fillMaxWidth(share.coerceIn(0f, 1f))
-                                .fillMaxHeight()
-                                .background(Color.Black, CircleShape),
-                        )
+                                .padding(vertical = 3.dp)
+                                .width(140.dp)
+                                .height(4.dp)
+                                .background(Color.Black.copy(alpha = 0.12f), CircleShape),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(share.coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .background(Color.Black, CircleShape),
+                            )
+                        }
                     }
                 }
-            }
-            if (downloading) {
-                Text(
-                    "Stop",
-                    color = Color.Black,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clickable(onClick = model::stopSpeech)
-                        .semantics { role = Role.Button },
-                )
+                if (downloading) {
+                    Text(
+                        "Stop",
+                        color = Color.Black,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable(onClick = model::stopSpeech)
+                            .semantics { role = Role.Button },
+                    )
+                }
             }
         }
     }

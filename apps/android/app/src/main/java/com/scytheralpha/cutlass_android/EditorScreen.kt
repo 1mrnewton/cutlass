@@ -74,10 +74,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -1063,31 +1065,41 @@ val ToolKind.icon: String
         ToolKind.ISOLATE_VOICE -> "isolateVoice"
     }
 
+/**
+ * What Rust or a tool answered, in a white capsule at the top, read out by
+ * a screen reader. It stays as long as its text takes to read, and longer
+ * where the phone's "Time to read" setting asks for more.
+ */
 @Composable
-private fun NoticeBanner(model: EditorModel, modifier: Modifier) {
+internal fun NoticeBanner(model: EditorModel, modifier: Modifier) {
     val notice = model.notice
-    AnimatedVisibility(
-        visible = notice != null,
-        modifier = modifier,
-        enter = slideInVertically { -it } + fadeIn(),
-        exit = slideOutVertically { -it } + fadeOut(),
-    ) {
-        val shown = notice ?: return@AnimatedVisibility
-        Text(
-            shown.text,
-            color = Color.Black,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 2,
-            modifier = Modifier
-                .padding(top = 8.dp)
-                .background(Color.White, CircleShape)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-        )
+    val reader = LocalAccessibilityManager.current
+    // By its id: the same refusal twice is read out both times.
+    Spoken(notice?.text, modifier, which = notice?.id) {
+        AnimatedVisibility(
+            visible = notice != null,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+        ) {
+            val shown = notice ?: return@AnimatedVisibility
+            Text(
+                shown.text,
+                color = Color.Black,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .background(Color.White, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .clearAndSetSemantics {},
+            )
+        }
     }
     LaunchedEffect(notice?.id) {
         if (notice == null) return@LaunchedEffect
-        delay(2_500)
+        val stay = noticeMillis(notice.text)
+        delay(reader?.calculateRecommendedTimeoutMillis(stay, containsText = true) ?: stay)
         if (model.notice == notice) model.clearNotice()
     }
 }

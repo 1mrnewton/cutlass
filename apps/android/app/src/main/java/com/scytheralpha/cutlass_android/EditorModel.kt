@@ -2084,7 +2084,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** What hearing speech is doing now, for its banner; null when nothing is. */
     var speech by mutableStateOf<SpeechWork?>(null)
-        private set
+        internal set
 
     /** The speech model is not on the phone: ask before its download. */
     var askSpeechModel by mutableStateOf(false)

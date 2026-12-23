@@ -56,7 +56,10 @@ import uniffi.cutlass_ffi_bindings.aiModelReady
 import uniffi.cutlass_ffi_bindings.downloadAiModel
 
 /** What an AI tool is doing now: which tool, on which clip, the step Rust named and how far it is. */
-data class AIWork(val tool: String, val clip: String, val stage: String, val fraction: Double? = null)
+data class AIWork(val tool: String, val clip: String, val stage: String, val fraction: Double? = null) {
+    /** The step in words, without its share. */
+    val words: String get() = if (tool == AI_DOWNLOAD) "Downloading the model" else "$tool: $stage"
+}
 
 /** A model the tool waiting needs, asked about before it downloads. */
 data class AIAsk(val model: AiModelKind, val question: String)
@@ -71,7 +74,7 @@ const val AI_DOWNLOAD = "Download"
 const val AI_SWEEP = "Cleaning sound"
 
 /** Each open editor's AI job or download, while one runs, and its question. */
-private val aiJobs = mutableStateMapOf<EditorModel, AIWork>()
+internal val aiJobs = mutableStateMapOf<EditorModel, AIWork>()
 private val aiAsks = mutableStateMapOf<EditorModel, AIAsk>()
 private val aiWaiting = HashMap<EditorModel, () -> Unit>()
 private val aiStops = HashMap<EditorModel, AtomicBoolean>()
@@ -294,65 +297,67 @@ fun EditorModel.autoBeats() {
 @Composable
 fun AIBanner(model: EditorModel, modifier: Modifier = Modifier) {
     val work = model.ai
-    AnimatedVisibility(
-        visible = work != null,
-        modifier = modifier,
-        enter = slideInVertically { -it } + fadeIn(),
-        exit = slideOutVertically { -it } + fadeOut(),
-    ) {
-        val shown = work ?: return@AnimatedVisibility
-        val view = LocalView.current
-        DisposableEffect(view) {
-            view.keepScreenOn = true
-            onDispose { view.keepScreenOn = false }
-        }
-        Row(
-            Modifier
-                .padding(top = 8.dp)
-                .semantics(mergeDescendants = true) {}
-                .background(Color.White, CircleShape)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Spoken(work?.words, modifier) {
+        AnimatedVisibility(
+            visible = work != null,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
         ) {
-            CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                val percent = shown.fraction?.let { " ${(it * 100).roundToInt()}%" } ?: ""
-                Text(
-                    if (shown.tool == AI_DOWNLOAD) "Downloading the model$percent" else "${shown.tool}: ${shown.stage}$percent",
-                    color = Color.Black,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val share = shown.fraction
-                if (share != null) {
-                    Box(
-                        Modifier
-                            .padding(vertical = 3.dp)
-                            .width(160.dp)
-                            .height(4.dp)
-                            .background(Color.Black.copy(alpha = 0.12f), CircleShape),
-                    ) {
+            val shown = work ?: return@AnimatedVisibility
+            val view = LocalView.current
+            DisposableEffect(view) {
+                view.keepScreenOn = true
+                onDispose { view.keepScreenOn = false }
+            }
+            Row(
+                Modifier
+                    .padding(top = 8.dp)
+                    .semantics(mergeDescendants = true) {}
+                    .background(Color.White, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val percent = shown.fraction?.let { " ${(it * 100).roundToInt()}%" } ?: ""
+                    Text(
+                        "${shown.words}$percent",
+                        color = Color.Black,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.shareOnly(shown.fraction),
+                    )
+                    val share = shown.fraction
+                    if (share != null) {
                         Box(
                             Modifier
-                                .fillMaxWidth(share.toFloat().coerceIn(0f, 1f))
-                                .fillMaxHeight()
-                                .background(Color.Black, CircleShape),
-                        )
+                                .padding(vertical = 3.dp)
+                                .width(160.dp)
+                                .height(4.dp)
+                                .background(Color.Black.copy(alpha = 0.12f), CircleShape),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(share.toFloat().coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .background(Color.Black, CircleShape),
+                            )
+                        }
                     }
                 }
+                Text(
+                    "Stop",
+                    color = Color.Black,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clickable(onClick = model::stopAI)
+                        .semantics { role = Role.Button },
+                )
             }
-            Text(
-                "Stop",
-                color = Color.Black,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clickable(onClick = model::stopAI)
-                    .semantics { role = Role.Button },
-            )
         }
     }
 }

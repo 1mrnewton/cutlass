@@ -129,6 +129,7 @@ pub fn dialog_sized<R>(
                 ui.painter()
                     .circle_filled(close.center(), 6.0, tokens::CLOSE);
                 let close_response = ui.allocate_rect(close, Sense::click());
+                named_button(&close_response, "Close");
                 closed = close_response.clicked();
                 let body_height = if height.is_some() {
                     // The pages start close under the head, and stop the
@@ -228,6 +229,7 @@ pub fn sheet<R>(
                 let close_response = ui
                     .allocate_rect(close, Sense::click())
                     .on_hover_text("Close");
+                named_button(&close_response, "Close");
                 ui.painter()
                     .circle_filled(close.center(), 7.0, tokens::CLOSE);
                 if close_response.hovered() {
@@ -326,9 +328,16 @@ pub fn sheet<R>(
     (inner, end)
 }
 
+/// Name a button this file paints itself, so a screen reader reads it and
+/// a test finds it.
+fn named_button(response: &egui::Response, label: &str) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+}
+
 /// The filled accent button, the sheet's confirm.
 fn accent_button(ui: &mut Ui, rect: Rect, label: &str) -> egui::Response {
     let response = ui.allocate_rect(rect, Sense::click());
+    named_button(&response, label);
     let fill = if response.hovered() {
         tokens::BUTTON.gamma_multiply(0.88)
     } else {
@@ -349,6 +358,7 @@ fn accent_button(ui: &mut Ui, rect: Rect, label: &str) -> egui::Response {
 /// A text-only button.
 fn quiet_button(ui: &mut Ui, rect: Rect, label: &str) -> egui::Response {
     let response = ui.allocate_rect(rect, Sense::click());
+    named_button(&response, label);
     let color = if response.hovered() {
         tokens::TEXT
     } else {
@@ -548,6 +558,39 @@ pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> egui::Response {
 mod tests {
     use super::*;
     use egui::{Color32, Rect, Ui};
+
+    #[test]
+    fn a_sheets_and_a_dialogs_own_buttons_have_names_a_screen_reader_reads() {
+        use egui_kittest::kittest::Queryable as _;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(800.0, 600.0))
+            .build_ui_state(
+                |ui, ended: &mut SheetEnd| {
+                    let ((), end) = sheet(ui, "A sheet", 420.0, "Keep", |_| {});
+                    if end != SheetEnd::Open {
+                        *ended = end;
+                    }
+                },
+                SheetEnd::Open,
+            );
+        harness.run_steps(2);
+        let _ = harness.get_by_label("Close");
+        let _ = harness.get_by_label("Cancel");
+        harness.get_by_label("Keep").click();
+        harness.run_steps(2);
+        assert_eq!(*harness.state(), SheetEnd::Confirm);
+
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(800.0, 600.0))
+            .build_ui_state(
+                |ui, closed: &mut bool| *closed |= dialog(ui, "A dialog", |_| {}).1,
+                false,
+            );
+        harness.run_steps(2);
+        harness.get_by_label("Close").click();
+        harness.run_steps(2);
+        assert!(*harness.state());
+    }
 
     fn paint(mut add: impl FnMut(&mut Ui)) -> egui::FullOutput {
         let ctx = egui::Context::default();

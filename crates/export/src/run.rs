@@ -2858,7 +2858,7 @@ mod tests {
     fn measuring_for_a_target_tells_its_progress_and_stops_when_asked() {
         let draft = sound_draft(&["peaky"], 1.0, 4);
         let request = mastered_request(4, Some(-1.0), Some(-14.0));
-        let mut mux = || {
+        let mux = || {
             MuxDraft::new(
                 ContainerId::Isobmff,
                 MuxMode::Progressive,

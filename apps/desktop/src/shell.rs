@@ -277,6 +277,9 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::Compound) => {
                 formatter.write_str("that is not a compound clip played at its own speed")
             }
+            Self::Edit(EditError::InsideProtocol) => {
+                formatter.write_str("the draft inside names a format this version does not read")
+            }
             Self::Edit(EditError::NotEffect) => {
                 formatter.write_str("a strength belongs on an effect, filter, or adjustment")
             }

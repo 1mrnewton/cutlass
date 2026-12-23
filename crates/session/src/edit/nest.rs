@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use cutlass_model::{
-    Draft, MaterialDraft, MaterialId, MaterialRef, Materials, Micros, Segment, SegmentId,
+    Draft, MaterialDraft, MaterialId, MaterialRef, Materials, Micros, Protocol, Segment, SegmentId,
     TimeRange, Track, TrackFlag, TrackId, TrackType,
 };
 
@@ -475,6 +475,34 @@ fn length_of(draft: &Draft) -> i64 {
         .unwrap_or_default()
 }
 
+/// Give a draft handed over to play inside `project` the protocol it is
+/// saved under, and every draft inside it in turn.
+///
+/// One that names none is at the project's: this build read it and this
+/// build writes it. One that names a protocol newer than this build reads,
+/// or something that is not a protocol, is refused, as the store refuses
+/// it at open: saved, it would shut the whole project.
+pub(crate) fn settle_protocol(inside: &mut Draft, project: &str) -> Result<(), EditError> {
+    if inside.new_version.is_empty() {
+        inside.new_version = if project.is_empty() {
+            Protocol::BUILD.to_string()
+        } else {
+            project.to_owned()
+        };
+    }
+    match Protocol::parse(&inside.new_version) {
+        Ok(protocol) if protocol <= Protocol::BUILD => {}
+        _ => return Err(EditError::InsideProtocol),
+    }
+    let own = inside.new_version.clone();
+    for material in &mut inside.materials.drafts {
+        if let Some(child) = material.draft.as_mut() {
+            settle_protocol(child, &own)?;
+        }
+    }
+    Ok(())
+}
+
 /// Store `inside` as the draft the compound material `material_id` plays.
 /// A compound clip that showed the whole inside follows its new length
 /// where its row has room; one cut shorter keeps its cut, ending no later
@@ -494,6 +522,7 @@ pub fn set_inside(
     };
     let old = material.draft.as_deref().map_or(0, length_of);
     let mut inside = inside.clone();
+    settle_protocol(&mut inside, &draft.new_version)?;
     let new = length_of(&inside);
     inside.duration = Micros(new);
     material.draft = Some(Box::new(inside));
@@ -839,6 +868,80 @@ mod tests {
                 .unwrap_err(),
             EditError::Compound
         );
+    }
+
+    /// An inside built by hand or by an assistant names no protocol, as
+    /// the set_inside example does not. It was stored that way, and the
+    /// saved project then refused to open at all.
+    #[test]
+    fn an_inside_with_no_protocol_is_stored_at_the_projects_and_one_unreadable_is_refused() {
+        let mut session = session();
+        session.apply(0, &[create()]).unwrap();
+        let stored = |session: &Session| {
+            let Some(MaterialRef::Draft(material)) = session.draft().materials.get("inside") else {
+                panic!("no compound material");
+            };
+            material.draft.as_deref().unwrap().clone()
+        };
+        let set = |inside: &Draft| Request::SetInside {
+            material_id: "inside".into(),
+            inside: Box::new(inside.clone()),
+        };
+        // As JSON with no new_version reads: an empty one.
+        let example: Draft = serde_json::from_str(
+            r#"{"id":"inside","version":360000,"tracks":[{"id":"main","type":"video","segments":[{"id":"a","material_id":"v1","target_timerange":{"start":0,"duration":2000000},"source_timerange":{"start":0,"duration":2000000}}]}],"materials":{"videos":[{"id":"v1","type":"video","path":"/media/a.mp4","duration":10000000}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(example.new_version, "");
+        session.apply(session.revision(), &[set(&example)]).unwrap();
+        assert_eq!(stored(&session).new_version, session.draft().new_version);
+        assert_eq!(stored(&session).new_version, "189.0.0");
+
+        // A draft inside the inside is settled with it, at its parent's.
+        let mut older = example.clone();
+        older.new_version = "116.0.1".to_owned();
+        let mut deepest = Draft::empty("deepest");
+        deepest.new_version.clear();
+        older
+            .materials
+            .drafts
+            .push(cutlass_model::MaterialDraft::compound(
+                "deep".into(),
+                "Deep",
+                deepest,
+            ));
+        session.apply(session.revision(), &[set(&older)]).unwrap();
+        assert_eq!(stored(&session).new_version, "116.0.1");
+        let deep = stored(&session).materials.drafts[0].draft.clone().unwrap();
+        assert_eq!(deep.new_version, "116.0.1");
+
+        // What the next open would refuse is refused now, and nothing moves.
+        let before = session.draft().clone();
+        for unreadable in ["abc", "999.0.0", "189.0.1", "189.0", " 189.0.0"] {
+            let mut inside = example.clone();
+            inside.new_version = unreadable.to_owned();
+            assert_eq!(
+                session
+                    .apply(session.revision(), &[set(&inside)])
+                    .unwrap_err(),
+                EditError::InsideProtocol,
+                "{unreadable}"
+            );
+            let mut nested = older.clone();
+            nested.materials.drafts[0]
+                .draft
+                .as_mut()
+                .unwrap()
+                .new_version = unreadable.to_owned();
+            assert_eq!(
+                session
+                    .apply(session.revision(), &[set(&nested)])
+                    .unwrap_err(),
+                EditError::InsideProtocol,
+                "{unreadable} one draft down"
+            );
+        }
+        assert_eq!(session.draft(), &before);
     }
 
     #[test]

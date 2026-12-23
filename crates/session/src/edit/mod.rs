@@ -175,6 +175,11 @@ pub enum EditError {
     TemplateMark,
     /// A project template is one closed clip: it is not ungrouped.
     ClosedTemplate,
+    /// A draft handed over to play inside a clip names a protocol
+    /// (`new_version`) that is not three numbers, or is newer than this
+    /// build reads. Saved, it would refuse the whole project at the next
+    /// open.
+    InsideProtocol,
     /// A track with this id is already on the draft, or this type cannot be a lane.
     TrackKind,
     /// A colour clip's colour is not `#RRGGBB`.
@@ -564,6 +569,9 @@ impl std::fmt::Display for EditError {
             Self::SoundNotSeparate => "the clip still has its own sound",
             Self::TemplateMark => "that template mark does not fit this kind of clip",
             Self::ClosedTemplate => "a template stays one clip and is not ungrouped",
+            Self::InsideProtocol => {
+                "the inside draft's new_version is not one this version reads; leave it out or use the project's"
+            }
             Self::TrackKind => "the track id is already used, or that kind cannot be a track",
             Self::SolidColor => "a colour clip's colour is #RRGGBB",
             Self::RowKind { row, wants } => {

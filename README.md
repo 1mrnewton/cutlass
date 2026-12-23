@@ -92,7 +92,7 @@ Say what you want, and the assistant edits the open project with the same reques
 - **Or on a cloud model, with your own key.** Turn on **Cloud model** in Settings › Assistant and paste a key for Claude or for any chat-completions service. Messages then go to that service, and the app says so where you turn it on.
 - **It asks first.** Anything that would send data off the machine waits for you to allow it.
 - **It looks at its work.** The assistant can ask for the frame at a time as a small picture, so it checks where a title sits or whether an effect shows instead of guessing. The model needs to take pictures; one that does not is told there was a picture and carries on.
-- **It has skills.** Captions, removing pauses, motion graphics, a product demo and project setup ship with the app, and it can call tools from the MCP servers you add.
+- **It has skills.** Captions, removing pauses, motion graphics, a product demo, project setup and a multi-camera edit ship with the app, and it can call tools from the MCP servers you add.
 - **Other agents can drive Cutlass too.** `cutlass mcp` serves the same tools over stdio with no window, so Claude or any MCP client can list, make, open and edit your Cutlass projects. `cutlass mcp /path/to/project` serves one project folder instead.
 
 ## Formats

@@ -368,3 +368,56 @@ fn the_query_lists_the_angles_and_what_each_cut_shows() {
     let back = call(&mut registry, "draft.query", "segment cam").unwrap();
     assert!(back.contains(" inside=0+10000000 "), "{back}");
 }
+
+#[test]
+fn the_skill_loads_and_its_examples_apply_in_order() {
+    let temp = Temp::new();
+    let mut registry = open_draft(&temp, Gate::refuse(), cameras());
+    let skill = call(&mut registry, "skill.load", "multicam").unwrap();
+    assert!(skill.starts_with("title=Multi-camera edit\n"), "{skill}");
+    // The one tool call written out is one the parser takes.
+    assert!(skill.contains(r#"sync.start {"clips":["a","b","music-1"]}"#));
+    started(&mut registry);
+
+    let examples: Vec<&str> = skill
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("{\"op\""))
+        .collect();
+    let kinds: Vec<String> = examples
+        .iter()
+        .map(|example| {
+            let example: serde_json::Value = serde_json::from_str(example).unwrap();
+            example["op"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "create_multicam",
+            "set_angle",
+            "cut_angles",
+            "set_multicam_sound",
+            "flatten_multicam",
+        ]
+    );
+    for example in &examples {
+        let revision = registry.draft.session().revision();
+        let input = format!("{{\"expected_revision\":{revision},\"requests\":[{example}]}}");
+        call(&mut registry, "draft.apply", &input)
+            .unwrap_or_else(|error| panic!("{example}: {error}"));
+        if example.contains("cut_angles") {
+            let track = call(&mut registry, "draft.query", "track main").unwrap();
+            for shown in [
+                "@0+2000000[angle=angle-1]",
+                "@2000000+2000000[angle=angle-2]",
+                "@4000000+6000000[angle=angle-1]",
+            ] {
+                assert!(track.contains(shown), "{track}");
+            }
+        }
+    }
+    // The last example left plain clips.
+    let track = call(&mut registry, "draft.query", "track main").unwrap();
+    assert!(track.contains(" flat-1@0+2000000 "), "{track}");
+}

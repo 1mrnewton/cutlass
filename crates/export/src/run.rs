@@ -40,6 +40,15 @@ const MAX_SAMPLES_PER_FRAME: u32 = 480_000;
 /// correct its gain.
 const LOUDNESS_PASSES: usize = 8;
 
+/// The most bytes of the mix kept in memory while a loudness target measures
+/// it over and over: 23 minutes of stereo at 48 kHz, or 3 on a phone, whose
+/// memory is short. A longer mix is made again for each pass.
+const KEPT_MIX_BYTES: usize = if cfg!(any(target_os = "ios", target_os = "android")) {
+    64 << 20
+} else {
+    512 << 20
+};
+
 /// The part of a movie's progress, in percent, that measuring the mix for a
 /// loudness target takes. The passes are not known ahead, so each takes
 /// half of what is left of the part.
@@ -386,11 +395,10 @@ where
     )?;
     let measured = measured_part(settings, MEASURED_OF_SOUND);
     let levels = measure_mastered(
-        draft,
         request,
         settings,
         gain_db,
-        &mut audio,
+        &mut |_, time| mix_window(draft, settings, request, time, &mut audio),
         &mut |done, total| {
             let told = written_share(measured, done, total);
             progress.as_mut().is_none_or(|report| report(told, total))
@@ -399,20 +407,59 @@ where
     Ok(SoundMeasure { levels, gain_db })
 }
 
+/// The mix of an export's windows, kept as it is first made so the passes of
+/// a loudness target do not read every clip again. A mix past `room` bytes
+/// is not kept.
+struct KeptMix {
+    windows: Vec<Pcm>,
+    room: Option<usize>,
+}
+
+impl KeptMix {
+    fn new(room: usize) -> Self {
+        Self {
+            windows: Vec::new(),
+            room: Some(room),
+        }
+    }
+
+    /// The window at `at`, counted from 0 and first asked for in order.
+    fn window(
+        &mut self,
+        at: usize,
+        make: impl FnOnce() -> Result<Pcm, ExportError>,
+    ) -> Result<Pcm, ExportError> {
+        if let Some(kept) = self.windows.get(at) {
+            return Ok(kept.clone());
+        }
+        let made = make()?;
+        if let Some(room) = self.room {
+            let bytes = usize::try_from(made.samples)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(made.layout.len())
+                .saturating_mul(size_of::<f32>());
+            self.room = room.checked_sub(bytes);
+            if self.room.is_some() {
+                self.windows.push(made.clone());
+            } else {
+                self.windows = Vec::new();
+            }
+        }
+        Ok(made)
+    }
+}
+
 /// The levels of the mix of `request` after a gain of `gain_db` and the
-/// limiter `settings` name. `progress` hears the windows done and the
+/// limiter `settings` name. `window` makes the mix of one frame's window,
+/// by its place from 0 and its time. `progress` hears the windows done and the
 /// windows in all, and stops the measuring by returning false.
-fn measure_mastered<F>(
-    draft: &Draft,
+fn measure_mastered(
     request: &ExportRequest,
     settings: &AudioExport,
     gain_db: f64,
-    audio: &mut F,
+    window: &mut dyn FnMut(usize, Micros) -> Result<Pcm, ExportError>,
     progress: &mut dyn FnMut(u64, u64) -> bool,
-) -> Result<cutlass_audio::Levels, ExportError>
-where
-    F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, ExportError>,
-{
+) -> Result<cutlass_audio::Levels, ExportError> {
     let weights: Vec<f64> = layout(settings.channels)?
         .channels()
         .iter()
@@ -433,7 +480,7 @@ where
             .frame_rate
             .frame_start(*index)
             .ok_or(ExportError::FrameRate)?;
-        let mixed = mix_window(draft, settings, request, time, audio)?;
+        let mixed = window(done, time)?;
         measure(&mut meter, master.run(mixed)?)?;
         let done = u64::try_from(done + 1).map_err(|_| ExportError::Limit)?;
         if !progress(done, total) {
@@ -472,7 +519,8 @@ fn written_share(part: u64, done: u64, total: u64) -> u64 {
 /// through that gain and the limiter, which takes some loudness off the
 /// peaks; the gain is raised by what was lost, up to [`LOUDNESS_PASSES`]
 /// times, until it lands within 0.1 LU; the gain that landed nearest is
-/// the one taken. A mix too short or too quiet to read (no integrated
+/// the one taken. The mix is made once and kept for the passes, up to
+/// [`KEPT_MIX_BYTES`]. A mix too short or too quiet to read (no integrated
 /// loudness) is left at 0 dB, and no gain is past [`MAX_LOUDNESS_GAIN`].
 /// `progress` hears the pass, from 0, its windows done and its windows in
 /// all, and stops the measuring by returning false.
@@ -494,7 +542,10 @@ where
         ..settings.clone()
     };
     let read = |levels: cutlass_audio::Levels| levels.integrated.filter(|value| value.is_finite());
-    let summed = measure_mastered(draft, request, &raw, 0.0, audio, &mut |done, total| {
+    let mut kept = KeptMix::new(KEPT_MIX_BYTES);
+    let mut window =
+        |at, time| kept.window(at, || mix_window(draft, settings, request, time, audio));
+    let summed = measure_mastered(request, &raw, 0.0, &mut window, &mut |done, total| {
         progress(0, done, total)
     })?;
     let Some(loudness) = read(summed) else {
@@ -512,7 +563,7 @@ where
     let mut best: Option<(f64, f64)> = None;
     for pass in 1..=LOUDNESS_PASSES {
         let limited =
-            measure_mastered(draft, request, settings, gain, audio, &mut |done, total| {
+            measure_mastered(request, settings, gain, &mut window, &mut |done, total| {
                 progress(pass, done, total)
             })?;
         let Some(limited) = read(limited) else {
@@ -2829,7 +2880,8 @@ mod tests {
                 }),
             );
             assert_eq!(stopped.err(), Some(ExportError::Cancelled));
-            assert_eq!(windows.get(), at, "mixed on after the stop");
+            assert_eq!(calls, at, "told on after the stop");
+            assert_eq!(windows.get(), at.min(pass), "mixed on after the stop");
             assert_eq!(mux.status(), MuxStatus::Failed);
         }
 
@@ -2860,6 +2912,61 @@ mod tests {
         assert_eq!(windows.get(), 1);
         assert_eq!(first, Some((0, total)));
         assert_eq!(movie.status(), MuxStatus::Failed);
+    }
+
+    /// A target read and mixed every clip again for each of its passes.
+    #[test]
+    fn the_passes_of_a_target_make_the_mix_once() {
+        let draft = sound_draft(&["peaky"], 1.0, 4);
+        let request = mastered_request(4, Some(-1.0), Some(-14.0));
+        let settings = request.audio.as_ref().expect("sound");
+        let made = std::cell::Cell::new(0_usize);
+        let mut passes = 0;
+        let mut windows = 0;
+        let mut clips = |id: &cutlass_model::SegmentId, when, frames, rate| {
+            made.set(made.get() + 1);
+            sine_clips(id, when, frames, rate)
+        };
+        super::loudness_gain(
+            &draft,
+            &request,
+            settings,
+            &mut clips,
+            &mut |pass, _, total| {
+                passes = pass + 1;
+                windows = usize::try_from(total).expect("windows");
+                true
+            },
+        )
+        .expect("gain");
+        assert!(passes > 2, "{passes} passes");
+        assert_eq!(made.get(), windows);
+    }
+
+    #[test]
+    fn a_mix_past_its_room_is_made_again_and_not_kept() {
+        let window = |value: f32| {
+            Pcm::from_f32(48_000, ChannelLayout::stereo(), vec![value; 8])
+                .map_err(|_| ExportError::AudioLayout)
+        };
+        // Each window is 32 bytes.
+        for (room, kept) in [(96, 3), (95, 0), (0, 0)] {
+            let mut mix = super::KeptMix::new(room);
+            let mut made = 0;
+            for _ in 0..2 {
+                for at in 0..3_u8 {
+                    let pcm = mix
+                        .window(usize::from(at), || {
+                            made += 1;
+                            window(f32::from(at))
+                        })
+                        .expect("window");
+                    assert_eq!(pcm.as_f32(), Some(&[f32::from(at); 8][..]));
+                }
+            }
+            assert_eq!(mix.windows.len(), kept, "{room}");
+            assert_eq!(made, if kept == 3 { 3 } else { 6 }, "{room}");
+        }
     }
 
     #[test]

@@ -63,8 +63,13 @@ const LINGER: Micros = Micros(1_000_000);
 /// file open twice, a decode thread and [`READ_AHEAD`] pictures, so a
 /// timeline of hundreds of cuts played or exported from end to end would
 /// otherwise pass the files a process may hold open (256 on macOS) and
-/// keep every picture it decoded ahead.
-const MAX_OPEN: usize = 16;
+/// keep every picture it decoded ahead. A phone stops an app that holds too
+/// much, and a photo is about 12 MB here, so it keeps half as many.
+const MAX_OPEN: usize = if cfg!(any(target_os = "ios", target_os = "android")) {
+    8
+} else {
+    16
+};
 
 /// A clip whose file is there and did not open.
 #[derive(Clone, Debug, PartialEq, Eq)]

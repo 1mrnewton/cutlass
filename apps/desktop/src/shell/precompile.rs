@@ -168,7 +168,7 @@ impl Shell {
             let written =
                 cutlass_export::write_animation(&sources, &request, false, &path, &mut report);
             Box::new(move |shell: &mut Shell| {
-                written.map_err(export_failure)?;
+                written.map_err(|error| export_failure(error.without_kept()))?;
                 shell.precompiled.forget();
                 shell.set_notice("Pre-processed".to_owned());
                 Ok(())

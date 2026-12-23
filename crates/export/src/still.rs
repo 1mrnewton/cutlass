@@ -16,6 +16,7 @@ use image::{ExtendedColorType, ImageEncoder};
 
 use crate::ExportError;
 use crate::movie::{MovieSources, part_path};
+use crate::place::put_in_place;
 use crate::run::still_rgba;
 
 /// The file a still is written as.
@@ -69,11 +70,11 @@ pub fn write_still(
     let (width, height, rgba) = still_picture(sources, time)?;
     let bytes = encoded(width, height, &rgba, format, sources.encoders)?;
     let part = part_path(destination).ok_or(ExportError::Path)?;
-    let written = write_synced(&part, &bytes).and_then(|()| fs::rename(&part, destination));
-    if let Err(error) = written {
+    if let Err(error) = write_synced(&part, &bytes) {
         let _ = fs::remove_file(&part);
         return Err(ExportError::File(error.to_string()));
     }
+    put_in_place(&part, destination)?;
     Ok((width, height))
 }
 

@@ -272,7 +272,7 @@ fn draw_proxy(
     };
     let partial = wanted.proxy.with_extension("part");
     let written = cutlass_export::write_movie(&sources, &request, &partial, &mut report)
-        .map_err(export_failure)
+        .map_err(|error| export_failure(error.without_kept()))
         .and_then(|_| {
             if progress.cancelled() {
                 return Err(ShellError::Unavailable("the proxy was stopped".to_owned()));

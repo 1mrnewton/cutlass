@@ -9448,13 +9448,7 @@ impl Shell {
                     .map(|_| ()),
                 };
                 if let Some(staged) = &staged {
-                    written = written.and_then(|()| {
-                        place_new(staged, output.path())
-                            .map_err(|error| cutlass_export::ExportError::File(error.to_string()))
-                    });
-                    if written.is_err() {
-                        let _ = std::fs::remove_file(staged);
-                    }
+                    written = written.and_then(|()| place_or_keep(staged, output.path()));
                 }
                 if let Err(error) = &written {
                     cutlass_logger::error!("export {}: {error}", output.path().display());
@@ -10280,6 +10274,13 @@ fn place_new(staged: &Path, path: &Path) -> std::io::Result<()> {
         Err(_) if path.exists() => Err(taken()),
         Err(_) => std::fs::rename(staged, path),
     }
+}
+
+/// [`place_new`], with the finished export kept under a free name beside its
+/// place when it cannot be put there. The error says where it is.
+fn place_or_keep(staged: &Path, path: &Path) -> Result<(), cutlass_export::ExportError> {
+    place_new(staged, path)
+        .map_err(|error| cutlass_export::keep_finished(staged, path, error.to_string()))
 }
 
 fn write_replaced(path: &Path, bytes: &[u8]) -> Result<(), ShellError> {
@@ -14493,6 +14494,16 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(error.to_string().contains("was left as it is"), "{error}");
         assert_eq!(std::fs::read(&place).unwrap(), b"someone else's");
+        // The finished export is kept beside it, and the error says where.
+        let error = super::place_or_keep(&staged, &place).unwrap_err();
+        let kept = temp.path.join("cut 2.mp4");
+        assert!(
+            error.to_string().contains(&kept.display().to_string()),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&kept).unwrap(), b"newer");
+        assert_eq!(std::fs::read(&place).unwrap(), b"someone else's");
+        assert!(!staged.exists());
     }
 
     #[test]

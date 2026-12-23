@@ -38,6 +38,7 @@ use cutlass_still::StillMux;
 use cutlass_codec::CodecId;
 
 use crate::config::DEFAULT_CEILING;
+use crate::place::put_in_place;
 use crate::run::export_sound;
 use crate::{AudioExport, ExportError, ExportRequest, ExportResult, ExportRun, export, file_audio};
 
@@ -180,15 +181,13 @@ pub fn write_movie_with(
         return Err(ExportError::Container);
     }
     let part = part_path(destination).ok_or(ExportError::Path)?;
-    let written = write_part(sources, request, &part, layout, progress).and_then(|result| {
-        fs::rename(&part, destination)
-            .map(|()| result)
-            .map_err(file)
-    });
+    let written = write_part(sources, request, &part, layout, progress);
     if written.is_err() {
         let _ = fs::remove_file(&part);
     }
-    written
+    let result = written?;
+    put_in_place(&part, destination)?;
+    Ok(result)
 }
 
 fn write_part(
@@ -373,13 +372,13 @@ pub fn write_sound(
             }
             _ => return Err(ExportError::Container),
         };
-        finish(out)?;
-        fs::rename(&part, destination).map_err(file)
+        finish(out)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&part);
     }
-    written
+    written?;
+    put_in_place(&part, destination)
 }
 
 /// Write `request` to `destination` as an animated GIF or WebP. `looped`
@@ -425,13 +424,14 @@ pub fn write_animation(
         let mut out = BufWriter::new(File::create(&part).map_err(file)?);
         out.write_all(bytes).map_err(file)?;
         finish(out)?;
-        fs::rename(&part, destination).map_err(file)?;
         Ok(result)
     });
     if written.is_err() {
         let _ = fs::remove_file(&part);
     }
-    written
+    let result = written?;
+    put_in_place(&part, destination)?;
+    Ok(result)
 }
 
 fn finish(mut writer: BufWriter<File>) -> Result<(), ExportError> {
@@ -1805,6 +1805,90 @@ mod tests {
                 .map(|name| std::fs::read(name).unwrap())
                 .collect(),
         )
+    }
+
+    /// A folder that holds something stands where each export goes: like a
+    /// file open in a player on Windows, it cannot be replaced.
+    #[test]
+    fn a_finished_export_whose_place_is_held_is_kept_beside_it() {
+        let dir = std::env::temp_dir().join(format!("cutlass-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let draft = two_colours();
+        let readers = ReaderFactory::new();
+        let mut encoders = EncodeFactory::new();
+        cutlass_mpeg4::register_engine_encoders(&mut encoders);
+        cutlass_mp3::register_encoders(&mut encoders);
+        cutlass_gif::register_encoders(&mut encoders);
+        let sources = MovieSources {
+            draft: &draft,
+            root: None,
+            readers: &readers,
+            fonts: &NoFonts,
+            renderer: None,
+            encoders: &encoders,
+        };
+        let movie = ExportRequest {
+            range: TimeRange::new(0, 200_000),
+            short_side: 480,
+            codec: CodecId::Mpeg4,
+            bitrate: 1_000_000,
+            frame_rate: FrameRate::FPS_30,
+            container: ContainerId::Avi,
+            audio: None,
+            sidecar: None,
+            late_by: 0,
+            constant_rate: false,
+            prores: crate::ProresProfile::Standard,
+        };
+        let gif = ExportRequest {
+            short_side: 240,
+            codec: CodecId::Gif,
+            bitrate: 0,
+            frame_rate: FrameRate {
+                numerator: 10,
+                denominator: 1,
+            },
+            container: ContainerId::Still,
+            ..movie.clone()
+        };
+        let sound = sound_request(CodecId::Mp3, ContainerId::Mp3);
+        let export = |name: &str, progress: &mut dyn FnMut(u64, u64) -> bool| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.join("held")).unwrap();
+            match name {
+                "cut.avi" => super::write_movie(&sources, &movie, &path, progress).map(|_| ()),
+                "cut.gif" => write_animation(&sources, &gif, true, &path, progress).map(|_| ()),
+                "cut.mp3" => write_sound(&sources, &sound, &path, progress),
+                _ => crate::write_still(
+                    &sources,
+                    cutlass_model::Micros(0),
+                    crate::StillFormat::Png,
+                    &path,
+                )
+                .map(|_| ()),
+            }
+        };
+        for (name, kept) in [
+            ("cut.avi", "cut 2.avi"),
+            ("cut.gif", "cut 2.gif"),
+            ("cut.mp3", "cut 2.mp3"),
+            ("cut.png", "cut 2.png"),
+        ] {
+            let error = export(name, &mut |_, _| true).unwrap_err();
+            let kept = dir.join(kept);
+            assert!(
+                matches!(&error, crate::ExportError::Kept { path, .. } if *path == kept),
+                "{name}: {error:?}"
+            );
+            assert!(std::fs::metadata(&kept).unwrap().len() > 0, "{name}");
+            assert!(!part_path(&dir.join(name)).unwrap().exists(), "{name}");
+        }
+        // One that was stopped is not finished, and leaves nothing.
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        let error = export("cut.avi", &mut |_, _| false).unwrap_err();
+        assert_eq!(error, crate::ExportError::Cancelled);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// H.264 with AAC, the movie default, and MPEG-4 Visual with MP3, the

@@ -18,6 +18,7 @@ mod format;
 mod mastering;
 mod movie;
 mod pictures;
+mod place;
 mod prerender;
 mod proxy;
 mod run;
@@ -50,6 +51,7 @@ pub use movie::{
     write_movie_with, write_sound,
 };
 pub use pictures::{PictureMovie, write_pictures, write_pictures_at};
+pub use place::keep_finished;
 pub use prerender::{
     PREVIEW_SIDE, read_render_name, render_key, render_name, render_request, render_side, stand_in,
 };

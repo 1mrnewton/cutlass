@@ -120,7 +120,7 @@ data class VoiceAsk(val question: String, val job: VoiceJob)
  * What the picker holds for one open editor: the voice and speed picked
  * last, as the settings keep them from one launch to the next.
  */
-private class VoicePick {
+internal class VoicePick {
     private val kept = voiceChoice(Places.root)
     var voice by mutableStateOf(kept.voice)
     var speed by mutableStateOf(kept.speed)
@@ -134,7 +134,6 @@ private class VoicePick {
 /** Each open editor's Text to speech job, question and picks. */
 private val voiceJobs = mutableStateMapOf<EditorModel, VoiceWork>()
 private val voiceAsks = mutableStateMapOf<EditorModel, VoiceAsk>()
-private val voicePicks = HashMap<EditorModel, VoicePick>()
 private val voiceStops = HashMap<EditorModel, AtomicBoolean>()
 
 /** Plays a voice's sample. */
@@ -149,7 +148,12 @@ val EditorModel.voiceWork: VoiceWork? get() = voiceJobs[this]
 /** The download question waiting for an answer, or null. */
 val EditorModel.voiceAsk: VoiceAsk? get() = voiceAsks[this]
 
-private val EditorModel.voicePick: VoicePick get() = voicePicks.getOrPut(this) { VoicePick() }
+/** The editor screen left: forget its job and its question. */
+internal fun EditorModel.forgetVoice() {
+    voiceJobs.remove(this)
+    voiceAsks.remove(this)
+    voiceStops.remove(this)
+}
 
 /**
  * How many lines Text to speech would say for `clip`: one for a text

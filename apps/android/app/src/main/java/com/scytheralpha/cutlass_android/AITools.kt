@@ -75,7 +75,6 @@ private val aiJobs = mutableStateMapOf<EditorModel, AIWork>()
 private val aiAsks = mutableStateMapOf<EditorModel, AIAsk>()
 private val aiWaiting = HashMap<EditorModel, () -> Unit>()
 private val aiStops = HashMap<EditorModel, AtomicBoolean>()
-private val aiTook = HashMap<EditorModel, AITook>()
 
 /** The editors being asked what a voice sweep is due to make. */
 private val aiSweepAsking = HashSet<EditorModel>()
@@ -93,7 +92,16 @@ val EditorModel.ai: AIWork? get() = aiJobs[this]
 val EditorModel.aiAsk: AIAsk? get() = aiAsks[this]
 
 /** How the last AI job went, taken once. */
-fun EditorModel.takeAITook(): AITook? = aiTook.remove(this)
+fun EditorModel.takeAITook(): AITook? = aiTook.also { aiTook = null }
+
+/** The editor screen left: forget its job, its question and what waited for an answer. */
+internal fun EditorModel.forgetAI() {
+    aiJobs.remove(this)
+    aiAsks.remove(this)
+    aiWaiting.remove(this)
+    aiStops.remove(this)
+    aiSweepAsking.remove(this)
+}
 
 /**
  * Hears an AI job's or download's steps and share on Rust's threads, and
@@ -158,7 +166,7 @@ fun EditorModel.runAI(
         }
         aiJobs.remove(model)
         aiStops.remove(model)
-        aiTook[model] = AITook(tool, SystemClock.elapsedRealtime() - started, result.isSuccess)
+        model.aiTook = AITook(tool, SystemClock.elapsedRealtime() - started, result.isSuccess)
         result.onSuccess { answer ->
             // Read the project again: the edit was made off this thread.
             edit(save = false) {}
@@ -189,7 +197,7 @@ fun EditorModel.sweepVoices() {
     aiScope.launch {
         val due = withContext(Dispatchers.Default) { runCatching { editor.voiceSweepDue(false) }.getOrDefault(0u) }
         aiSweepAsking.remove(model)
-        if (due == 0u || ai != null || aiAsk != null || exporting) return@launch
+        if (due == 0u || closed || ai != null || aiAsk != null || exporting) return@launch
         val stop = AtomicBoolean(false)
         aiJobs[model] = AIWork(AI_SWEEP, "", "Starting")
         aiStops[model] = stop

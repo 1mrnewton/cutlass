@@ -108,6 +108,12 @@ fun EditorModel.stabilize(clip: String, level: Long) {
     }
 }
 
+/** The editor screen left: forget its job. */
+internal fun EditorModel.forgetSteady() {
+    steadyJobs.remove(this)
+    steadyStops.remove(this)
+}
+
 fun EditorModel.stopStabilize() {
     steadyStops[this]?.set(true)
 }

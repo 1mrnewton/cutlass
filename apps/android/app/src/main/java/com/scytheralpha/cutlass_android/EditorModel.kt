@@ -266,6 +266,21 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** The editor without the debug watch, handed to an export. */
     private var raw: Editor? = null
 
+    /** The editor from the moment it opens until [close] takes it to close it. */
+    private val held = Held<Editor>()
+
+    /** Whether the editor screen has left: [close] was called, and Rust is no longer reached. */
+    val closed: Boolean get() = held.hasLeft
+
+    /**
+     * What the picking tools, Text to speech and the AI tools keep for this
+     * project (Picks.kt, TextToSpeech.kt, AITools.kt). They live here, not
+     * in maps keyed by the model, so they go when the model does.
+     */
+    val picks = PicksState()
+    internal val voicePick by lazy { VoicePick() }
+    internal var aiTook: AITook? = null
+
     /** The ordered road to [editor], once open; null while an export holds it. */
     internal val rust: RustQueue? get() = if (exporting) null else queue
     private var queue: RustQueue? = null
@@ -322,13 +337,21 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val root = Places.root
         val bundle = Places.bundle
         scope.launch {
-            val result = withContext(Dispatchers.Default) {
+            // Through the door: after any project left before has closed.
+            val result = withContext(EditorDoor.shared.opens) {
                 runCatching {
                     val editor = Editor.open(root, bundle, project)
+                    if (!held.keep(editor)) {
+                        // The screen left while the project opened, and
+                        // nothing is left to close it later.
+                        editor.close()
+                        error("the project is closed")
+                    }
                     editor.setFontFolders(Places.fontFolders)
                     editor to runCatching { editor.fonts() }.getOrDefault(emptyList())
                 }
             }
+            if (closed) return@launch
             result.onSuccess { (editor, faces) ->
                 raw = editor
                 val watched = RustGuard.watch(editor)
@@ -1958,11 +1981,45 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
     }
 
-    /** The editor screen left: stop playing and let the queue go. */
+    /**
+     * The editor screen left: stop playing, let the queue go, and close the
+     * Rust editor, which gives back its thread, its sound stream, its
+     * decoders and its pictures. Left open it kept them until the app was
+     * killed, for every project opened.
+     *
+     * Nothing here waits: the calls already sent to Rust run first, their
+     * saves with them, then the editor closes, on the door's thread. After
+     * this the model reaches Rust no more.
+     */
     fun close() {
+        if (closed) return
         stopCoast()
         pause()
-        queue?.close()
+        forgetJobs()
+        // Rust lets go of the preview's surface before it is destroyed, as
+        // [previewGone] does when the surface goes first.
+        if (toldView != null) runCatching { opened?.releasePreview() }
+        toldView = null
+        inlineView = null
+        fullView = null
+        val road = queue
+        queue = null
+        opened = null
+        raw = null
+        val editor = held.leave()
+        road?.close()
+        EditorDoor.shared.leave {
+            // A call still running then keeps the editor until it returns.
+            road?.drained(DRAIN_SECONDS)
+            editor?.close()
+        }
+    }
+
+    /** Forget what the panels' own files keep for this editor outside it. */
+    private fun forgetJobs() {
+        forgetAI()
+        forgetVoice()
+        forgetSteady()
     }
 
     // Captions
@@ -2089,6 +2146,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     companion object {
         /** Tile height the filmstrip asks for, in dp. */
         const val FILM_HEIGHT = 52.0
+
+        /** The longest the calls already sent are waited for before a left editor closes. */
+        private const val DRAIN_SECONDS = 30L
 
         /** How often play reads the selection's box, keys and masks again: 5 times a second. */
         private const val PLAY_READ_NS = 200_000_000L

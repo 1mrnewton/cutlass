@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -121,10 +120,6 @@ class PicksState {
         finding = false
     }
 }
-
-private val picksStates = mutableStateMapOf<EditorModel, PicksState>()
-
-val EditorModel.picks: PicksState get() = picksStates.getOrPut(this) { PicksState() }
 
 /** Picking jobs outlive the panel; they land on the main thread. */
 private val picksScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)

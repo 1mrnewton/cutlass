@@ -33,7 +33,10 @@ the synthetic streams, it retired up to 1.3% fewer again.
 A profile only reaches a function whose name and shape are the same in
 both builds, so this checks that both gave `cutlass_h264` the same
 `-C metadata` and fails the build when they did not. `RUSTFLAGS` set by
-the caller is kept, and must be the same for both builds.
+the caller is kept, and must be the same for both builds. For a Windows
+(MSVC) target both builds also get `-C target-feature=+crt-static`, so the
+program carries its C runtime and starts on a PC without the Visual C++
+redistributable.
 """
 
 from __future__ import annotations
@@ -66,7 +69,7 @@ def main(args: list[str]) -> int:
     raw = out / "raw"
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir(parents=True)
-    flags = os.environ.get("RUSTFLAGS", "").strip()
+    flags = static_runtime(os.environ.get("RUSTFLAGS", "").strip(), target or host())
 
     # Cargo does not see that a profile changed, only RUSTFLAGS, so the two
     # crates are cleaned before each build: they are always built against
@@ -123,6 +126,31 @@ def main(args: list[str]) -> int:
         )
     print("pgo: done", flush=True)
     return 0
+
+
+STATIC_RUNTIME = "target-feature=+crt-static"
+
+
+def static_runtime(flags: str, triple: str) -> str:
+    """`flags` with the C runtime linked into a Windows (MSVC) program.
+
+    Without it cutlass.exe needs VCRUNTIME140.dll, which a clean Windows
+    does not have. `.cargo/config.toml` says the same for a plain build,
+    but Cargo reads no rustflags from there once RUSTFLAGS is set, as it
+    is for both builds here, even when it is empty.
+    """
+    if not triple.endswith("-windows-msvc") or "crt-static" in flags:
+        return flags
+    return f"{flags} -C {STATIC_RUNTIME}".strip()
+
+
+def host() -> str:
+    """The target rustc builds for when none is named."""
+    out = subprocess.run(["rustc", "-vV"], capture_output=True, text=True, check=True).stdout
+    for line in out.splitlines():
+        if line.startswith("host: "):
+            return line.split(": ", 1)[1].strip()
+    return ""
 
 
 def value_of(args: list[str], flag: str) -> str | None:

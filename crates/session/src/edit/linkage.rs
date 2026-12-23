@@ -230,7 +230,7 @@ fn on_start_trim(
         shift_start(draft, dependent_id, offset)?;
         let scaled = scale_duration(duration, old.target.duration.0, new.target.duration.0)?;
         set_duration(draft, dependent_id, scaled)?;
-        set_source(draft, dependent_id, in_sync)?;
+        play_part(draft, dependent_id, in_sync)?;
     }
     reap(draft, &old.id, settings)
 }
@@ -249,15 +249,15 @@ fn on_duration(
         let in_sync = trimmed_sound(draft, old, new, dependent_id);
         let scaled = scale_duration(duration, old.target.duration.0, new.target.duration.0)?;
         set_duration(draft, dependent_id, scaled)?;
-        set_source(draft, dependent_id, in_sync)?;
+        play_part(draft, dependent_id, in_sync)?;
     }
     reap(draft, &old.id, settings)
 }
 
 /// The part of its file the sound clip `sound_id` plays once the picture it
-/// was taken off is trimmed from `old` to `new`: its edges move in the file
-/// by as much as the picture's did, so the two stay in sync, as they do in
-/// a slip. `None` for any other follower, for a sound that no longer sits
+/// was taken off is trimmed from `old` to `new`, and how much of the
+/// timeline went from its front: its edges move in the file by as much as
+/// the picture's did, so the two stay in sync, as they do in a slip. `None` for any other follower, for a sound that no longer sits
 /// under the whole picture at its speed, and for one whose file does not
 /// reach that far; those keep the part they play.
 fn trimmed_sound(
@@ -265,7 +265,7 @@ fn trimmed_sound(
     old: &Segment,
     new: &Segment,
     sound_id: &SegmentId,
-) -> Option<TimeRange> {
+) -> Option<(TimeRange, i64)> {
     if !super::extract::sound_for(draft, sound_id, &new.material_id) {
         return None;
     }
@@ -289,18 +289,39 @@ fn trimmed_sound(
     let fits = start >= 0
         && duration > 0
         && (length <= 0 || start.checked_add(duration).is_some_and(|end| end <= length));
-    fits.then(|| TimeRange::new(start, duration))
+    if !fits {
+        return None;
+    }
+    // Which edge moved is read from the footage: a packed row keeps the
+    // picture's start where it is whichever edge is trimmed. Played
+    // backward, the picture starts on its last source frame.
+    let front = if new.plays_backward(&draft.materials) {
+        was.end().0.checked_sub(now.end().0)?
+    } else {
+        now.start.0.checked_sub(was.start.0)?
+    };
+    // One microsecond is what a speed rounds off at the edge that stayed.
+    let cut = if front.abs() <= 1 {
+        0
+    } else {
+        (old.target.duration.0).checked_sub(new.target.duration.0)?
+    };
+    Some((TimeRange::new(start, duration), cut))
 }
 
-/// Play `source` in the clip `segment_id`, when there is one to play.
-fn set_source(
+/// Play the part `trimmed_sound` found in the clip `segment_id`, when there
+/// is one. Its keys stay on the moments of sound they were set on, as in a
+/// trim of the clip itself.
+fn play_part(
     draft: &mut Draft,
     segment_id: &SegmentId,
-    source: Option<TimeRange>,
+    part: Option<(TimeRange, i64)>,
 ) -> Result<(), EditError> {
-    if source.is_some() {
+    if let Some((source, cut)) = part {
         let (track_index, segment_index) = locate(draft, segment_id)?;
-        draft.tracks[track_index].segments[segment_index].source_range = source;
+        let segment = &mut draft.tracks[track_index].segments[segment_index];
+        segment.source_range = Some(source);
+        cutlass_model::shift_keys(segment, cut.saturating_neg());
     }
     Ok(())
 }

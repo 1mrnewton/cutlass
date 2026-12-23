@@ -275,6 +275,57 @@ fn a_sound_taken_off_its_picture_stays_in_sync_when_the_picture_is_trimmed() {
     }
 }
 
+/// The volume keys of a sound taken off its picture sit on moments of the
+/// sound, so a trim of the picture's front moves them with it.
+#[test]
+fn a_trim_keeps_the_keys_of_a_sound_taken_off_its_picture_on_their_moments() {
+    for (magnet, backward) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut session = session();
+        let row = if magnet { "main" } else { "over" };
+        let key = |id: &str, name: &str| Request::KeyValues {
+            segment_id: id.into(),
+            offset: Micros(3_000_000),
+            values: vec![(name.to_owned(), 0.5)],
+        };
+        apply(
+            &mut session,
+            &[
+                Request::SetMagnet { on: magnet },
+                place(row, "a", "film", 0, 6_000_000),
+                Request::SetConstantSpeed {
+                    segment_id: "a".into(),
+                    speed: 1.5,
+                },
+                Request::SetReverse {
+                    segment_id: "a".into(),
+                    reverse: backward,
+                    path: String::new(),
+                },
+                Request::ExtractAudio {
+                    source_id: "a".into(),
+                    track_id: "music".into(),
+                    segment_id: "s".into(),
+                    material_id: "s-sound".into(),
+                },
+                key("a", "KFTypeAlpha"),
+                key("s", "KFTypeVolume"),
+            ],
+        )
+        .unwrap();
+        for request in [
+            trim("a", TrimEdge::Start, 700_001),
+            trim("a", TrimEdge::End, 3_000_000),
+        ] {
+            apply(&mut session, std::slice::from_ref(&request)).unwrap();
+            let offset = |id: &str| {
+                clip(session.draft(), id).common_keyframes[0].keyframe_list[0].time_offset
+            };
+            assert_eq!(offset("a"), Micros(3_000_000 - 700_001));
+            assert_eq!(offset("s"), offset("a"), "{magnet} {backward} {request:?}");
+        }
+    }
+}
+
 #[test]
 fn a_matte_does_not_reach_across_the_edge_of_a_compound() {
     for (grouped, left) in [("a", "b"), ("b", "a")] {

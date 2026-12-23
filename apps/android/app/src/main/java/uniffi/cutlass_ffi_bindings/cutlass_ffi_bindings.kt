@@ -1281,6 +1281,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_volume(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_settle(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_show_preview_at(
@@ -1931,6 +1933,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_transition_length(`ptr`: Long,`outgoingId`: RustBuffer.ByValue,`durationUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_volume(`ptr`: Long,`clipId`: RustBuffer.ByValue,`volume`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_settle(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_shape_style(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -3385,7 +3389,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler() and 0xFFFF) != 61631) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_save() and 0xFFFF) != 64031) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_save() and 0xFFFF) != 40044) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() and 0xFFFF) != 47374) {
@@ -3461,6 +3465,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_volume() and 0xFFFF) != 9150) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_settle() and 0xFFFF) != 27241) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style() and 0xFFFF) != 58512) {
@@ -5726,7 +5733,8 @@ public interface EditorInterface {
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
     fun `save`()
     
@@ -5878,6 +5886,14 @@ public interface EditorInterface {
      * Set a clip's linear gain, as one undo step. Below zero is refused.
      */
     fun `setVolume`(`clipId`: kotlin.String, `volume`: kotlin.Double)
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+    fun `settle`()
     
     /**
      * How a shape clip looks, or `None` when it is not a shape.
@@ -8575,7 +8591,8 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
     @Throws(EditorException::class)override fun `save`()
         = 
@@ -9067,6 +9084,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         
         FfiConverterString.lower(`clipId`),
         FfiConverterDouble.lower(`volume`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `settle`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_settle(
+        it,
+        _status)
 }
     }
     

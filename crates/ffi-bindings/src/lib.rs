@@ -3859,9 +3859,18 @@ impl Editor {
 
     /// Write the draft into the project folder, on a thread of its own:
     /// the call does not wait for the disk. A write that failed is answered
-    /// by the next save. Closing the project waits for the last write.
+    /// by the next save, or by [`Self::settle`]. Closing the project waits
+    /// for the last write.
     pub fn save(&self) -> Result<(), EditorError> {
         self.run(PhoneHost::save_soon)?.map_err(EditorError::from)
+    }
+
+    /// Wait until every save is on the disk, and answer the last one that
+    /// failed, if none has been told of it. For a screen that lets go of
+    /// the project: after its last save there is no other to answer. Call
+    /// it off the main thread.
+    pub fn settle(&self) -> Result<(), EditorError> {
+        self.run(|host| host.settle())?.map_err(EditorError::from)
     }
 }
 
@@ -4679,6 +4688,35 @@ mod tests {
         let editor = Editor::open(root, temp.bundle(), made).unwrap();
         assert_eq!(editor.duration_us().unwrap(), 0);
         assert!(temp.0.join("Cutlass/Cache/index.json").is_file());
+    }
+
+    #[test]
+    fn a_last_save_that_fails_is_answered_before_the_project_is_let_go_of() {
+        let temp = Temp::new();
+        let editor = temp.open();
+        editor
+            .add_text("kept".to_owned(), String::new(), 0)
+            .unwrap();
+        editor.save().unwrap();
+        editor.settle().unwrap();
+        // A file where the project was cannot be written into, as a full
+        // disk cannot be written to.
+        let (project, aside) = (PathBuf::from(temp.project()), temp.0.join("aside"));
+        std::fs::rename(&project, &aside).unwrap();
+        std::fs::write(&project, b"in the way").unwrap();
+        editor
+            .add_text("lost".to_owned(), String::new(), 0)
+            .unwrap();
+        editor.save().unwrap();
+        let error = editor.settle().unwrap_err().to_string();
+        assert!(!error.is_empty());
+        assert!(editor.settle().is_ok(), "a failure is told once");
+        drop(editor);
+        // What was saved before it is still there.
+        std::fs::remove_file(&project).unwrap();
+        std::fs::rename(&aside, &project).unwrap();
+        let lanes = temp.open().lanes().unwrap();
+        assert_eq!(lanes.iter().map(|lane| lane.clips.len()).sum::<usize>(), 1);
     }
 
     #[test]

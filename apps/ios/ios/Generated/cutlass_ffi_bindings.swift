@@ -1533,7 +1533,8 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
     func save() throws 
     
@@ -1685,6 +1686,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Set a clip's linear gain, as one undo step. Below zero is refused.
      */
     func setVolume(clipId: String, volume: Double) throws 
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+    func settle() throws 
     
     /**
      * How a shape clip looks, or `None` when it is not a shape.
@@ -3964,7 +3973,8 @@ nonisolated open func ruler(pixelSize: Double, fromUs: Int64, toUs: Int64)throws
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
 nonisolated open func save()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
@@ -4328,6 +4338,20 @@ nonisolated open func setVolume(clipId: String, volume: Double)throws   {try rus
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterDouble.lower(volume),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+nonisolated open func settle()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_settle(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -25667,7 +25691,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler() != 61631) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save() != 64031) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save() != 40044) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() != 47374) {
@@ -25743,6 +25767,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_volume() != 9150) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_settle() != 27241) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style() != 58512) {

@@ -905,6 +905,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_set_transition_length(uint64_t
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_volume(uint64_t ptr, RustBuffer clip_id, double volume, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SETTLE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SETTLE
+void uniffi_cutlass_ffi_bindings_fn_method_editor_settle(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SHAPE_STYLE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SHAPE_STYLE
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_shape_style(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
@@ -4387,6 +4392,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_transition_lengt
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_VOLUME
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_VOLUME
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_volume(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SETTLE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SETTLE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_settle(void
     
 );
 #endif

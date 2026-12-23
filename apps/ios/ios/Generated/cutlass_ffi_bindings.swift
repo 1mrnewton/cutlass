@@ -1462,6 +1462,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func redo() throws 
     
     /**
+     * Give back the memory the project does without while the app is out of
+     * sight: the preview's open clips and pictures, and the filmstrips'.
+     * What is asked for next is read again. Does not wait for the editor,
+     * and does nothing while playing.
+     */
+    func releaseMemory() throws 
+    
+    /**
      * [`Self::detach_preview`], returning once the view is let go and
      * nothing draws into it: for a view that goes as soon as the caller
      * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
@@ -3787,6 +3795,20 @@ nonisolated open func recoverAudio(clipId: String)throws   {try rustCallWithErro
 nonisolated open func redo()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_redo(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Give back the memory the project does without while the app is out of
+     * sight: the preview's open clips and pictures, and the filmstrips'.
+     * What is asked for next is read again. Does not wait for the editor,
+     * and does nothing while playing.
+     */
+nonisolated open func releaseMemory()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_release_memory(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
@@ -24514,6 +24536,17 @@ nonisolated public func pickProfileAuto(root: String, side: UInt32)throws  -> St
 })
 }
 /**
+ * Let the selection model and the frame it read go, giving their memory
+ * back, when the system asks for it. The next tap loads them again. A tap
+ * being worked on keeps them.
+ */
+nonisolated public func releaseSelectModel()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_release_select_model(uniffiCallStatus
+    )
+}
+}
+/**
  * Hold the picking models to the CPU, or let them run where this phone
  * allows: on its GPU once that passed the check. A selection model
  * already loaded is loaded again.
@@ -25271,6 +25304,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto() != 54701) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_release_select_model() != 40155) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu() != 28395) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25593,6 +25629,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_redo() != 49063) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_release_memory() != 54277) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview() != 30291) {

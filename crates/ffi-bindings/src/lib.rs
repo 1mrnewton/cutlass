@@ -3183,6 +3183,14 @@ impl Editor {
         self.run(|host| host.attach_screen(None))
     }
 
+    /// Give back the memory the project does without while the app is out of
+    /// sight: the preview's open clips and pictures, and the filmstrips'.
+    /// What is asked for next is read again. Does not wait for the editor,
+    /// and does nothing while playing.
+    pub fn release_memory(&self) -> Result<(), EditorError> {
+        self.post(|host| host.release_memory())
+    }
+
     /// Show the picture at `time_us` on the attached view, as [`Self::frame`]
     /// draws it but never read back. The first one waits for the GPU to
     /// open, on the calling thread.

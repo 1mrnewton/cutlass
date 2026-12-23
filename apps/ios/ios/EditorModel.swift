@@ -502,7 +502,7 @@ final class EditorModel {
         guard let editor, durationUs > 0 else { return }
         stopCoast()
         isPlaying = true
-        StayAwake.keep(playJob, true)
+        StayAwake.keep(job("play"), true)
         soundWatch = SoundWatch { [weak self] in self?.pause() }
         playback = Task.detached(priority: .userInitiated) { [weak self] in
             try? AVAudioSession.sharedInstance().setActive(true)
@@ -579,12 +579,14 @@ final class EditorModel {
         soundWatch?.end()
         soundWatch = nil
         isPlaying = false
-        StayAwake.keep(playJob, false)
+        StayAwake.keep(job("play"), false)
     }
 
-    /// Play's name in `StayAwake`, of this project's own: a template's page
-    /// can play over an editor that stops.
-    private var playJob: String { "play \(ObjectIdentifier(self))" }
+    /// The name of a job of `kind` in `StayAwake` and `LongDownload`, of this
+    /// project's own. A template's page can play over an editor that stops,
+    /// and a job goes on after Home closed its project, so the same kind can
+    /// run in two at once.
+    func job(_ kind: String) -> String { "\(kind) \(ObjectIdentifier(self))" }
 
     // MARK: Export
 

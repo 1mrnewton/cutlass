@@ -118,14 +118,14 @@ extension EditorModel {
         speech = SpeechWork(stage: .downloading, fraction: 0)
         let listener = makeSpeechListener()
         speechListener = listener
-        LongDownload.begin("speech model", "Downloading the speech model") { listener.stop() }
+        LongDownload.begin(self.job("speech model"), "Downloading the speech model") { listener.stop() }
         let root = Places.root
         let wanted = chosenSpeechModel.id
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try downloadSpeechModelOf(root: root, model: wanted, progress: listener)
             }
-            await LongDownload.end("speech model", done: result.isSuccess)
+            await LongDownload.end(self.job("speech model"), done: result.isSuccess)
             await LongDownload.onScreen()
             await MainActor.run {
                 switch result {
@@ -152,14 +152,14 @@ extension EditorModel {
         speech = SpeechWork(stage: .loading)
         let listener = makeSpeechListener()
         speechListener = listener
-        StayAwake.keep("captions", true)
+        StayAwake.keep(self.job("captions"), true)
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try editor.transcribe(clipId: clip, progress: listener)
                 try editor.save()
             }
             await MainActor.run {
-                StayAwake.keep("captions", false)
+                StayAwake.keep(self.job("captions"), false)
                 self.speech = nil
                 self.speechListener = nil
                 switch result {
@@ -179,7 +179,7 @@ extension EditorModel {
                 if let stage, stage != now.stage { now = SpeechWork(stage: stage) }
                 if let fraction, now.stage == .downloading {
                     now.fraction = fraction
-                    LongDownload.progress("speech model", fraction)
+                    LongDownload.progress(self.job("speech model"), fraction)
                 }
                 self.speech = now
             }

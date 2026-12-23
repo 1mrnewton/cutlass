@@ -8,7 +8,9 @@ import SwiftUI
 /// project, starts each of the four model downloads, reads whether the
 /// screen is kept on, and stops it at once. Then it starts one on Wi-Fi and
 /// takes the phone to mobile data, which must stop it with the reason, and
-/// reads what the questions say on each connection. It prints
+/// reads what the questions say on each connection. Between the two, jobs
+/// overlap, in one project and in two: a job goes on after Home closed its
+/// project, and one ending must not let the phone lock under the other. It prints
 /// `BENCH download PASS` or `FAIL` and quits. With `-cutlassAskOnly` it
 /// only opens a question and leaves it there, to look at with
 /// `-cutlassConnection low`. That a download goes on in
@@ -66,6 +68,7 @@ enum DownloadBench {
             print("BENCH download \(holds ? "ok" : "NOT"): \(what)")
             if !holds { passed = false }
         }
+        await overlap(model, expect)
         let connection = Connection.now
         let mobile = Connection.Cost(metered: true, cellular: true)
         let low = Connection.Cost(low: true)
@@ -96,6 +99,54 @@ enum DownloadBench {
         print(passed ? "BENCH download PASS" : "BENCH download FAIL")
         print("BENCH DONE")
         exit(passed ? 0 : 1)
+    }
+
+    /// Two jobs at once, the first to start ending first.
+    private static func overlap(_ model: EditorModel, _ expect: (Bool, String) -> Void) async {
+        var on: Bool { UIApplication.shared.isIdleTimerDisabled }
+        func until(_ ended: () -> Bool) async {
+            let deadline = Date.now + 20
+            while !ended(), .now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        /// An AI tool that takes `seconds` and does nothing.
+        func work(_ model: EditorModel, _ seconds: Double) {
+            model.runAI("Bench", clip: "", needs: []) { _, _ in
+                Thread.sleep(forTimeInterval: seconds)
+                return 0
+            }
+        }
+        work(model, 0.3)
+        model.speechClip = model.lanes.first?.clips.first?.id ?? ""
+        model.acceptSpeechModel()
+        await until { model.ai == nil }
+        expect(model.speech != nil && on, "an AI tool ending keeps the screen on under a download")
+        model.stopSpeech()
+        await until { model.speech == nil }
+        expect(!on, "and it may dim after both")
+
+        guard let path = summary()?.path,
+              let copy = try? duplicateProject(root: Places.root, project: path)
+        else { return expect(false, "a second project") }
+        defer { try? deleteProject(root: Places.root, project: copy) }
+        let other = EditorModel(project: copy)
+        await until { !other.isOpening }
+        work(model, 0.3)
+        work(other, 1.5)
+        await until { model.ai == nil }
+        expect(other.ai != nil && on, "a tool ending in one project keeps it on under the same tool in another")
+        await until { other.ai == nil }
+        expect(!on, "and it may dim after both")
+
+        for each in [model, other] {
+            each.aiAsk = AIAsk(model: .depth, question: "")
+            each.acceptAIModel()
+        }
+        model.stopAI()
+        await until { model.ai == nil }
+        expect(other.ai != nil && on, "a download stopped in one project keeps it on under one in another")
+        other.stopAI()
+        await until { other.ai == nil }
+        expect(!on, "and it may dim after both")
     }
 }
 #endif

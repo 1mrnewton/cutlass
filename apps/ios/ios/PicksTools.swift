@@ -120,13 +120,13 @@ extension EditorModel {
         ai = AIWork(tool: "Download", clip: "", stage: "Downloading", fraction: 0)
         let listener = picksListener()
         aiListener = listener
-        LongDownload.begin("models", "Downloading the model") { listener.stop() }
+        LongDownload.begin(self.job("models"), "Downloading the model") { listener.stop() }
         let root = Places.root
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try downloadPickModels(root: root, feature: ask.feature, progress: listener)
             }
-            await LongDownload.end("models", done: result.isSuccess)
+            await LongDownload.end(self.job("models"), done: result.isSuccess)
             await LongDownload.onScreen()
             await MainActor.run {
                 self.ai = nil
@@ -169,13 +169,13 @@ extension EditorModel {
                     tool: Self.cutTool, clip: "", stage: "Finishing AI edits", fraction: 0)
                 let listener = self.picksListener()
                 self.aiListener = listener
-                StayAwake.keep("mattes", true)
+                StayAwake.keep(self.job("mattes"), true)
                 Task.detached(priority: .utility) {
                     let swept = Result {
                         try editor.sweepMattes(forExport: false, progress: listener)
                     }
                     await MainActor.run {
-                        StayAwake.keep("mattes", false)
+                        StayAwake.keep(self.job("mattes"), false)
                         self.ai = nil
                         self.aiListener = nil
                         switch swept {
@@ -195,7 +195,7 @@ extension EditorModel {
                 if let stage { now.stage = stage; now.fraction = nil }
                 if let fraction {
                     now.fraction = fraction
-                    LongDownload.progress("models", fraction)
+                    LongDownload.progress(self.job("models"), fraction)
                 }
                 self.ai = now
             }

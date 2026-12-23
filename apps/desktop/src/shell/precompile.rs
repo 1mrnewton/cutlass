@@ -8,7 +8,9 @@
 //! runs while the file stays in the cache. The movie keeps the clip's see-
 //! through parts, so what is under it still shows. The clip's sound still
 //! comes from the draft inside, and export never reads the file: an
-//! exported movie draws every layer as the project has it.
+//! exported movie draws every layer as the project has it. A multi-camera
+//! clip is not pre-processed: its clips share one inside and each shows its
+//! own angle of it.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -93,6 +95,10 @@ impl Shell {
         let (segment, _) = locate(draft, id)
             .ok_or_else(|| ShellError::Unavailable("pick a compound clip first".to_owned()))?;
         match draft.materials.get(segment.material_id.as_str()) {
+            // One file could hold only one of its angles, for every clip.
+            Some(MaterialRef::Draft(material)) if material.multicam.is_some() => Err(
+                ShellError::Unavailable("a multi-camera clip is not pre-processed".to_owned()),
+            ),
             Some(MaterialRef::Draft(material)) => material
                 .draft
                 .as_deref()
@@ -197,6 +203,10 @@ impl Shell {
         let mut copy = draft.clone();
         let mut any = false;
         for material in &mut copy.materials.drafts {
+            // Its clips show different rows of the one inside.
+            if material.multicam.is_some() {
+                continue;
+            }
             let Some(inside) = material.draft.as_deref() else {
                 continue;
             };

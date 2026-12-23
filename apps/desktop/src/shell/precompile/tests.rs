@@ -153,3 +153,70 @@ fn a_pre_processed_compound_plays_its_file_and_keeps_what_is_under_it() {
     assert!(desktop.job().is_none());
     assert_eq!(std::fs::read_dir(&renders).unwrap().count(), 1);
 }
+
+/// Its clips share one inside and show different rows of it, so one file
+/// cannot stand in for them.
+#[test]
+fn a_multi_camera_clip_is_not_pre_processed_and_ignores_a_file_made_before() {
+    let temp = Temp::new();
+    project(&temp.path);
+    let mut desktop = shell();
+    desktop.set_renders_folder(temp.path.join("renders"));
+    desktop.open_folder(&temp.path).unwrap();
+    // A second, plain compound beside it, for what still works.
+    desktop.select(Some(SegmentId::new("box")));
+    desktop.precompile_selected().unwrap();
+    land_job(&mut desktop);
+    assert!(desktop.precompiled_session().is_some());
+
+    // The same inside, named as angles: its file is still in the cache.
+    let mut draft = desktop.draft().unwrap().clone();
+    let material = &mut draft.materials.drafts[0];
+    let row = material.draft.as_deref().unwrap().tracks[0].id.clone();
+    let mut plain = material.clone();
+    plain.id = MaterialId::new("plain");
+    material.multicam = Some(cutlass_model::Multicam {
+        angles: vec![cutlass_model::Angle {
+            id: "a".to_owned(),
+            track: row,
+            ..cutlass_model::Angle::default()
+        }],
+        ..cutlass_model::Multicam::default()
+    });
+    // Closed first: an open project is locked.
+    drop(desktop);
+    Folder::new(draft.clone()).save(&temp.path).unwrap();
+    let mut desktop = shell();
+    desktop.set_renders_folder(temp.path.join("renders"));
+    desktop.open_folder(&temp.path).unwrap();
+    desktop.select(Some(SegmentId::new("box")));
+    assert!(!desktop.precompile_enabled());
+    assert!(desktop.precompile_selected().is_err());
+    assert!(desktop.job().is_none());
+    assert!(!desktop.precompiled_selected());
+    assert!(desktop.precompiled_session().is_none());
+
+    // A plain compound in the same project keeps its file.
+    draft.materials.drafts.push(plain);
+    let mut beside = Segment::new("beside", "plain", TimeRange::new(0, 2_000_000));
+    beside.source_range = Some(TimeRange::new(0, 2_000_000));
+    let mut row = Track::main("beside-row");
+    row.flag = TrackFlag::None;
+    row.segments.push(beside);
+    draft.tracks.insert(0, row);
+    drop(desktop);
+    Folder::new(draft).save(&temp.path).unwrap();
+    let mut desktop = shell();
+    desktop.set_renders_folder(temp.path.join("renders"));
+    desktop.open_folder(&temp.path).unwrap();
+    desktop.select(Some(SegmentId::new("beside")));
+    assert!(desktop.precompile_enabled());
+    assert!(desktop.precompiled_selected());
+    let session = desktop.precompiled_session().unwrap();
+    let drafts = &session.draft().materials.drafts;
+    let shapes = |index: usize| {
+        let inside: &Draft = drafts[index].draft.as_deref().unwrap();
+        inside.materials.shapes.len()
+    };
+    assert_eq!((shapes(0), shapes(1)), (1, 0));
+}

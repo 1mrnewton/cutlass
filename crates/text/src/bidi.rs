@@ -129,17 +129,28 @@ fn resolve_from(text: &str, base: Option<u8>) -> Levels {
 pub fn has_right_to_left(text: &str) -> bool {
     // Every such character, and nothing in Latin, Greek or Cyrillic but its
     // punctuation, starts with a byte this high.
-    text.bytes().any(|byte| byte >= 0xD6)
-        && text
-            .chars()
-            .any(|character| matches!(props(character).bidi(), bidi::R | bidi::AL))
+    text.bytes().any(|byte| byte >= 0xD6) && text.chars().any(is_right_to_left)
 }
 
-/// Whether `character` is turned round where text runs right to left, as a
-/// bracket is.
+/// Whether `character` is a letter that runs right to left, or a mark that
+/// stands in for one.
 #[must_use]
-pub fn is_mirrored(character: char) -> bool {
-    mirror(character).is_some()
+pub fn is_right_to_left(character: char) -> bool {
+    character >= '\u{590}' && matches!(props(character).bidi(), bidi::R | bidi::AL)
+}
+
+/// What is drawn for `character` where text runs right to left: the other
+/// bracket for a bracket, and the character itself for most.
+#[must_use]
+pub fn mirrored(character: char) -> char {
+    mirror(character).unwrap_or(character)
+}
+
+/// Whether `character` belongs to the one before it: a mark written on a
+/// letter, or what joins two or holds them apart.
+#[must_use]
+pub fn is_attached(character: char) -> bool {
+    matches!(character, '\u{200C}' | '\u{200D}') || props(character).is_mark()
 }
 
 /// The characters of `text`, one line, in the order they are seen from left
@@ -661,7 +672,10 @@ pub(crate) fn visual_order(levels: &[u8]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{has_right_to_left, is_mirrored, line_order, line_orders, resolve, visual_order};
+    use super::{
+        has_right_to_left, is_attached, is_right_to_left, line_order, line_orders, mirrored,
+        resolve, visual_order,
+    };
 
     /// The levels of `text` as one line, a digit each.
     fn levels(text: &str) -> String {
@@ -857,10 +871,19 @@ mod tests {
         ] {
             assert!(has_right_to_left(text), "{text}");
         }
-        for character in "()[]{}<>«»‹›≤".chars() {
-            assert!(is_mirrored(character), "{character}");
+        for (character, turned) in "()[]{}<>«»‹›≤".chars().zip(")(][}{><»«›‹≥".chars())
+        {
+            assert_eq!(mirrored(character), turned);
         }
-        assert!(!is_mirrored('a') && !is_mirrored('"') && !is_mirrored('/'));
+        for character in "\u{64E}\u{5B8}\u{301}\u{200C}\u{200D}\u{FE0F}".chars() {
+            assert!(is_attached(character), "{character:?}");
+        }
+        assert!(!is_attached('ب') && !is_attached(' ') && !is_attached('\u{200F}'));
+        for character in "a\"/ب،".chars() {
+            assert_eq!(mirrored(character), character);
+        }
+        assert!(is_right_to_left('ب') && is_right_to_left('א'));
+        assert!(!is_right_to_left('،') && !is_right_to_left('\u{64E}') && !is_right_to_left('a'));
     }
 
     /// Compare with another implementation's levels, one case a line: code

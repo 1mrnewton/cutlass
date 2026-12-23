@@ -6300,6 +6300,11 @@ fn paint_row(left: u8, right: u8) -> Vec<u8> {
     row
 }
 
+/// A subset SPS of a spatial layer, 32×32, as a NAL unit.
+pub(crate) fn subset_nal() -> Vec<u8> {
+    annex_b_nal(3, 15, &spatial_subset())
+}
+
 fn spatial_subset() -> Vec<u8> {
     spatial_subset_window([0; 4])
 }

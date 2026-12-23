@@ -984,6 +984,18 @@ impl H264Decoder {
         Ok(())
     }
 
+    /// The size of each 8-bit picture held as a reference.
+    #[cfg(test)]
+    pub(crate) fn reference_sizes(&self) -> Vec<(usize, usize)> {
+        let Store::Eight(dpb) = &self.dpb else {
+            return Vec::new();
+        };
+        dpb.iter()
+            .filter(|frame| frame.referenced)
+            .map(|frame| (frame.w, frame.h))
+            .collect()
+    }
+
     /// The 8-bit reconstruction for `pts`, including one still held for
     /// reorder, at its coded size before cropping: whole macroblocks, as
     /// later pictures predict from it.
@@ -2145,6 +2157,27 @@ fn mark_ref<S: Sample>(dpb: &mut [Frame<S>], pic: &Frame<S>, max_ref: usize) {
     }
 }
 
+/// Drops the references no picture of `size` or of the layer beside it can
+/// predict from. A sequence changes size only at an IDR picture, which
+/// drops them all; without one, the sliding window counts each size apart,
+/// so a file that kept changing size kept every reference it ever made.
+/// When there is a subset sequence set, the unit may hold a second picture
+/// of another size, a scalable layer or a depth view, so the size decoded
+/// last keeps its references too.
+fn drop_other_sizes<S: Sample>(dpb: &mut [Frame<S>], size: (usize, usize), layered: bool) {
+    let other = |frame: &Frame<S>| frame.referenced && (frame.w, frame.h) != size;
+    let beside = dpb
+        .iter()
+        .rev()
+        .find(|frame| layered && other(frame))
+        .map(|frame| (frame.w, frame.h));
+    for frame in dpb.iter_mut() {
+        if other(frame) && Some((frame.w, frame.h)) != beside {
+            frame.referenced = false;
+        }
+    }
+}
+
 /// Clause 8.2.5. Adaptive marking replaces the sliding window for this
 /// picture. Returns whether operation 5 reset the memory.
 fn apply_mmco<S: Sample>(
@@ -3266,6 +3299,16 @@ fn decode_slice<S: Sample>(
         .is_some_and(|pic| !same_layout(&sps, &header, pic))
     {
         return Err(bits.malformed("picture layout"));
+    }
+    if picture.is_none() {
+        let (w, h) = if header.depth && sps.reduced_depth {
+            let (w, h, ..) = picture_size(&sps, &header);
+            (w, h)
+        } else {
+            (sps.width as usize, sps.height as usize)
+        };
+        let layered = sets.subset.iter().any(|subset| subset.is_some());
+        drop_other_sizes(dpb, (w, h), layered);
     }
     if picture.is_none() && !idr {
         fill_frame_num_gap(&sps, poc_state, dpb, header.frame_num)?;
@@ -6260,6 +6303,69 @@ mod tests {
             assert_eq!(left.len(), 16);
         }
         assert!(super::next_stamp() - before < 400_000);
+    }
+
+    /// The window that slides references out counts one size at a time, so
+    /// a sequence set of a new size in front of each run of pictures, with
+    /// no IDR picture, kept 16 more for good: 3.5 GB from 293 KB.
+    #[test]
+    fn references_of_an_earlier_size_go_when_the_size_changes() {
+        let mut params = CodecParams::video(CodecId::H264, 16, 16);
+        params.nal_length_size = 0;
+        for (threads, layered) in [(1, false), (4, false), (1, true)] {
+            let mut decoder = H264Decoder::open(&params).unwrap().with_threads(threads);
+            if layered {
+                // A subset set lets a second size stay beside the first.
+                decoder
+                    .store_param(
+                        &crate::nal::access_unit(&crate::annex_g::subset_nal(), 0).unwrap()[0],
+                    )
+                    .unwrap();
+            }
+            let mut shown = 0;
+            let mut frame_num = 0;
+            for high in 1..9 {
+                let sets = TinySets {
+                    mbs_high: high,
+                    ..TinySets::default()
+                };
+                for at in 0..6 {
+                    let data = if at > 0 {
+                        tiny_skips(&sets, frame_num, 0, high)
+                    } else if high == 1 {
+                        tiny_idr(&sets)
+                    } else {
+                        // An intra picture that is not an IDR picture.
+                        let mut data = tiny_sets(&sets);
+                        let mut bits = Pack::new();
+                        bits.ue(0);
+                        bits.ue(7);
+                        bits.ue(0);
+                        bits.u(4, frame_num);
+                        tiny_tail(&mut bits, true, false);
+                        for _ in 0..high {
+                            bits.ue(3);
+                            bits.ue(0);
+                            bits.se(0);
+                            bits.bit(true);
+                        }
+                        bits.bit(true);
+                        data.extend(crate::nal::annex_b_nal(3, 1, &bits.finish()));
+                        data
+                    };
+                    let packet = Packet::video(data, i64::from(shown), 1, 30, false);
+                    decoder.push(&packet).unwrap();
+                    shown += 1;
+                    frame_num = (frame_num + 1) % 16;
+                    let held = decoder.reference_sizes();
+                    let now = (16, high as usize * 16);
+                    let of_now = held.iter().filter(|&&size| size == now).count();
+                    assert_eq!(of_now, (at + 1).min(4), "{held:?}");
+                    let most = if layered && high > 1 { 4 } else { 0 };
+                    assert_eq!(held.len() - of_now, most, "{held:?}");
+                }
+            }
+        }
     }
 
     /// A P slice of `run` skipped macroblocks from `first`.

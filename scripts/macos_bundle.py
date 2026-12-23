@@ -10,6 +10,9 @@ Info.plist declares the documents the app opens: a project folder, and
 movies, sound and pictures to import. Finder sends them as an "open
 documents" event, which the app handles (`listen_for_opened_files`).
 
+It also declares the app's languages, the folders in `crates/i18n/locales`:
+macOS shows its own dialogs, such as Open, only in a language the app has.
+
 Signing is ad hoc (`codesign -s -`) unless `CODESIGN_IDENTITY` names a
 Developer ID Application certificate in the keychain; then it signs with
 the hardened runtime and a timestamp. With `NOTARY_PROFILE` also set (a
@@ -49,6 +52,13 @@ def version() -> str:
     return "0.1.0"
 
 
+def languages() -> list[str]:
+    """The tags of the app's languages, English first."""
+    folders = (ROOT / "crates" / "i18n" / "locales").glob("*/language.ftl")
+    tags = sorted(path.parent.name for path in folders)
+    return sorted(tags, key=lambda tag: tag != "en")
+
+
 def info_plist(bundle_id: str) -> dict:
     documents = [{
         "CFBundleTypeName": "Cutlass project",
@@ -79,6 +89,8 @@ def info_plist(bundle_id: str) -> dict:
         "LSApplicationCategoryType": "public.app-category.video",
         "NSHighResolutionCapable": True,
         "NSSupportsAutomaticGraphicsSwitching": True,
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleLocalizations": languages(),
         "CFBundleDocumentTypes": documents,
     }
 
@@ -130,6 +142,7 @@ def check(app: Path) -> None:
     assert plist["CFBundleExecutable"] == "cutlass", plist
     kinds = [kind for entry in plist["CFBundleDocumentTypes"] for kind in entry["LSItemContentTypes"]]
     assert "public.folder" in kinds and "public.movie" in kinds, kinds
+    assert plist["CFBundleLocalizations"][0] == "en" and "ja" in plist["CFBundleLocalizations"], plist
     assert os.access(app / "Contents" / "MacOS" / "cutlass", os.X_OK)
     assert (app / "Contents" / "Resources" / "Cutlass.icns").stat().st_size > 1000
     humanseg = app / "Contents" / "Resources" / "models" / "humanseg" / bundled_models.HUMANSEG["file"]

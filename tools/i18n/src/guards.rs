@@ -48,6 +48,29 @@ fn the_apps_messages_and_its_code_agree() {
     );
 }
 
+/// macOS shows its own dialogs in the app's language only when the bundle
+/// declares it.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_bundle_declares_every_language() {
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+    let code = "import macos_bundle\n\
+                plist = macos_bundle.info_plist('test')\n\
+                print(plist.get('CFBundleDevelopmentRegion'))\n\
+                print('\\n'.join(plist.get('CFBundleLocalizations', [])))";
+    let done = std::process::Command::new("python3")
+        .args(["-B", "-c", code])
+        .current_dir(scripts)
+        .output()
+        .unwrap();
+    let told = String::from_utf8(done.stdout).unwrap();
+    let mut expected = vec!["en"];
+    let languages = cutlass_i18n::languages().iter();
+    expected.extend(languages.map(|language| language.tag()));
+    let said: Vec<&str> = told.lines().collect();
+    assert_eq!(said, expected, "{}", String::from_utf8_lossy(&done.stderr));
+}
+
 #[test]
 fn a_message_that_english_lacks_fails() {
     let folder = Temporary::new();

@@ -824,3 +824,63 @@ fn a_body_effect_in_a_group_lacks_its_subject_until_it_is_made() {
     fs::remove_file(root.join("walk.png")).unwrap();
     assert!(missing_mattes(&draft, root, None).is_empty());
 }
+
+#[test]
+fn looking_for_missing_mattes_does_not_go_through_the_draft_for_every_clip() {
+    let (temp, plain) = project(None);
+    // An effect that reads no subject, over two thousand clips.
+    let mut draft = bound(plain, "recipe/film-grain");
+    let clip = draft.tracks[0].segments[0].clone();
+    draft.tracks[0].segments = (0..2_000)
+        .map(|at| {
+            let mut next = clip.clone();
+            next.id = format!("v{at}").into();
+            next.target = TimeRange::new(at * 100_000, 100_000);
+            next
+        })
+        .collect();
+    let best = |run: &dyn Fn() -> bool| {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                assert!(run());
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let swept = best(&|| missing_mattes(&draft, &temp.0, None).is_empty());
+    let each = best(&|| {
+        let mut clips = draft.tracks[0].segments.iter();
+        !clips.any(|clip| crate::effect::body_bound(&draft, &clip.id))
+    });
+    assert!(swept * 4 < each, "{swept:?} is not a quarter of {each:?}");
+}
+
+#[test]
+fn every_clip_a_body_effect_lights_is_missing_its_matte_and_no_other() {
+    let (temp, plain) = project(None);
+    let mut draft = free(plain, "recipe/neon-outline");
+    // The effect runs from 2 s to 3 s: over the first clip and the second,
+    // and not the third.
+    let clip = draft.tracks[1].segments[0].clone();
+    draft.tracks[1].segments = [(0, 2_500_000), (2_500_000, 1_000_000), (3_500_000, 500_000)]
+        .into_iter()
+        .enumerate()
+        .map(|(at, (start, duration))| {
+            let mut next = clip.clone();
+            next.id = format!("v{at}").into();
+            next.target = TimeRange::new(start, duration);
+            next.source_range = Some(TimeRange::new(start, duration));
+            next
+        })
+        .collect();
+    let missing: Vec<_> = missing_mattes(&draft, &temp.0, None)
+        .into_iter()
+        .map(|missing| (missing.segment_id, missing.body))
+        .collect();
+    assert_eq!(missing, [("v0".into(), true), ("v1".into(), true)]);
+    for (id, lit) in [("v0", true), ("v1", true), ("v2", false)] {
+        assert_eq!(crate::effect::body_bound(&draft, &id.into()), lit, "{id}");
+    }
+}

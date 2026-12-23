@@ -11,6 +11,8 @@
 //! with its edge cleaned and feathered and its outline drawn; until then it
 //! draws uncut.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cutlass_effects::{Matting, MattingMode, segment_matting, stretch_axis};
@@ -18,6 +20,7 @@ use cutlass_model::{Draft, MaterialRef, Micros, SegmentId, TimeRange};
 use cutlass_picture::CpuBytes;
 use cutlass_store::{MatteKey, find_matte};
 
+use crate::effect::BodyEffects;
 use crate::enhance::{EnhanceAsk, EnhanceError, clip_stretch};
 use crate::gpu::{GpuLayer, GpuSource, SelectionCut};
 
@@ -159,12 +162,14 @@ pub fn matte_ask_with(
 /// body effect is bound to it.
 #[must_use]
 pub fn subject_matting(draft: &Draft, segment: &cutlass_model::Segment) -> Option<Matting> {
-    if !crate::effect::body_bound(draft, &segment.id) {
-        return None;
-    }
+    crate::effect::body_bound(draft, &segment.id).then(|| subject_shape(draft, segment))
+}
+
+/// [`subject_matting`] of a clip a body effect is bound to.
+fn subject_shape(draft: &Draft, segment: &cutlass_model::Segment) -> Matting {
     let mut matting = segment_matting(draft, segment).unwrap_or_else(Matting::auto);
     matting.stroke = None;
-    Some(matting)
+    matting
 }
 
 /// What finding the subject of clip `segment_id` reads, for the body
@@ -200,13 +205,24 @@ pub struct MissingMatte {
 /// passed over, as no matte can be made of it.
 #[must_use]
 pub fn missing_mattes(draft: &Draft, root: &Path, range: Option<&TimeRange>) -> Vec<MissingMatte> {
+    // Each draft's body effects, by where it lies: looked for once and not
+    // for every clip, which took longer the more clips there were twice over.
+    let bodies: RefCell<HashMap<*const Draft, BodyEffects<'_>>> = RefCell::default();
+    let body_read = |draft, id| {
+        let mut bodies = bodies.borrow_mut();
+        let effects = bodies.entry(std::ptr::from_ref(draft));
+        effects.or_insert_with(|| BodyEffects::of(draft)).read(id)
+    };
     crate::nested::missing(
         crate::nested::drawn_clips(draft, range),
         |draft, segment| {
             // Remove BG's matte, else the subject a body effect reads.
             let body = segment_matting(draft, segment).is_none();
             let ask = if body {
-                let matting = subject_matting(draft, segment)?;
+                if !body_read(draft, &segment.id) {
+                    return None;
+                }
+                let matting = subject_shape(draft, segment);
                 matte_ask_with(draft, Some(root), &segment.id, matting).ok()?
             } else {
                 matte_ask(draft, Some(root), &segment.id).ok()?

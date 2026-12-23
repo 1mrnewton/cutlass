@@ -268,6 +268,9 @@ final class EditorModel {
     private var edgeSpeed: Double = 0
     /// The window the ticks and tiles cover, and the edit they were read for.
     private var stripWindow: (from: Int64, to: Int64, pixelSize: Double, edit: Int)?
+    /// The times whose clips the strip draws: the window last read, which
+    /// reaches a screen at least past each side of the one in sight.
+    private(set) var clipWindow: ClosedRange<Int64>?
     /// The tiles of the window last read, and the zoom and cut `films` and
     /// `ticks` were laid out at.
     private var readFilm: [String: [Tile]] = [:]
@@ -1898,6 +1901,7 @@ final class EditorModel {
         // Read off the main thread; the tiles of clips an edit kept show
         // until the new ones land.
         stripWindow = (wide.from, wide.to, pixelSize, edits)
+        if clipWindow != wide.from...wide.to { clipWindow = wide.from...wide.to }
         readStrip(editor, wide: wide)
     }
 

@@ -10,7 +10,26 @@ enum Built {
     static var strips = 0
     static var speechReads = 0
     static var templates = 0
+    /// The clips each row of the strip was last built with.
+    static var clips: [String: Int] = [:]
     #endif
+
+    /// Launched with `-cutlassEveryClip`, a Debug build's strip builds the
+    /// clips out of sight too, to compare.
+    static let everyClip: Bool = {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-cutlassEveryClip")
+        #else
+        false
+        #endif
+    }()
+
+    /// `TimelineStrip` built row `lane` with `count` clips.
+    @inline(__always) static func row(_ lane: String, clips count: Int) {
+        #if DEBUG
+        clips[lane] = count
+        #endif
+    }
 
     /// `EditorScreen.body` ran.
     @inline(__always) static func screen() {
@@ -53,7 +72,9 @@ import Darwin
 /// how often the speech settings were read, and the main thread's CPU
 /// time; then `BENCH steps PASS` or `FAIL`, and quits. Only the clock, the
 /// ruler and the views that slide the rows may follow the playhead: a
-/// screen or a timeline built on each step fails.
+/// screen or a timeline built on each step fails, and so does a timeline
+/// that builds clips more than two screens away. `-cutlassEveryClip` makes
+/// it do that.
 @MainActor
 enum StepBench {
     nonisolated static let project: String? = {
@@ -81,6 +102,11 @@ enum StepBench {
         print("BENCH steps: \(model.lanes.reduce(0) { $0 + $1.clips.count }) clips")
         var time: Int64 = 0
         var passed = true
+        // The most clips the strip held at once, and the most there were
+        // within three screens of the playhead: the strip's window reaches
+        // a screen and a half past it, and up to one more behind.
+        var held = 0
+        var near = 0
         for round in 1...3 {
             Built.screens = 0
             Built.strips = 0
@@ -90,6 +116,8 @@ enum StepBench {
                 time += 33_333
                 model.seek(time)
                 try? await Task.sleep(for: .milliseconds(16))
+                held = max(held, Built.clips.values.reduce(0, +))
+                near = max(near, clipsNear(model))
             }
             let ms = (mainCPU() - before) * 1000
             print(
@@ -102,9 +130,18 @@ enum StepBench {
                 passed = false
             }
         }
+        print("BENCH steps: \(held) clips built at once, \(near) within three screens")
+        if held > near + 1 { passed = false }
         print(passed ? "BENCH steps PASS" : "BENCH steps FAIL")
         print("BENCH DONE")
         exit(passed ? 0 : 1)
+    }
+
+    private static func clipsNear(_ model: EditorModel) -> Int {
+        let reach = Int64(6 * model.lastHalfWidth / model.pixelSize)
+        return model.lanes.flatMap(\.clips).filter {
+            $0.startUs <= model.playheadUs + reach && $0.endUs >= model.playheadUs - reach
+        }.count
     }
 
     /// The CPU seconds this thread, the main one, has used.

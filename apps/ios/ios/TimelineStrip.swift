@@ -55,6 +55,9 @@ struct TimelineStrip: View {
     @State private var snapShift: CGFloat = 0
     @State private var snapLine: Int64?
     @State private var stripWidth: CGFloat = 0
+    /// These step from clip to clip, also to one out of sight.
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
 
     private let rulerHeight: CGFloat = 26
     private let laneGap: CGFloat = 8
@@ -366,9 +369,12 @@ struct TimelineStrip: View {
         stacked: Set<String> = []
     ) -> some View {
         let height = rowHeight(lane)
+        let near = nearby(lane)
+        let clips = lane.clips.filter { near($0.startUs, $0.endUs) || held($0.id) }
+        let _ = Built.row(lane.id, clips: clips.count)
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: height)
-            ForEach(lane.clips, id: \.id) { clip in
+            ForEach(clips, id: \.id) { clip in
                 clipView(
                     clip, lane: lane, index: index, height: height,
                     summary: summary, stacked: stacked.contains(clip.id)
@@ -379,7 +385,10 @@ struct TimelineStrip: View {
                 .zIndex(moving?.id == clip.id ? 2 : model.selectedClip == clip.id ? 1 : 0)
             }
             if lane.main {
-                ForEach(model.cuts.filter { !onSelectedEdge($0, in: lane) }, id: \.outgoingId) { cut in
+                ForEach(
+                    model.cuts.filter { near($0.atUs, $0.atUs) && !onSelectedEdge($0, in: lane) },
+                    id: \.outgoingId
+                ) { cut in
                     junction(cut)
                         .offset(x: x(cut.atUs) - 11 + pushed(at: cut.atUs, in: lane), y: (height - 22) / 2)
                 }
@@ -407,6 +416,30 @@ struct TimelineStrip: View {
             }
         }
         .frame(height: height)
+    }
+
+    /// Tells whether what plays from one time to another on `lane` is in
+    /// sight or within a screen or so of it. Only that is built: SwiftUI
+    /// slides every view of a row on each step of the playhead, and a long
+    /// project has hundreds.
+    private func nearby(_ lane: Lane) -> (Int64, Int64) -> Bool {
+        guard !voiceOver, !switchControl, !Built.everyClip, let window = model.clipWindow
+        else { return { _, _ in true } }
+        // Clips after a main clip whose end is dragged come along with it.
+        guard lane.main, let trim = trimming, !trim.startEdge, let end = heldClip(trim.id)?.endUs
+        else { return { from, to in from <= window.upperBound && to >= window.lowerBound } }
+        let push = micros(pushed(at: end, in: lane))
+        return { from, to in
+            let shift = from >= end ? push : 0
+            return from + shift <= window.upperBound && to + shift >= window.lowerBound
+        }
+    }
+
+    /// Whether clip `id` is selected or under a finger, and is built
+    /// wherever it is: a gesture ends when its view goes.
+    private func held(_ id: String) -> Bool {
+        id == model.selectedClip || id == moving?.id || id == trimming?.id
+            || id == slipping?.id || id == reordering?.id
     }
 
     /// The kinds not open while one is, each a thin line by main where its

@@ -97,6 +97,8 @@ struct State {
     last_groups: HashMap<GroupKey, wgpu::BindGroup>,
     /// The pictures the draw under way has uploaded; see [`Pool::once`].
     uploads: HashMap<PictureKey, wgpu::TextureView>,
+    /// The pictures this frame shares; see [`Pool::passing`].
+    passing: HashMap<(&'static str, TextureKey), wgpu::TextureView>,
     created: u64,
 }
 
@@ -122,6 +124,7 @@ impl Pool {
                 groups: HashMap::new(),
                 last_groups: HashMap::new(),
                 uploads: HashMap::new(),
+                passing: HashMap::new(),
                 created: 0,
             }),
         }
@@ -178,6 +181,24 @@ impl Pool {
         };
         let found = self.state().textures.taken.iter().find_map(taken);
         found.unwrap_or_else(|| self.texture(device, label, key).1)
+    }
+
+    /// A picture of `key`'s shape and use that a pass clears and fills, and
+    /// that is dead once the passes right after have read it: whoever asks
+    /// for `label` again in this frame gets the same one. The label is the
+    /// use, so it is never a picture that something else still reads.
+    pub(crate) fn passing(
+        &self,
+        device: &wgpu::Device,
+        label: &'static str,
+        key: TextureKey,
+    ) -> wgpu::TextureView {
+        if let Some(view) = self.state().passing.get(&(label, key)) {
+            return view.clone();
+        }
+        let (_, view) = self.texture(device, label, key);
+        self.state().passing.insert((label, key), view.clone());
+        view
     }
 
     /// Starts one draw: no picture is uploaded yet.
@@ -298,6 +319,7 @@ impl Pool {
     pub(crate) fn recycle(&self) {
         let mut state = self.state();
         state.uploads.clear();
+        state.passing.clear();
         state.textures.recycle();
         state.buffers.recycle();
         state.last_groups = std::mem::take(&mut state.groups);

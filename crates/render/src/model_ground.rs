@@ -323,8 +323,9 @@ impl Ground {
         );
         let samples = pool.attachment(device, label, key(LIGHT_FORMAT, passing, self.samples));
         let depth = pool.attachment(device, label, key(DEPTH_FORMAT, passing, self.samples));
-        let (_, under) = pool.texture(device, label, read);
-        let (_, shade) = pool.texture(device, label, read);
+        // Dead once the model's own pass has read the shade.
+        let under = pool.passing(device, "cutlass-render model ground under", read);
+        let shade = pool.passing(device, "cutlass-render model ground shade", read);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),

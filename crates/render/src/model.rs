@@ -814,7 +814,8 @@ impl Meshes {
         let [samples, depth, light] = self.pictures(size);
         let samples = pool.attachment(device, "cutlass-render model samples", samples);
         let depth = pool.attachment(device, "cutlass-render model depth", depth);
-        let (_, light) = pool.texture(device, "cutlass-render model light", light);
+        // Only the last pass below reads it, so every model shares one.
+        let light = pool.passing(device, "cutlass-render model light", light);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cutlass-render model"),

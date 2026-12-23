@@ -773,6 +773,51 @@ fn a_model_goes_to_the_gpu_once_and_leaves_with_its_last_owner() {
     assert_eq!(renderer.model_bytes(), 0);
 }
 
+/// Each model's light is read by the pass right after it and never again.
+#[test]
+fn one_more_model_takes_no_more_than_its_picture() {
+    let Some(renderer) = renderer() else { return };
+    let models = [0.2, 0.5, 0.9].map(|red| read(&cube(plain([red, 0.1, 0.0, 1.0]))));
+    // Side by side, each with its own shadow.
+    let layers = |count: usize| {
+        let placed = models.iter().zip([-0.6, 0.0, 0.6]).take(count);
+        placed
+            .map(|(model, x)| {
+                layer(model, |_, segment| {
+                    segment.clip.transform.x = x;
+                    segment.clip.space.rotation_x = -20.0;
+                    segment.clip.scale = Point::new(0.3, 0.3);
+                    segment.model = Some(cutlass_model::ModelLook {
+                        shadow: true,
+                        ..cutlass_model::ModelLook::default()
+                    });
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let one = draw(&renderer, layers(1));
+    let first = renderer.texture_bytes();
+    let all = draw(&renderer, layers(3));
+    let canvas = u64::from(WIDTH) * u64::from(HEIGHT) * 4;
+    assert_eq!(renderer.texture_bytes() - first, 2 * canvas);
+    // Sharing mixes nothing up: it is the three laid over each other.
+    let alone = |index: usize| draw(&renderer, vec![layers(3).remove(index)]);
+    let apart = [one, alone(1), alone(2)];
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let laid = apart.iter().fold([0.0; 4], |under, picture| {
+                let over = picture.at(x, y).map(f64::from);
+                [0, 1, 2, 3].map(|part| over[part] + under[part] * (1.0 - over[3] / 255.0))
+            });
+            let laid = laid.map(|part| part.round() as u8);
+            close("laid over each other", all.at(x, y), laid, 2);
+        }
+    }
+    for (picture, x) in apart.iter().zip([WIDTH / 5, WIDTH / 2, WIDTH * 4 / 5]) {
+        assert!((0..HEIGHT).any(|y| picture.at(x, y)[3] == 255), "{x}");
+    }
+}
+
 #[test]
 fn past_the_cap_the_model_drawn_longest_ago_goes_first() {
     let Some(mut renderer) = renderer() else {

@@ -57,6 +57,10 @@ struct Key {
 
 struct Entry {
     /// Held, so that nothing else can come to have the job's address.
+    _job: Arc<LayoutJob>,
+    /// The text as egui laid it out, in the colors it was written in. What is
+    /// drawn is a copy when its widget is disabled or faded, or has a
+    /// selection.
     source: Arc<Galley>,
     ordered: Arc<Galley>,
     /// The window it was laid out for, and the frame of it that drew it last.
@@ -318,16 +322,25 @@ impl Direction {
             (entry.viewport, entry.used) = (viewport, frame);
             return entry.ordered.clone();
         }
-        let ordered = ctx
-            .fonts_mut(|fonts| {
+        let (plain, ordered) = ctx.fonts_mut(|fonts| {
+            // egui dims a text by its letters, so its colors are not those of
+            // its job then.
+            let plain = if purpose == Use::Edited || in_its_colors(source) {
+                source.clone()
+            } else {
+                fonts.layout_job(LayoutJob::clone(&source.job))
+            };
+            let ordered =
                 order::ordered(source, key.base, purpose, &mut |job| fonts.layout_job(job))
-            })
-            .map_or_else(|| source.clone(), Arc::new);
+                    .map_or_else(|| source.clone(), Arc::new);
+            (plain, ordered)
+        });
         self.done.insert(job(&ordered), key);
         self.kept.insert(
             key,
             Entry {
-                source: source.clone(),
+                _job: source.job.clone(),
+                source: plain,
                 ordered: ordered.clone(),
                 viewport,
                 used: frame,
@@ -351,7 +364,7 @@ impl Direction {
                 text.galley = if Arc::ptr_eq(&entry.source, &text.galley) {
                     entry.ordered.clone()
                 } else {
-                    selected(&entry.source, &entry.ordered, &text.galley)
+                    as_drawn(&entry.source, &entry.ordered, &text.galley)
                 };
             }
             Shape::Vec(shapes) => shapes.iter_mut().for_each(|shape| self.swap(shape, base)),
@@ -732,11 +745,79 @@ impl Turned {
     }
 }
 
-/// `ordered` with the selection that `drawn`, a copy of `source`, was given:
+/// Whether a text has no other colors than its job says.
+fn in_its_colors(galley: &Galley) -> bool {
+    let mut known = vec![Color32::TRANSPARENT];
+    for section in &galley.job.sections {
+        let format = &section.format;
+        for color in [
+            format.color,
+            format.background,
+            format.underline.color,
+            format.strikethrough.color,
+        ] {
+            if !known.contains(&color) {
+                known.push(color);
+            }
+        }
+    }
+    let mut rows = galley.rows.iter();
+    rows.all(|row| {
+        let mut vertices = row.visuals.mesh.vertices.iter();
+        vertices.all(|vertex| known.contains(&vertex.color))
+    })
+}
+
+/// The colors that `drawn`, a copy of `source`, was given for others: dimmed
+/// ones. One that became several, as where a part is selected, is left out.
+fn new_colors(source: &Galley, drawn: &Galley) -> Vec<(Color32, Color32)> {
+    let mut found: Vec<(Color32, Option<Color32>)> = Vec::new();
+    for (source, drawn) in source.rows.iter().zip(&drawn.rows) {
+        let had = &source.visuals.mesh.vertices;
+        for (had, has) in had.iter().zip(&drawn.visuals.mesh.vertices) {
+            match found.iter_mut().find(|(color, _)| *color == had.color) {
+                Some((_, new)) if *new != Some(has.color) => *new = None,
+                Some(_) => {}
+                None => found.push((had.color, Some(has.color))),
+            }
+        }
+    }
+    let changed = found
+        .into_iter()
+        .filter_map(|(had, has)| Some((had, has.filter(|has| *has != had)?)));
+    changed.collect()
+}
+
+/// `ordered` as `drawn`, a copy of `source`, was changed to look: in the
+/// colors of a widget that is disabled or faded, and with its selection.
+fn as_drawn(source: &Galley, ordered: &Arc<Galley>, drawn: &Galley) -> Arc<Galley> {
+    let colors = new_colors(source, drawn);
+    let marked = source.rows.iter().zip(&drawn.rows).any(|(source, drawn)| {
+        drawn.visuals.mesh.vertices.len() > source.visuals.mesh.vertices.len()
+    });
+    if colors.is_empty() && !marked {
+        return ordered.clone();
+    }
+    let mut with = Galley::clone(ordered);
+    if !colors.is_empty() {
+        for row in &mut with.rows {
+            for vertex in &mut Arc::make_mut(&mut row.row).visuals.mesh.vertices {
+                if let Some((_, new)) = colors.iter().find(|(had, _)| *had == vertex.color) {
+                    vertex.color = *new;
+                }
+            }
+        }
+    }
+    if marked {
+        select(source, &mut with, drawn);
+    }
+    Arc::new(with)
+}
+
+/// Give `with` the selection that `drawn`, a copy of `source`, was given:
 /// egui adds it to the mesh of each row, behind the letters. It stands where
 /// egui has it, in the order typed.
-fn selected(source: &Galley, ordered: &Arc<Galley>, drawn: &Galley) -> Arc<Galley> {
-    let mut with = Galley::clone(ordered);
+fn select(source: &Galley, with: &mut Galley, drawn: &Galley) {
     for ((row, source), drawn) in with.rows.iter_mut().zip(&source.rows).zip(&drawn.rows) {
         let had = source.row.visuals.mesh.vertices.len();
         let Some(added) = drawn.row.visuals.mesh.vertices.get(had..) else {
@@ -755,8 +836,7 @@ fn selected(source: &Galley, ordered: &Arc<Galley>, drawn: &Galley) -> Arc<Galle
         debug_assert_eq!(visuals.mesh.indices.len(), indices + 6);
         visuals.mesh_bounds |= behind;
     }
-    order::measure(&mut with);
-    Arc::new(with)
+    order::measure(with);
 }
 
 /// How a text field's letters are drawn.

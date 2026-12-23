@@ -613,6 +613,109 @@ fn each_part_keeps_its_color_line_and_size() {
     assert_eq!(count(&galley), (galley.num_vertices, galley.num_indices));
 }
 
+/// The colors of a text's letters, each once.
+fn inks(galley: &Galley) -> Vec<Color32> {
+    let mut inks = Vec::new();
+    for row in &galley.rows {
+        let visuals = &row.visuals;
+        for vertex in &visuals.mesh.vertices[visuals.glyph_vertex_range.clone()] {
+            if !inks.contains(&vertex.color) {
+                inks.push(vertex.color);
+            }
+        }
+    }
+    inks
+}
+
+fn white(text: &str) -> egui::RichText {
+    egui::RichText::new(text).color(Color32::WHITE)
+}
+
+#[test]
+fn a_disabled_or_faded_text_looks_so_in_every_script() {
+    // Drawn disabled, then faded, then as it is, in that order and the other
+    // way round: the copy that is kept must not keep the look of the first.
+    let shown = |text: &str, backwards: bool| -> Vec<Vec<Color32>> {
+        let ctx = context();
+        install(&ctx);
+        let mut looks = Vec::new();
+        for _ in 0..3 {
+            let found = frame(&ctx, |ui| {
+                let mut draws: Vec<fn(&mut Ui, &str)> = vec![
+                    |ui, text| {
+                        ui.add_enabled(false, egui::Label::new(white(text)));
+                    },
+                    |ui, text| {
+                        ui.scope(|ui| {
+                            ui.set_opacity(0.3);
+                            ui.label(white(text));
+                        });
+                    },
+                    |ui, text| {
+                        ui.label(white(text));
+                    },
+                ];
+                if backwards {
+                    draws.reverse();
+                }
+                for draw in draws {
+                    draw(ui, text);
+                }
+            });
+            looks = found.iter().map(|galley| inks(galley)).collect();
+        }
+        if backwards {
+            looks.reverse();
+        }
+        looks
+    };
+    let latin = shown("New clip", false);
+    assert_eq!(latin.len(), 3);
+    assert_eq!(latin[2], [Color32::WHITE]);
+    assert_ne!(latin[0], latin[2]);
+    assert_ne!(latin[1], latin[0]);
+    for text in ["ملف جديد", "קובץ חדש", "clip ملف 2.mp4"] {
+        for tag in ["en", "ar"] {
+            within(language(tag), || {
+                assert_eq!(shown(text, false), latin, "{text}, {tag}");
+                assert_eq!(shown(text, true), latin, "{text}, {tag}, backwards");
+            });
+        }
+    }
+}
+
+#[test]
+fn a_dimmed_text_of_several_colors_keeps_them_apart() {
+    let ctx = context();
+    install(&ctx);
+    let mut job = LayoutJob::default();
+    for (text, color, line) in [
+        ("ملف ", Color32::RED, Color32::GOLD),
+        ("جديد", Color32::BLUE, Color32::TRANSPARENT),
+    ] {
+        let format = TextFormat {
+            underline: Stroke::new(1.0, line),
+            ..TextFormat::simple(FontId::proportional(SIZE), color)
+        };
+        job.append(text, 0.0, format);
+    }
+    let found = frame(&ctx, |ui| {
+        ui.set_opacity(0.5);
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job.clone()));
+        ui.painter().galley(Pos2::ZERO, galley, Color32::WHITE);
+    });
+    let colors = |galley: &Galley| -> Vec<Color32> {
+        let vertices = &galley.rows[0].visuals.mesh.vertices;
+        vertices.iter().map(|vertex| vertex.color).collect()
+    };
+    let drawn = colors(&found[0]);
+    for color in [Color32::RED, Color32::BLUE, Color32::GOLD] {
+        assert!(!drawn.contains(&color), "{color:?} is not dimmed");
+        assert!(drawn.contains(&color.gamma_multiply(0.5)), "{color:?}");
+    }
+    assert_eq!(seen(&found[0].rows[0].row), "ديدج فلم");
+}
+
 #[test]
 fn a_selection_drawn_on_a_text_is_kept_behind_its_letters() {
     let ctx = context();

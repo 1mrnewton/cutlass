@@ -31,7 +31,13 @@ val ndkFolder: File? = System.getenv("ANDROID_NDK_HOME")?.let(::File)?.takeIf(Fi
             parts(a).zip(parts(b)) { x, y -> x.compareTo(y) }.firstOrNull { it != 0 } ?: 0
         }
 
+// `./gradlew -Pshrunk connectedBenchmarkAndroidTest` runs the device tests on
+// code R8 has shrunk by the release's rules, as a class or name it should have
+// left alone is missed only there.
+val shrunk: Boolean = providers.gradleProperty("shrunk").isPresent
+
 android {
+    if (shrunk) testBuildType = "benchmark"
     ndkFolder?.let { folder ->
         ndkPath = folder.path
         // Gradle leaves out a folder of any version but the one named here.
@@ -104,6 +110,10 @@ android {
             isDebuggable = false
             matchingFallbacks += listOf("release")
             buildConfigField("boolean", "BENCH", "true")
+            if (shrunk) {
+                proguardFiles("proguard-tests.pro")
+                testProguardFiles("proguard-tests.pro")
+            }
         }
     }
     compileOptions {
@@ -138,6 +148,7 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    if (shrunk) "benchmarkImplementation"(libs.androidx.compose.ui.test.manifest)
 }
 // The Rust library is built by apps/android/build-rust.sh, as the iOS app's
 // is by apps/ios/build-rust.sh. Without it the app would crash at launch.

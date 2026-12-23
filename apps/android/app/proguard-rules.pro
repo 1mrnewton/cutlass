@@ -1,4 +1,6 @@
 # Rules for the release build, whose unused code R8 leaves out and whose names it shortens.
+# A missing rule shows only there, so the device tests run on that code too: see `shrunk` in
+# build.gradle.kts.
 
 # JNA's own native library finds JNA's classes, fields and methods by name.
 -keep class com.sun.jna.** { *; }

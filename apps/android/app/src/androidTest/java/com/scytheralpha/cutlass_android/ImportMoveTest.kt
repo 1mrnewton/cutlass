@@ -19,6 +19,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -116,6 +117,8 @@ class ImportMoveTest {
 
     /** Bytes this process has handed to the system to write, and the calls it made, so far. */
     private fun written(): Pair<Long, Long> {
+        // Android shows an app its own counts only when it can be debugged, which the shrunk build cannot.
+        assumeTrue(BuildConfig.DEBUG)
         val io = File("/proc/self/io").readLines().associate { line ->
             line.substringBefore(':') to line.substringAfter(':').trim().toLong()
         }

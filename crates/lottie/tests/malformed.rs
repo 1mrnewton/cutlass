@@ -230,6 +230,97 @@ fn a_full_repeater_of_a_drawn_group_is_within_the_frame_item_limit() {
     );
 }
 
+/// One shape layer holding `shapes`.
+fn shape_layer(shapes: &str) -> String {
+    header(&format!(
+        r#"[{{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{shapes}]}}]"#
+    ))
+}
+
+const SEGMENTS: LottieError = LottieError::Limit("path segments in a frame");
+
+#[test]
+fn repeated_stars_that_no_paint_draws_stop_at_the_frame_segment_limit() {
+    // A star is one item and up to two thousand curve segments, and with
+    // no paint the draw and edge limits never count. 124,000 of them stay
+    // under the item limit and would hold about 16 GB of paths.
+    for (star, copies) in [
+        (r#"{"ty":"sr","pt":{"k":1000}}"#, [1000, 124]),
+        (
+            r#"{"ty":"sr","sy":1,"pt":{"k":1000},"or":{"k":9},"ir":{"k":4}}"#,
+            [1000, 120],
+        ),
+        (
+            r#"{"ty":"sr","sy":1,"pt":{"k":1000},"or":{"k":50},"ir":{"k":20}}"#,
+            [1000, 30],
+        ),
+        (
+            r#"{"ty":"sr","sy":2,"pt":{"k":1000},"or":{"k":50}}"#,
+            [1000, 1000],
+        ),
+    ] {
+        let text = shape_layer(&format!(
+            r#"{star},{{"ty":"rp","c":{{"k":{}}}}},{{"ty":"rp","c":{{"k":{}}}}}"#,
+            copies[0], copies[1]
+        ));
+        assert!(text.len() < 400, "{}", text.len());
+        let animation = Animation::parse(text.as_bytes()).unwrap();
+        assert_eq!(animation.scene(0.0, 64, 64), Err(SEGMENTS), "{star}");
+    }
+    // A long drawn path in place of the star is no different.
+    let points = vec!["[0,0]"; MAX_PATH_POINTS].join(",");
+    let text = shape_layer(&format!(
+        r#"{{"ty":"sh","ks":{{"k":{{"c":true,"v":[{points}],"i":[{points}],"o":[{points}]}}}}}},
+           {{"ty":"rp","c":{{"k":1000}}}}"#
+    ));
+    let animation = Animation::parse(text.as_bytes()).unwrap();
+    assert_eq!(animation.scene(0.0, 64, 64), Err(SEGMENTS));
+}
+
+#[test]
+fn trims_over_many_repeated_paths_stop_at_the_frame_segment_limit() {
+    // Each trim is one item and measures every path above it.
+    let rectangle = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
+    let repeaters = r#"{"ty":"rp","c":{"k":1000}},{"ty":"rp","c":{"k":100}}"#;
+    for mode in [1, 2] {
+        let trim = format!(r#"{{"ty":"tm","s":{{"k":0}},"e":{{"k":99}},"m":{mode}}}"#);
+        let trims = vec![trim; 10].join(",");
+        let text = shape_layer(&format!("{rectangle},{repeaters},{trims}"));
+        assert!(text.len() < 1024, "{}", text.len());
+        let animation = Animation::parse(text.as_bytes()).unwrap();
+        assert_eq!(animation.scene(0.0, 64, 64), Err(SEGMENTS), "mode {mode}");
+    }
+}
+
+#[test]
+fn many_paints_over_many_repeated_paths_stop_at_the_frame_segment_limit() {
+    // Each paint keeps its own list of the paths above it. The rectangles
+    // have no height, so they make no edge for the edge limit to count.
+    let rectangle = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,0]}}"#;
+    let repeaters = r#"{"ty":"rp","c":{"k":1000}},{"ty":"rp","c":{"k":100}}"#;
+    let fills = vec![r#"{"ty":"fl","c":{"k":[1,0,0,1]}}"#; 20_000].join(",");
+    let text = shape_layer(&format!("{rectangle},{repeaters},{fills}"));
+    let animation = Animation::parse(text.as_bytes()).unwrap();
+    assert_eq!(animation.scene(0.0, 64, 64), Err(SEGMENTS));
+}
+
+#[test]
+fn a_trimmed_and_twice_painted_heavy_shape_is_within_the_frame_segment_limit() {
+    // A thousand stars of fifty corners, trimmed and filled twice:
+    // far more than a sticker holds, and still drawn.
+    let text = shape_layer(
+        r#"{"ty":"gr","it":[
+            {"ty":"sr","sy":1,"p":{"k":[32,32]},"pt":{"k":25},"or":{"k":20},"ir":{"k":8}},
+            {"ty":"rp","c":{"k":1000},"tr":{"r":{"k":0.1}}}]},
+           {"ty":"tm","s":{"k":0},"e":{"k":80}},
+           {"ty":"fl","c":{"k":[0,0,1,1]},"o":{"k":50}},
+           {"ty":"fl","c":{"k":[1,0,0,1]}}"#,
+    );
+    let animation = Animation::parse(text.as_bytes()).unwrap();
+    let scene = animation.scene(0.0, 64, 64).unwrap();
+    assert!(rasterize(&scene).iter().any(|value| *value != 0));
+}
+
 #[test]
 fn repeaters_inside_repeaters_stop_at_the_draw_limit() {
     let mut shapes =

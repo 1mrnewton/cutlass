@@ -35,6 +35,11 @@ pub const MAX_FRAME_EDGES: usize = 1 << 20;
 /// copy of nothing draws nothing, so the draw and edge limits alone never
 /// end such a walk.
 pub const MAX_FRAME_ITEMS: usize = 250_000;
+/// Curve segments in one frame: those of every path a shape item makes,
+/// of every path a trim measures and of every path a paint draws, and one
+/// for each path a paint lists. A path no paint draws reaches neither the
+/// draw nor the edge limit, and a star of a thousand points is one item.
+pub const MAX_FRAME_SEGMENTS: usize = 1 << 20;
 
 /// What a file has used so far.
 #[derive(Debug, Default)]
@@ -81,6 +86,7 @@ pub(crate) struct Budget {
     draws: usize,
     edges: usize,
     items: usize,
+    segments: usize,
 }
 
 impl Budget {
@@ -97,6 +103,14 @@ impl Budget {
     pub(crate) fn item(&mut self) -> Result<(), LottieError> {
         self.items += 1;
         check(self.items <= MAX_FRAME_ITEMS, "shape items in a frame")
+    }
+
+    pub(crate) fn segments(&mut self, count: usize) -> Result<(), LottieError> {
+        self.segments = self.segments.saturating_add(count);
+        check(
+            self.segments <= MAX_FRAME_SEGMENTS,
+            "path segments in a frame",
+        )
     }
 
     pub(crate) fn edges(&mut self, count: usize) -> Result<(), LottieError> {

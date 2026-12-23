@@ -345,14 +345,22 @@ fn shape_items<'a>(
 ) -> Result<Vec<usize>, LottieError> {
     Limits::depth(depth)?;
     let mut above = Vec::new();
-    let push = |paths: &mut Vec<PathEntry>, contour: Contour, above: &mut Vec<usize>| {
+    // Every path kept is paid for first: a path no paint draws reaches
+    // neither the draw nor the edge limit.
+    let push = |budget: &mut Budget,
+                paths: &mut Vec<PathEntry>,
+                contour: Contour,
+                above: &mut Vec<usize>|
+     -> Result<(), LottieError> {
         if !contour.cubics.is_empty() {
+            budget.segments(contour.cubics.len())?;
             above.push(paths.len());
             paths.push(PathEntry {
                 contours: vec![contour],
                 to_layer,
             });
         }
+        Ok(())
     };
     for item in list {
         context.budget.item()?;
@@ -372,7 +380,7 @@ fn shape_items<'a>(
             }
             ShapeItem::Path { shape } => {
                 if let Some(contour) = shape.at(time).and_then(|shape| shape.contour()) {
-                    push(paths, contour, &mut above);
+                    push(&mut context.budget, paths, contour, &mut above)?;
                 }
             }
             ShapeItem::Rect {
@@ -381,6 +389,7 @@ fn shape_items<'a>(
                 roundness,
                 reversed,
             } => push(
+                &mut context.budget,
                 paths,
                 rectangle(
                     position.point(time, Point::default()),
@@ -389,12 +398,13 @@ fn shape_items<'a>(
                     *reversed,
                 ),
                 &mut above,
-            ),
+            )?,
             ShapeItem::Ellipse {
                 position,
                 size,
                 reversed,
             } => push(
+                &mut context.budget,
                 paths,
                 ellipse(
                     position.point(time, Point::default()),
@@ -402,7 +412,7 @@ fn shape_items<'a>(
                     *reversed,
                 ),
                 &mut above,
-            ),
+            )?,
             ShapeItem::Star {
                 polygon,
                 position,
@@ -414,6 +424,7 @@ fn shape_items<'a>(
                 inner_roundness,
                 reversed,
             } => push(
+                &mut context.budget,
                 paths,
                 star(&StarShape {
                     center: position.point(time, Point::default()),
@@ -432,9 +443,14 @@ fn shape_items<'a>(
                     reversed: *reversed,
                 }),
                 &mut above,
-            ),
+            )?,
             ShapeItem::Paint(paint) => {
                 context.budget.draw()?;
+                // The paint holds its own list of the paths above it and
+                // flattens each one when it draws.
+                context
+                    .budget
+                    .segments(above.len().saturating_add(segments(paths, &above)))?;
                 pending.push(Pending {
                     paint,
                     paths: above.clone(),
@@ -447,14 +463,18 @@ fn shape_items<'a>(
                 end,
                 offset,
                 one_run,
-            } => trim(
-                paths,
-                &above,
-                start.scalar(time, 0.0) / 100.0,
-                end.scalar(time, 100.0) / 100.0,
-                offset.scalar(time, 0.0) / 360.0,
-                *one_run,
-            ),
+            } => {
+                // A trim measures every segment above it, used or not.
+                context.budget.segments(segments(paths, &above))?;
+                trim(
+                    paths,
+                    &above,
+                    start.scalar(time, 0.0) / 100.0,
+                    end.scalar(time, 100.0) / 100.0,
+                    offset.scalar(time, 0.0) / 360.0,
+                    *one_run,
+                )
+            }
             ShapeItem::Repeat { items, repeater } => {
                 let copies = repeater.copies.scalar(time, 1.0).ceil();
                 if copies.is_nan() || copies < 1.0 {
@@ -495,6 +515,17 @@ fn shape_items<'a>(
         }
     }
     Ok(above)
+}
+
+/// The curve segments in the paths at `indices`.
+fn segments(paths: &[PathEntry], indices: &[usize]) -> usize {
+    indices
+        .iter()
+        .filter_map(|&index| paths.get(index))
+        .flat_map(|entry| &entry.contours)
+        .fold(0, |sum: usize, contour| {
+            sum.saturating_add(contour.cubics.len())
+        })
 }
 
 /// The repeater's transform applied `times` times.

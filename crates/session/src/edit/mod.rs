@@ -405,6 +405,8 @@ pub enum EditError {
     /// A clip would end past [`MAX_TIMELINE`], or its length or start
     /// does not fit a time at all.
     TooLong,
+    /// The edit would nest compound clips more than [`MAX_NESTED`] deep.
+    TooDeep,
     /// Clip `clip` was placed with a source range that plays `plays` of the
     /// `needs` its length takes at its speed, so it would run out before it
     /// ends and draw nothing.
@@ -449,6 +451,11 @@ fn under_half_a_frame(draft: &Draft, past: i64) -> bool {
 /// timeline is a mistake, not a film, and an end near the `i64` limit
 /// cannot be added to without saturating.
 pub const MAX_TIMELINE: i64 = 24 * 60 * 60 * 1_000_000;
+
+/// How deep compound clips may go, one inside another. Each takes four of
+/// the 128 levels a project file is read to, and what the innermost clips
+/// hold takes the rest: a deeper project was saved and never opened again.
+pub const MAX_NESTED: usize = 24;
 
 /// `time` in seconds, as few decimals as it needs: 1260000 is `1.26`.
 fn seconds(time: Micros) -> String {
@@ -840,6 +847,7 @@ impl std::fmt::Display for EditError {
                     "clip \"{clip}\" is in no group; group the clips with set_group first, or use the project scope"
                 );
             }
+            Self::TooDeep => "compound clips go at most 24 deep, one inside another",
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
         };
         formatter.write_str(text)
@@ -2007,6 +2015,7 @@ pub fn apply_all(
     note_held_lanes(draft, &mut held);
     let blended = transition::on_cuts(draft);
     let early = early_clips(draft);
+    let nested = nest::depth(draft);
     for request in requests {
         let before = linkage::segments_of(draft);
         let named = name_record(draft, request);
@@ -2024,6 +2033,10 @@ pub fn apply_all(
     transition::drop_parted(draft, &blended);
     drop_emptied_lanes(draft, &held);
     check_lengths(draft)?;
+    // A project that is deeper already opens and is edited as it was.
+    if nest::depth(draft) > nested.max(MAX_NESTED) {
+        return Err(EditError::TooDeep);
+    }
     sync_duration(draft);
     Ok(())
 }

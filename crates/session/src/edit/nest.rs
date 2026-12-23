@@ -605,6 +605,18 @@ pub fn set_inside(
     Ok(())
 }
 
+/// How many compounds deep `draft` goes: 0 with none.
+pub(super) fn depth(draft: &Draft) -> usize {
+    draft
+        .materials
+        .drafts
+        .iter()
+        .filter_map(|material| material.draft.as_deref())
+        .map(|inside| 1 + depth(inside))
+        .max()
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use cutlass_model::{

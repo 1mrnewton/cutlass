@@ -1005,6 +1005,73 @@ fn putting_materials_back_is_not_read_from_json_and_replaces_nothing() {
     assert_eq!(session.draft(), &before);
 }
 
+/// Each level takes a clip that is there into a compound of its own.
+fn nest(session: &mut Session, levels: usize) -> Result<(), EditError> {
+    for _ in 0..levels {
+        let n = session.revision();
+        let mut clips = session.draft().tracks.iter().flat_map(|row| &row.segments);
+        let clip = clips.next().unwrap().id.clone();
+        apply(
+            session,
+            &[Request::CreateCompound {
+                segment_ids: vec![clip],
+                segment_id: format!("c{n}").as_str().into(),
+                material_id: format!("d{n}").as_str().into(),
+            }],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn compounds_go_only_as_deep_as_a_project_file_reads_back() {
+    let mut session = session();
+    let film = place("main", "a", "film", 0, 1_000_000);
+    let key = |time| cutlass_model::CommonKeyframe {
+        time_offset: Micros(time),
+        values: vec![0.5],
+        ..cutlass_model::CommonKeyframe::default()
+    };
+    let keys = Request::SetKeyframes {
+        segment_id: "a".into(),
+        keyframes: vec![cutlass_model::CommonKeyframeGroup {
+            property_type: "KFTypeAlpha".into(),
+            keyframe_list: vec![key(0), key(500_000)],
+            ..cutlass_model::CommonKeyframeGroup::default()
+        }],
+    };
+    apply(&mut session, &[film, keys]).unwrap();
+    nest(&mut session, 24).unwrap();
+    assert_eq!(nest(&mut session, 1), Err(EditError::TooDeep));
+    // Room is left for the files that hold a draft a few levels down.
+    let mut kept = serde_json::to_value(session.draft()).unwrap();
+    for _ in 0..12 {
+        kept = serde_json::json!([kept]);
+    }
+    let kept = serde_json::to_string(&kept).unwrap();
+    assert!(serde_json::from_str::<serde_json::Value>(&kept).is_ok());
+
+    // A project made deeper by an older build is edited as before.
+    let mut deep = session.draft().clone();
+    for n in 0..5 {
+        let mut outer = Draft::empty("D");
+        let clip = Segment::new("o", "deep", TimeRange::new(0, 1_000_000));
+        outer.tracks[0].segments.push(clip);
+        let inside = cutlass_model::MaterialDraft::compound("deep".into(), "Compound clip", deep);
+        outer.materials.drafts.push(inside);
+        outer.name = n.to_string();
+        deep = outer;
+    }
+    let mut session = Session::open(deep);
+    let split = Request::Split {
+        segment_id: "o".into(),
+        at: Micros(400_000),
+        right_id: "p".into(),
+    };
+    apply(&mut session, &[split]).unwrap();
+    assert_eq!(nest(&mut session, 1), Err(EditError::TooDeep));
+}
+
 /// Each material was found by copying the whole library, twice.
 #[test]
 fn ungrouping_many_clips_takes_no_longer_than_making_them_one() {

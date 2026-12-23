@@ -275,6 +275,27 @@ impl Folder {
         Self::read_past_damage(path).map(|(folder, _)| folder)
     }
 
+    /// [`Self::read`] with the cut [`open`] would load as [`Self::draft`],
+    /// and whether that is not the top file's: a crash inside a save can
+    /// leave the main timeline's file newer than the top one.
+    pub(crate) fn read_loaded(path: &Path) -> Result<(Self, bool), StoreError> {
+        let root = canonicalize_root(path)?;
+        let (mut folder, damage) = Self::read_past_damage(path)?;
+        let main_id = &folder.project.main_timeline_id;
+        let Some(timeline) = folder.timelines.get(main_id) else {
+            return Ok((folder, false));
+        };
+        if damage.copies_stand_in
+            || timeline.id.as_str() != main_id
+            || *timeline == folder.draft
+            || top_is_newer(&root, main_id, &folder.draft)?
+        {
+            return Ok((folder, false));
+        }
+        folder.draft = timeline.clone();
+        Ok((folder, true))
+    }
+
     /// [`Self::read`], with the files that were damaged.
     pub(crate) fn read_past_damage(path: &Path) -> Result<(Self, Damage), StoreError> {
         let root = canonicalize_root(path)?;
@@ -532,8 +553,7 @@ fn reconcile_main_copy(
     if top_bytes == timeline_bytes {
         return Ok(());
     }
-    let newer = modified(&top_path)? > modified(&timeline_path)?;
-    if newer && outside_desktop(platform_os(&folder.draft)) {
+    if top_is_newer(root, &main_id, &folder.draft)? {
         let parsed = parse_draft(&top_bytes, &top_path)?;
         if parsed.id.as_str() != main_id {
             return Err(StoreError::TimelineIdMismatch {
@@ -548,6 +568,14 @@ fn reconcile_main_copy(
         report.push(RepairNote::OutwardCopyDiffers);
     }
     Ok(())
+}
+
+/// Whether the top file, holding `top`, replaces the main timeline's: it
+/// was written later, and not by a desktop.
+fn top_is_newer(root: &Path, main_id: &str, top: &Draft) -> Result<bool, StoreError> {
+    let timeline = root.join(TIMELINES_DIR).join(main_id).join(DRAFT_FILE);
+    let newer = modified(&root.join(DRAFT_FILE))? > modified(&timeline)?;
+    Ok(newer && outside_desktop(platform_os(top)))
 }
 
 fn skip_id_mismatches(folder: &mut Folder) -> Result<Vec<RepairNote>, StoreError> {

@@ -209,8 +209,8 @@ pub fn rename_project(path: &Path, name: &str) -> Result<(), StoreError> {
     if name.is_empty() {
         return Err(StoreError::EmptyName);
     }
-    let mut folder = Folder::read(path)?;
-    if folder.draft.name == name {
+    let (mut folder, top_is_old) = Folder::read_loaded(path)?;
+    if folder.draft.name == name && !top_is_old {
         return Ok(());
     }
     // The undo history goes on from the renamed draft. Its patches leave
@@ -228,7 +228,8 @@ pub fn rename_project(path: &Path, name: &str) -> Result<(), StoreError> {
 /// have, such as one with a date's slashes, stays the copy's name; its
 /// folder gets [`folder_stem`].
 pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
-    let folder = Folder::read(path)?;
+    // Taken before the copy, whose files may not keep their times.
+    let (folder, _) = Folder::read_loaded(path)?;
     let root = path.parent().ok_or_else(|| StoreError::Io {
         path: path.to_path_buf(),
         message: "the project has no parent folder".to_owned(),
@@ -248,6 +249,7 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
             return Err(error);
         }
     };
+    copied.draft = folder.draft;
     copied.draft.name = name;
     let now = unix_millis();
     copied.draft.create_time = now;
@@ -385,7 +387,7 @@ mod tests {
         create_project, delete_project, duplicate_project, list_projects, list_projects_again,
         listed_project, rename_project, saved_at,
     };
-    use crate::Folder;
+    use crate::{Folder, open};
 
     /// Run `make` on eight threads at the same moment and return what each
     /// made.
@@ -566,6 +568,55 @@ mod tests {
         assert_eq!(third.len(), 2);
         assert!(third.iter().any(|project| project.path == made));
         assert!(list_projects_again(&temp.path.join("gone"), &third).is_empty());
+    }
+
+    #[test]
+    fn a_rename_or_a_copy_keeps_the_cut_a_crash_left_newer_than_the_top_file() {
+        let temp = Temp::new();
+        let project = create_project(&temp.path).unwrap();
+        let main = Folder::read(&project).unwrap().project.main_timeline_id;
+        let cut = project
+            .join("Timelines")
+            .join(&main)
+            .join("draft_info.json");
+        // A save that stopped after the timeline's file.
+        let half_saved = |name: &str, fps: f64| {
+            let mut draft = Folder::read(&project).unwrap().draft;
+            draft.name = name.to_owned();
+            draft.fps = fps;
+            fs::write(&cut, crate::write_draft(&draft).unwrap()).unwrap();
+        };
+        let name = Folder::read(&project).unwrap().draft.name;
+        half_saved(&name, 50.0);
+        assert_eq!(Folder::read(&project).unwrap().draft.fps, 30.0);
+        let copy = duplicate_project(&project).unwrap();
+        assert_eq!(open(&copy).unwrap().folder.draft.fps, 50.0);
+        assert_eq!(open(&project).unwrap().folder.draft.fps, 50.0);
+        rename_project(&project, "Holiday").unwrap();
+        let opened = open(&project).unwrap();
+        assert_eq!(opened.folder.draft.fps, 50.0);
+        assert_eq!(opened.folder.draft.name, "Holiday");
+        assert!(opened.report.is_empty(), "{:?}", opened.report);
+        // The name the list still shows is changed even when the newer cut
+        // has it already.
+        half_saved("Trip", 60.0);
+        rename_project(&project, "Trip").unwrap();
+        let top = Folder::read(&project).unwrap().draft;
+        assert_eq!((top.name.as_str(), top.fps), ("Trip", 60.0));
+
+        // A top file another device wrote later is the one that loads.
+        let mut later = top;
+        later.fps = 24.0;
+        let file = project.join("draft_info.json");
+        fs::write(&file, crate::write_draft(&later).unwrap()).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        rename_project(&project, "Later").unwrap();
+        assert_eq!(open(&project).unwrap().folder.draft.fps, 24.0);
     }
 
     #[test]

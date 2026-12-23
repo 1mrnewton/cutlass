@@ -224,6 +224,12 @@ final class EditorModel {
     /// When each value was last asked for, by the count of asks.
     @ObservationIgnored private var readAsks: [String: Int] = [:]
     @ObservationIgnored private var asks = 0
+    /// How many values are held before the unasked ones are let go.
+    @ObservationIgnored private var readingsMost = EditorModel.readingsUsual
+    private static let readingsUsual = 400
+    /// The count of asks when the values passed `readingsMost`; what is not
+    /// asked for after it is let go.
+    @ObservationIgnored private var readingsMarked: Int?
     @ObservationIgnored private var readsOut: Set<String> = []
     @ObservationIgnored private var readsAgain: Set<String> = []
     /// A read of the selection is on the queue, and another is due.
@@ -1857,11 +1863,13 @@ final class EditorModel {
         rust.send({ try read($0.editor) }, then: { [weak self] result in
             guard let self else { return }
             readsOut.remove(key)
-            if readings.count > 400 { dropOldReadings() }
+            dropUnaskedReadings()
             readStamps[key] = stamp
             let value = (try? result.get()) ?? fallback
             if readings[key].flatMap({ $0 as? T }) != value || readings[key] == nil {
                 readings[key] = value
+                // Set only here: this change redraws all that shows a value.
+                if readingsMarked == nil, readings.count > readingsMost { readingsMarked = asks }
             }
             if readsAgain.remove(key) != nil {
                 let now = ReadStamp(
@@ -1871,17 +1879,30 @@ final class EditorModel {
         })
     }
 
-    /// Let go of the 200 values longest unasked for, those of clips long
-    /// gone. What is on screen asks at each redraw, so it stays. The stamps
-    /// go too, so a value shown again is read again.
-    private func dropOldReadings() {
-        var kept = readings
-        for key in readings.keys.sorted(by: { readAsks[$0, default: 0] < readAsks[$1, default: 0] }).prefix(200) {
-            kept[key] = nil
-            readStamps[key] = nil
-            readAsks[key] = nil
+    /// Let go of the values no redraw asks for any more, those of clips and
+    /// panels long gone, with their stamps, so one shown again is read again.
+    ///
+    /// Never one that is on screen, however many the screen holds: when the
+    /// values pass `readingsMost` the count of asks is marked, and that same
+    /// change of `readings` makes everything that shows one ask again in the
+    /// next redraw. Only a later answer, with an ask after the mark, lets go
+    /// of what was last asked for before it. What stays may be more than
+    /// `readingsMost`; the next look is then 200 further on.
+    private func dropUnaskedReadings() {
+        guard let marked = readingsMarked, asks > marked else { return }
+        readingsMarked = nil
+        let unasked = readings.keys.filter { readAsks[$0, default: 0] <= marked }
+        if !unasked.isEmpty {
+            var kept = readings
+            for key in unasked {
+                kept[key] = nil
+                readStamps[key] = nil
+            }
+            readings = kept
         }
-        readings = kept
+        // Asks whose value never came, as while an export had the project.
+        readAsks = readAsks.filter { $0.value > marked || readsOut.contains($0.key) }
+        readingsMost = max(Self.readingsUsual, readings.count + Self.readingsUsual / 2)
     }
 
     /// Read the project again off the main thread, and redraw.

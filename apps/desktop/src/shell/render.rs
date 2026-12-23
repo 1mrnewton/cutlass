@@ -211,8 +211,8 @@ impl Shell {
         }
         let request = cutlass_export::render_request(&draft, range.clone(), side);
         cutlass_export::validate(&request).map_err(export_failure)?;
-        let (width, height) =
-            cutlass_export::output_size(canvas.0, canvas.1, side).map_err(export_failure)?;
+        let size = cutlass_export::output_size(canvas.0, canvas.1, side).map_err(export_failure)?;
+        let (width, height) = cutlass_export::coded_size(request.codec, size);
         let params = cutlass_decode::CodecParams::with_format(
             request.codec,
             width,

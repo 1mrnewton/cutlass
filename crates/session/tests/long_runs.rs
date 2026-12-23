@@ -616,11 +616,10 @@ fn a_pasted_look_or_a_tilt_that_is_not_a_number_is_refused() {
 /// Two clips on one row that share a blend, as the copies of a clip do.
 fn sharing_a_blend() -> Session {
     let mut session = session();
-    let blend = |id: &str, duration| {
-        let mut blend = cutlass_model::MaterialTransition::default();
-        blend.id = id.into();
-        blend.duration = Micros(duration);
-        blend
+    let blend = cutlass_model::MaterialTransition {
+        id: "blend".into(),
+        duration: Micros(200_000),
+        ..Default::default()
     };
     apply(
         &mut session,
@@ -628,7 +627,7 @@ fn sharing_a_blend() -> Session {
             place("over", "a", "film", 0, 1_000_000),
             Request::SetTransition {
                 segment_id: "a".into(),
-                transition: Box::new(blend("blend", 200_000)),
+                transition: Box::new(blend),
             },
         ],
     )

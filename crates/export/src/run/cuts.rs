@@ -1,5 +1,5 @@
-//! A long run of cuts under a limit on open files, and a clip whose file
-//! is there and does not open.
+//! A long run of cuts under a limit on open files, a clip whose file is
+//! there and does not open, and an animated sticker, which has no clip.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -233,4 +233,52 @@ fn an_export_still_leaves_out_a_clip_whose_file_is_gone() {
     let frames = exported(&draft, &readers(open_refused), TimeRange::new(0, CUT))
         .expect("a missing file is left out, as before");
     assert_eq!(frames, 3);
+}
+
+fn open_still(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+    let file = File::open(path).map_err(|error| OpenError::Source {
+        message: error.to_string(),
+    })?;
+    let len = file
+        .metadata()
+        .map_err(|error| OpenError::Source {
+            message: error.to_string(),
+        })?
+        .len();
+    Ok(Box::new(StillDemux::open(Input::random(
+        file,
+        len,
+        still_limits(),
+    ))?))
+}
+
+#[test]
+fn a_transition_beside_an_animated_sticker_does_not_fail_the_export() {
+    use cutlass_model::MaterialTransition;
+
+    // A picture, then an animated sticker on the same row, with a blend
+    // over the cut: the blend asks for the sticker's side as a clip, and
+    // its file is not one a decoder reads.
+    let sticker =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../lottie/tests/fixtures/sticker.json");
+    assert!(sticker.exists());
+    let mut draft = cuts(2, &fixture());
+    let mut animated = MaterialVideo::new("animated");
+    animated.path = sticker.display().to_string();
+    draft.materials.videos.push(animated);
+    draft.tracks[0].segments[1].material_id = "animated".into();
+    draft.materials.transitions.push(MaterialTransition {
+        id: "blend".into(),
+        effect_id: "cutlass-dissolve".to_owned(),
+        duration: Micros(CUT),
+        is_overlap: true,
+        ..MaterialTransition::default()
+    });
+    draft.tracks[0].segments[0]
+        .extra_material_refs
+        .push("blend".into());
+    // Both sides of the cut, through the blend.
+    let frames = exported(&draft, &readers(open_still), TimeRange::new(0, 2 * CUT))
+        .expect("the sticker's file is not a clip that failed to open");
+    assert_eq!(frames, 6);
 }

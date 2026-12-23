@@ -421,4 +421,65 @@ mod tests {
         desktop.update_settings(|settings| settings.voice.speed = 0.0);
         assert_eq!(desktop.speech_speed(), SLOWEST);
     }
+
+    /// Half a second of silence as a sound file.
+    fn write_quiet(path: &std::path::Path) {
+        let data = 8_000_u32;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&8_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&16_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data.to_le_bytes());
+        bytes.extend(std::iter::repeat_n(0_u8, data as usize));
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// A sample plays with the timeline paused, so nothing ticks it: its
+    /// stream held the Mac's device, and the Mac awake, until the next play
+    /// and pause.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn a_macs_device_is_let_go_after_a_voice_sample() {
+        use std::time::{Duration, Instant};
+
+        let temp = crate::shell::tests::Temp::new();
+        let sample = temp.path.join("sample.wav");
+        write_quiet(&sample);
+        let mut desktop = shell();
+        desktop.open_preview_audio(cutlass_playback::AudioHost::current());
+        if desktop.transport.output().clock().is_none() {
+            eprintln!("skipped: no audio device");
+            return;
+        }
+        desktop.play_sound_file(&sample).unwrap();
+        assert!(desktop.transport.is_streaming());
+        let began = Instant::now();
+        // As the window does: nothing but a look when asked to.
+        while let Some(wait) = desktop.rest_idle() {
+            desktop.advance(16_667);
+            assert!(began.elapsed() < Duration::from_secs(8), "still held");
+            std::thread::sleep(wait.min(Duration::from_millis(100)));
+        }
+        assert!(!desktop.transport.is_streaming(), "the sample is over");
+        assert!(
+            began.elapsed() >= Duration::from_millis(3_400),
+            "{:?}",
+            began.elapsed()
+        );
+        let sink = desktop.transport.output().sink().expect("sink");
+        sink.append(&[0_u8; 48_000]);
+        let before = desktop.transport.output().clock().expect("clock").played;
+        std::thread::sleep(Duration::from_millis(300));
+        let taken = desktop.transport.output().clock().expect("clock").played - before;
+        assert_eq!(taken, 0, "the device still runs after the sample");
+    }
 }

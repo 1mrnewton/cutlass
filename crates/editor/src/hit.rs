@@ -42,13 +42,8 @@ pub fn hit_test(
     scale: TimelineScale,
     pointer: Pointer,
 ) -> Result<Option<Hit>, BadScale> {
-    let time = time_at(scale.pixel_size, pointer.x).ok_or(BadScale)?;
-    let row = row_at(scale.lane_height, pointer.y)?;
     let rows = lanes_for(draft, scale.empty_lanes);
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let Some(lane) = rows.get(row).cloned() else {
+    let Some((lane, time)) = lane_at(&rows, scale, pointer)? else {
         return Ok(None);
     };
     let segment_id = draft
@@ -56,10 +51,21 @@ pub fn hit_test(
         .get(lane.track_index)
         .and_then(|track| segment_at(draft, track, time));
     Ok(Some(Hit {
-        lane,
+        lane: lane.clone(),
         time,
         segment_id,
     }))
+}
+
+/// The one of `rows` under `pointer`, and the time there. [`None`] is a miss.
+pub(crate) fn lane_at(
+    rows: &[Lane],
+    scale: TimelineScale,
+    pointer: Pointer,
+) -> Result<Option<(&Lane, Micros)>, BadScale> {
+    let time = time_at(scale.pixel_size, pointer.x).ok_or(BadScale)?;
+    let row = row_at(scale.lane_height, pointer.y)?;
+    Ok(row.and_then(|row| rows.get(row)).map(|lane| (lane, time)))
 }
 
 fn row_at(lane_height: f64, y: f64) -> Result<Option<usize>, BadScale> {

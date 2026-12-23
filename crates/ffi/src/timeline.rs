@@ -6,9 +6,9 @@
 use std::path::Path;
 
 use cutlass_editor::{
-    GestureError, MoveGesture, MovePlan, Pointer, RowGroup, SnapTable, Snapping, TimelineScale,
-    TrimGesture, lanes, plan_move, plan_move_between, plan_move_between_with, plan_move_with,
-    row_group, row_off, trim_gesture, trim_gesture_with,
+    GestureError, Lane, MoveGesture, MovePlan, Pointer, RowGroup, SnapTable, Snapping,
+    TimelineScale, TrimGesture, lanes, plan_move, plan_move_between, plan_move_between_with,
+    plan_move_with, row_group, row_off, trim_gesture, trim_gesture_with,
 };
 use cutlass_model::{MaterialRef, Segment, TrackAttribute, TrackType};
 use cutlass_session::{Draft, Micros, Request, SegmentId, TrackId, TrimEdge};
@@ -224,12 +224,12 @@ pub(crate) fn landing(
     drag: Drag,
     spot: Spot,
 ) -> Result<Option<Landing>, FfiError> {
-    Ok(landing_of(draft, plan(draft, segment_id, drag, spot)?))
+    let plan = plan(draft, segment_id, drag, spot)?;
+    Ok(landing_of(&lanes(draft), plan))
 }
 
-/// The row a planned drop lands on, as the phone counts rows.
-fn landing_of(draft: &Draft, plan: MovePlan) -> Option<Landing> {
-    let rows = lanes(draft);
+/// The one of `rows` a planned drop lands on, as the phone counts them.
+fn landing_of(rows: &[Lane], plan: MovePlan) -> Option<Landing> {
     let row_of = |index: usize| u32::try_from(index).unwrap_or(u32::MAX);
     match plan {
         MovePlan::Miss => None,
@@ -324,11 +324,12 @@ pub struct SnapLook {
 /// A drag's snapping, worked out on a copy of the draft taken when the drag
 /// began, so the phone asks it on every finger move without waiting on the
 /// editor. It gives the snap and the landing the drop gives, so the clip
-/// sits where it will land. The snap targets are collected once: they do not
-/// change while the clip is held.
+/// sits where it will land. The snap targets and the rows are worked out
+/// once: they do not change while the clip is held.
 #[derive(Clone, Debug)]
 pub struct DragSnap {
     draft: Draft,
+    rows: Vec<Lane>,
     targets: SnapTable,
     segment_id: SegmentId,
     /// `None` moves the whole clip; `Some(true)` trims its start edge.
@@ -355,6 +356,7 @@ impl DragSnap {
             .ok_or_else(|| refused("the clip is not on the timeline"))?;
         Ok(Self {
             draft: draft.clone(),
+            rows: lanes(draft),
             targets: SnapTable::new(draft, Some(segment_id)),
             segment_id: segment_id.clone(),
             edge,
@@ -402,13 +404,18 @@ impl DragSnap {
     pub fn landing(&self, drag: Drag, spot: Spot) -> Result<Option<Landing>, FfiError> {
         let gesture = move_drag(&self.segment_id, drag);
         let plan = match spot {
-            Spot::On => plan_move_with(&self.draft, &gesture, &[], &self.targets),
-            Spot::Between => {
-                plan_move_between_with(&self.draft, &gesture, drag.row as usize, &[], &self.targets)
-            }
+            Spot::On => plan_move_with(&self.draft, &self.rows, &gesture, &[], &self.targets),
+            Spot::Between => plan_move_between_with(
+                &self.draft,
+                &self.rows,
+                &gesture,
+                drag.row as usize,
+                &[],
+                &self.targets,
+            ),
         }
         .map_err(gesture_refused)?;
-        Ok(landing_of(&self.draft, plan))
+        Ok(landing_of(&self.rows, plan))
     }
 }
 

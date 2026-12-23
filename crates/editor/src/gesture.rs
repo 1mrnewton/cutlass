@@ -4,7 +4,7 @@ use cutlass_model::{
 };
 use cutlass_session::{Request, TrimEdge};
 
-use crate::hit::{BadScale, Pointer, TimelineScale, hit_test, time_at};
+use crate::hit::{BadScale, Pointer, TimelineScale, hit_test, lane_at, time_at};
 use crate::lane::{Lane, lanes_for};
 use crate::snap::{DraftSnap, Snapping, snap};
 
@@ -84,34 +84,35 @@ pub fn move_gesture(draft: &Draft, gesture: &MoveGesture) -> Result<GestureOutco
         draft,
         ignore: Some(&gesture.segment_id),
     };
-    move_gesture_with(draft, gesture, &snapping)
+    let rows = lanes_for(draft, gesture.scale.empty_lanes);
+    move_gesture_with(draft, &rows, gesture, &snapping)
 }
 
-/// [`move_gesture`] with the snapping given.
+/// [`move_gesture`] with the draft's rows and the snapping given.
 pub(crate) fn move_gesture_with(
     draft: &Draft,
+    rows: &[Lane],
     gesture: &MoveGesture,
     snapping: &impl Snapping,
 ) -> Result<GestureOutcome, GestureError> {
     let located = locate(draft, &gesture.segment_id).ok_or(GestureError::UnknownSegment)?;
-    let hit = match hit_test(draft, gesture.scale, gesture.pointer) {
+    let (lane, time) = match lane_at(rows, gesture.scale, gesture.pointer) {
         Ok(Some(hit)) => hit,
         Ok(None) => return Ok(GestureOutcome::Miss),
         Err(BadScale) => return Err(GestureError::BadScale),
     };
     let start = snapping
         .span(
-            hit.time,
+            time,
             located.segment.target.duration,
             gesture.playhead,
             gesture.snap_threshold,
         )
-        .map_or(hit.time, |(start, _)| start);
-    let rows = lanes_for(draft, gesture.scale.empty_lanes);
+        .map_or(time, |(start, _)| start);
     let placed = placement(
         draft,
-        &rows,
-        hit.lane.row,
+        rows,
+        lane.row,
         &located.track.kind,
         start,
         located.segment.target.duration,

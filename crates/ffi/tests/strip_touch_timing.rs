@@ -85,18 +85,27 @@ fn large(refs: usize) -> Draft {
     draft
 }
 
-/// `draft` with an effect of its own on every overlay clip, on one more row.
+/// `draft` with an effect of its own on every text, overlay and main clip:
+/// a row of them for each, as the clips of one row can overlap another's.
 /// Working out the rows looks up the clip each effect rides on.
 fn with_effects(mut draft: Draft) -> Draft {
-    let mut effects = Track::main("effects");
-    effects.kind = TrackType::Effect;
-    for clip in &draft.tracks[1].segments {
-        let name = format!("effect-{}", clip.id.as_str());
-        let mut effect = Segment::new(name.as_str(), "look", clip.target.clone());
-        effect.bind_to(Some(&clip.id));
-        effects.segments.push(effect);
-    }
-    draft.tracks.insert(0, effects);
+    let rows: Vec<Track> = draft
+        .tracks
+        .iter()
+        .filter(|row| row.kind != TrackType::Audio)
+        .map(|row| {
+            let mut effects = Track::main(format!("effects-{}", row.id.as_str()).as_str());
+            effects.kind = TrackType::Effect;
+            for clip in &row.segments {
+                let name = format!("effect-{}", clip.id.as_str());
+                let mut effect = Segment::new(name.as_str(), "look", clip.target.clone());
+                effect.bind_to(Some(&clip.id));
+                effects.segments.push(effect);
+            }
+            effects
+        })
+        .collect();
+    draft.tracks.splice(0..0, rows);
     draft
 }
 
@@ -235,6 +244,24 @@ fn a_whole_drag_call_does_not_search_the_project_again() {
                 "{grab:?} {what}: {fastest:?}"
             );
         }
+    }
+}
+
+/// A held clip's rows are worked out once, not on every finger move: that
+/// made a move over a hundred times slower with a look on every clip. Two
+/// times taken one after the other on the same machine, so a busy one does
+/// not fail this.
+#[test]
+fn effects_on_the_clips_do_not_slow_a_finger_move() {
+    let plain = large(0);
+    let effects = with_effects(large(0));
+    for (dy, what) in DOWN {
+        let fastest = |draft| {
+            let mut strip = holding(draft, Grab::Move);
+            timed(101, |step| drag(&mut strip, step, dy)).1
+        };
+        let (without, with) = (fastest(&plain), fastest(&effects));
+        assert!(with < without * 10, "{what}: {without:?}, then {with:?}");
     }
 }
 

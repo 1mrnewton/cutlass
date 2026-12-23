@@ -272,6 +272,18 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** Whether the editor screen has left: [close] was called, and Rust is no longer reached. */
     val closed: Boolean get() = held.hasLeft
 
+    /** Shut by [close]: a long job that ends after the screen left saves nothing. */
+    private val saves = SaveGate()
+
+    /**
+     * Save the project at the end of a long job (an AI tool, captions,
+     * speech), on the job's thread. Refused once the screen has left: the
+     * project may be open again and changed since, and this editor still
+     * holds it as it was, so its save would write the old project over the
+     * new edits.
+     */
+    internal fun saveJob(editor: EditorInterface) = saves.save { editor.save() }
+
     /**
      * What the picking tools, Text to speech and the AI tools keep for this
      * project (Picks.kt, TextToSpeech.kt, AITools.kt). They live here, not
@@ -1987,15 +1999,23 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * decoders and its pictures. Left open it kept them until the app was
      * killed, for every project opened.
      *
-     * Nothing here waits: the calls already sent to Rust run first, their
-     * saves with them, then the editor closes, on the door's thread. After
-     * this the model reaches Rust no more.
+     * A long job still running is told to stop and can no longer save:
+     * it would write this editor's old copy of the project over whatever
+     * the project, opened again, has become. Its screen with its Stop
+     * button is gone too, so left running it would only use the battery.
+     *
+     * Nothing here waits, but for a job's save being written at this very
+     * moment: the calls already sent to Rust run first, their saves with
+     * them, then the editor closes, on the door's thread. After this the
+     * model reaches Rust no more.
      */
     fun close() {
         if (closed) return
         stopCoast()
         pause()
-        forgetJobs()
+        saves.shut()
+        speechStop = true
+        leaveJobs()
         // Rust lets go of the preview's surface before it is destroyed, as
         // [previewGone] does when the surface goes first.
         if (toldView != null) runCatching { opened?.releasePreview() }
@@ -2015,12 +2035,25 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
     }
 
-    /** Forget what the panels' own files keep for this editor outside it. */
-    private fun forgetJobs() {
-        forgetAI()
-        forgetVoice()
-        forgetSteady()
+    /** Stop the long jobs of the panels' own files, and forget what they keep for this editor outside it. */
+    private fun leaveJobs() {
+        stopPicks()
+        picks.ask = null
+        leaveAI()
+        leaveVoice()
+        leaveSteady()
     }
+
+    /**
+     * The long job running in this editor, in words, or null. Leaving the
+     * editor stops it, so the screen asks first.
+     */
+    val jobRunning: String?
+        get() = ai?.tool
+            ?: picks.work?.tool
+            ?: voiceWork?.let { "Text to speech" }
+            ?: steadying?.let { "Stabilize" }
+            ?: speech?.let { "Captions" }
 
     // Captions
 
@@ -2111,7 +2144,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             val result = withContext(Dispatchers.Default) {
                 runCatching {
                     editor.transcribe(clip, speechProgress)
-                    editor.save()
+                    saveJob(editor)
                 }
             }
             speech = null

@@ -223,6 +223,10 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     if (GapsBench.on) {
         LaunchedEffect(model) { GapsBench.run(model) }
     }
+    // Leaving stops a long job, so back asks first. Declared before the
+    // layers' handler, which goes first while a layer is open.
+    var leaving by remember { mutableStateOf(false) }
+    BackHandler(enabled = model.jobRunning != null) { leaving = true }
     // System back steps out one layer at a time: the open panel, then the
     // selection, then a sub bar. Only then does it leave for the projects.
     BackHandler(
@@ -271,7 +275,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                             .size(44.dp)
                             .clickable {
                                 model.pause()
-                                home()
+                                if (model.jobRunning != null) leaving = true else home()
                             }
                             .semantics { contentDescription = "Home" },
                         contentAlignment = Alignment.Center,
@@ -378,6 +382,16 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     // Always here, so its file picker still hears the file after the question closes.
     CaptionsChooser(model, open = panel == Panel.CaptionsChoice) { panel = null }
     PicksModelQuestion(model)
+    if (leaving) {
+        LeaveQuestion(
+            job = model.jobRunning,
+            stay = { leaving = false },
+            leave = {
+                leaving = false
+                home()
+            },
+        )
+    }
     if (model.askSpeechModel) {
         SpeechModelQuestion(model)
     }
@@ -1055,4 +1069,27 @@ internal fun copyOut(context: Context, uri: Uri): File {
         ?: throw IllegalStateException("The item could not be read")
     input.use { source -> file.outputStream().use { source.copyTo(it) } }
     return file
+}
+
+/**
+ * Asked before leaving the editor while a long job runs: leaving stops the
+ * job, and what it has done so far is lost. A job that ended meanwhile
+ * leaves nothing to ask.
+ */
+@Composable
+private fun LeaveQuestion(job: String?, stay: () -> Unit, leave: () -> Unit) {
+    if (job == null) {
+        LaunchedEffect(Unit) { stay() }
+        return
+    }
+    AlertDialog(
+        onDismissRequest = stay,
+        containerColor = Palette.panel,
+        titleContentColor = Palette.text,
+        textContentColor = Palette.muted,
+        title = { Text("Stop $job?") },
+        text = { Text("$job is still working. Leaving the project stops it, and what it has done so far is lost.") },
+        confirmButton = { TextButton(onClick = leave) { Text("Leave", color = Color(0xFFFF453A)) } },
+        dismissButton = { TextButton(onClick = stay) { Text("Stay", color = Palette.text) } },
+    )
 }

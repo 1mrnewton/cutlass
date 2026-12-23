@@ -94,12 +94,12 @@ val EditorModel.aiAsk: AIAsk? get() = aiAsks[this]
 /** How the last AI job went, taken once. */
 fun EditorModel.takeAITook(): AITook? = aiTook.also { aiTook = null }
 
-/** The editor screen left: forget its job, its question and what waited for an answer. */
-internal fun EditorModel.forgetAI() {
+/** The editor screen left: stop its job or download, and forget its question and what waited for an answer. */
+internal fun EditorModel.leaveAI() {
+    aiStops.remove(this)?.set(true)
     aiJobs.remove(this)
     aiAsks.remove(this)
     aiWaiting.remove(this)
-    aiStops.remove(this)
     aiSweepAsking.remove(this)
 }
 
@@ -160,7 +160,7 @@ fun EditorModel.runAI(
         val result = withContext(Dispatchers.Default) {
             runCatching {
                 val answer = work(editor, listener)
-                editor.save()
+                saveJob(editor)
                 answer
             }
         }

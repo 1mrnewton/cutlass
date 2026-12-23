@@ -229,7 +229,7 @@ fun EditorModel.runPicks(
             val result = withContext(Dispatchers.Default) {
                 runCatching {
                     work(editor, progress)
-                    editor.save()
+                    saveJob(editor)
                 }
             }
             state.work = null

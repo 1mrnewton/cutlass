@@ -148,11 +148,11 @@ val EditorModel.voiceWork: VoiceWork? get() = voiceJobs[this]
 /** The download question waiting for an answer, or null. */
 val EditorModel.voiceAsk: VoiceAsk? get() = voiceAsks[this]
 
-/** The editor screen left: forget its job and its question. */
-internal fun EditorModel.forgetVoice() {
+/** The editor screen left: stop its speech or download, and forget its question. */
+internal fun EditorModel.leaveVoice() {
+    voiceStops.remove(this)?.set(true)
     voiceJobs.remove(this)
     voiceAsks.remove(this)
-    voiceStops.remove(this)
 }
 
 /**
@@ -253,7 +253,7 @@ private fun EditorModel.runVoice(job: VoiceJob) {
                 when (job) {
                     is VoiceJob.Make -> {
                         val lines = editor.speak(job.clip, Places.memory, voice, speed, listener).toInt()
-                        editor.save()
+                        saveJob(editor)
                         lines to null
                     }
                     VoiceJob.Sample -> 0 to voiceSample(Places.root, Places.memory, voice, speed, listener)

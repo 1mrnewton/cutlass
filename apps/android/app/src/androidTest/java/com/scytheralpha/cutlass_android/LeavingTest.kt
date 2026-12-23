@@ -105,6 +105,57 @@ class LeavingTest {
     }
 
     @Test
+    fun a_job_still_running_when_the_editor_leaves_is_stopped_and_saves_nothing() {
+        val path = createProject(Places.root)
+        val first = open(path)
+        compose.runOnUiThread { first.importFile(still.path) }
+        settle(first)
+        val clip = first.lanes.flatMap { it.clips }.first().id
+
+        // A long tool, held where a real one would be working.
+        val working = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val toldToStop = AtomicBoolean(false)
+        compose.runOnUiThread {
+            first.runAI("Slow tool", clip, emptyList(), { _, progress ->
+                working.countDown()
+                release.await()
+                toldToStop.set(!progress.fraction(0.5f))
+                0L
+            })
+        }
+        assertTrue(working.await(30, TimeUnit.SECONDS))
+        compose.waitForIdle()
+        assertEquals("Slow tool", first.jobRunning)
+
+        // The screen leaves, the project opens again and gets a second clip.
+        compose.runOnUiThread { first.close() }
+        assertEquals(null, first.jobRunning)
+        val second = open(path)
+        compose.runOnUiThread { second.importFile(still.path) }
+        settle(second)
+        assertEquals(2, second.lanes.sumOf { it.clips.size })
+        compose.runOnUiThread { second.close() }
+        doorIdle()
+
+        // The old job ends only now. It was told to stop, and its save is
+        // refused: it holds the project as it was, with one clip.
+        release.countDown()
+        compose.waitUntil(30_000) {
+            var ended = false
+            compose.runOnUiThread { ended = first.takeAITook() != null }
+            ended
+        }
+        assertTrue("the job was left running", toldToStop.get())
+        doorIdle()
+        val third = open(path)
+        settle(third)
+        assertEquals("the old job saved over the newer edit", 2, third.lanes.sumOf { it.clips.size })
+        compose.runOnUiThread { third.close() }
+        doorIdle()
+    }
+
+    @Test
     fun a_project_left_while_it_opens_is_closed_too() {
         val before = editorThreads()
         val path = createProject(Places.root)

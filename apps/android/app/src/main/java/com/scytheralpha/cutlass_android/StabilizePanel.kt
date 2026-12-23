@@ -91,7 +91,7 @@ fun EditorModel.stabilize(clip: String, level: Long) {
         val result = withContext(Dispatchers.Default) {
             runCatching {
                 editor.stabilize(clip, level, listener)
-                editor.save()
+                saveJob(editor)
             }
         }
         steadyJobs.remove(model)
@@ -108,10 +108,10 @@ fun EditorModel.stabilize(clip: String, level: Long) {
     }
 }
 
-/** The editor screen left: forget its job. */
-internal fun EditorModel.forgetSteady() {
+/** The editor screen left: stop its measuring. */
+internal fun EditorModel.leaveSteady() {
+    steadyStops.remove(this)?.set(true)
     steadyJobs.remove(this)
-    steadyStops.remove(this)
 }
 
 fun EditorModel.stopStabilize() {

@@ -1182,9 +1182,10 @@ fn add_slice(pending: &mut Pending, nal: Arc<Nal>, header: SliceHeader) -> Resul
     let raw_start = nal.raw_of(start);
     let mut entries = Vec::with_capacity(header.entry_points.len());
     let mut raw = raw_start;
+    let mut before = 0;
     for &offset in &header.entry_points {
         raw = raw.saturating_add(offset as usize);
-        let at = nal.rbsp_of(raw).saturating_sub(start);
+        let at = nal.rbsp_of(raw, &mut before).saturating_sub(start);
         if at > data.len() {
             return Err(CodecError::Truncated {
                 at_bit: 0,

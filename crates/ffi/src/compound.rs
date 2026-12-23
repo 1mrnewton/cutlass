@@ -171,6 +171,7 @@ impl PhoneHost {
         let start = self.visits.saturating_mul(VISIT_SPAN);
         let mut opened = Commands::open(inside.clone(), self.commands.linkage());
         opened.start_at(start);
+        opened.start_inside(self.outer.len() + 1);
         let playhead = self.playhead();
         let outer = std::mem::replace(&mut self.commands, opened);
         self.outer.push(Outer {
@@ -316,6 +317,31 @@ mod tests {
         assert_eq!(host.draft().tracks[0].segments.len(), 2);
         assert!(host.ungroup(&SegmentId::new("nope")).is_err());
         assert!(host.close_compound().is_err());
+    }
+
+    /// Each compound is made inside the last one, open for editing. The
+    /// project opens after a save there, and nothing made is lost on Back.
+    #[test]
+    fn compounds_made_inside_open_ones_go_as_deep_as_the_project_can() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(2_000_000))
+            .unwrap();
+        let clip = host.append(&id).unwrap();
+        for level in 0..cutlass_session::MAX_NESTED {
+            let compound = host.create_compound(std::slice::from_ref(&clip)).unwrap();
+            host.open_compound(&compound).unwrap();
+            assert_eq!(host.compound_depth(), level + 1);
+        }
+        assert!(host.create_compound(std::slice::from_ref(&clip)).is_err());
+        host.save().unwrap();
+        cutlass_store::open(host.root()).unwrap();
+        host.close_all_compounds().unwrap();
+        assert_eq!(host.compound_depth(), 0);
+        host.save().unwrap();
+        cutlass_store::open(host.root()).unwrap();
     }
 
     #[test]

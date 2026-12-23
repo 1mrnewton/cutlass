@@ -28,6 +28,13 @@ impl Commands {
         self.session = session.starting_at(revision);
     }
 
+    /// The draft is inside `levels` compound clips, as
+    /// [`Session::inside`] takes it.
+    pub fn start_inside(&mut self, levels: usize) {
+        let session = std::mem::replace(&mut self.session, Session::open(Draft::empty("")));
+        self.session = session.inside(levels);
+    }
+
     /// The open draft.
     #[must_use]
     pub fn draft(&self) -> &Draft {

@@ -2010,6 +2010,7 @@ pub fn apply_all(
     draft: &mut Draft,
     requests: &[Request],
     linkage: &LinkageSettings,
+    outside: usize,
 ) -> Result<(), EditError> {
     let mut held = BTreeSet::new();
     note_held_lanes(draft, &mut held);
@@ -2034,7 +2035,7 @@ pub fn apply_all(
     drop_emptied_lanes(draft, &held);
     check_lengths(draft)?;
     // A project that is deeper already opens and is edited as it was.
-    if nest::depth(draft) > nested.max(MAX_NESTED) {
+    if nest::depth(draft) > nested.max(MAX_NESTED.saturating_sub(outside)) {
         return Err(EditError::TooDeep);
     }
     sync_duration(draft);

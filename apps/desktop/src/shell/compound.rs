@@ -162,7 +162,9 @@ impl Shell {
         let session = self.session.take().ok_or(ShellError::NoProject)?;
         // The inside counts from its own start: a revision read from the
         // project, or from an earlier visit, is not one of its revisions.
-        let mut opened = Session::open(inside.clone()).starting_at(super::opening_revision());
+        let mut opened = Session::open(inside.clone())
+            .starting_at(super::opening_revision())
+            .inside(self.outer.len() + 1);
         opened.set_linkage(session.linkage());
         let opened_at = opened.revision();
         self.outer.push(Outer {
@@ -363,6 +365,28 @@ mod tests {
             .iter()
             .map(|segment| segment.id.as_str().to_owned())
             .collect()
+    }
+
+    /// Each compound is made inside the last one, open for editing. Making
+    /// one too deep is refused there, not when Back stores what was made.
+    #[test]
+    fn compounds_made_inside_open_ones_go_as_deep_as_the_project_can() {
+        let temp = Temp::new();
+        let mut desktop = project(&temp);
+        desktop.select(Some(SegmentId::new("a")));
+        for _ in 0..cutlass_session::MAX_NESTED {
+            desktop.create_compound().unwrap();
+            desktop.open_compound().unwrap();
+            let clip = desktop.draft().unwrap().tracks[0].segments[0].id.clone();
+            desktop.select(Some(clip));
+        }
+        assert!(desktop.create_compound().is_err());
+        desktop.save().unwrap();
+        cutlass_store::open(&temp.path).unwrap();
+        for _ in 0..cutlass_session::MAX_NESTED {
+            desktop.close_compound().unwrap();
+        }
+        assert_eq!(desktop.compound_depth(), 0);
     }
 
     #[test]

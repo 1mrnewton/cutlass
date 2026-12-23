@@ -42,6 +42,7 @@ fn a_small_edit_does_not_hold_every_clip_against_every_other() {
             name: "named".to_owned(),
         }],
         &LinkageSettings::default(),
+        0,
     )
     .unwrap();
     let took = started.elapsed();

@@ -1,0 +1,1380 @@
+//! Multi-camera clips: clips shot at the same time become one clip with an
+//! angle for each camera, and cuts of that clip say which angle shows.
+//!
+//! The clip is a compound clip ([`super::nest`]) whose inside has a row for
+//! each angle. Its cuts are ordinary clips that share the one material, so
+//! names, places and the sound choice are set once for all of them. Lining
+//! the clips up is done before: a request brings each clip's start on a
+//! clock the clips share.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use cutlass_model::{
+    Angle, Draft, MaterialDraft, MaterialId, MaterialRef, Micros, Multicam, Segment, SegmentId,
+    SpeedPoint, TimeRange, Track, TrackFlag, TrackId, TrackType,
+};
+use serde::{Deserialize, Serialize};
+
+use super::nest::{self, end, ensure_apart, is_picture_row, length_of};
+use super::speed::{curve_points, map_timeline_to_source, timeline_speed};
+use super::{EditError, MAX_TIMELINE, ensure_unlocked, locate, seconds};
+
+/// The most angles a multi-camera clip is made of.
+pub const MAX_ANGLES: usize = 64;
+/// The most cuts one request makes.
+pub const MAX_ANGLE_CUTS: usize = 5000;
+/// The most letters of an angle's name that are kept.
+pub const MAX_ANGLE_NAME: usize = 80;
+/// What a new multi-camera clip is called.
+const MULTICAM_NAME: &str = "Multi-camera clip";
+
+/// One angle of a new multi-camera clip.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NewAngle {
+    pub id: String,
+    /// Blank takes "Camera 1" and on, or "Sound 1" for one with no picture.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// All video clips, or all sounds. More than one is a camera that was
+    /// stopped and started.
+    pub clips: Vec<AngleClip>,
+    /// How the starts were found: `sound`, `timecode`, `created`, `start`,
+    /// or `hand`, which a blank one is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sync: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift_ppm: Option<f64>,
+}
+
+/// A clip of an angle, and when it starts on the clock all the angles
+/// share. The earliest start becomes the multi-camera clip's own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AngleClip {
+    pub segment_id: SegmentId,
+    pub start: Micros,
+}
+
+/// One cut of a cut list: `angle` shows from the timeline time `at` to the
+/// next cut, or the clip's end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AngleCut {
+    pub at: Micros,
+    pub angle: String,
+    /// The id of the clip that starts there. Empty, one is made up.
+    #[serde(default, skip_serializing_if = "SegmentId::is_empty")]
+    pub segment_id: SegmentId,
+}
+
+/// Why a multi-camera request was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MulticamError {
+    /// The clip is not a multi-camera clip.
+    NotMulticam { clip: SegmentId },
+    /// A multi-camera clip was asked for with `given` angles.
+    AngleCount { given: usize },
+    /// An angle's id is blank, or another angle's.
+    AngleId { id: String },
+    /// The angle has no clips.
+    NoClips { angle: String },
+    /// The clip is in two angles, or twice in one.
+    ClipTwice { clip: SegmentId },
+    /// The clip is not a video, a compound clip or a sound.
+    NotFootage { clip: SegmentId },
+    /// The angle has both pictures and sounds.
+    MixedAngle { angle: String },
+    /// The clip plays at another speed, on a curve or backwards.
+    ClipSpeed { clip: SegmentId },
+    /// The clip's own sound is on the clip `sound`, cut differently.
+    SoundApart { clip: SegmentId, sound: SegmentId },
+    /// No angle has a picture.
+    NoPicture,
+    /// A word for how an angle was placed, a confidence or a drift that is
+    /// not one.
+    AngleSync { angle: String },
+    /// No angle has the id `id`; `angles` lists the ones there are.
+    NoAngle { id: String, angles: String },
+    /// The angle is only sound, so it cannot be shown.
+    SoundOnly { angle: String },
+    /// The angle has no sound to keep.
+    Silent { angle: String },
+    /// A cut list of `given` cuts.
+    CutCount { given: usize },
+    /// The cut at `at` does not come after the one before it.
+    CutOrder { at: Micros },
+    /// The cut at `at` is not inside the clip, which plays `from` to `to`.
+    CutTime {
+        at: Micros,
+        from: Micros,
+        to: Micros,
+    },
+    /// The cut at `at` falls inside a transition.
+    CutTransition { at: Micros },
+}
+
+impl From<MulticamError> for EditError {
+    fn from(error: MulticamError) -> Self {
+        Self::Multicam(error)
+    }
+}
+
+impl std::fmt::Display for MulticamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotMulticam { clip } => write!(
+                f,
+                "clip \"{clip}\" is not a multi-camera clip; make one with create_multicam"
+            ),
+            Self::AngleCount { given } => write!(
+                f,
+                "a multi-camera clip has 2 to {MAX_ANGLES} angles, and {given} came"
+            ),
+            Self::AngleId { id } if id.trim().is_empty() => {
+                f.write_str("an angle's id is blank; give each angle its own id")
+            }
+            Self::AngleId { id } => write!(
+                f,
+                "two angles have the id \"{id}\"; give each angle its own id"
+            ),
+            Self::NoClips { angle } => write!(f, "angle \"{angle}\" has no clips"),
+            Self::ClipTwice { clip } => write!(
+                f,
+                "clip \"{clip}\" is given twice; a clip belongs to one angle"
+            ),
+            Self::NotFootage { clip } => write!(
+                f,
+                "clip \"{clip}\" is not a video, a compound clip or a sound, so it cannot be an angle"
+            ),
+            Self::MixedAngle { angle } => write!(
+                f,
+                "angle \"{angle}\" has video clips and sounds; give a separate recording an angle of its own, and leave out a camera's own extracted sound, which goes in with the camera"
+            ),
+            Self::ClipSpeed { clip } => write!(
+                f,
+                "clip \"{clip}\" plays at another speed or backwards, so it cannot stay in step with the others; put it back to normal speed, and change the speed of the multi-camera clip after"
+            ),
+            Self::SoundApart { clip, sound } => write!(
+                f,
+                "clip \"{clip}\" has its sound on clip \"{sound}\", which is cut differently; recover_audio puts it back, or give \"{sound}\" an angle of its own"
+            ),
+            Self::NoPicture => f.write_str("none of the angles has a picture"),
+            Self::AngleSync { angle } => write!(
+                f,
+                "angle \"{angle}\": sync is sound, timecode, created, start or hand, confidence is 0 to 1, and drift_ppm is a number"
+            ),
+            Self::NoAngle { id, angles } => {
+                write!(f, "no angle has the id \"{id}\"; the angles are {angles}")
+            }
+            Self::SoundOnly { angle } => write!(
+                f,
+                "angle \"{angle}\" is only sound, so it cannot be shown; set_multicam_sound makes it the one heard"
+            ),
+            Self::Silent { angle } => write!(f, "angle \"{angle}\" has no sound"),
+            Self::CutCount { given } => write!(
+                f,
+                "a cut list has 1 to {MAX_ANGLE_CUTS} cuts, and {given} came"
+            ),
+            Self::CutOrder { at } => write!(
+                f,
+                "the cut at {} ({} s) does not come after the one before it; list the cuts in time order, one at a time",
+                at.0,
+                seconds(*at)
+            ),
+            Self::CutTime { at, from, to } => write!(
+                f,
+                "the cut at {} ({} s) is outside the clip, which plays from {} to {} ({} s to {} s)",
+                at.0,
+                seconds(*at),
+                from.0,
+                to.0,
+                seconds(*from),
+                seconds(*to)
+            ),
+            Self::CutTransition { at } => write!(
+                f,
+                "the cut at {} ({} s) falls inside a transition",
+                at.0,
+                seconds(*at)
+            ),
+        }
+    }
+}
+
+/// The multi-camera material `segment` plays, with its angles and inside.
+fn cameras<'a>(
+    draft: &'a Draft,
+    segment: &Segment,
+) -> Result<(&'a MaterialDraft, &'a Multicam, &'a Draft), EditError> {
+    if let Some(MaterialRef::Draft(material)) = draft.materials.get(segment.material_id.as_str())
+        && let (Some(multicam), Some(inside)) = (&material.multicam, material.draft.as_deref())
+    {
+        return Ok((material, multicam, inside));
+    }
+    Err(MulticamError::NotMulticam {
+        clip: segment.id.clone(),
+    }
+    .into())
+}
+
+/// Refuse an `id` no angle has.
+fn ensure_angle(multicam: &Multicam, id: &str) -> Result<(), EditError> {
+    if multicam.angle(id).is_some() {
+        return Ok(());
+    }
+    let ids: Vec<String> = multicam
+        .angles
+        .iter()
+        .map(|angle| format!("\"{}\"", angle.id))
+        .collect();
+    Err(MulticamError::NoAngle {
+        id: id.to_owned(),
+        angles: ids.join(", "),
+    }
+    .into())
+}
+
+/// Refuse an `id` no angle has, and an angle with no picture to show.
+fn ensure_shows(multicam: &Multicam, inside: &Draft, id: &str) -> Result<(), EditError> {
+    ensure_angle(multicam, id)?;
+    if multicam.has_picture(inside, id) {
+        return Ok(());
+    }
+    Err(MulticamError::SoundOnly {
+        angle: id.to_owned(),
+    }
+    .into())
+}
+
+/// Refuse an `id` no angle has, and an angle with no sound to keep.
+fn ensure_sounds(multicam: &Multicam, inside: &Draft, id: &str) -> Result<(), EditError> {
+    ensure_angle(multicam, id)?;
+    if multicam.has_sound(inside, id) {
+        return Ok(());
+    }
+    Err(MulticamError::Silent {
+        angle: id.to_owned(),
+    }
+    .into())
+}
+
+/// An angle's name as it is kept: on one line, of a length a tile can show,
+/// or the one its place gives it when `name` is blank.
+fn angle_name(name: &str, place: usize, picture: bool) -> String {
+    let words = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() {
+        let kind = if picture { "Camera" } else { "Sound" };
+        return format!("{kind} {}", place + 1);
+    }
+    let cut: String = words.chars().take(MAX_ANGLE_NAME).collect();
+    cut.trim_end().to_owned()
+}
+
+/// What [`create_multicam`] is asked for.
+pub struct NewMulticam<'a> {
+    pub segment_id: &'a SegmentId,
+    pub material_id: &'a MaterialId,
+    pub angles: &'a [NewAngle],
+    pub angle: Option<&'a str>,
+    pub sound: Option<&'a str>,
+    pub follow: bool,
+}
+
+/// Whether the angle's clips are pictures or sounds, once every one of them
+/// is found to be a clip an angle can have.
+fn check_angle(
+    draft: &Draft,
+    angle: &NewAngle,
+    seen: &mut HashSet<SegmentId>,
+) -> Result<bool, EditError> {
+    let known = [
+        "",
+        Angle::BY_SOUND,
+        Angle::BY_TIMECODE,
+        Angle::BY_CREATED,
+        Angle::AT_START,
+        Angle::BY_HAND,
+    ];
+    if !known.contains(&angle.sync.as_str())
+        || angle.confidence.is_some_and(|c| !(0.0..=1.0).contains(&c))
+        || angle.drift_ppm.is_some_and(|ppm| !ppm.is_finite())
+    {
+        return Err(MulticamError::AngleSync {
+            angle: angle.id.clone(),
+        }
+        .into());
+    }
+    let mut picture = None;
+    for clip in &angle.clips {
+        let id = &clip.segment_id;
+        if !seen.insert(id.clone()) {
+            return Err(MulticamError::ClipTwice { clip: id.clone() }.into());
+        }
+        let (track_index, segment_index) = locate(draft, id)?;
+        let track = &draft.tracks[track_index];
+        ensure_unlocked(track.attribute)?;
+        let segment = &track.segments[segment_index];
+        let shows = match draft.materials.get(segment.material_id.as_str()) {
+            Some(MaterialRef::Video(_) | MaterialRef::Draft(_)) if is_picture_row(track) => true,
+            Some(MaterialRef::Audio(_)) if track.kind == TrackType::Audio => false,
+            _ => return Err(MulticamError::NotFootage { clip: id.clone() }.into()),
+        };
+        if picture.is_some_and(|picture| picture != shows) {
+            return Err(MulticamError::MixedAngle {
+                angle: angle.id.clone(),
+            }
+            .into());
+        }
+        picture = Some(shows);
+        if segment.reverse
+            || curve_points(draft, segment).is_some()
+            || (timeline_speed(draft, segment) - 1.0).abs() > 1e-9
+        {
+            return Err(MulticamError::ClipSpeed { clip: id.clone() }.into());
+        }
+        if clip.start.0.unsigned_abs() > MAX_TIMELINE.unsigned_abs() {
+            return Err(EditError::TooLong);
+        }
+    }
+    picture.ok_or_else(|| {
+        MulticamError::NoClips {
+            angle: angle.id.clone(),
+        }
+        .into()
+    })
+}
+
+/// Give each picture of `clips` whose sound was extracted to a clip of its
+/// own that sound back, unless the sound is one of `clips` too. Left out of
+/// the clip, it would play on where the picture was.
+fn take_sounds_back(draft: &mut Draft, clips: &HashSet<SegmentId>) -> Result<(), EditError> {
+    let pairs: Vec<_> = draft
+        .relationships
+        .iter()
+        .filter(|relationship| relationship.kind == "linkage")
+        .flat_map(|relationship| &relationship.id_to_id)
+        .filter(|pair| clips.contains(&pair.owner) && !clips.contains(&pair.dependent))
+        .cloned()
+        .collect();
+    for pair in pairs {
+        let (track, index) = locate(draft, &pair.owner)?;
+        let picture = draft.tracks[track].segments[index].clone();
+        if !super::extract::sound_for(draft, &pair.dependent, &picture.material_id) {
+            continue;
+        }
+        let (sound_track, sound_index) = locate(draft, &pair.dependent)?;
+        let sound = &draft.tracks[sound_track].segments[sound_index];
+        if sound.target != picture.target || sound.source_range != picture.source_range {
+            return Err(MulticamError::SoundApart {
+                clip: pair.owner,
+                sound: pair.dependent,
+            }
+            .into());
+        }
+        let (volume, last) = (sound.volume, sound.last_nonzero_volume);
+        super::extract::recover_audio(draft, &pair.owner)?;
+        let (track, index) = locate(draft, &pair.owner)?;
+        let picture = &mut draft.tracks[track].segments[index];
+        picture.volume = volume;
+        picture.last_nonzero_volume = last;
+    }
+    Ok(())
+}
+
+/// Whether nothing on `row` plays while `segment` would.
+fn has_room(row: &Track, segment: &Segment) -> bool {
+    row.segments.iter().all(|other| {
+        end(&other.target) <= segment.target.start.0 || end(&segment.target) <= other.target.start.0
+    })
+}
+
+/// Put `segment` on one of `rows`: the one it was on, whose row without
+/// clips is `home`, or a copy of that made for it when there is no room.
+fn seat(rows: &mut Vec<Track>, home: &Track, segment: Segment) {
+    let mut id = home.id.clone();
+    let mut n = 2;
+    loop {
+        match rows.iter_mut().find(|row| row.id == id) {
+            Some(row) if row.kind == home.kind && has_room(row, &segment) => {
+                row.segments.push(segment);
+                row.segments.sort_by_key(|clip| clip.target.start.0);
+                return;
+            }
+            Some(_) => {}
+            None => {
+                let mut row = home.clone();
+                row.id = id;
+                row.segments = vec![segment];
+                rows.insert(0, row);
+                return;
+            }
+        }
+        id = TrackId::new(format!("{}-{n}", home.id));
+        n += 1;
+    }
+}
+
+/// `row` with no clips on it.
+fn without_clips(row: &Track) -> Track {
+    Track {
+        segments: Vec::new(),
+        ..row.clone()
+    }
+}
+
+/// The lifted clips of `inside` laid out as angles: a row for each, with
+/// every clip where the clock says. Returns the angles and how long they
+/// play from the first start to the last end.
+fn lay_out(
+    inside: &mut Draft,
+    material_id: &MaterialId,
+    angles: &[NewAngle],
+    pictures: &[bool],
+) -> Result<(Vec<Angle>, i64), EditError> {
+    let blended = super::transition::on_cuts(inside);
+    let origin = angles
+        .iter()
+        .flat_map(|angle| &angle.clips)
+        .map(|clip| clip.start.0)
+        .min()
+        .unwrap_or_default();
+    let mut clips: HashMap<SegmentId, Segment> = HashMap::new();
+    let picked: HashSet<&SegmentId> = angles
+        .iter()
+        .flat_map(|angle| &angle.clips)
+        .map(|clip| &clip.segment_id)
+        .collect();
+    // What is left on the rows are the effect clips bound to the angles'.
+    let mut riders: Vec<(Track, Segment)> = Vec::new();
+    for row in std::mem::take(&mut inside.tracks) {
+        let home = without_clips(&row);
+        for segment in row.segments {
+            if picked.contains(&segment.id) {
+                clips.insert(segment.id.clone(), segment);
+            } else {
+                riders.push((home.clone(), segment));
+            }
+        }
+    }
+    let mut moved: HashMap<SegmentId, i64> = HashMap::new();
+    let mut length = 0;
+    let (mut picture_rows, mut sound_rows) = (Vec::new(), Vec::new());
+    let mut made = Vec::with_capacity(angles.len());
+    for (place, (angle, &picture)) in angles.iter().zip(pictures).enumerate() {
+        let mut row = Track::main(format!("{material_id}-{}", angle.id));
+        row.name = angle_name(&angle.name, place, picture);
+        row.is_default_name = false;
+        for clip in &angle.clips {
+            let Some(mut segment) = clips.remove(&clip.segment_id) else {
+                return Err(EditError::MissingSegment);
+            };
+            let start = clip.start.0 - origin;
+            moved.insert(segment.id.clone(), start - segment.target.start.0);
+            segment.target.start = Micros(start);
+            length = length.max(end(&segment.target));
+            row.segments.push(segment);
+        }
+        row.segments.sort_by_key(|segment| segment.target.start.0);
+        ensure_apart(&row)?;
+        made.push(Angle {
+            id: angle.id.clone(),
+            name: row.name.clone(),
+            track: row.id.clone(),
+            sync: if angle.sync.is_empty() {
+                Angle::BY_HAND.to_owned()
+            } else {
+                angle.sync.clone()
+            },
+            confidence: angle.confidence,
+            drift_ppm: angle.drift_ppm,
+            rest: serde_json::Map::new(),
+        });
+        if picture {
+            row.flag = TrackFlag::SubVideo;
+            picture_rows.push(row);
+        } else {
+            row.kind = TrackType::Audio;
+            sound_rows.push(row);
+        }
+    }
+    // Opened, the inside reads as any draft: its lowest picture row is the
+    // main one, with the sounds under it.
+    if let Some(row) = picture_rows.last_mut() {
+        row.flag = TrackFlag::None;
+    }
+    // Each effect goes where its clip went, on top. The part of one that
+    // sticks out past every angle drew nothing, and goes.
+    let mut rows: Vec<Track> = Vec::new();
+    for (home, mut rider) in riders {
+        let by = rider
+            .bound_clip()
+            .and_then(|clip| moved.get(&clip).copied())
+            .unwrap_or_default();
+        rider.target.start = Micros(rider.target.start.0.saturating_add(by));
+        let (from, to) = (rider.target.start.0.max(0), end(&rider.target).min(length));
+        if from >= to {
+            continue;
+        }
+        if (from, to) != (rider.target.start.0, end(&rider.target)) {
+            rider = super::trim::reach(inside, &rider, Micros(from), Micros(to))?;
+        }
+        seat(&mut rows, &home, rider);
+    }
+    rows.append(&mut picture_rows);
+    rows.append(&mut sound_rows);
+    let mut ids = HashSet::new();
+    if let Some(twice) = rows.iter().find(|row| !ids.insert(row.id.as_str())) {
+        return Err(EditError::TrackUsed {
+            row: super::track::row_name(&twice.kind),
+            main: false,
+        });
+    }
+    inside.tracks = rows;
+    inside.duration = Micros(length);
+    super::transition::drop_parted(inside, &blended);
+    Ok((made, length))
+}
+
+/// The angle heard when a request names none: one known to have sound
+/// before one that may, a sound recorder before a camera, then the one
+/// placed most surely, then the first.
+fn best_sound(multicam: &Multicam, inside: &Draft, angles: &[NewAngle]) -> Option<String> {
+    let mut best: Option<(&NewAngle, (bool, bool, f64))> = None;
+    for angle in angles {
+        if !multicam.has_sound(inside, &angle.id) {
+            continue;
+        }
+        let recorder = !multicam.has_picture(inside, &angle.id);
+        // One with no confidence is the clip the others were matched to.
+        let sure = multicam.surely_sounds(inside, &angle.id);
+        let rank = (sure, recorder, angle.confidence.unwrap_or(1.0));
+        if best.is_none_or(|(_, than)| rank > than) {
+            best = Some((angle, rank));
+        }
+    }
+    best.map(|(angle, _)| angle.id.clone())
+}
+
+/// Make one multi-camera clip of the clips `new` names, each at its place
+/// on the clock they share. It goes on the video row nearest the main one
+/// that any of them is on, where the first of them on that row started,
+/// and covers all of them from the first start to the last end.
+pub fn create_multicam(draft: &mut Draft, new: &NewMulticam<'_>) -> Result<(), EditError> {
+    let angles = new.angles;
+    if !(2..=MAX_ANGLES).contains(&angles.len()) {
+        return Err(MulticamError::AngleCount {
+            given: angles.len(),
+        }
+        .into());
+    }
+    let mut ids = HashSet::new();
+    let mut clips = HashSet::new();
+    let mut pictures = Vec::with_capacity(angles.len());
+    for angle in angles {
+        if angle.id.trim().is_empty() || !ids.insert(angle.id.as_str()) {
+            return Err(MulticamError::AngleId {
+                id: angle.id.clone(),
+            }
+            .into());
+        }
+        pictures.push(check_angle(draft, angle, &mut clips)?);
+    }
+    if !pictures.contains(&true) {
+        return Err(MulticamError::NoPicture.into());
+    }
+    take_sounds_back(draft, &clips)?;
+    let order: Vec<SegmentId> = angles
+        .iter()
+        .flat_map(|angle| &angle.clips)
+        .map(|clip| clip.segment_id.clone())
+        .collect();
+    let starts: BTreeMap<usize, i64> = draft
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, track)| is_picture_row(track))
+        .filter_map(|(index, track)| {
+            let picked = track.segments.iter().filter(|s| clips.contains(&s.id));
+            Some((index, picked.map(|s| s.target.start.0).min()?))
+        })
+        .collect();
+    let (host, start) = starts
+        .last_key_value()
+        .map(|(host, start)| (*host, *start))
+        .ok_or(MulticamError::NoPicture)?;
+    let (mut inside, lifted) = nest::lift(draft, &order, new.segment_id, new.material_id)?;
+    let (made, length) = lay_out(&mut inside, new.material_id, angles, &pictures)?;
+    let mut multicam = Multicam {
+        angles: made,
+        sound: None,
+        follow: new.follow,
+        rest: serde_json::Map::new(),
+    };
+    if let Some(sound) = new.sound {
+        ensure_sounds(&multicam, &inside, sound)?;
+    }
+    multicam.sound = new
+        .sound
+        .map(str::to_owned)
+        .or_else(|| best_sound(&multicam, &inside, angles));
+    let shows = match new.angle {
+        Some(angle) => {
+            ensure_shows(&multicam, &inside, angle)?;
+            angle.to_owned()
+        }
+        None => longest(&multicam, &inside).ok_or(MulticamError::NoPicture)?,
+    };
+    multicam.mute_unheard(&mut inside);
+    let mut material = MaterialDraft::compound(new.material_id.clone(), MULTICAM_NAME, inside);
+    if let Some(inside) = material.draft.as_deref_mut() {
+        MULTICAM_NAME.clone_into(&mut inside.name);
+    }
+    material.multicam = Some(multicam);
+    let row = nest::put_in(
+        draft,
+        &lifted,
+        Some(host),
+        new.segment_id,
+        material,
+        (start, length),
+    );
+    if let Some(segment) = draft.tracks[row]
+        .segments
+        .iter_mut()
+        .find(|segment| &segment.id == new.segment_id)
+    {
+        segment.angle = Some(shows);
+    }
+    // A packed row makes room by itself.
+    if super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[row]) {
+        return Ok(());
+    }
+    ensure_apart(&draft.tracks[row])
+}
+
+/// The angle whose pictures play longest, the first of those that tie.
+fn longest(multicam: &Multicam, inside: &Draft) -> Option<String> {
+    let mut best: Option<(&str, i64)> = None;
+    for angle in &multicam.angles {
+        if !multicam.has_picture(inside, &angle.id) {
+            continue;
+        }
+        let plays = inside
+            .tracks
+            .iter()
+            .filter(|row| row.id == angle.track)
+            .flat_map(|row| &row.segments)
+            .map(|segment| segment.target.duration.0)
+            .sum();
+        if best.is_none_or(|(_, than)| plays > than) {
+            best = Some((&angle.id, plays));
+        }
+    }
+    best.map(|(id, _)| id.to_owned())
+}
+
+/// Where the clip `segment_id` is, once it is found to be a multi-camera
+/// clip on a row that is not locked.
+fn find_cut(draft: &Draft, segment_id: &SegmentId) -> Result<(usize, usize), EditError> {
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    let track = &draft.tracks[track_index];
+    cameras(draft, &track.segments[segment_index])?;
+    ensure_unlocked(track.attribute)?;
+    Ok((track_index, segment_index))
+}
+
+/// Show `angle` in the clip `segment_id`.
+pub fn set_angle(draft: &mut Draft, segment_id: &SegmentId, angle: &str) -> Result<(), EditError> {
+    let (track_index, segment_index) = find_cut(draft, segment_id)?;
+    let (_, multicam, inside) = cameras(draft, &draft.tracks[track_index].segments[segment_index])?;
+    ensure_shows(multicam, inside, angle)?;
+    draft.tracks[track_index].segments[segment_index].angle = Some(angle.to_owned());
+    Ok(())
+}
+
+/// Show `angle` from `at` to the end of the clip `segment_id`, cutting it
+/// there. At the clip's first moment there is nothing to cut.
+pub fn switch_angle(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    at: Micros,
+    angle: &str,
+    right_id: &SegmentId,
+) -> Result<(), EditError> {
+    let cut = AngleCut {
+        at,
+        angle: angle.to_owned(),
+        segment_id: right_id.clone(),
+    };
+    cut_angles(draft, segment_id, std::slice::from_ref(&cut), false)
+}
+
+/// Cut the clip `segment_id` at each of `cuts` and show the angle each
+/// names from there to the next. With `replace` the cuts it touches that
+/// play on from one another are first joined into one clip again.
+pub fn cut_angles(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    cuts: &[AngleCut],
+    replace: bool,
+) -> Result<(), EditError> {
+    if !(1..=MAX_ANGLE_CUTS).contains(&cuts.len()) {
+        return Err(MulticamError::CutCount { given: cuts.len() }.into());
+    }
+    if let Some(pair) = cuts.windows(2).find(|pair| pair[0].at.0 >= pair[1].at.0) {
+        return Err(MulticamError::CutOrder { at: pair[1].at }.into());
+    }
+    let (track_index, segment_index) = find_cut(draft, segment_id)?;
+    let clip = &draft.tracks[track_index].segments[segment_index];
+    let (_, multicam, inside) = cameras(draft, clip)?;
+    let mut shown = HashSet::new();
+    for cut in cuts {
+        if shown.insert(cut.angle.as_str()) {
+            ensure_shows(multicam, inside, &cut.angle)?;
+        }
+    }
+    let segment_index = if replace {
+        join_cuts(draft, track_index, segment_index)?
+    } else {
+        segment_index
+    };
+    let clip = &draft.tracks[track_index].segments[segment_index];
+    let (from, to) = (clip.target.start, Micros(end(&clip.target)));
+    let windows = super::split::windows(draft, track_index);
+    for cut in cuts {
+        let at = cut.at;
+        if at.0 < from.0 || at.0 >= to.0 {
+            return Err(MulticamError::CutTime { at, from, to }.into());
+        }
+        if at != from && super::split::in_window(&windows, at) {
+            return Err(MulticamError::CutTransition { at }.into());
+        }
+    }
+    let (first, cuts) = match cuts.split_first() {
+        Some((first, rest)) if first.at == from => (Some(first), rest),
+        _ => (None, cuts),
+    };
+    let ids = new_ids(draft, segment_id, cuts)?;
+    // From the last back, so each cut is measured from the clip's own
+    // start and no rounding adds up along a long list.
+    for (cut, id) in cuts.iter().zip(&ids).rev() {
+        super::split::cut_at(draft, track_index, segment_index, cut.at, id)?;
+        draft.tracks[track_index].segments[segment_index + 1].angle = Some(cut.angle.clone());
+    }
+    if let Some(first) = first {
+        draft.tracks[track_index].segments[segment_index].angle = Some(first.angle.clone());
+    }
+    let mut pieces = vec![(from.0, segment_id.clone())];
+    pieces.extend(cuts.iter().zip(ids).map(|(cut, id)| (cut.at.0, id)));
+    hand_on(draft, &HashSet::from([segment_id.clone()]), &pieces);
+    Ok(())
+}
+
+/// An id for the clip each of `cuts` starts: its own, or one made from the
+/// clip's.
+fn new_ids(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    cuts: &[AngleCut],
+) -> Result<Vec<SegmentId>, EditError> {
+    let mut used: HashSet<SegmentId> = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .map(|segment| segment.id.clone())
+        .collect();
+    for cut in cuts.iter().filter(|cut| !cut.segment_id.is_empty()) {
+        if !used.insert(cut.segment_id.clone()) {
+            return Err(EditError::duplicate_segment(cut.segment_id.as_str()));
+        }
+    }
+    let mut n = 0;
+    let mut made = || loop {
+        n += 1;
+        let id = SegmentId::new(format!("{segment_id}-cut-{n}"));
+        if !used.contains(&id) {
+            return id;
+        }
+    };
+    Ok(cuts
+        .iter()
+        .map(|cut| {
+            if cut.segment_id.is_empty() {
+                made()
+            } else {
+                cut.segment_id.clone()
+            }
+        })
+        .collect())
+}
+
+/// Point what named one of the clips `were` at one of `pieces`, the clips
+/// now in their place by when they start: links, effects and mattes follow
+/// the piece on screen when they begin. Cutting between angles moves
+/// nothing, so a linked title or song stays whole where it is.
+fn hand_on(draft: &mut Draft, were: &HashSet<SegmentId>, pieces: &[(i64, SegmentId)]) {
+    let at = |time: i64| -> Option<&SegmentId> {
+        let after = pieces.partition_point(|(start, _)| *start <= time);
+        pieces.get(after.saturating_sub(1)).map(|(_, id)| id)
+    };
+    let linked = draft
+        .relationships
+        .iter()
+        .filter(|relationship| relationship.kind == "linkage")
+        .flat_map(|relationship| &relationship.id_to_id)
+        .any(|pair| were.contains(&pair.owner) || were.contains(&pair.dependent));
+    if linked {
+        let starts: HashMap<SegmentId, i64> = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .map(|segment| (segment.id.clone(), segment.target.start.0))
+            .collect();
+        for relationship in &mut draft.relationships {
+            if relationship.kind != "linkage" {
+                continue;
+            }
+            for pair in &mut relationship.id_to_id {
+                if were.contains(&pair.owner) {
+                    let start = starts.get(&pair.dependent).copied().unwrap_or_default();
+                    if let Some(piece) = at(start) {
+                        pair.owner = piece.clone();
+                    }
+                }
+                if were.contains(&pair.dependent)
+                    && let Some((_, first)) = pieces.first()
+                {
+                    pair.dependent = first.clone();
+                }
+            }
+            let mut seen = HashSet::new();
+            relationship
+                .id_to_id
+                .retain(|pair| seen.insert((pair.owner.clone(), pair.dependent.clone())));
+        }
+    }
+    for segment in draft.tracks.iter_mut().flat_map(|row| &mut row.segments) {
+        let Some(piece) = at(segment.target.start.0) else {
+            continue;
+        };
+        if segment
+            .bound_clip()
+            .is_some_and(|clip| were.contains(&clip))
+        {
+            segment.bind_to(Some(piece));
+        }
+        if let Some(matte) = segment.matte.as_mut()
+            && were.contains(&matte.source)
+        {
+            matte.source = piece.clone();
+        }
+    }
+}
+
+/// Join the clip at `track_index`, `segment_index` with the ones it touches
+/// on either side that play on from it with the same look, as they were
+/// before they were cut. The joined clip keeps its id, and the first one's
+/// angle. Returns its place on the row.
+fn join_cuts(
+    draft: &mut Draft,
+    track_index: usize,
+    segment_index: usize,
+) -> Result<usize, EditError> {
+    draft.tracks[track_index]
+        .segments
+        .sort_by_key(|segment| segment.target.start.0);
+    let row = &draft.tracks[track_index].segments;
+    let (mut first, mut last) = (segment_index, segment_index);
+    while first > 0 && plays_on(draft, &row[first - 1], &row[first]) {
+        first -= 1;
+    }
+    while last + 1 < row.len() && plays_on(draft, &row[last], &row[last + 1]) {
+        last += 1;
+    }
+    if first == last {
+        return Ok(first);
+    }
+    let run: Vec<Segment> = row[first..=last].to_vec();
+    let start = run[0].target.start.0;
+    let length = end(&run[run.len() - 1].target) - start;
+    let mut joined = run[0].clone();
+    joined.id = row[segment_index].id.clone();
+    joined.target = TimeRange::new(start, length);
+    let sources = || run.iter().filter_map(|piece| piece.source_range.as_ref());
+    if let (Some(from), Some(to)) = (
+        sources().map(|source| source.start.0).min(),
+        sources().map(end).max(),
+    ) {
+        // The rounded lengths may add up to a microsecond past the footage.
+        let plays = cameras(draft, &joined).map_or(to, |(_, _, inside)| length_of(inside));
+        let to = if to - plays == 1 { plays } else { to };
+        joined.source_range = Some(TimeRange::new(from, to - from));
+    }
+    let transitions = |draft: &Draft, id: &MaterialId| {
+        matches!(
+            draft.materials.get(id.as_str()),
+            Some(MaterialRef::Transition(_))
+        )
+    };
+    // The transition out of the last one still leads to the next clip.
+    joined
+        .extra_material_refs
+        .retain(|id| !transitions(draft, id));
+    let out = run[run.len() - 1].extra_material_refs.iter();
+    joined
+        .extra_material_refs
+        .extend(out.filter(|id| transitions(draft, id)).cloned());
+    let curve = join_curves(draft, &run, start, length);
+    draft.tracks[track_index].segments.drain(first..=last);
+    draft.tracks[track_index]
+        .segments
+        .insert(first, joined.clone());
+    let later: Vec<(Segment, i64)> = run[1..]
+        .iter()
+        .map(|piece| (piece.clone(), piece.target.start.0 - start))
+        .collect();
+    super::mark::join_time_marks(draft, track_index, first, &later)?;
+    if let Some((id, points)) = curve {
+        let id = super::own::own(draft, track_index, first, &id)?;
+        if let Some(curve) = draft
+            .materials
+            .speeds
+            .iter_mut()
+            .find(|speed| speed.id == id)
+            .and_then(|speed| speed.curve_speed.as_mut())
+        {
+            curve.speed_points = points;
+        }
+    }
+    // What only the joined clips used goes with them.
+    let used: HashSet<MaterialId> = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .flat_map(|segment| &segment.extra_material_refs)
+        .cloned()
+        .collect();
+    let left: HashSet<&MaterialId> = run
+        .iter()
+        .flat_map(|piece| &piece.extra_material_refs)
+        .filter(|id| !used.contains(*id))
+        .collect();
+    for id in left {
+        draft.materials.remove(id.as_str());
+    }
+    let were = run.iter().map(|piece| piece.id.clone()).collect();
+    hand_on(draft, &were, &[(start, joined.id)]);
+    Ok(first)
+}
+
+/// Whether `right` starts where `left` ends, on the timeline and in what it
+/// plays, and looks the same: one clip that was cut in two.
+fn plays_on(draft: &Draft, left: &Segment, right: &Segment) -> bool {
+    if left.material_id != right.material_id
+        || end(&left.target) != right.target.start.0
+        || left.reverse != right.reverse
+    {
+        return false;
+    }
+    let (Some(before), Some(after)) = (&left.source_range, &right.source_range) else {
+        return false;
+    };
+    // A cut's length is rounded to a microsecond on each side of it.
+    let gap = if left.plays_backward(&draft.materials) {
+        before.start.0 - end(after)
+    } else {
+        after.start.0 - end(before)
+    };
+    if gap.abs() > 1 {
+        return false;
+    }
+    let curves = match (curve_points(draft, left), curve_points(draft, right)) {
+        (None, None) => true,
+        (Some((_, a)), Some((_, b))) => {
+            let (out, into) = (speed_at(a, 1.0), speed_at(b, 0.0));
+            (out - into).abs() <= 1e-6 * out.abs().max(into.abs())
+        }
+        _ => false,
+    };
+    curves && same_look(draft, left, right)
+}
+
+/// How fast the curve `points` plays at the share `x` of its clip.
+fn speed_at(mut points: Vec<SpeedPoint>, x: f64) -> f64 {
+    points.sort_by(|a, b| a.x.total_cmp(&b.x));
+    cutlass_model::curve_speed_at(&points, x)
+}
+
+/// Whether two clips are the same but for their place, their angle, the
+/// transitions out of them, their markers and their part of a speed curve.
+fn same_look(draft: &Draft, left: &Segment, right: &Segment) -> bool {
+    let looks = |segment: &Segment| -> Vec<MaterialId> {
+        let curve = curve_points(draft, segment).map(|(id, _)| id);
+        let marks = super::mark::time_mark_ids(&draft.materials, segment);
+        segment
+            .extra_material_refs
+            .iter()
+            .filter(|id| Some(*id) != curve.as_ref() && !marks.contains(id))
+            .filter(|id| {
+                !matches!(
+                    draft.materials.get(id.as_str()),
+                    Some(MaterialRef::Transition(_))
+                )
+            })
+            .cloned()
+            .collect()
+    };
+    let (a, b) = (looks(left), looks(right));
+    let same = a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(a, b)| a == b || nest::same_material(&draft.materials, a, b));
+    if !same {
+        return false;
+    }
+    let mut other = right.clone();
+    // Both halves keep every key, on the moment it was set on.
+    cutlass_model::shift_keys(&mut other, right.target.start.0 - left.target.start.0);
+    other.id.clone_from(&left.id);
+    other.target.clone_from(&left.target);
+    other.source_range.clone_from(&left.source_range);
+    other.angle.clone_from(&left.angle);
+    other
+        .extra_material_refs
+        .clone_from(&left.extra_material_refs);
+    &other == left
+}
+
+/// The speed curve of the clips of `run` as one curve over all of them, and
+/// the material to keep it in. `None` when they play at a steady speed.
+fn join_curves(
+    draft: &Draft,
+    run: &[Segment],
+    start: i64,
+    length: i64,
+) -> Option<(MaterialId, Vec<SpeedPoint>)> {
+    let (id, _) = curve_points(draft, &run[0])?;
+    #[allow(clippy::cast_precision_loss)]
+    let share = |micros: i64| micros as f64 / length as f64;
+    // Each point, and whether it is only there because of a cut.
+    let mut all: Vec<(f64, f64, bool)> = Vec::new();
+    for piece in run {
+        let (_, mut points) = curve_points(draft, piece)?;
+        points.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let from = share(piece.target.start.0 - start);
+        let width = share(piece.target.duration.0);
+        let edge = |x: f64| cutlass_model::curve_speed_at(&points, x);
+        if all.is_empty() {
+            all.push((from, edge(0.0), false));
+        }
+        all.extend(
+            points
+                .iter()
+                .filter(|point| point.x > 0.0 && point.x < 1.0)
+                .map(|point| (from + point.x * width, point.y, false)),
+        );
+        all.push((from + width, edge(1.0), true));
+    }
+    if let Some(last) = all.last_mut() {
+        last.2 = false;
+    }
+    let mut kept: Vec<(f64, f64)> = Vec::new();
+    for (index, &(x, y, cut)) in all.iter().enumerate() {
+        // A cut in a straight stretch left a point the line has anyway.
+        if cut
+            && let (Some(&(left_x, left_y)), Some(&(right_x, right_y, _))) =
+                (kept.last(), all.get(index + 1))
+            && right_x > left_x
+        {
+            let line = left_y + (right_y - left_y) * (x - left_x) / (right_x - left_x);
+            if (line - y).abs() <= 1e-9 * y.abs() {
+                continue;
+            }
+        }
+        kept.push((x, y));
+    }
+    let points = kept
+        .into_iter()
+        .map(|(x, y)| SpeedPoint {
+            x,
+            y,
+            rest: serde_json::Map::new(),
+        })
+        .collect();
+    Some((id, points))
+}
+
+/// The materials whose cuts are cuts of the clip that plays `material`:
+/// itself, and the copies made of it when one cut was cropped alone. Each
+/// comes with a check that its cuts may change.
+fn copies_of(draft: &Draft, material: &MaterialDraft) -> Result<Vec<MaterialId>, EditError> {
+    let angles = material.multicam.as_ref().map(|multicam| &multicam.angles);
+    let ids: Vec<MaterialId> = draft
+        .materials
+        .drafts
+        .iter()
+        .filter(|other| {
+            other.id == material.id
+                || (!material.combination_id.is_empty()
+                    && other.combination_id == material.combination_id
+                    && other.multicam.as_ref().map(|multicam| &multicam.angles) == angles)
+        })
+        .map(|other| other.id.clone())
+        .collect();
+    for track in &draft.tracks {
+        if track.segments.iter().any(|s| ids.contains(&s.material_id)) {
+            ensure_unlocked(track.attribute)?;
+        }
+    }
+    Ok(ids)
+}
+
+/// Change the angles of each material of `ids`, and mark on its rows which
+/// sound is kept.
+fn change(
+    draft: &mut Draft,
+    ids: &[MaterialId],
+    mut change: impl FnMut(&mut Multicam, &mut Draft),
+) {
+    for material in &mut draft.materials.drafts {
+        if ids.contains(&material.id)
+            && let (Some(multicam), Some(inside)) =
+                (material.multicam.as_mut(), material.draft.as_deref_mut())
+        {
+            change(multicam, inside);
+            multicam.mute_unheard(inside);
+        }
+    }
+}
+
+/// Hear `angle` under every cut of the clip `segment_id`, or with `follow`
+/// the sound of the angle each cut shows. `None` keeps the angle there is.
+pub fn set_multicam_sound(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    angle: Option<&str>,
+    follow: bool,
+) -> Result<(), EditError> {
+    let (track_index, segment_index) = find_cut(draft, segment_id)?;
+    let clip = &draft.tracks[track_index].segments[segment_index];
+    let (material, multicam, inside) = cameras(draft, clip)?;
+    if let Some(angle) = angle {
+        ensure_sounds(multicam, inside, angle)?;
+    }
+    let ids = copies_of(draft, material)?;
+    change(draft, &ids, |multicam, _| {
+        if let Some(angle) = angle {
+            multicam.sound = Some(angle.to_owned());
+        }
+        multicam.follow = follow;
+    });
+    Ok(())
+}
+
+/// Name an angle of the clip `segment_id`. A blank name goes back to the
+/// one its place gives it.
+pub fn rename_angle(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    angle: &str,
+    name: &str,
+) -> Result<(), EditError> {
+    let (track_index, segment_index) = find_cut(draft, segment_id)?;
+    let clip = &draft.tracks[track_index].segments[segment_index];
+    let (material, multicam, _) = cameras(draft, clip)?;
+    ensure_angle(multicam, angle)?;
+    let ids = copies_of(draft, material)?;
+    change(draft, &ids, |multicam, inside| {
+        let picture = multicam.has_picture(inside, angle);
+        let found = multicam.angles.iter_mut().enumerate();
+        for (place, angle) in found.filter(|(_, other)| other.id == angle) {
+            angle.name = angle_name(name, place, picture);
+            if let Some(row) = inside.tracks.iter_mut().find(|row| row.id == angle.track) {
+                row.name.clone_from(&angle.name);
+                row.is_default_name = false;
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Play `angle` of the clip `segment_id` `by` later, or earlier below 0,
+/// than it did beside the others. What the other angles show in every cut
+/// stays, and no cut moves.
+pub fn slide_angle(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    angle: &str,
+    by: Micros,
+) -> Result<(), EditError> {
+    let (track_index, segment_index) = find_cut(draft, segment_id)?;
+    let clip = &draft.tracks[track_index].segments[segment_index];
+    let (material, multicam, _) = cameras(draft, clip)?;
+    ensure_angle(multicam, angle)?;
+    if by.0.unsigned_abs() > MAX_TIMELINE.unsigned_abs() {
+        return Err(EditError::TooLong);
+    }
+    let ids = copies_of(draft, material)?;
+    if by.0 == 0 {
+        return Ok(());
+    }
+    for id in ids {
+        slide_in(draft, &id, angle, by.0)?;
+    }
+    Ok(())
+}
+
+/// [`slide_angle`] in one material.
+fn slide_in(
+    draft: &mut Draft,
+    material_id: &MaterialId,
+    angle: &str,
+    by: i64,
+) -> Result<(), EditError> {
+    // The first inside time any cut of the clip plays.
+    let first_played = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .filter(|segment| &segment.material_id == material_id)
+        .map(|segment| segment.source_range.as_ref().map_or(0, |s| s.start.0))
+        .min();
+    let Some(material) = draft
+        .materials
+        .drafts
+        .iter_mut()
+        .find(|material| &material.id == material_id)
+    else {
+        return Err(EditError::MissingMaterial);
+    };
+    let (Some(multicam), Some(inside)) =
+        (material.multicam.as_mut(), material.draft.as_deref_mut())
+    else {
+        return Err(EditError::MissingMaterial);
+    };
+    let Some(angle) = multicam.angles.iter_mut().find(|other| other.id == angle) else {
+        return Ok(());
+    };
+    let Some(row) = inside.tracks.iter_mut().find(|row| row.id == angle.track) else {
+        return Ok(());
+    };
+    ensure_unlocked(row.attribute)?;
+    let mut slid = HashSet::new();
+    for segment in &mut row.segments {
+        segment.target.start = Micros(segment.target.start.0.saturating_add(by));
+        slid.insert(segment.id.clone());
+    }
+    angle.sync = Angle::BY_HAND.to_owned();
+    angle.confidence = None;
+    // The effects bound to its clips go along.
+    let mut riders = Vec::new();
+    for row in &mut inside.tracks {
+        let rides = |s: &Segment| s.bound_clip().is_some_and(|clip| slid.contains(&clip));
+        if !row.segments.iter().any(rides) {
+            continue;
+        }
+        ensure_unlocked(row.attribute)?;
+        let home = without_clips(row);
+        let (going, staying) = row.segments.drain(..).partition(rides);
+        row.segments = staying;
+        riders.extend(
+            going
+                .into_iter()
+                .map(|rider: Segment| (home.clone(), rider)),
+        );
+    }
+    let homes: HashSet<TrackId> = riders.iter().map(|(home, _)| home.id.clone()).collect();
+    for (home, mut rider) in riders {
+        rider.target.start = Micros(rider.target.start.0.saturating_add(by));
+        seat(&mut inside.tracks, &home, rider);
+    }
+    inside
+        .tracks
+        .retain(|row| !row.segments.is_empty() || !homes.contains(&row.id));
+    // The inside starts at 0: the whole of it moves, and every cut plays
+    // it from as much later, so only this angle changed. Room an earlier
+    // slide opened at the start closes again when no cut plays it.
+    let clips = || inside.tracks.iter().flat_map(|row| &row.segments);
+    let first = clips().map(|clip| clip.target.start.0).min().unwrap_or(0);
+    let shift = if first < 0 {
+        -first
+    } else {
+        -first.min(first_played.unwrap_or(first).max(0))
+    };
+    if shift != 0 {
+        for clip in inside.tracks.iter_mut().flat_map(|row| &mut row.segments) {
+            clip.target.start = Micros(clip.target.start.0.saturating_add(shift));
+        }
+        super::mark::shift_ruler(inside, shift);
+    }
+    inside.duration = Micros(length_of(inside));
+    if shift == 0 {
+        return Ok(());
+    }
+    for segment in draft
+        .tracks
+        .iter_mut()
+        .flat_map(|track| &mut track.segments)
+    {
+        if &segment.material_id != material_id {
+            continue;
+        }
+        if let Some(source) = segment.source_range.as_mut() {
+            source.start = Micros(source.start.0.saturating_add(shift));
+        } else {
+            let length = map_timeline_to_source(segment.target.duration.0, segment.speed)?;
+            segment.source_range = Some(TimeRange::new(shift, length));
+        }
+    }
+    Ok(())
+}
+
+/// Bring the angles of `material_id` in line with an inside that was just
+/// stored: one whose row is gone goes, and the cuts on it show the first
+/// angle. With no angle left it is a plain compound clip.
+pub(super) fn keep_angles(draft: &mut Draft, material_id: &MaterialId) {
+    let Some(material) = draft
+        .materials
+        .drafts
+        .iter_mut()
+        .find(|material| &material.id == material_id)
+    else {
+        return;
+    };
+    let (Some(multicam), Some(inside)) =
+        (material.multicam.as_mut(), material.draft.as_deref_mut())
+    else {
+        return;
+    };
+    let rows: HashSet<&TrackId> = inside.tracks.iter().map(|row| &row.id).collect();
+    multicam.angles.retain(|angle| rows.contains(&angle.track));
+    if multicam
+        .sound
+        .as_deref()
+        .is_some_and(|sound| multicam.angle(sound).is_none())
+    {
+        multicam.sound = None;
+    }
+    multicam.mute_unheard(inside);
+    let left: HashSet<&str> = multicam.angles.iter().map(|a| a.id.as_str()).collect();
+    for segment in draft
+        .tracks
+        .iter_mut()
+        .flat_map(|track| &mut track.segments)
+    {
+        if &segment.material_id == material_id
+            && segment
+                .angle
+                .as_deref()
+                .is_some_and(|id| !left.contains(id))
+        {
+            segment.angle = None;
+        }
+    }
+    if left.is_empty() {
+        material.multicam = None;
+    }
+}
+
+#[cfg(test)]
+mod tests;

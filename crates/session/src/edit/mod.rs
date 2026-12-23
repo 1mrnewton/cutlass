@@ -36,6 +36,7 @@ pub mod masks;
 mod matte;
 mod mirror;
 mod move_segment;
+mod multicam;
 mod name;
 mod nest;
 mod own;
@@ -74,6 +75,9 @@ pub use group::ClipAttributes;
 pub use layer::layer_stack;
 pub use lock::{LOCK_BLUR, MAX_FIT_ZOOM, unlocked};
 pub use move_segment::move_segment;
+pub use multicam::{
+    AngleClip, AngleCut, MAX_ANGLE_CUTS, MAX_ANGLE_NAME, MAX_ANGLES, MulticamError, NewAngle,
+};
 pub use place::place;
 pub(crate) use place::{may_run_short, short_source};
 pub use text::{
@@ -434,6 +438,8 @@ pub enum EditError {
     /// A slip moves which part of the media a clip plays: a still, a
     /// title, an effect or any clip without a source range has none.
     NothingToSlip,
+    /// A request on a multi-camera clip, for the reason inside.
+    Multicam(MulticamError),
 }
 
 /// Whether `past` microseconds is less than half a frame of `draft`: a
@@ -839,6 +845,7 @@ impl std::fmt::Display for EditError {
                     "clip \"{clip}\" is in no group; group the clips with set_group first, or use the project scope"
                 );
             }
+            Self::Multicam(why) => return why.fmt(formatter),
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
         };
         formatter.write_str(text)
@@ -1900,6 +1907,51 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         } => replace::link_media(draft, material_id, path, (*width, *height), *duration),
         // A lane added on purpose may stay empty, so the project keeps
         // its empty lanes when it is opened again.
+        Request::CreateMulticam {
+            segment_id,
+            material_id,
+            angles,
+            angle,
+            sound,
+            follow,
+        } => multicam::create_multicam(
+            draft,
+            &multicam::NewMulticam {
+                segment_id,
+                material_id,
+                angles,
+                angle: angle.as_deref(),
+                sound: sound.as_deref(),
+                follow: *follow,
+            },
+        ),
+        Request::SetAngle { segment_id, angle } => multicam::set_angle(draft, segment_id, angle),
+        Request::SwitchAngle {
+            segment_id,
+            at,
+            angle,
+            right_id,
+        } => multicam::switch_angle(draft, segment_id, *at, angle, right_id),
+        Request::CutAngles {
+            segment_id,
+            cuts,
+            replace,
+        } => multicam::cut_angles(draft, segment_id, cuts, *replace),
+        Request::SetMulticamSound {
+            segment_id,
+            angle,
+            follow,
+        } => multicam::set_multicam_sound(draft, segment_id, angle.as_deref(), *follow),
+        Request::SlideAngle {
+            segment_id,
+            angle,
+            by,
+        } => multicam::slide_angle(draft, segment_id, angle, *by),
+        Request::RenameAngle {
+            segment_id,
+            angle,
+            name,
+        } => multicam::rename_angle(draft, segment_id, angle, name),
         Request::InsertTrack { track_id, kind } => {
             track::insert_track(draft, track_id, kind)?;
             draft.config.lanes_kept = true;
@@ -2008,7 +2060,13 @@ pub fn apply_all(
         let before = linkage::segments_of(draft);
         let named = name_record(draft, request);
         apply_request(draft, named.as_ref().unwrap_or(request))?;
-        linkage::after_request(draft, &before, linkage)?;
+        // A cut between angles moves nothing and hands its links on itself.
+        if !matches!(
+            request,
+            Request::SwitchAngle { .. } | Request::CutAngles { .. }
+        ) {
+            linkage::after_request(draft, &before, linkage)?;
+        }
         magnet::pack(draft, linkage)?;
         note_held_lanes(draft, &mut held);
     }

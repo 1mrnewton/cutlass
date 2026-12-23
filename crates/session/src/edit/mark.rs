@@ -148,6 +148,68 @@ pub(super) fn split_time_marks(
     Ok(())
 }
 
+/// Give the clip at `track_index`, `segment_index` the marks of the clips
+/// joined onto its end, each with how far after it that clip started, as
+/// [`split_time_marks`] once shared them out.
+pub(super) fn join_time_marks(
+    draft: &mut Draft,
+    track_index: usize,
+    segment_index: usize,
+    joined: &[(Segment, i64)],
+) -> Result<(), EditError> {
+    let items = |draft: &Draft, segment: &Segment| {
+        segment_time_mark(&draft.materials, segment)
+            .map(time_mark_items)
+            .unwrap_or_default()
+    };
+    let mut later = Vec::new();
+    for (segment, after) in joined {
+        for mut item in items(draft, segment) {
+            item.start = Micros(item.start.0.saturating_add(*after));
+            later.push(item);
+        }
+    }
+    if later.is_empty() {
+        return Ok(());
+    }
+    let first = &draft.tracks[track_index].segments[segment_index];
+    let mut all = items(draft, first);
+    all.append(&mut later);
+    let id = match mark_id(&draft.materials, first) {
+        Some(id) => super::own::own(draft, track_index, segment_index, &id)?,
+        None => {
+            let Some(id) = joined
+                .iter()
+                .find_map(|(segment, _)| mark_id(&draft.materials, segment))
+            else {
+                return Ok(());
+            };
+            draft.tracks[track_index].segments[segment_index]
+                .extra_material_refs
+                .push(id.clone());
+            super::own::own(draft, track_index, segment_index, &id)?
+        }
+    };
+    if let Some(slot) = draft.materials.time_marks.iter_mut().find(|m| m.id == id) {
+        set_time_mark_items(slot, &all);
+    }
+    Ok(())
+}
+
+/// Move every mark on the ruler `by`.
+pub(super) fn shift_ruler(draft: &mut Draft, by: i64) {
+    let ruler: Vec<usize> = (0..draft.materials.time_marks.len())
+        .filter(|&index| ref_count(draft, &draft.materials.time_marks[index].id) == 0)
+        .collect();
+    for index in ruler {
+        let mut items = time_mark_items(&draft.materials.time_marks[index]);
+        for item in &mut items {
+            item.start = Micros(item.start.0.saturating_add(by).max(0));
+        }
+        set_time_mark_items(&mut draft.materials.time_marks[index], &items);
+    }
+}
+
 /// Drop time-mark materials that belonged to a clip which is now gone.
 pub(super) fn drop_unreferenced_time_marks(draft: &mut Draft, ids: &[MaterialId]) {
     for id in ids {

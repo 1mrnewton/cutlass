@@ -1546,6 +1546,7 @@ version = "0.9.1"
 dependencies = [
  "cutlass-effects",
  "cutlass-model",
+ "cutlass-store",
  "serde",
  "serde_json",
 ]

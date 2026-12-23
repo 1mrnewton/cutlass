@@ -33,17 +33,17 @@ fn used(segments: &[&Segment]) -> BTreeSet<String> {
     ids
 }
 
-fn end(range: &TimeRange) -> i64 {
+pub(super) fn end(range: &TimeRange) -> i64 {
     range.start.0.saturating_add(range.duration.0)
 }
 
 /// A row a picture clip can sit on: the main row or a video overlay.
-fn is_picture_row(track: &Track) -> bool {
+pub(super) fn is_picture_row(track: &Track) -> bool {
     matches!(track.kind, TrackType::Video | TrackType::Mixed)
 }
 
 /// Clips on one row may touch but not overlap.
-fn ensure_apart(track: &Track) -> Result<(), EditError> {
+pub(super) fn ensure_apart(track: &Track) -> Result<(), EditError> {
     for pair in track.segments.windows(2) {
         if end(&pair[0].target) > pair[1].target.start.0 {
             return Err(super::overlap(&pair[1].target, &pair[0]));
@@ -100,21 +100,35 @@ fn with_bound_effects(draft: &Draft, segment_ids: &[SegmentId]) -> Vec<SegmentId
     ids
 }
 
-/// Make the clips `segment_ids` one compound clip `segment_id`, which
-/// plays the draft material `material_id`, from the first one's start to
-/// the last one's end. A compound clip is a picture, so it sits on the top
-/// video row of the clips; when none of them is on a video row, it goes on
-/// the nearest video overlay to their row nearest the main row that is
-/// free then, with nothing drawn between, or else on a new video row in
-/// the place of that row.
-/// Clips that are all sound stay on their top sound row. An effect clip
-/// bound to one of the clips goes in with them, and its span counts.
-pub fn create_compound(
+/// Where clips lifted off the timeline came from, for the compound clip
+/// that plays them.
+pub(super) struct Lifted {
+    /// Where the first of them started on the timeline.
+    start: i64,
+    /// From there to where the last of them ended.
+    length: i64,
+    render_index: i32,
+    /// The video rows the clips were on, top first.
+    pub picture_rows: Vec<usize>,
+    /// The top row the clips were on when all of them are sounds.
+    sound_row: Option<usize>,
+    /// The picked row nearest the main row that is not a sound row.
+    lowest: Option<usize>,
+    /// The id of the row made when none has room.
+    new_row: TrackId,
+}
+
+/// Take the clips `segment_ids`, and the effect clips bound to them, off
+/// the timeline for the new compound clip `segment_id` playing the new
+/// material `material_id`, or refuse with nothing taken. The draft that
+/// comes back has them on the rows they had, the first of them at 0, with
+/// the materials they use. [`put_in`] puts the clip in their place.
+pub(super) fn lift(
     draft: &mut Draft,
     segment_ids: &[SegmentId],
     segment_id: &SegmentId,
     material_id: &MaterialId,
-) -> Result<(), EditError> {
+) -> Result<(Draft, Lifted), EditError> {
     if segment_ids.is_empty() {
         return Err(EditError::MissingSegment);
     }
@@ -129,26 +143,26 @@ pub fn create_compound(
     if draft.materials.get(material_id.as_str()).is_some() {
         return Err(EditError::duplicate_material(material_id.as_str()));
     }
-    let (mut picture, mut sound) = (None::<usize>, None::<usize>);
-    // The picked row nearest the main row that is not a sound row.
+    let (mut pictures, mut sound) = (BTreeSet::new(), None::<usize>);
     let mut lowest: Option<usize> = None;
     let mut all_sound = true;
     for id in segment_ids {
         let (track_index, _) = locate(draft, id)?;
         let track = &draft.tracks[track_index];
         ensure_unlocked(track.attribute)?;
-        let top = |row: Option<usize>| Some(row.map_or(track_index, |row| row.min(track_index)));
         if is_picture_row(track) {
-            picture = top(picture);
+            pictures.insert(track_index);
         }
         if track.kind == TrackType::Audio {
-            sound = top(sound);
+            sound = Some(sound.map_or(track_index, |row| row.min(track_index)));
         } else {
             all_sound = false;
             lowest = Some(lowest.map_or(track_index, |row| row.max(track_index)));
         }
     }
-    let host = picture.or(sound.filter(|_| all_sound));
+    let picture_rows: Vec<usize> = pictures.into_iter().collect();
+    let sound_row = sound.filter(|_| all_sound);
+    let host = picture_rows.first().copied().or(sound_row);
     let new_row = TrackId::new(format!("{segment_id}-video"));
     if host.is_none() && draft.tracks.iter().any(|track| track.id == new_row) {
         return Err(EditError::TrackKind);
@@ -221,13 +235,37 @@ pub fn create_compound(
             .segments
             .retain(|segment| !segment_ids.contains(&segment.id));
     }
+    let lifted = Lifted {
+        start,
+        length: finish - start,
+        render_index,
+        picture_rows,
+        sound_row,
+        lowest,
+        new_row,
+    };
+    Ok((inside, lifted))
+}
+
+/// Put a clip that plays the whole of `material` from `start` for `length`
+/// in the place of what was `lifted`: on the row `host`, or when that is
+/// `None` on a video overlay near where the clips were. The clip and its
+/// row are returned; the caller checks that the row has room.
+pub(super) fn put_in(
+    draft: &mut Draft,
+    lifted: &Lifted,
+    host: Option<usize>,
+    segment_id: &SegmentId,
+    material: MaterialDraft,
+    (start, length): (i64, i64),
+) -> usize {
     let mut compound = Segment::new(
         segment_id.clone(),
-        material_id.clone(),
-        TimeRange::new(start, finish - start),
+        material.id.clone(),
+        TimeRange::new(start, length),
     );
-    compound.source_range = Some(TimeRange::new(0, finish - start));
-    compound.render_index = render_index;
+    compound.source_range = Some(TimeRange::new(0, length));
+    compound.render_index = lifted.render_index;
     let host = host.unwrap_or_else(|| {
         // In the place of the picked row nearest the main row, which the
         // compound empties; never below the main row or a sound row.
@@ -236,14 +274,14 @@ pub fn create_compound(
             .iter()
             .position(|track| track.is_main() || track.kind == TrackType::Audio)
             .unwrap_or(draft.tracks.len());
-        let at = lowest.map_or(floor, |lowest| lowest.min(floor));
+        let at = lifted.lowest.map_or(floor, |lowest| lowest.min(floor));
         // A video overlay next to it with room, with nothing drawn between
         // at that time, takes the compound instead: scenes grouped one
         // after another share a row, so a transition can join them.
-        if let Some(row) = free_overlay_near(draft, at, floor, start, finish) {
+        if let Some(row) = free_overlay_near(draft, at, floor, start, start + length) {
             return row;
         }
-        let mut row = Track::main(new_row);
+        let mut row = Track::main(lifted.new_row.clone());
         row.flag = TrackFlag::SubVideo;
         draft.tracks.insert(at, row);
         at
@@ -251,21 +289,62 @@ pub fn create_compound(
     let row = &mut draft.tracks[host];
     row.segments.push(compound);
     row.segments.sort_by_key(|segment| segment.target.start.0);
-    ensure_apart(row)?;
-    draft.materials.drafts.push(MaterialDraft::compound(
-        material_id.clone(),
-        COMPOUND_NAME,
-        inside,
-    ));
-    Ok(())
+    draft.materials.drafts.push(material);
+    host
 }
 
-/// The draft a compound clip plays.
-fn inside_of(draft: &Draft, segment: &Segment) -> Option<Draft> {
-    match draft.materials.get(segment.material_id.as_str())? {
-        MaterialRef::Draft(material) => material.draft.as_deref().cloned(),
-        _ => None,
-    }
+/// Make the clips `segment_ids` one compound clip `segment_id`, which
+/// plays the draft material `material_id`, from the first one's start to
+/// the last one's end. A compound clip is a picture, so it sits on the top
+/// video row of the clips; when none of them is on a video row, it goes on
+/// the nearest video overlay to their row nearest the main row that is
+/// free then, with nothing drawn between, or else on a new video row in
+/// the place of that row.
+/// Clips that are all sound stay on their top sound row. An effect clip
+/// bound to one of the clips goes in with them, and its span counts.
+pub fn create_compound(
+    draft: &mut Draft,
+    segment_ids: &[SegmentId],
+    segment_id: &SegmentId,
+    material_id: &MaterialId,
+) -> Result<(), EditError> {
+    let (inside, lifted) = lift(draft, segment_ids, segment_id, material_id)?;
+    let material = MaterialDraft::compound(material_id.clone(), COMPOUND_NAME, inside);
+    let host = lifted.picture_rows.first().copied().or(lifted.sound_row);
+    let span = (lifted.start, lifted.length);
+    let row = put_in(draft, &lifted, host, segment_id, material, span);
+    ensure_apart(&draft.tracks[row])
+}
+
+/// The angles of a compound clip's inside. A plain one has none.
+#[derive(Default)]
+struct Angles {
+    any: bool,
+    /// The row of the angle the clip shows.
+    shown: Option<usize>,
+}
+
+/// The draft a compound clip plays, with the angles a multi-camera clip
+/// does not show hidden and those it does not sound muted.
+fn inside_of(draft: &Draft, segment: &Segment) -> Option<(Draft, Angles)> {
+    let MaterialRef::Draft(material) = draft.materials.get(segment.material_id.as_str())? else {
+        return None;
+    };
+    let inside = material.played(segment)?.into_owned();
+    let angles = material
+        .multicam
+        .as_ref()
+        .map_or_else(Angles::default, |multicam| {
+            let shown = multicam.shown(&inside, segment.angle.as_deref());
+            Angles {
+                any: true,
+                shown: shown.and_then(|angle| {
+                    let row = inside.tracks.iter().position(|row| row.id == angle.track)?;
+                    Some(row)
+                }),
+            }
+        });
+    Some((inside, angles))
 }
 
 /// `child` cut to the window `from..to` of the inside timeline and moved
@@ -316,11 +395,14 @@ fn is_template(draft: &Draft, segment: &Segment) -> bool {
 /// in its place. Its inside main row goes on its row; another row goes
 /// back on the row of its id when that is still here and has room, and on
 /// a new row just above otherwise. A compound clip played at another speed is refused.
+/// A multi-camera clip puts the angle it shows on its row and the others on
+/// rows of their own over it, hidden and silent, so it looks and sounds as
+/// it did.
 pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError> {
     let (host, index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[host].attribute)?;
     let compound = draft.tracks[host].segments[index].clone();
-    let inside = inside_of(draft, &compound).ok_or(EditError::Compound)?;
+    let (inside, angles) = inside_of(draft, &compound).ok_or(EditError::Compound)?;
     if is_template(draft, &compound) {
         return Err(EditError::ClosedTemplate);
     }
@@ -339,10 +421,21 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
     let mut rows: Vec<(usize, Vec<Segment>)> = Vec::new();
     let mut kept: Vec<Segment> = Vec::new();
     let mut renamed_clips: Vec<(SegmentId, SegmentId)> = Vec::new();
+    // The compound's own row takes the marks of no angle, so the angle it
+    // shows is silenced there clip by clip when another one is heard.
+    let silent = angles
+        .shown
+        .filter(|&row| inside.tracks[row].attribute.is_muted());
     for (row_index, row) in inside.tracks.iter().enumerate() {
         let mut pieces = Vec::new();
         for child in &row.segments {
             if let Some(mut piece) = cut_to(&inside, child, from, to, shift)? {
+                if silent == Some(row_index) {
+                    piece.volume = 0.0;
+                    piece
+                        .common_keyframes
+                        .retain(|group| group.property_type != cutlass_model::VOLUME_KEY);
+                }
                 if taken(draft, &piece.id) {
                     let old = piece.id.clone();
                     piece.id = SegmentId::new(format!("{segment_id}-{}", piece.id));
@@ -406,11 +499,14 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
     // The row the compound's clips came from on the host row: the one
     // with its id, or the first row (as compounds were once made, and as
     // other apps make them).
-    let host_row = inside
-        .tracks
-        .iter()
-        .position(|row| row.id == draft.tracks[host].id && row.kind == draft.tracks[host].kind)
-        .unwrap_or(0);
+    let host_row = angles.shown.unwrap_or_else(|| {
+        inside
+            .tracks
+            .iter()
+            .position(|row| row.id == draft.tracks[host].id && row.kind == draft.tracks[host].kind)
+            .unwrap_or(0)
+    });
+    let mut host = host;
     let mut above = host + 1;
     for (row_index, mut pieces) in rows {
         pieces.iter_mut().for_each(rename);
@@ -456,16 +552,25 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
             segments: pieces,
             ..row.clone()
         };
+        // The inside's main row is an overlay beside the one out here.
+        if track.is_main() {
+            track.flag = TrackFlag::SubVideo;
+        }
         track.segments.sort_by_key(|segment| segment.target.start.0);
         ensure_apart(&track)?;
-        draft.tracks.insert(above, track);
+        if angles.any && track.kind != TrackType::Audio {
+            draft.tracks.insert(host, track);
+            host += 1;
+        } else {
+            draft.tracks.insert(above, track);
+        }
         above += 1;
     }
     Ok(())
 }
 
 /// Where the last clip of `draft` ends.
-fn length_of(draft: &Draft) -> i64 {
+pub(super) fn length_of(draft: &Draft) -> i64 {
     draft
         .tracks
         .iter()
@@ -478,7 +583,8 @@ fn length_of(draft: &Draft) -> i64 {
 /// Store `inside` as the draft the compound material `material_id` plays.
 /// A compound clip that showed the whole inside follows its new length
 /// where its row has room; one cut shorter keeps its cut, ending no later
-/// than the inside does.
+/// than the inside does. An angle of a multi-camera clip whose row is not
+/// in `inside` goes, and the cuts on it show the first angle.
 pub fn set_inside(
     draft: &mut Draft,
     material_id: &MaterialId,
@@ -497,6 +603,7 @@ pub fn set_inside(
     let new = length_of(&inside);
     inside.duration = Micros(new);
     material.draft = Some(Box::new(inside));
+    super::multicam::keep_angles(draft, material_id);
     for track_index in 0..draft.tracks.len() {
         let mut row = draft.tracks[track_index].clone();
         let mut changed = false;
@@ -545,6 +652,21 @@ fn one_material(materials: &Materials, id: &str) -> Option<serde_json::Value> {
     let mut one = materials.clone();
     one.retain(|other| other == id);
     serde_json::to_value(one).ok()
+}
+
+/// Whether the materials `a` and `b` are the same but for their ids.
+pub(super) fn same_material(materials: &Materials, a: &MaterialId, b: &MaterialId) -> bool {
+    let bare = |id: &MaterialId| -> Option<serde_json::Value> {
+        let mut value = one_material(materials, id.as_str())?;
+        let pools = value.as_object_mut()?.values_mut();
+        for item in pools.filter_map(serde_json::Value::as_array_mut).flatten() {
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove("id");
+            }
+        }
+        Some(value)
+    };
+    bare(a) == bare(b)
 }
 
 #[cfg(test)]

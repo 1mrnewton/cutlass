@@ -66,6 +66,14 @@ impl MediaPaths {
         }
     }
 
+    /// Ask the disk again for every file that was not there. Whoever puts
+    /// a file into the project calls this, so a file that was missing is
+    /// found on the next repaint and not seconds later. The files found
+    /// stay remembered.
+    pub fn forget_missing(&mut self) {
+        self.found.retain(|_, found| found.file.is_some());
+    }
+
     /// How many times the disk has been asked where a file is.
     #[must_use]
     pub const fn asked(&self) -> u64 {
@@ -227,6 +235,33 @@ mod tests {
         std::fs::write(project.0.join(STORED), b"a movie").expect("file");
         let back = later + KEPT * 2 + Duration::from_millis(1);
         assert_eq!(paths.find_at(STORED, back), file);
+    }
+
+    /// Link to media copies the file in under the stored name that was
+    /// missing: the clip stayed without pictures for seconds after.
+    #[test]
+    fn a_missing_file_the_app_puts_back_is_found_at_once() {
+        let project = Project::new("back");
+        const OTHER: &str = "Resources/other.mp4";
+        std::fs::write(project.0.join(OTHER), b"another").expect("file");
+        std::fs::remove_file(project.0.join(STORED)).expect("delete");
+        let mut paths = MediaPaths::default();
+        let _ = paths.of(Some(&project.0));
+        let now = Instant::now();
+        assert_eq!(paths.find_at(STORED, now), None);
+        let other = paths.find_at(OTHER, now);
+        assert!(other.is_some());
+        std::fs::write(project.0.join(STORED), b"a movie").expect("file");
+        // Remembered as missing, as on the repaints of a running job.
+        assert_eq!(paths.find_at(STORED, now), None);
+        let asked = paths.asked();
+        paths.forget_missing();
+        let found = paths.find_at(STORED, now);
+        assert_eq!(found, media_file(Some(&project.0), Some(STORED)));
+        assert!(found.is_some());
+        // Only what was missing is asked for again.
+        assert_eq!(paths.find_at(OTHER, now), other);
+        assert_eq!(paths.asked(), asked + 1);
     }
 
     #[test]

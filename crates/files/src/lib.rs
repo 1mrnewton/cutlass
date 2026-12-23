@@ -147,12 +147,16 @@ fn replace_with(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     ));
     let aside = path.with_file_name(aside);
     let written = (|| {
-        let mut options = options();
+        let options = options();
         #[cfg(unix)]
-        if private {
+        let options = {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
+            let mut options = options;
+            if private {
+                options.mode(0o600);
+            }
+            options
+        };
         let mut file = fresh(&aside, &options)?;
         #[cfg(unix)]
         if !private && let Ok(before) = fs::metadata(&path) {
@@ -214,7 +218,9 @@ fn fresh(path: &Path, options: &OpenOptions) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::io::{ErrorKind, Write};
+    #[cfg(unix)]
+    use std::io::ErrorKind;
+    use std::io::Write;
     use std::path::PathBuf;
 
     #[cfg(unix)]

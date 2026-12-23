@@ -127,6 +127,7 @@ struct EditorScreen: View {
                 if Bench.project != nil { await Bench.run(model) }
                 if AIBench.steps != nil { await AIBench.run(model) }
                 if GapsBench.steps != nil { await GapsBench.run(model) }
+                if ExportBench.asked != nil { await ExportBench.run(model) { exporting = true } }
             }
         #endif
     }

@@ -682,6 +682,7 @@ version = "0.9.1"
 dependencies = [
  "cutlass-agent",
  "cutlass-effects",
+ "cutlass-i18n",
  "cutlass-model",
  "cutlass-session",
  "cutlass-settings",

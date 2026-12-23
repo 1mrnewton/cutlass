@@ -84,6 +84,18 @@ English; `apply` clears it from the other languages when it next writes them.
 - Do not use terms (`-brand`), other messages (`{ menu-save }`) or functions in a
   message: a language that lacks the other one could not fall back to English.
 
+### On the phones
+
+Swift and Kotlin get the same words through `ffi`: `languages()` for the list in
+the settings, `setLanguage(setting, systemTags)` at start and when the setting
+changes, `text(id, args)` for one message and `texts(ids)` for a screen's words
+in one call. A count goes in as `TextValue.whole`, so that it picks the plural.
+
+The tool does not read Swift or Kotlin. Declare the ids only they ask for, or the
+start those share, with `keys!` in `crates/ffi/src/language.rs`; without that the
+message counts as unused and `cargo test -p i18n` fails. A misspelled id in
+their code is not found by any test: it shows its own words and is logged.
+
 ### Leave room for longer words
 
 Other languages often need a third more room than English, so no width is made

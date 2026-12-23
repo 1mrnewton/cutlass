@@ -11,13 +11,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use crate::{DownloadError, Downloader, Job, JobId, Priority, Progress, Transport, hash_file};
+use crate::{
+    Checksum, DownloadError, Downloader, Job, JobId, Priority, Progress, Transport, hash_file,
+};
 
 /// How many times one piece is tried before the transfer fails.
 const TRIES: usize = 3;
 
 /// The piece map's first line, so an older or foreign file is not trusted.
 const MAP_MAGIC: &str = "cutlass pieces 1";
+
+/// The address a piece map names once its pieces came from more than one.
+const SEVERAL: &str = "several addresses";
 
 /// The piece map beside `destination`.
 #[must_use]
@@ -28,23 +33,35 @@ pub fn piece_map_path(destination: &Path) -> PathBuf {
 }
 
 /// Which pieces of one file are on disk. It is saved after every piece, so
-/// a crash loses at most the pieces in flight.
+/// a crash loses at most the pieces in flight. The file's checksum, when the
+/// job has one, says the pieces are good for any address of the same file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PieceMap {
     url: String,
     length: u64,
     piece: u64,
     done: Vec<bool>,
+    checksum: Option<Checksum>,
 }
 
 impl PieceMap {
-    fn new(url: &str, length: u64, piece: u64) -> Self {
+    fn new(url: &str, checksum: Option<Checksum>, length: u64, piece: u64) -> Self {
         let count = length.div_ceil(piece).max(1);
         Self {
             url: url.to_owned(),
             length,
             piece,
             done: vec![false; usize::try_from(count).unwrap_or(usize::MAX)],
+            checksum,
+        }
+    }
+
+    /// Whether the pieces are part of the file `job` asks for: they came
+    /// from its address, or belong to a file with its checksum.
+    fn serves(&self, job: &Job) -> bool {
+        match (self.checksum, job.checksum) {
+            (Some(ours), Some(wanted)) => ours == wanted,
+            _ => self.url == job.url,
         }
     }
 
@@ -75,8 +92,11 @@ impl PieceMap {
             .iter()
             .map(|&done| if done { '1' } else { '0' })
             .collect();
+        let checksum = self
+            .checksum
+            .map_or_else(String::new, |checksum| format!("{}\n", checksum.to_hex()));
         format!(
-            "{MAP_MAGIC}\n{}\n{}\n{}\n{marks}\n",
+            "{MAP_MAGIC}\n{}\n{}\n{}\n{marks}\n{checksum}",
             self.url, self.length, self.piece
         )
     }
@@ -101,11 +121,17 @@ impl PieceMap {
                 _ => None,
             })
             .collect::<Option<_>>()?;
+        // Maps written before the checksum was kept end here.
+        let checksum = match lines.next() {
+            Some(line) => Some(Checksum::parse(line).ok()?),
+            None => None,
+        };
         let map = Self {
             url,
             length,
             piece,
             done,
+            checksum,
         };
         (map.done.len() as u64 == length.div_ceil(piece).max(1)).then_some(map)
     }
@@ -230,6 +256,16 @@ impl<T: Transport> Fetcher<T> {
     }
 }
 
+/// How a run of a transfer ended, when it did not fail.
+enum Ended {
+    /// Every byte is in and checked.
+    Finished,
+    Stopped,
+    /// Pieces of several addresses did not make the file the checksum
+    /// names. They are gone, and this address alone may still give it.
+    Mixed,
+}
+
 /// One run of a transfer. `Ok(true)` when every byte is in and checked,
 /// `Ok(false)` when it was stopped.
 fn fetch<T: Transport>(
@@ -239,22 +275,66 @@ fn fetch<T: Transport>(
     connections: usize,
     piece: u64,
 ) -> Result<bool, String> {
+    loop {
+        match attempt(transport, job, shared, connections, piece)? {
+            Ended::Finished => return Ok(true),
+            Ended::Stopped => return Ok(false),
+            // Nothing is left to mix with, so this happens once.
+            Ended::Mixed => {}
+        }
+    }
+}
+
+/// Take up the pieces on disk, or start afresh, and fetch what is missing.
+fn attempt<T: Transport>(
+    transport: &T,
+    job: &Job,
+    shared: &Shared,
+    connections: usize,
+    piece: u64,
+) -> Result<Ended, String> {
     let map_path = piece_map_path(&job.destination);
     let saved = fs::read_to_string(&map_path)
         .ok()
         .and_then(|text| PieceMap::parse(&text))
-        .filter(|map| map.url == job.url)
+        .filter(|map| map.serves(job))
         .filter(|map| fs::metadata(&job.destination).is_ok_and(|meta| meta.len() == map.length));
     let map = match saved {
-        Some(map) => map,
-        None => {
+        Some(mut map) if map.url == job.url => {
+            map.checksum = job.checksum;
+            map
+        }
+        // Pieces of the same file from another address, or none.
+        other => {
             let head = transport.head(&job.url)?;
-            match head {
-                crate::Head {
-                    length: Some(length),
-                    ranges: true,
-                } => {
-                    let map = PieceMap::new(&job.url, length, piece);
+            match (head, other) {
+                (
+                    crate::Head {
+                        length: Some(length),
+                        ranges: true,
+                    },
+                    Some(mut map),
+                ) if map.length == length && map.bytes_done() > 0 => {
+                    SEVERAL.clone_into(&mut map.url);
+                    map
+                }
+                (
+                    crate::Head {
+                        length: Some(length),
+                        ranges: true,
+                    },
+                    _,
+                ) => {
+                    // Stopped after the last piece, before the caller took
+                    // the file: it is whole and has no map any more.
+                    if job.checksum.is_some()
+                        && fs::metadata(&job.destination).is_ok_and(|meta| meta.len() == length)
+                        && check(job).is_ok()
+                    {
+                        shared.written.store(length, Ordering::SeqCst);
+                        return Ok(Ended::Finished);
+                    }
+                    let map = PieceMap::new(&job.url, job.checksum, length, piece);
                     if let Some(parent) = job.destination.parent() {
                         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
                     }
@@ -264,7 +344,14 @@ fn fetch<T: Transport>(
                     map.save(&map_path)?;
                     map
                 }
-                _ => return whole(transport, job, shared),
+                _ => {
+                    let finished = whole(transport, job, shared)?;
+                    return Ok(if finished {
+                        Ended::Finished
+                    } else {
+                        Ended::Stopped
+                    });
+                }
             }
         }
     };
@@ -286,20 +373,21 @@ fn fetch<T: Transport>(
         }
     });
     if shared.stop.load(Ordering::SeqCst) {
-        return Ok(false);
+        return Ok(Ended::Stopped);
     }
-    let done = map
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .missing()
-        .is_empty();
-    if !done {
+    let map = map.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if !map.missing().is_empty() {
         return Err(format!("{}: pieces are still missing", job.url));
     }
     drop(file);
-    check(job)?;
-    let _ = fs::remove_file(&map_path);
-    Ok(true)
+    match check(job) {
+        Ok(()) => {
+            let _ = fs::remove_file(&map_path);
+            Ok(Ended::Finished)
+        }
+        Err(_) if map.url == SEVERAL && !job.destination.exists() => Ok(Ended::Mixed),
+        Err(message) => Err(message),
+    }
 }
 
 /// One connection: take a missing piece, fetch it, write it, mark it.
@@ -503,11 +591,11 @@ impl<T: Transport> Drop for Fetcher<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::PieceMap;
+    use super::{Checksum, PieceMap};
 
     #[test]
     fn a_piece_map_reads_back_and_refuses_a_wrong_count() {
-        let mut map = PieceMap::new("http://host/file", 2500, 1000);
+        let mut map = PieceMap::new("http://host/file", None, 2500, 1000);
         assert_eq!(map.done.len(), 3);
         map.done[1] = true;
         assert_eq!(map.span(2), (2000, 2500));
@@ -517,5 +605,10 @@ mod tests {
         let short = map.text().replace("010", "01");
         assert_eq!(PieceMap::parse(&short), None);
         assert_eq!(PieceMap::parse("something else\n"), None);
+
+        map.checksum = Some(Checksum::of(b"file"));
+        assert_eq!(PieceMap::parse(&map.text()), Some(map.clone()));
+        let torn = map.text().replace(&Checksum::of(b"file").to_hex(), "12ab");
+        assert_eq!(PieceMap::parse(&torn), None);
     }
 }

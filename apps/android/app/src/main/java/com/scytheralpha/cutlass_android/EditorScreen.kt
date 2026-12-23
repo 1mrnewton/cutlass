@@ -1154,18 +1154,28 @@ internal suspend fun copyPicked(context: Context, uri: Uri): Result<File> {
 }
 
 private fun copyOut(context: Context, uri: Uri, folder: File): File {
-    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+    val called = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-        ?.replace('/', '_')
-        // No name: keep the kind's extension, so Rust knows what it reads.
-        ?: ("picked" + (context.contentResolver.getType(uri)
+    val name = pickedName(called) {
+        context.contentResolver.getType(uri)
             ?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
-            ?.let { ".$it" } ?: ""))
+    }
     val file = File(folder.apply { mkdirs() }, name)
     val input = context.contentResolver.openInputStream(uri)
         ?: throw IllegalStateException("The item could not be read")
     input.use { source -> file.outputStream().use { pour(source, it) } }
     return file
+}
+
+/**
+ * The file name for a picked item its provider calls `name`. With no name,
+ * or one without an extension, as a file in the cloud may have, it gets the
+ * `extension` of the item's type: Rust tells a sticker's kind by it.
+ */
+internal fun pickedName(name: String?, extension: () -> String?): String {
+    val own = name?.replace('/', '_')?.ifBlank { null } ?: "picked"
+    if (File(own).extension.isNotEmpty()) return own
+    return extension()?.let { "${own.trimEnd('.')}.$it" } ?: own
 }
 
 /** The [EditorModel.jobRunning] of picked files still being copied in. */

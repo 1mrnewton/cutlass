@@ -1369,6 +1369,33 @@ fn a_cut_changed_since_keeps_all_the_cuts_and_is_named() {
 }
 
 #[test]
+fn a_clip_made_of_clips_is_not_replaced_and_says_what_is() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let file = temp.path.join("other.wav");
+    refused(
+        &mut desktop,
+        "a multi-camera clip has no file of its own; open it, right-click a camera's clip and choose Replace clip",
+        |desktop| desktop.start_replace(&file),
+    );
+    assert!(desktop.job().is_none());
+    // Inside it a camera's clip has one.
+    desktop.open_compound().unwrap();
+    desktop.select(Some("close".into()));
+    desktop.ensure_replaceable().unwrap();
+    desktop.close_compound().unwrap();
+    desktop.select(Some("other".into()));
+    desktop.ensure_replaceable().unwrap();
+    desktop.create_compound().unwrap();
+    assert!(desktop.compound_selected());
+    refused(
+        &mut desktop,
+        "a compound clip has no file of its own; open it, right-click a clip in it and choose Replace clip",
+        |desktop| desktop.start_replace(&file),
+    );
+}
+
+#[test]
 fn a_new_clip_is_not_heard_from_a_camera_whose_file_has_no_sound() {
     let temp = Temp::new();
     cameras(&temp.path);

@@ -779,6 +779,21 @@ mod tests {
     }
 
     #[test]
+    fn replace_clip_on_a_multi_camera_clip_says_what_to_do_and_asks_for_no_file() {
+        let temp = Temp::new();
+        let mut harness = window(made(&temp), Vec2::new(1280.0, 900.0));
+        menu(&mut harness);
+        row(&mut harness, "Replace clip");
+        let (shell, view) = harness.state();
+        assert_eq!(
+            shell.notice(),
+            "a multi-camera clip has no file of its own; open it, right-click a camera's clip and choose Replace clip"
+        );
+        assert!(!view.wants_replace, "a dialog opens");
+        keep(&mut harness, "multicam-replace");
+    }
+
+    #[test]
     fn a_cut_is_taken_out_from_the_menu_and_the_panel() {
         let temp = Temp::new();
         let mut desktop = made(&temp);

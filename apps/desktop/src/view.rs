@@ -8402,10 +8402,9 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             "flip" => shell.toggle_mirror(),
             "deactivate" => shell.toggle_active(),
             "open-file" => shell.reveal_selected_file(),
-            "replace" => {
+            "replace" => shell.ensure_replaceable().map(|()| {
                 view.wants_replace = true;
-                Ok(())
-            }
+            }),
             "compound" => shell.create_compound(),
             "render-preview" => shell.render_selected(false),
             "render-full" => shell.render_selected(true),

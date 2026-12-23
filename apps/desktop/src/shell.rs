@@ -2687,6 +2687,7 @@ impl Shell {
         let project = self.path.clone().ok_or(ShellError::NoProject)?;
         let segment_id = self.selected().cloned().ok_or(ShellError::NoProject)?;
         self.refuse_locked(&segment_id)?;
+        self.ensure_replaceable()?;
         self.refuse_busy()?;
         let source = path.to_path_buf();
         let name = source

@@ -71,6 +71,32 @@ impl Shell {
         self.selected_compound().is_some()
     }
 
+    /// Refuse to replace the file of the selected clip when it plays none:
+    /// a clip made of other clips. Say what to do instead. Asked before a
+    /// file is chosen, as no file will do.
+    pub fn ensure_replaceable(&self) -> Result<(), ShellError> {
+        let made_of = self.draft().zip(self.selected()).and_then(|(draft, id)| {
+            let (segment, _) = locate(draft, id)?;
+            match draft.materials.get(segment.material_id.as_str())? {
+                MaterialRef::Draft(material) => Some(material),
+                _ => None,
+            }
+        });
+        let words = match made_of {
+            None => return Ok(()),
+            Some(material) if material.template => {
+                "a template clip has no file of its own to replace"
+            }
+            Some(material) if material.multicam.is_some() => {
+                "a multi-camera clip has no file of its own; open it, right-click a camera's clip and choose Replace clip"
+            }
+            Some(_) => {
+                "a compound clip has no file of its own; open it, right-click a clip in it and choose Replace clip"
+            }
+        };
+        Err(ShellError::Unavailable(words.to_owned()))
+    }
+
     /// The titles inside the selected compound clip, which its Text tab
     /// shows; empty for any other clip.
     #[must_use]

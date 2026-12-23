@@ -372,7 +372,7 @@ impl<R: Read + Seek> MatroskaDemux<R> {
         duration_ticks(&self.info, self.clock)
     }
 
-    fn track_index(&self, number: u64) -> Option<usize> {
+    pub(crate) fn track_index(&self, number: u64) -> Option<usize> {
         self.tracks.iter().position(|track| track.number == number)
     }
 

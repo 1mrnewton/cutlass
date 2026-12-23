@@ -74,9 +74,12 @@ impl<R: Read + Seek> MatroskaDemux<R> {
             };
             self.source.seek(end)?;
             blocks += 1;
+            // Only the file's own tracks: blocks that each name another one
+            // would make every look through `found` longer than the last.
             match found.iter_mut().find(|(number, _)| *number == track) {
                 Some(entry) => entry.1 = padding,
-                None => found.push((track, padding)),
+                None if self.track_index(track).is_some() => found.push((track, padding)),
+                None => {}
             }
         }
         // Too many blocks after the last cue point to be sure which is last.
@@ -111,5 +114,62 @@ impl<R: Read + Seek> MatroskaDemux<R> {
         }
         let track = track.ok_or(crate::error::Error::malformed("BlockGroup has no Block"))?;
         Ok((track, padding))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    fn element(id: u32, data: &[u8]) -> Vec<u8> {
+        let mut out = id.to_be_bytes()[4 - ebml::id_width(id)..].to_vec();
+        out.push(0x40 | u8::try_from(data.len() >> 8).unwrap());
+        out.push(u8::try_from(data.len() & 0xFF).unwrap());
+        out.extend_from_slice(data);
+        out
+    }
+
+    #[test]
+    fn blocks_of_tracks_the_file_does_not_have_are_not_kept() {
+        let track = [
+            element(ids::TRACK_NUMBER, &[1]),
+            element(ids::TRACK_UID, &[1]),
+            element(ids::TRACK_TYPE, &[2]),
+            element(ids::CODEC_ID, b"A_MPEG/L3"),
+        ]
+        .concat();
+        let tracks = element(ids::TRACKS, &element(ids::TRACK_ENTRY, &track));
+        let cues = |cluster: usize| {
+            let position = [u8::try_from(cluster).unwrap()];
+            let positions = [
+                element(ids::CUE_TRACK, &[1]),
+                element(ids::CUE_CLUSTER_POSITION, &position),
+            ]
+            .concat();
+            let point = [
+                element(ids::CUE_TIME, &[0]),
+                element(ids::CUE_TRACK_POSITIONS, &positions),
+            ]
+            .concat();
+            element(ids::CUES, &element(ids::CUE_POINT, &point))
+        };
+        let mut blocks = element(ids::TIMESTAMP, &[0]);
+        for number in 1..=100 {
+            let group = [
+                element(ids::BLOCK, &[0x80 | number, 0, 0, 0, 7]),
+                element(ids::DISCARD_PADDING, &[number]),
+            ]
+            .concat();
+            blocks.extend(element(ids::BLOCK_GROUP, &group));
+        }
+        let at = tracks.len() + cues(0).len();
+        let segment = [tracks, cues(at), element(ids::CLUSTER, &blocks)].concat();
+        let header = element(ids::EBML, &element(ids::DOC_TYPE, b"matroska"));
+        let bytes = [header, element(ids::SEGMENT, &segment)].concat();
+        let length = bytes.len() as u64;
+        let mut demux = MatroskaDemux::open(Cursor::new(bytes), length).unwrap();
+        assert_eq!(demux.end_padding(), [(1, 1)]);
     }
 }

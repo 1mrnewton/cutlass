@@ -1,6 +1,8 @@
 //! The animation file: its size, frame rate, in and out points, layers and
 //! precompositions.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use crate::LottieError;
@@ -127,7 +129,8 @@ impl Animation {
         }
         let mut limits = Limits::default();
         // Precompositions first, so a layer can find its comp by id.
-        let mut ids: Vec<String> = Vec::new();
+        // The first of two with one id is the one a layer means.
+        let mut ids: HashMap<&str, usize> = HashMap::new();
         let mut raw: Vec<&Value> = Vec::new();
         if let Some(Value::Array(assets)) = object.get("assets") {
             for asset in assets {
@@ -136,7 +139,7 @@ impl Animation {
                 else {
                     continue;
                 };
-                ids.push(id.to_owned());
+                ids.entry(id).or_insert(raw.len());
                 raw.push(layers);
             }
         }
@@ -239,7 +242,7 @@ fn objects(bytes: &[u8]) -> Result<(), LottieError> {
 
 fn parse_layers(
     value: &Value,
-    comp_ids: &[String],
+    comp_ids: &HashMap<&str, usize>,
     limits: &mut Limits,
 ) -> Result<Vec<Layer>, LottieError> {
     let Value::Array(list) = value else {
@@ -256,7 +259,7 @@ fn parse_layers(
                 let comp = object
                     .get("refId")
                     .and_then(Value::as_str)
-                    .and_then(|id| comp_ids.iter().position(|known| known == id));
+                    .and_then(|id| comp_ids.get(id).copied());
                 match comp {
                     Some(comp) => LayerKind::Precomp {
                         comp,

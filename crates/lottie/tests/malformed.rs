@@ -407,6 +407,29 @@ fn the_gpu_is_told_how_large_the_canvases_of_groups_are() {
 }
 
 #[test]
+fn a_composition_is_found_among_many_at_once() {
+    // 4,000 layers that each name the last of 200,000 compositions.
+    let mut assets: Vec<String> = (0..200_000)
+        .map(|index| format!(r#"{{"id":"composition-{index}","layers":[]}}"#))
+        .collect();
+    // The first of two with one id is the one named.
+    assets.push(format!(
+        r#"{{"id":"last","layers":[{{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{COVER},{RED}]}}]}}"#
+    ));
+    assets.push(r#"{"id":"last","layers":[]}"#.to_owned());
+    let layer = r#"{"ty":0,"refId":"last","ip":0,"op":30,"ks":{}}"#;
+    let text = format!(
+        r#"{{"w":64,"h":64,"fr":30,"ip":0,"op":30,"assets":[{}],"layers":[{}]}}"#,
+        assets.join(","),
+        vec![layer; 4_000].join(",")
+    );
+    let started = std::time::Instant::now();
+    let scene = frame(&text).expect("scene");
+    assert_eq!(scene.items.len(), 4_000);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
 fn a_parent_loop_draws_without_hanging() {
     let text = header(
         r#"[{"ty":4,"ind":1,"parent":2,"ip":0,"op":30,"ks":{"p":{"k":[1,0]}},

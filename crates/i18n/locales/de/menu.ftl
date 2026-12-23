@@ -197,10 +197,10 @@ menu-edit-effects = Effekte bearbeiten
 menu-range = Bereich
 
 # en: 0ef2cdc1
-menu-range-in = In-Punkt setzen
+menu-range-in = In-Punkt auf Clipanfang
 
 # en: b15406c2
-menu-range-out = Out-Punkt setzen
+menu-range-out = Out-Punkt auf Clipende
 
 # en: 9307013e
 menu-render = Rendern

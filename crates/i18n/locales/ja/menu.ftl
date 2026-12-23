@@ -197,10 +197,10 @@ menu-edit-effects = エフェクトを編集
 menu-range = 範囲
 
 # en: 0ef2cdc1
-menu-range-in = イン点を設定
+menu-range-in = クリップの先頭をイン点に設定
 
 # en: b15406c2
-menu-range-out = アウト点を設定
+menu-range-out = クリップの末尾をアウト点に設定
 
 # en: 9307013e
 menu-render = レンダリング

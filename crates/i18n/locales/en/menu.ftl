@@ -144,9 +144,11 @@ menu-send-to-back = Send to back
 menu-edit-effects = Edit effects
 # Opens a submenu that sets the marked range. A noun: a stretch of the timeline.
 menu-range = Range
-# Under Range. Puts its start where the picked clips start.
+# Under Range. Puts its start where the picked clips start. Unlike
+# action-mark-in, which puts it at the playhead.
 menu-range-in = Set in
-# Under Range. Puts its end where the picked clips end.
+# Under Range. Puts its end where the picked clips end. Unlike
+# action-mark-out, which puts it at the playhead.
 menu-range-out = Set out
 # Opens a submenu that works out the clip's finished frames ahead of time; a plain row on some clips.
 menu-render = Render

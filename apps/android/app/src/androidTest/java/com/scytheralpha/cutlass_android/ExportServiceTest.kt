@@ -47,4 +47,39 @@ class ExportServiceTest {
         waitFor("the service is gone") { !foreground() }
         assertFalse(foreground())
     }
+
+    @Test
+    fun a_start_android_refuses_is_answered_not_thrown() {
+        // What Android 12 and later do when the app is not in front.
+        val held = ExportService.begin(
+            context,
+            "Test",
+            start = { _, _ -> throw IllegalStateException("startForegroundService() not allowed") },
+        ) {}
+        assertFalse("the refusal is told", held)
+        ExportService.progress(context, 0.5)
+        ExportService.end(context)
+        waitFor("no service is left") { !foreground() }
+    }
+
+    @Test
+    fun an_export_that_ends_before_the_service_started_does_not_end_the_app() {
+        // On the main thread, so the service's own start cannot run between
+        // the two: the end arrives while the start is still on its way.
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            ExportService.begin(context, "Test") {}
+            ExportService.end(context)
+        }
+        // Android posts "did not then call Service.startForeground()" to an
+        // app whose service was stopped first, which ends this process and
+        // the test with it.
+        Thread.sleep(3_000)
+        assertFalse("the service is gone", foreground())
+
+        // And the next export holds the app as before.
+        ExportService.begin(context, "Test") {}
+        waitFor("the service runs in the foreground") { foreground() }
+        ExportService.end(context)
+        waitFor("the service is gone") { !foreground() }
+    }
 }

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -49,6 +50,14 @@ class ExportService : Service() {
             }
             ServiceCompat.startForeground(this, NOTIFICATION, notification(this, share), type)
         }
+        asked = false
+        // The export ended before this start arrived. Android ends an app
+        // whose service is stopped between the ask and the call above, so
+        // the stop waited for it.
+        if (!running) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 
@@ -62,18 +71,50 @@ class ExportService : Service() {
         private const val NOTIFICATION = 1
         internal const val STOP = "com.scytheralpha.cutlass_android.STOP_EXPORT"
 
+        private const val TAG = "cutlass-export"
+
         @Volatile private var running = false
+
+        /** The service was asked for and its start has not arrived yet. */
+        @Volatile private var asked = false
         @Volatile private var share = 0.0
         @Volatile private var title = ""
         @Volatile private var onStop: (() -> Unit)? = null
 
-        /** Start holding the app up for an export of `name`. `stop` ends it early. */
-        fun begin(context: Context, name: String, stop: () -> Unit) {
+        /**
+         * Start holding the app up for an export of `name`. `stop` ends it
+         * early. Call it while the app is in front, at the tap that starts
+         * the export: Android 12 and later refuse the service to an app
+         * that is not.
+         *
+         * False when Android refused: the export then runs without the
+         * service and its notification, as it would before the refusal was
+         * an error to the app. `start` is the system's call; a test passes
+         * one that refuses.
+         */
+        fun begin(
+            context: Context,
+            name: String,
+            start: (Context, Intent) -> Unit = ContextCompat::startForegroundService,
+            stop: () -> Unit,
+        ): Boolean {
             title = name
             share = 0.0
             onStop = stop
             running = true
-            ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java))
+            asked = true
+            return try {
+                start(context, Intent(context, ExportService::class.java))
+                true
+            } catch (refused: RuntimeException) {
+                // ForegroundServiceStartNotAllowedException (the app is not
+                // in front) or a SecurityException: neither may end the app.
+                Log.w(TAG, "the export runs without its foreground service: $refused")
+                asked = false
+                running = false
+                onStop = null
+                false
+            }
         }
 
         /** Show `fraction` of the movie written. */
@@ -90,7 +131,8 @@ class ExportService : Service() {
         fun end(context: Context) {
             onStop = null
             running = false
-            context.stopService(Intent(context, ExportService::class.java))
+            // A service still on its way in stops itself once it has started.
+            if (!asked) context.stopService(Intent(context, ExportService::class.java))
         }
 
         private fun channel(context: Context) {

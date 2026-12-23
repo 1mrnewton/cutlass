@@ -32,7 +32,7 @@ use crate::config::{
     output_size, validate,
 };
 use crate::scale::{rgba_len, scale_rgba};
-use crate::sidecars::{file_name, sidecar_text, write_sidecar};
+use crate::sidecars::{file_name, sidecar_text_from, write_sidecar};
 use crate::tags::{tag_encoder, track_color};
 
 const MAX_SAMPLES_PER_FRAME: u32 = 480_000;
@@ -763,7 +763,18 @@ fn prepare_sidecar(
     let Some(sidecar) = &request.sidecar else {
         return Ok(None);
     };
-    let body = sidecar_text(draft, &request.range, sidecar.kind)?;
+    // The movie's clock starts at the first frame in the range.
+    let end = request
+        .range
+        .start
+        .0
+        .saturating_add(request.range.duration.0);
+    let origin = first_index(request.frame_rate, request.range.start.0, end)
+        .ok()
+        .flatten()
+        .and_then(|first| request.frame_rate.frame_start(first))
+        .unwrap_or(request.range.start);
+    let body = sidecar_text_from(draft, &request.range, origin, sidecar.kind)?;
     let _ = file_name(sidecar.kind, &sidecar.name)?;
     match destination {
         Some(dir) if dir.is_dir() => Ok(Some(body)),
@@ -3717,6 +3728,67 @@ mod tests {
             ExportError::Audio(cutlass_eval::AudioError::NotReady)
         );
         assert_eq!(missing, before_missing);
+    }
+
+    #[test]
+    fn a_range_past_the_start_writes_caption_times_that_start_with_its_picture() {
+        let mut draft = color_draft(240, 135, 4_000_000);
+        let mut text = MaterialText::new("words");
+        text.content = "Later".to_owned();
+        draft.materials.texts.push(text);
+        draft.tracks[0].segments.push(Segment::new(
+            "caption",
+            "words",
+            TimeRange::new(2_500_000, 500_000),
+        ));
+        let dir = std::env::temp_dir().join(format!(
+            "cutlass-export-ranged-captions-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        // In a sliver after frame 60 starts: the first frame drawn is 61.
+        let mut request = gif_request(TimeRange::new(2_000_010, 1_000_000));
+        request.sidecar = Some(SidecarRequest {
+            kind: SidecarKind::Srt,
+            name: "cut".to_owned(),
+        });
+        let mut mux = MuxDraft::new(
+            ContainerId::Isobmff,
+            MuxMode::Progressive,
+            IndexPlace::End,
+            Limits::standard(),
+        );
+        let mut device = SoftwareDevice::new();
+        let factory = factory();
+        let result = export(
+            ExportRun {
+                draft: &draft,
+                device: &mut device,
+                request: &request,
+                factory: &factory,
+                readers: readers(),
+                mux: &mut mux,
+                destination: Some(&dir),
+                root: None,
+                fonts: &cutlass_eval::NoFonts,
+                renderer: None,
+                progress: None,
+            },
+            |_, _, _, _| Ok(ClipPcm::Missing),
+        )
+        .expect("ranged export with captions");
+        assert_eq!(result.frames[0].time, Micros(2_033_334));
+        let first = result.finished.packets()[0]
+            .timestamp()
+            .presentation()
+            .unwrap();
+        assert_eq!(first, 0, "the picture starts with the file");
+        // The caption shows 466 ms after that first frame, for half a
+        // second: its times are the file's, not the timeline's 2.5 s.
+        let body = std::fs::read_to_string(result.sidecar.expect("path")).expect("read");
+        assert_eq!(body, "1\n00:00:00,466 --> 00:00:00,966\nLater\n\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

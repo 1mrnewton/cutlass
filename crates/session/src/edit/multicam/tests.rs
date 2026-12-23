@@ -2228,3 +2228,50 @@ fn a_camera_told_to_be_silent_is_not_heard_and_telling_is_no_step() {
     assert!(two.is_none_or(|video| video.no_sound));
     bench.apply(sound(Some("a"), false));
 }
+
+#[test]
+fn a_cut_changed_since_it_was_made_is_found_from_either_side() {
+    let changed = |bench: &Bench, id: &str| {
+        let found = changed_cut(bench.draft(), &id.into());
+        found.map(|id| id.to_string())
+    };
+    let list = || cut_list("cam", vec![cut(4 * S, "b"), cut(8 * S, "a")], false);
+    let mut bench = filmed();
+    assert_eq!(changed(&bench, "cam"), None);
+    bench.given(list());
+    for id in ["cam", "cam-cut-1", "cam-cut-2", "shot", "gone"] {
+        assert_eq!(changed(&bench, id), None, "{id}");
+    }
+    let changes = [
+        Request::SetVolume {
+            segment_id: "cam-cut-2".into(),
+            volume: 0.5,
+        },
+        Request::SetConstantSpeed {
+            segment_id: "cam-cut-2".into(),
+            speed: 2.0,
+        },
+        Request::SetReverse {
+            segment_id: "cam-cut-2".into(),
+            reverse: true,
+            path: String::new(),
+        },
+    ];
+    for change in changes {
+        let mut bench = filmed();
+        bench.given(list());
+        bench.given(change.clone());
+        // The two before it are one clip still, and it starts the third.
+        for id in ["cam", "cam-cut-1", "cam-cut-2"] {
+            let found = changed(&bench, id);
+            assert_eq!(found.as_deref(), Some("cam-cut-2"), "{id} {change:?}");
+        }
+    }
+    // One whose end was cut away does not meet the next in the footage.
+    let mut bench = filmed();
+    bench.given(list());
+    bench.given(Request::Remove {
+        segment_id: "cam-cut-1".into(),
+    });
+    assert_eq!(changed(&bench, "cam"), None);
+}

@@ -1338,6 +1338,37 @@ fn cameras_all_at_volume_0_are_said_to_be_silent_and_can_be_turned_up() {
 }
 
 #[test]
+fn a_cut_changed_since_keeps_all_the_cuts_and_is_named() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let (left, right) = cut_at(&mut desktop, 10);
+    desktop
+        .apply(Request::SetVolume {
+            segment_id: right.clone(),
+            volume: 0.5,
+        })
+        .unwrap();
+    let words = "the clips on the two sides of the cut at 10.0 s differ in speed, volume or look; make them the same first";
+    for id in [&left, &right] {
+        desktop.select(Some(id.clone()));
+        refused(&mut desktop, words, Shell::remove_cuts);
+    }
+    desktop
+        .apply(Request::SetVolume {
+            segment_id: right,
+            volume: 1.0,
+        })
+        .unwrap();
+    desktop.select(Some(left));
+    one_step(&mut desktop, |desktop| desktop.remove_cuts().unwrap());
+    refused(
+        &mut desktop,
+        "this clip has no cuts to take out",
+        Shell::remove_cuts,
+    );
+}
+
+#[test]
 fn a_new_clip_is_not_heard_from_a_camera_whose_file_has_no_sound() {
     let temp = Temp::new();
     cameras(&temp.path);

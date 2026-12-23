@@ -929,10 +929,18 @@ impl Shell {
     }
 
     /// Take out every cut that was made in the picked cut's clip, which
-    /// shows the picked cut's angle all through. One undo step.
+    /// shows the picked cut's angle all through. One undo step. All of them
+    /// or none: one that was changed since is named by its time.
     pub fn remove_cuts(&mut self) -> Result<(), ShellError> {
         let view = self.picked_multicam()?;
         let draft = self.session_draft()?;
+        let changed = cutlass_session::changed_cut(draft, &view.segment_id);
+        if let Some((cut, _)) = changed.and_then(|id| locate(draft, &id)) {
+            return Err(ShellError::Unavailable(format!(
+                "the clips on the two sides of the cut at {} differ in speed, volume or look; make them the same first",
+                seconds(cut.target.start)
+            )));
+        }
         let run = cutlass_session::cut_run(draft, &view.segment_id);
         let first = run.first().filter(|_| run.len() > 1);
         let Some((first, _)) = first.and_then(|id| locate(draft, id)) else {

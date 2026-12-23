@@ -1257,6 +1257,44 @@ pub fn cut_run(draft: &Draft, segment_id: &SegmentId) -> Vec<SegmentId> {
         .collect()
 }
 
+/// The nearest cut beside those of [`cut_run`] that was made in the same
+/// clip and changed since, so the clip cannot be one again: the later of its
+/// two clips, which starts at the cut. `None` when nothing is in the way.
+#[must_use]
+pub fn changed_cut(draft: &Draft, segment_id: &SegmentId) -> Option<SegmentId> {
+    let (track_index, segment_index) = locate(draft, segment_id).ok()?;
+    cameras(draft, &draft.tracks[track_index].segments[segment_index]).ok()?;
+    let mut row: Vec<&Segment> = draft.tracks[track_index].segments.iter().collect();
+    row.sort_by_key(|segment| segment.target.start.0);
+    let place = row.iter().position(|segment| &segment.id == segment_id)?;
+    let (mut first, mut last) = (place, place);
+    while last + 1 < row.len() && plays_on(draft, row[last], row[last + 1]) {
+        last += 1;
+    }
+    while first > 0 && plays_on(draft, row[first - 1], row[first]) {
+        first -= 1;
+    }
+    let after = (last + 1 < row.len()).then(|| (row[last], row[last + 1]));
+    let before = (first > 0).then(|| (row[first - 1], row[first]));
+    let mut beside = after.into_iter().chain(before);
+    beside
+        .find(|(left, right)| cut_from_one(left, right))
+        .map(|(_, right)| right.id.clone())
+}
+
+/// Whether `right` was cut off the end of `left`, whatever was done to
+/// either since: they touch, and play the same media up to and from one
+/// moment, in the order they are in or, turned round, the other.
+fn cut_from_one(left: &Segment, right: &Segment) -> bool {
+    let (Some(a), Some(b)) = (&left.source_range, &right.source_range) else {
+        return false;
+    };
+    let meet = |from: &TimeRange, to: &TimeRange| (to.start.0 - end(from)).abs() <= 1;
+    left.material_id == right.material_id
+        && end(&left.target) == right.target.start.0
+        && (meet(a, b) || meet(b, a))
+}
+
 /// Take the cut between the clips `left_id` and `right_id` out.
 pub fn join_two(
     draft: &mut Draft,

@@ -80,7 +80,7 @@ pub use lock::{LOCK_BLUR, MAX_FIT_ZOOM, unlocked};
 pub use move_segment::move_segment;
 pub use multicam::{
     AngleClip, AngleCut, MAX_ANGLE_CUTS, MAX_ANGLE_NAME, MAX_ANGLES, MulticamError, NewAngle,
-    cut_run,
+    changed_cut, cut_run,
 };
 pub use place::place;
 pub(crate) use place::{may_run_short, short_source};

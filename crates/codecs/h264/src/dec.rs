@@ -2354,18 +2354,33 @@ fn fill_frame_num_gap<S: Sample>(
     let mut repeated = None;
     if lost {
         repeated = latest_short(dpb, sps, state.prev_frame_num).cloned();
-        // As FFmpeg does, only the last `max_num_ref_frames` missing
-        // frames are made: the earlier ones would slide out unused.
-        let missing = frame_num.wrapping_add(max_fn).wrapping_sub(unused) % max_fn;
-        let keep = u32::from(sps.max_num_ref_frames);
-        if missing > keep {
-            let first = frame_num.wrapping_add(max_fn).wrapping_sub(keep) % max_fn;
-            let before = first.wrapping_add(max_fn).wrapping_sub(1) % max_fn;
-            if before < state.prev_frame_num {
-                state.prev_frame_num_offset = state.prev_frame_num_offset.wrapping_add(max_fn);
+    }
+    // As FFmpeg does, only the last `max_num_ref_frames` missing frames
+    // are made: the earlier ones would slide out unused. A gap can be
+    // 65,535 frames long and take nine bytes to ask for.
+    let missing = frame_num.wrapping_add(max_fn).wrapping_sub(unused) % max_fn;
+    let keep = if lost {
+        u32::from(sps.max_num_ref_frames)
+    } else {
+        u32::from(sps.max_num_ref_frames).clamp(1, 16)
+    };
+    if missing > keep {
+        let first = frame_num.wrapping_add(max_fn).wrapping_sub(keep) % max_fn;
+        let before = first.wrapping_add(max_fn).wrapping_sub(1) % max_fn;
+        if before < state.prev_frame_num {
+            state.prev_frame_num_offset = state.prev_frame_num_offset.wrapping_add(max_fn);
+        }
+        state.prev_frame_num = before;
+        unused = first;
+        if !lost {
+            // Those earlier ones would have slid every short-term
+            // reference out on their way.
+            let size = (sps.width as usize, sps.height as usize);
+            for frame in dpb.iter_mut() {
+                if !frame.long_term && (frame.w, frame.h) == size {
+                    frame.referenced = false;
+                }
             }
-            state.prev_frame_num = before;
-            unused = first;
         }
     }
     let mut steps = 0u32;
@@ -6133,6 +6148,87 @@ mod tests {
             .collect();
         assert_eq!(live, vec![(7, 3), (8, 5)]);
         assert_eq!(poc.prev_frame_num, 8);
+    }
+
+    /// An allowed gap used to make every missing frame, up to 65,535 for a
+    /// picture of nine bytes. What is left must be what making them one at
+    /// a time leaves, whatever the counts, wraps and long-term references.
+    #[test]
+    fn a_long_allowed_gap_makes_only_the_frames_it_keeps() {
+        let mut sps = type1_sps(&[2, 4], 0, 1);
+        sps.gaps_allowed = true;
+        let run = |sps: &super::Sps, long: usize, from: u32, to: u32, stepwise: bool| {
+            let max_fn = 1u32 << sps.log2_max_frame_num;
+            let mut dpb: Vec<_> = (0..u32::from(sps.max_num_ref_frames))
+                .map(|back| {
+                    let mut frame = held(from.wrapping_add(max_fn).wrapping_sub(back) % max_fn);
+                    frame.max_fn = max_fn;
+                    frame
+                })
+                .collect();
+            for (index, frame) in dpb.iter_mut().take(long).enumerate() {
+                frame.long_term = true;
+                frame.long_idx = index as i32;
+            }
+            let mut state = super::Poc::new();
+            state.have_ref = true;
+            state.prev_frame_num = from;
+            if stepwise {
+                // Each call reaches one frame further, so it makes one.
+                let mut next = (from + 1) % max_fn;
+                while next != to {
+                    next = (next + 1) % max_fn;
+                    super::fill_frame_num_gap(sps, &mut state, &mut dpb, next).unwrap();
+                }
+            } else {
+                super::fill_frame_num_gap(sps, &mut state, &mut dpb, to).unwrap();
+            }
+            let mut left: Vec<_> = dpb
+                .iter()
+                .filter(|frame| frame.referenced)
+                .map(|frame| {
+                    (
+                        frame.frame_num,
+                        frame.long_term,
+                        frame.nonexisting,
+                        frame.poc,
+                    )
+                })
+                .collect();
+            left.sort_unstable();
+            (left, state.prev_frame_num, state.prev_frame_num_offset)
+        };
+        for poc_type in [0, 1, 2] {
+            sps.poc_type = poc_type;
+            for (log2, refs, long, from, to) in [
+                (4, 2, 0, 1, 9),
+                (4, 2, 0, 12, 5),
+                (4, 1, 0, 3, 2),
+                (4, 16, 0, 3, 2),
+                (6, 4, 2, 60, 59),
+                (6, 4, 4, 10, 40),
+                (6, 16, 3, 40, 39),
+                (6, 1, 1, 5, 6),
+            ] {
+                sps.log2_max_frame_num = log2;
+                sps.max_num_ref_frames = refs;
+                assert_eq!(
+                    run(&sps, long, from, to, false),
+                    run(&sps, long, from, to, true),
+                    "type {poc_type}, 2^{log2}, {refs} references, {long} long, {from} to {to}"
+                );
+            }
+        }
+        // Every frame made takes a stamp. The other tests running beside
+        // this one take a few; twenty whole gaps would take 1.3 million.
+        sps.log2_max_frame_num = 16;
+        sps.max_num_ref_frames = 16;
+        let before = super::next_stamp();
+        for from in 1..=20 {
+            let (left, ..) = run(&sps, 0, from, from - 1, false);
+            assert_eq!(left.len(), 16);
+        }
+        assert!(super::next_stamp() - before < 400_000);
     }
 
     #[test]

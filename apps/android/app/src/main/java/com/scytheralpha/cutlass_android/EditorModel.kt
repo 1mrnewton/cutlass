@@ -284,9 +284,34 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * speech), on the job's thread. Refused once the screen has left: the
      * project may be open again and changed since, and this editor still
      * holds it as it was, so its save would write the old project over the
-     * new edits.
+     * new edits. A save the disk refuses is said on its own, as in [edit].
      */
-    internal fun saveJob(editor: EditorInterface) = saves.save { editor.save() }
+    internal fun saveJob(editor: EditorInterface) {
+        val failed = saves.save { runCatching { editor.save() }.exceptionOrNull() }
+        scope.launch { saved(failed) }
+    }
+
+    /** The look at the disk after the last save, once the edits pause. */
+    private var saveCheck: Job? = null
+
+    /**
+     * After a save was asked for: say `failed`, which may be the one before
+     * it, and ask how this one went once it has had time to be written.
+     * Rust writes on a thread of its own, so the save cannot say it itself.
+     */
+    private fun saved(failed: Throwable?) {
+        failed?.let(::sayNotSaved)
+        saveCheck?.cancel()
+        saveCheck = scope.launch {
+            delay(SAVE_CHECK_MS)
+            rust?.send({ it.editor.settle() }) { it.onFailure(::sayNotSaved) }
+        }
+    }
+
+    private fun sayNotSaved(error: Throwable) {
+        Log.w("cutlass", "save: ${error.rustError.message}")
+        say("Your last changes are not saved. Check that this phone has free space.")
+    }
 
     /**
      * What the picking tools, Text to speech and the AI tools keep for this
@@ -650,6 +675,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     fun endExport() {
         exporting = false
         reload()
+        // A look due while the export had the editor was not taken.
+        saved(null)
         speechAfterExport?.let { clip ->
             speechAfterExport = null
             transcribe(clip)
@@ -1505,6 +1532,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * step that redraws the rows, that the project was read again, refused or
      * not. Returns at once.
      *
+     * A save that fails takes nothing from the edit, which is in the project
+     * all the same: it is said on its own, after the edit's answer.
+     *
      * `rows` false is for a step of a slider still held, whose change shows
      * on the preview and not on the timeline: the rows and cuts of the whole
      * project are not read for it. The last step reads them.
@@ -1519,15 +1549,14 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val rust = rust ?: return
         rust.send({ queue ->
             val editor = queue.editor
-            val done = runCatching {
-                val answer = change(editor)
-                if (save) editor.save()
-                answer
-            }.recoverCatching { throw it.rustError }
-            done to if (rows) runCatching { editor.snapshot() } else null
+            val done = runCatching { change(editor) }.recoverCatching { throw it.rustError }
+            val saving = save && done.isSuccess
+            val failed = if (saving) runCatching { editor.save() }.exceptionOrNull() else null
+            val snapshot = if (rows) runCatching { editor.snapshot() } else null
+            Edited(done, snapshot, saving, failed)
         }) { sent ->
             try {
-                val (done, snapshot) = sent.getOrElse {
+                val (done, snapshot, saving, failed) = sent.getOrElse {
                     show(it)
                     return@send
                 }
@@ -1539,11 +1568,20 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                     refreshStage(thenDraw = true)
                 }
                 done.onSuccess { then(it) }
+                if (saving) saved(failed)
             } finally {
                 read()
             }
         }
     }
+
+    /** What an [edit] brings back: its answer, the project read again, and whether a save was asked for and what it said. */
+    private data class Edited<T>(
+        val done: Result<T>,
+        val snapshot: Result<Snapshot>?,
+        val saving: Boolean,
+        val failed: Throwable?,
+    )
 
     /**
      * Run `work` on the main thread once every call sent before it is done.
@@ -2114,6 +2152,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         EditorDoor.shared.leave {
             // A call still running then keeps the editor until it returns.
             road?.drained(DRAIN_SECONDS)
+            // No save comes after the last one to say that it failed.
+            editor?.let { runCatching { it.settle() } }?.onFailure(LostSave::tell)
             editor?.close()
         }
     }
@@ -2280,6 +2320,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     companion object {
         /** Tile height the filmstrip asks for, in dp. */
         const val FILM_HEIGHT = 52.0
+
+        /** How long after the last save the disk is asked how it went: longer than a save takes, so nothing waits for it. */
+        private const val SAVE_CHECK_MS = 1_000L
 
         /** The longest the calls already sent are waited for before a left editor closes. */
         private const val DRAIN_SECONDS = 30L

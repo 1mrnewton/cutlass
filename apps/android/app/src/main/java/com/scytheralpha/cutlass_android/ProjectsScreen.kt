@@ -295,6 +295,7 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
     if (showsAbout) {
         AboutSheet(onDismiss = { showsAbout = false })
     }
+    LostSaveDialog()
     doing?.let { Working(it) }
 }
 

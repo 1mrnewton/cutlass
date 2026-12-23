@@ -7,7 +7,7 @@
 
 use cutlass_effects::TransitionKind;
 use cutlass_model::{
-    Draft, MaterialId, MaterialTransition, Micros, Search, Segment, SegmentId, Track,
+    ClipStarts, Draft, MaterialId, MaterialTransition, Micros, Search, Segment, SegmentId, Track,
     TrackAttribute, TrackId, blend_extents, blend_window,
 };
 use cutlass_session::Request;
@@ -296,15 +296,13 @@ pub fn transition_bars(draft: &Draft) -> Vec<TransitionBar> {
     }
     let mut bars = Vec::new();
     for track in &draft.tracks {
+        let starts = ClipStarts::of(track);
         for segment in &track.segments {
             let Some(blend) = blend_of(draft, segment) else {
                 continue;
             };
             let cut = segment.target.end();
-            let meets = track
-                .segments
-                .iter()
-                .any(|other| other.id != segment.id && other.target.start == cut);
+            let meets = starts.other_at(&segment.id, cut).is_some();
             let Some((start, end)) = blend_window(cut, blend.duration, blend.is_overlap) else {
                 continue;
             };
@@ -646,6 +644,21 @@ mod tests {
         // A clip that touches nothing, and the gap, have no cut.
         assert_eq!(on(5_500_000), Err(TransitionMiss::NoCut));
         assert_eq!(on(4_000_000), Err(TransitionMiss::NoCut));
+    }
+
+    #[test]
+    fn a_very_long_row_of_blends_has_its_bars_at_once() {
+        // Holding each clip against every other took minutes.
+        let row: Vec<(i64, i64)> = (0..100_000).map(|at| (at * 1_000, 1_000)).collect();
+        let mut draft = draft(&row);
+        draft.materials.transitions.push(blend("cross", 400, true));
+        for clip in &mut draft.tracks[0].segments {
+            clip.extra_material_refs.push(MaterialId::new("cross"));
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(transition_bars(&draft).len(), 99_999);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(15), "{took:?}");
     }
 
     #[test]

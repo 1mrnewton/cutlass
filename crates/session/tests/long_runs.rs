@@ -980,3 +980,27 @@ fn holding_a_frame_of_a_colour_makes_no_video_of_the_colours_id() {
     };
     assert_eq!(apply(&mut session, &[held]), Err(EditError::NotVideo));
 }
+
+/// It takes materials as they are, unchecked, so only this program makes
+/// one: no agent or file can send it, and it never writes over a material.
+#[test]
+fn putting_materials_back_is_not_read_from_json_and_replaces_nothing() {
+    let restore = |materials: &cutlass_model::Materials| Request::RestoreMaterials {
+        materials: Box::new(materials.clone()),
+    };
+    for sent in [
+        r#"{"op":"restore_materials","materials":{}}"#,
+        r#"{"op":"RestoreMaterials","materials":{}}"#,
+    ] {
+        assert!(serde_json::from_str::<Request>(sent).is_err(), "{sent}");
+    }
+    let mut session = session();
+    let before = session.draft().clone();
+    assert!(serde_json::to_string(&restore(&before.materials)).is_err());
+    let taken = apply(&mut session, &[restore(&before.materials)]);
+    assert!(
+        matches!(taken, Err(EditError::DuplicateMaterial { .. })),
+        "{taken:?}"
+    );
+    assert_eq!(session.draft(), &before);
+}

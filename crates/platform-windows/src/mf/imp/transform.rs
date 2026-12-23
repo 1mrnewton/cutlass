@@ -15,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::com::{self, Activated, Com, DeviceManager, Hresult};
+use crate::limits::Quiet;
 
 /// Output samples one call may read before the loop gives up on a
 /// transform that never asks for more input.
@@ -197,16 +198,16 @@ impl Transform {
 
     fn feed_async(&mut self, sample: &Com, choose: Choose<'_>) -> Result<Vec<Taken>, Hresult> {
         let mut out = Vec::new();
-        let mut quiet = Instant::now();
+        let mut quiet = Quiet::since(Instant::now());
         while self.credit == 0 {
             match self.event()? {
                 Some(com::EVENT_NEED_INPUT) => self.credit += 1,
                 Some(com::EVENT_HAVE_OUTPUT) => {
                     out.extend(self.pull(choose)?);
-                    quiet = Instant::now();
+                    quiet = Quiet::since(Instant::now());
                 }
                 Some(_) => {}
-                None if quiet.elapsed() > QUIET => return Err(com::MF_E_NOTACCEPTING),
+                None if quiet.until(Instant::now()) > QUIET => return Err(com::MF_E_NOTACCEPTING),
                 None => thread::sleep(Duration::from_millis(1)),
             }
         }
@@ -231,17 +232,19 @@ impl Transform {
     /// an error and never the end of the stream.
     fn drain_async(&mut self, choose: Choose<'_>) -> Result<Vec<Taken>, Hresult> {
         let mut out = Vec::new();
-        let mut quiet = Instant::now();
+        let mut quiet = Quiet::since(Instant::now());
         loop {
             match self.event()? {
                 Some(com::EVENT_DRAIN_COMPLETE) => return Ok(out),
                 Some(com::EVENT_HAVE_OUTPUT) => {
                     out.extend(self.pull(choose)?);
-                    quiet = Instant::now();
+                    quiet = Quiet::since(Instant::now());
                 }
                 Some(com::EVENT_NEED_INPUT) => self.credit += 1,
                 Some(_) => {}
-                None if quiet.elapsed() > DRAIN_QUIET => return Err(com::MF_E_NOTACCEPTING),
+                None if quiet.until(Instant::now()) > DRAIN_QUIET => {
+                    return Err(com::MF_E_NOTACCEPTING);
+                }
                 None => thread::sleep(Duration::from_millis(1)),
             }
         }

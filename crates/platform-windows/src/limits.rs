@@ -6,6 +6,8 @@
 // The audio caps are here for the AAC transform, which is not wired yet.
 #![allow(dead_code)]
 
+use std::time::{Duration, Instant};
+
 use cutlass_decode::CodecError;
 
 /// Longest picture edge this crate will decode or encode.
@@ -84,6 +86,36 @@ pub fn shown_size(
     Ok(shown)
 }
 
+/// How long an asynchronous transform has gone without an event, asked each
+/// time its queue is found empty.
+pub struct Quiet {
+    last: Instant,
+    spent: Duration,
+}
+
+impl Quiet {
+    /// The most that one look at the clock adds. Windows' clock goes on
+    /// while the PC sleeps
+    /// (<https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps>),
+    /// so a PC that wakes would otherwise find a healthy encoder silent for
+    /// hours, and give up on it before it could go on.
+    const STEP: Duration = Duration::from_secs(1);
+
+    pub fn since(now: Instant) -> Self {
+        Self {
+            last: now,
+            spent: Duration::ZERO,
+        }
+    }
+
+    /// The silence up to `now`.
+    pub fn until(&mut self, now: Instant) -> Duration {
+        self.spent += now.saturating_duration_since(self.last).min(Self::STEP);
+        self.last = now;
+        self.spent
+    }
+}
+
 /// A packet small enough to copy into a framework buffer.
 pub fn packet_ok(len: usize) -> Result<(), CodecError> {
     if len == 0 {
@@ -152,6 +184,26 @@ mod tests {
         for coded in [(0, 0), (1, 1), (MAX_EDGE + 2, 16), (MAX_EDGE, MAX_EDGE)] {
             assert!(shown_size((640, 360), coded, None).is_err(), "{coded:?}");
         }
+    }
+
+    #[test]
+    fn a_pc_that_slept_does_not_make_an_encoder_look_stalled() {
+        let start = Instant::now();
+        let mut quiet = Quiet::since(start);
+        let mut now = start;
+        for _ in 0..500 {
+            now += Duration::from_millis(10);
+            quiet.until(now);
+        }
+        assert_eq!(quiet.until(now), Duration::from_secs(5));
+        now += Duration::from_secs(8 * 60 * 60);
+        assert_eq!(quiet.until(now), Duration::from_secs(6));
+        // An encoder that stays silent is still given up on.
+        for _ in 0..1500 {
+            now += Duration::from_millis(10);
+            quiet.until(now);
+        }
+        assert!(quiet.until(now) > Duration::from_secs(20));
     }
 
     #[test]

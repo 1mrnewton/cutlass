@@ -58,7 +58,16 @@ import UIKit
 ///   screen leave now`, twice: bring another app to the front then, and this
 ///   one back some seconds later (`simctl launch` does both).
 ///
-/// `export`, `panels`, `access`, `importing`, `broken`, `missing`, `unsaved`, `noaccess` and `words` read the accessibility tree, which the system builds only
+/// - `readings`: a value on screen stays as read when many more are read, and
+///   one let go is read again when it is shown again.
+/// - `targets`: each button of the row under the picture is 44 points or more
+///   each way, and none lies over another.
+/// - `largetext`: the clock and Play stay apart, and in Basic the sliders'
+///   names and values are shown whole. Launch it also with
+///   `-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityXL`.
+/// - `speech`: the speech model in use says that it is selected.
+///
+/// `export`, `panels`, `access`, `importing`, `broken`, `missing`, `unsaved`, `noaccess`, `words`, `targets`, `largetext` and `speech` read the accessibility tree, which the system builds only
 /// when asked. In the simulator, before the launch:
 /// `simctl spawn <device> defaults write com.apple.Accessibility
 /// ApplicationAccessibilityEnabled -bool true`.
@@ -177,6 +186,10 @@ enum ScreenBench {
             case "leave": leave()
             case "swept": await swept()
             case "halfread": await halfRead()
+            case "readings": await readings(model)
+            case "targets": await targets(model)
+            case "largetext": await largeText(model, hands)
+            case "speech": await speech()
             default: expect(false, "a check named \(check ?? "")")
             }
         }
@@ -233,6 +246,141 @@ enum ScreenBench {
             if (try? await model.answer { try $0.isPlaying() }) != false { on += 1 }
         }
         expect(on == 0, "a pause right after play: \(on) of 30 still playing")
+    }
+
+    // MARK: The panels' values
+
+    private static func readings(_ model: EditorModel) async {
+        // Asked for over and over, as a panel on screen does.
+        let shown = { model.reading("bench shown", or: 0) { _ in 7 } }
+        _ = shown()
+        await nap(0.3)
+        expect(shown() == 7, "a value is read")
+        var blank = 0
+        for index in 1...900 {
+            _ = model.reading("bench \(index)", or: 0) { _ in index }
+            await nap(0.01)
+            if shown() != 7 { blank += 1 }
+        }
+        await nap(0.3)
+        expect(blank == 0, "the value on screen fell to its default \(blank) of 900 times")
+        expect(model.readings.count <= 401, "\(model.readings.count) values are held")
+        var wrong = 0
+        for index in 1...100 {
+            let again = { model.reading("bench \(index)", or: 0) { _ in index } }
+            _ = again()
+            await nap(0.05)
+            if again() != index { wrong += 1 }
+        }
+        expect(wrong == 0, "shown again, \(wrong) of 100 older values stay at their default")
+    }
+
+    // MARK: The row under the picture
+
+    private static let rowButtons = [
+        "Full screen", "Play", "Graphs", "Add keyframe", "Remove keyframe", "Linkage", "Undo", "Redo",
+    ]
+
+    /// The frames of the row's buttons and its clock.
+    private static func row() -> [(name: String, frame: CGRect)] {
+        guard let top else { return [] }
+        return elements(top.view).compactMap { element in
+            guard let label = element.accessibilityLabel else { return nil }
+            let button = rowButtons.contains(label) && element.accessibilityTraits.contains(.button)
+            guard button || label.contains(" / ") else { return nil }
+            return (button ? label : "the clock", place(element, in: top.window))
+        }
+    }
+
+    private static func apart(_ parts: [(name: String, frame: CGRect)]) {
+        for (index, one) in parts.enumerated() {
+            for other in parts[(index + 1)...] {
+                let over = one.frame.intersection(other.frame)
+                expect(over.isNull || over.width < 0.5 || over.height < 0.5, "\(one.name) and \(other.name) are apart")
+            }
+        }
+    }
+
+    private static func targets(_ model: EditorModel) async {
+        let clip = clips(model)[1]
+        model.selectedClip = clip.id
+        model.seek(clip.startUs)
+        await nap(0.5)
+        model.toggleKeyframe()
+        await nap(0.5)
+        model.seek(clip.startUs + clip.durationUs - 100_000)
+        await nap(0.5)
+        model.toggleKeyframe()
+        await nap(0.5)
+        model.seek(clip.startUs + clip.durationUs / 2)
+        await nap(1)
+        for (name, chosen, count) in [("a keyed clip selected", clip.id, 6), ("nothing selected", nil, 5)] {
+            model.selectedClip = chosen
+            await nap(1)
+            let parts = row()
+            say(name + ": " + parts.map { "\($0.name) \(text($0.frame))" }.joined(separator: ", "))
+            let buttons = parts.filter { $0.name != "the clock" }
+            expect(buttons.count == count, "\(name): \(count) buttons")
+            for button in buttons {
+                expect(button.frame.width > 43.9 && button.frame.height > 43.9, "\(button.name) is 44 by 44")
+            }
+            apart(parts)
+            await picture("targets-\(count)")
+        }
+    }
+
+    private static func text(_ frame: CGRect) -> String {
+        "[\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))]"
+    }
+
+    private static func largeText(_ model: EditorModel, _ hands: Hands) async {
+        say("text size \(UIApplication.shared.preferredContentSizeCategory.rawValue)")
+        let parts = row()
+        say(parts.map { "\($0.name) \(text($0.frame))" }.joined(separator: ", "))
+        expect(parts.contains { $0.name == "the clock" } && parts.contains { $0.name == "Play" }, "the clock and Play show")
+        apart(parts)
+        await picture("largetext-row")
+
+        model.selectedClip = clips(model)[1].id
+        await nap(0.5)
+        hands.panel(.basic)
+        await nap(1.5)
+        dump()
+        let heights = hands.heights()
+        say("picture \(Int(heights.preview)), strip \(Int(heights.strip))")
+        for words in ["Scale", "Rotate", "Move blur", "100%"] {
+            let needed = (words as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .footnote)])
+            let element = find { $0.accessibilityLabel == words && !$0.accessibilityTraits.contains(.adjustable) }
+            let width = element.flatMap { element in top.map { place(element, in: $0.window).width } } ?? 0
+            expect(width >= needed.width - 1, "\(words) is \(Int(width)) wide and needs \(Int(needed.width))")
+        }
+        expect(inside("Done") && inside("Reset", button: true), "Done and Reset are on the screen")
+        await picture("largetext-basic")
+    }
+
+    // MARK: The speech model
+
+    private static func speech() async {
+        let before = speechChoice(root: Places.root)
+        defer { try? setSpeechChoice(root: Places.root, choice: before) }
+        guard let window = top?.window, var shown = window.rootViewController else { return expect(false, "a window") }
+        while let next = shown.presentedViewController { shown = next }
+        shown.present(UIHostingController(rootView: SpeechModelSheet()), animated: false)
+        await nap(1.5)
+        let models = speechModels(root: Places.root)
+        expect(models.count > 1, "there are \(models.count) models")
+        for model in models {
+            _ = find { $0.accessibilityLabel?.contains(model.name) == true }?.accessibilityActivate()
+            await nap(1)
+            expect(speechChoice(root: Places.root).model == model.id, "a double tap picks \(model.name)")
+            for other in models {
+                let element = find { $0.accessibilityLabel?.contains(other.name) == true }
+                expect(element?.accessibilityTraits.contains(.button) == true, "\(other.name) is a button")
+                expect(element?.accessibilityTraits.contains(.selected) == (other.id == model.id),
+                       "with \(model.name) picked, \(other.name) says \(other.id == model.id ? "selected" : "nothing")")
+            }
+        }
+        await picture("speech")
     }
 
     // MARK: A template's words

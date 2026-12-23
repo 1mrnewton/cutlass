@@ -684,6 +684,13 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             say("Add a photo or video first")
             return null
         }
+        // A picked file that ends its copy while the export holds the editor
+        // has nowhere to go: its edit is not taken and its copy is removed,
+        // without a word, and it is not in the movie either.
+        if (isImporting) {
+            say(EXPORT_WAITS)
+            return null
+        }
         stopCoast()
         pause()
         exporting = true

@@ -1131,7 +1131,7 @@ internal fun NoticeBanner(model: EditorModel, modifier: Modifier) {
  * it is, its upright size, and its length) and takes it into the project
  * by a move, so the item is written to the phone once.
  */
-private fun importPicked(
+internal fun importPicked(
     context: Context,
     model: EditorModel,
     uris: List<Uri>,

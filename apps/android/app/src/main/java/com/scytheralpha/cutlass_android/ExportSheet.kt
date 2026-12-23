@@ -46,6 +46,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -592,8 +593,16 @@ internal fun ExportSheetChoosing(
             )
         }
         MasteringRows(model)
-        Text("H.264 and AAC, saved to Movies", color = Palette.muted, fontSize = 13.sp)
-        ExportWideButton("Export", start)
+        // Picked files still being copied in come first: the export takes
+        // the editor, and one that arrived meanwhile would be dropped.
+        val waits = model.isImporting
+        Text(
+            if (waits) EXPORT_WAITS else "H.264 and AAC, saved to Movies",
+            color = Palette.muted,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+        )
+        ExportWideButton("Export", start, enabled = !waits)
     }
 }
 
@@ -803,20 +812,24 @@ private fun ExportSheetFailed(message: String, retry: () -> Unit) {
 }
 
 @Composable
-private fun ExportWideButton(title: String, action: () -> Unit) {
+private fun ExportWideButton(title: String, action: () -> Unit, enabled: Boolean = true) {
     Box(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 46.dp)
+            .alpha(if (enabled) 1f else 0.4f)
             .clip(RoundedCornerShape(10.dp))
             .background(Palette.button)
-            .clickable(onClick = action)
+            .clickable(enabled = enabled, onClick = action)
             .semantics { role = Role.Button },
         contentAlignment = Alignment.Center,
     ) {
         Text(title, color = Palette.buttonInk, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
     }
 }
+
+/** Said where an export is asked for while picked files are still being copied in. */
+internal const val EXPORT_WAITS = "Wait for the picked files to come in, then export."
 
 private fun exportSideLabel(side: UInt): String = if (side >= 2160u) "4K" else "${side}p"
 

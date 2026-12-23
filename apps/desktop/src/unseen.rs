@@ -26,8 +26,9 @@ pub fn unseen(ctx: &egui::Context) -> bool {
 }
 
 /// Answer forwarded calls, land finished jobs and proxies, run the
-/// assistant's turn and save, when the window is not shown, and ask for
-/// the next pass while any of it is still going. True when it ran.
+/// assistant's turn, save, and let go of what has gone unused, when the
+/// window is not shown, and ask for the next pass while any of it is still
+/// going. True when it ran.
 pub fn work(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context) -> bool {
     if !unseen(ctx) {
         return false;
@@ -52,6 +53,9 @@ pub fn work(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context) -> boo
         within(Duration::from_millis(50));
     }
     if let Some(wait) = shell.autosave() {
+        within(wait);
+    }
+    if let Some(wait) = shell.rest_idle() {
         within(wait);
     }
     if let Some(wait) = again {

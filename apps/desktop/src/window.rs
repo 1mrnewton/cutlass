@@ -248,6 +248,9 @@ impl eframe::App for DesktopWindow {
         if let Some(wait) = self.shell.autosave() {
             ui.ctx().request_repaint_after(wait);
         }
+        if let Some(wait) = self.shell.rest_idle() {
+            ui.ctx().request_repaint_after(wait);
+        }
     }
 
     fn on_exit(&mut self) {

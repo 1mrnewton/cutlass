@@ -266,8 +266,8 @@ impl SampleBuffer {
         true
     }
 
-    /// Let the device sleep while nothing plays. Only a phone does: the
-    /// desktop outputs keep running.
+    /// Let the device sleep while nothing plays. Only a phone does so at
+    /// once: a desktop output runs on, a Mac's until [`Self::sleep`].
     fn rest(&mut self) {
         #[cfg(target_os = "ios")]
         if let Some(queue) = &mut self.live {
@@ -276,6 +276,16 @@ impl SampleBuffer {
         #[cfg(target_os = "android")]
         if let Some(queue) = &self.live {
             queue.pause();
+        }
+        let _ = self;
+    }
+
+    /// Let a Mac's device go after a while of quiet. A queue that runs
+    /// keeps the Mac from sleeping, silent or not.
+    fn sleep(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(queue) = &mut self.live {
+            queue.rest();
         }
         let _ = self;
     }
@@ -486,11 +496,19 @@ impl AudioOutput {
         reopen
     }
 
-    /// Let the device sleep until the next [`Self::wake`], on a host whose
-    /// idle output costs power. Elsewhere the device keeps running.
+    /// Let the device sleep until the next [`Self::wake`], on a phone.
+    /// Elsewhere the device keeps running, so the next sound starts at once.
     pub fn rest(&mut self) {
         if let OutputKind::Buffer(queue) = &mut self.kind {
             queue.rest();
+        }
+    }
+
+    /// Let the device go until the next [`Self::wake`], once nothing has
+    /// sounded for a while. A Mac's does; Windows and Linux keep theirs.
+    pub(crate) fn sleep(&mut self) {
+        if let OutputKind::Buffer(queue) = &mut self.kind {
+            queue.sleep();
         }
     }
 

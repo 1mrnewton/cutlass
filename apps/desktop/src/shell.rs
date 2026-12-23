@@ -61,6 +61,7 @@ mod group;
 pub(crate) use follow::clip_path;
 mod enhance;
 mod hear;
+mod idle;
 mod inspector;
 mod listen;
 mod masks;

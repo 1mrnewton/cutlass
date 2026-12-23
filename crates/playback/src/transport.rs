@@ -7,6 +7,7 @@
 //! through this, so the desktop and the phones hear the same thing.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use cutlass_eval::{Heard, ReaderFactory};
 use cutlass_model::{Draft, Micros};
@@ -24,6 +25,9 @@ const AUDIO_PULL: i64 = 16;
 /// How long the playhead waits for the device to play the first frame before
 /// it gives up on the audio clock and follows the wall.
 const DEAF_GRACE: i64 = 300_000;
+/// How long a desktop output runs on after the last sound. Starting it again
+/// takes a frame or two, so a pause and play or a scrub finds it running.
+const LINGER: Duration = Duration::from_secs(3);
 
 /// What is playing: the draft at one revision, the folder its media paths
 /// resolve against, and the readers that open them.
@@ -91,6 +95,9 @@ pub struct Transport {
     queued_peak: Option<[f32; 2]>,
     /// The output was let sleep and wakes before the next sound.
     resting: bool,
+    /// When the last sound was given or stopped, while the device may still
+    /// run with nothing to play.
+    quiet: Option<Instant>,
 }
 
 impl Default for Transport {
@@ -111,6 +118,7 @@ impl Transport {
             mixer: None,
             queued_peak: None,
             resting: false,
+            quiet: None,
         }
     }
 
@@ -161,6 +169,29 @@ impl Transport {
     fn rest(&mut self) {
         self.output.rest();
         self.resting = true;
+        self.quiet = Some(Instant::now());
+    }
+
+    /// Let a desktop's device go once nothing has sounded for [`LINGER`]: a
+    /// device that runs keeps a Mac awake, silent or not. Returns how long
+    /// until the window should ask again, or `None` when there is nothing to
+    /// wait for: a stream is playing, or the device has been let go.
+    pub fn settle(&mut self) -> Option<Duration> {
+        self.settle_at(Instant::now())
+    }
+
+    fn settle_at(&mut self, now: Instant) -> Option<Duration> {
+        if self.stream.is_some() {
+            return None;
+        }
+        let left = LINGER.saturating_sub(now.saturating_duration_since(self.quiet?));
+        if !left.is_zero() {
+            return Some(left);
+        }
+        self.output.sleep();
+        self.resting = true;
+        self.quiet = None;
+        None
     }
 
     /// Wake a resting device before a sound. A device that will not start
@@ -214,6 +245,7 @@ impl Transport {
         if self.resting {
             self.wake();
         }
+        self.quiet = Some(Instant::now());
         self.queued_peak = queue_mix_peak(
             &mut self.output,
             PreviewMix {
@@ -380,7 +412,7 @@ mod tests {
     use cutlass_eval::ReaderFactory;
     use cutlass_model::Micros;
 
-    use super::{Program, Stream, Ticked, Transport, follow_audio};
+    use super::{LINGER, Program, Stream, Ticked, Transport, follow_audio};
     use crate::apple::AudioHost;
     use crate::color_session;
 
@@ -588,6 +620,66 @@ mod tests {
         transport.start(program(&session, &readers), Micros(0), Micros(1_000_000));
         assert!(!transport.is_streaming());
         assert!(transport.output().queued().is_empty());
+    }
+
+    #[test]
+    fn a_quiet_output_is_let_go_after_a_while_and_wakes_for_the_next_sound() {
+        use std::time::Instant;
+
+        let session = color_session(1_000_000, 1_000_000);
+        let readers = ReaderFactory::default();
+        let mut transport = Transport::new();
+        assert_eq!(transport.settle(), None, "nothing was opened");
+        transport.open(AudioHost::Software);
+        assert!(transport.settle().is_some(), "opened, and runs on a moment");
+        assert_eq!(transport.settle_at(Instant::now() + LINGER), None);
+        // A scrub's slice wakes it, and no pause follows to let it go again.
+        transport.queue(program(&session, &readers), Micros(0), 480);
+        assert!(!transport.resting);
+        let left = transport.settle().expect("the slice may still sound");
+        assert!(left <= LINGER);
+        assert!(!transport.resting);
+        assert_eq!(transport.settle_at(Instant::now() + LINGER), None);
+        assert!(transport.resting, "the scrub left it running");
+        assert_eq!(transport.settle(), None, "asked once, not every frame");
+    }
+
+    /// A Mac with Cutlass open and idle never went to sleep.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn a_macs_device_runs_only_around_a_sound() {
+        use std::time::{Duration, Instant};
+
+        let taken = |transport: &Transport| {
+            let sink = transport.output().sink().expect("sink");
+            sink.append(&[0_u8; 48_000]);
+            let before = transport.output().clock().expect("clock").played;
+            std::thread::sleep(Duration::from_millis(300));
+            transport.output().clock().expect("clock").played - before
+        };
+        let late = || Instant::now() + LINGER;
+        let session = color_session(2_000_000, 2_000_000);
+        let readers = ReaderFactory::default();
+        let program = program(&session, &readers);
+        let mut transport = Transport::new();
+        transport.open(AudioHost::current());
+        transport.settle_at(late());
+        assert_eq!(taken(&transport), 0, "opened, nothing played yet");
+        for _ in 0..2 {
+            transport.start(program, Micros(0), Micros(2_000_000));
+            assert!(transport.is_streaming());
+            assert_eq!(transport.settle_at(late()), None);
+            assert!(taken(&transport) > 0, "play goes on");
+            transport.silence();
+            assert!(taken(&transport) > 0, "a pause keeps it for the next play");
+            transport.settle_at(late());
+            assert_eq!(taken(&transport), 0, "paused a while");
+            transport.queue(program, Micros(0), 480);
+            assert!(taken(&transport) > 0, "a scrub is heard");
+            transport.settle_at(late());
+            assert_eq!(taken(&transport), 0, "scrubbed a while ago");
+        }
     }
 
     /// An open project fed the device silence for as long as it was open.

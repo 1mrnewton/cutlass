@@ -61,7 +61,7 @@ impl MulticamView {
 }
 
 /// The multi-camera material and inside `segment` plays.
-fn cameras<'a>(
+pub(super) fn cameras<'a>(
     draft: &'a Draft,
     segment: &Segment,
 ) -> Option<(&'a MaterialDraft, &'a Multicam, &'a Draft)> {

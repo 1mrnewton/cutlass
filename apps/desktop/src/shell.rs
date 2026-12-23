@@ -48,6 +48,7 @@ use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption
 
 #[cfg(test)]
 mod angle_tests;
+pub(crate) mod angle_viewer;
 mod assistant;
 mod beats;
 mod bundled;
@@ -1156,6 +1157,10 @@ pub struct Shell {
     export_unmade: Unmade,
     /// The canvas shows a clip's earlier picture while the asked one decodes.
     preview_stale: bool,
+    /// The last picture shown while playing was behind the playhead.
+    preview_late: bool,
+    /// The angle viewer.
+    angles: angle_viewer::AngleViewer,
     /// The revision of the open draft the picture on the canvas was drawn
     /// from. `None` while a render plays in its place.
     shown_revision: std::cell::Cell<Option<u64>>,
@@ -1303,6 +1308,8 @@ impl Shell {
             export_left_out: None,
             export_unmade: Unmade::default(),
             preview_stale: false,
+            preview_late: false,
+            angles: angle_viewer::AngleViewer::default(),
             shown_revision: std::cell::Cell::new(None),
             scrubbing: false,
             preview_error: None,
@@ -1883,6 +1890,7 @@ impl Shell {
         self.path = None;
         self.playhead = Micros(0);
         self.playing = false;
+        self.angles.close();
         self.marks.clear();
         self.view_origin = 0;
         self.selection.clear();
@@ -2089,6 +2097,7 @@ impl Shell {
         self.save_settings();
         self.playhead = Micros(0);
         self.playing = false;
+        self.angles.close();
         self.marks.clear();
         self.view_origin = 0;
         self.selection.clear();
@@ -2639,6 +2648,7 @@ impl Shell {
                 copy.keep();
                 // The pictures and waves drawn for the missing file are stale.
                 shell.preview_cache.borrow_mut().clear();
+                shell.angles.reload();
                 shell.transport.forget_files();
                 shell.set_notice(match count {
                     1 => format!("Linked to {name}"),
@@ -2815,6 +2825,7 @@ impl Shell {
     }
 
     pub fn seek(&mut self, time: Micros) {
+        self.angles.end_take();
         if self.playing && self.settings.playback.seek_during_playback == SeekDuringPlayback::Pause
         {
             self.playing = false;
@@ -2838,6 +2849,9 @@ impl Shell {
         if self.playhead.0 >= end {
             self.playhead = Micros(0);
         }
+        if !self.playing {
+            self.angles.end_take();
+        }
         self.playing = true;
         self.shuttle = 1;
         self.start_stream();
@@ -2847,6 +2861,7 @@ impl Shell {
 
     /// Stop on the frame being shown: the playhead lands on its start.
     pub fn pause(&mut self) {
+        self.angles.end_take();
         self.playing = false;
         self.shuttle = 0;
         self.silence();
@@ -3063,6 +3078,11 @@ impl Shell {
             end,
             self.settings.playback.loop_playback,
         );
+        // Back at the start, or stopped at the end, is no longer the same
+        // stretch of playing.
+        if !ticked.playing || ticked.playhead < self.playhead {
+            self.angles.end_take();
+        }
         self.playhead = ticked.playhead;
         self.playing = ticked.playing;
         if end.0 <= 0 {
@@ -3096,6 +3116,7 @@ impl Shell {
         self.readers = readers;
         self.sync_proxies();
         self.preview_cache.borrow_mut().clear();
+        self.angles.reload();
         self.transport.forget_files();
     }
 
@@ -3126,6 +3147,7 @@ impl Shell {
     /// The preview as a GPU texture and its size, or `None` before
     /// [`Self::attach_gpu`]. A frame already on the canvas is not drawn again.
     pub fn preview_texture(&mut self) -> Result<Option<(egui::TextureId, [u32; 2])>, ShellError> {
+        self.preview_late = false;
         let time = self.sample_time().0;
         let main = self.session.as_ref().ok_or(ShellError::NoProject)?;
         // A render standing for this stretch plays in its place; else
@@ -3209,6 +3231,7 @@ impl Shell {
             gpu.forget();
         }
         self.preview_stale = stale;
+        self.preview_late = stale;
         Ok(Some(shown))
     }
 
@@ -3460,9 +3483,13 @@ impl Shell {
                 self.clear_marks();
                 Ok(())
             }
-            _ => Err(ShellError::Unavailable(format!(
-                "{action} is not available"
-            ))),
+            Some("angle_viewer") => self.toggle_angle_viewer(),
+            _ => match action.strip_prefix("angle_").map(str::parse) {
+                Some(Ok(key)) => self.show_angle_key(key),
+                _ => Err(ShellError::Unavailable(format!(
+                    "{action} is not available"
+                ))),
+            },
         }
     }
 
@@ -4953,6 +4980,7 @@ impl Shell {
     /// current.
     pub(crate) fn redraw_preview(&mut self) {
         self.preview_cache.borrow_mut().clear();
+        self.angles.reload();
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.forget();
         }

@@ -49,6 +49,8 @@ pub(crate) struct Preview {
     effect_live: Option<(Canvas, egui::TextureId)>,
     /// Where a card's still is drawn before it is read back.
     effect_still: Option<Canvas>,
+    /// The wall of angles, shown in egui as is.
+    wall: Option<(Canvas, egui::TextureId)>,
 }
 
 impl Preview {
@@ -62,7 +64,33 @@ impl Preview {
             frame: None,
             effect_live: None,
             effect_still: None,
+            wall: None,
         }
+    }
+
+    /// Draw `frame` on the canvas the wall of angles is shown from.
+    pub(crate) fn wall_frame(
+        &mut self,
+        frame: &FrameLayers,
+    ) -> Result<egui::TextureId, RenderError> {
+        let size = (frame.width, frame.height);
+        let (canvas, id) = live_card(&self.renderer, &self.egui, &mut self.wall, size)?;
+        self.renderer.draw_frame(canvas, frame)?;
+        Ok(id)
+    }
+
+    /// Let the wall's canvas go.
+    pub(crate) fn drop_wall(&mut self) {
+        if let Some((_, id)) = self.wall.take() {
+            self.egui.write().free_texture(&id);
+        }
+    }
+
+    /// The wall's canvas as premultiplied RGBA and its width, for tests.
+    #[cfg(test)]
+    pub(crate) fn read_wall(&self) -> Option<(Vec<u8>, u32)> {
+        let (canvas, _) = self.wall.as_ref()?;
+        Some((self.renderer.read(canvas).ok()?, canvas.size().0))
     }
 
     /// Draw `recipe` at `time` over `scene` on the card canvas egui shows.

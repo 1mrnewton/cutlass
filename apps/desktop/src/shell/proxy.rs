@@ -396,6 +396,21 @@ impl Shell {
         self.proxies.readers = (!self.proxies.made.is_empty())
             .then(|| self.readers.with_stand_ins(self.proxies.made.clone()));
         self.preview_cache.borrow_mut().clear();
+        self.angles.reload();
+    }
+
+    /// Draw the proxies wanted of the movies `materials` before the others
+    /// that wait. The one being drawn is finished first.
+    pub(super) fn proxies_first(&mut self, materials: &HashSet<String>) {
+        let proxies = &mut self.proxies;
+        let first: HashSet<&PathBuf> = materials
+            .iter()
+            .filter_map(|material| proxies.by_material.get(material))
+            .collect();
+        proxies
+            .waiting
+            .make_contiguous()
+            .sort_by_key(|wanted| !first.contains(&wanted.source));
     }
 
     /// Look through the project's movies: play the proxies that are in

@@ -107,6 +107,23 @@ pub(super) fn angles_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
         return;
     };
     ui.add_space(ROW_GAP);
+    let open = shell.angle_viewer_showing();
+    if ui
+        .add(
+            ui::Button::new(if open {
+                "Close angle viewer"
+            } else {
+                "Open angle viewer"
+            })
+            .text_size(12.0)
+            .full_width()
+            .tip("See every angle beside the picture and switch while it plays"),
+        )
+        .clicked()
+    {
+        send(shell, Shell::toggle_angle_viewer);
+    }
+    ui.add_space(ROW_GAP);
     let pictures: Vec<&AngleView> = view.pictures().collect();
     let mut picked = None;
     label_row(ui, "This cut shows", |ui| {

@@ -319,6 +319,7 @@ impl Shell {
         self.lanes_cache.replace(None);
         self.bars_cache.replace(None);
         self.preview_cache.borrow_mut().clear();
+        self.angles.rest();
         *self.lent.made.borrow_mut() = None;
         self.lent.cache.borrow_mut().clear();
         self.transport.forget_mixer();

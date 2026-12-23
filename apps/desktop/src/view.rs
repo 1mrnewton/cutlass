@@ -19,6 +19,7 @@ use crate::ui;
 use crate::widgets;
 
 mod ai_remove;
+mod angle_viewer;
 mod assistant;
 mod audio;
 mod backgrounds;
@@ -4977,6 +4978,12 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         rect.min + Vec2::new(16.0, 16.0),
         Pos2::new(rect.max.x - 16.0, transport.min.y - 8.0),
     );
+    let (wall, frame) = if shell.angle_viewer_showing() {
+        let (wall, frame) = angle_viewer::split(frame);
+        (Some(wall), frame)
+    } else {
+        (None, frame)
+    };
     let canvas = shell.draft().map(|draft| {
         Vec2::new(
             draft.canvas_config.width.max(1) as f32,
@@ -5090,6 +5097,12 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
     } else {
         view.scene_map.drag = None;
         view.scene_map.drawn = None;
+    }
+    if let Some(wall) = wall {
+        angle_viewer::show(shell, ui, wall);
+        if shell.angle_viewer_pending() {
+            ui.ctx().request_repaint();
+        }
     }
     transport_bar(shell, ui, view, transport);
 }
@@ -6245,7 +6258,11 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
     // A narrow preview drops what it has no room for: the guides button
     // first, then the zoom buttons, and the timecode keeps the playhead
     // alone.
-    let room = transport_room(rect.width(), live);
+    // The angle viewer's button takes a place on the right from them.
+    let angles = shell.has_multicam()
+        && rect.width() / 2.0 - PLAY_RADIUS - TRANSPORT_GAP >= ROUND_REACH + 120.0;
+    let taken = if angles { 80.0 } else { 0.0 };
+    let room = transport_room(rect.width() - taken, live);
     let font = FontId::monospace(tokens::TIMECODE_SIZE);
     let both = format!("{}  /  {}", shell.timecode(), duration_label(shell));
     let fits = ui
@@ -6325,6 +6342,10 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         next -= 40.0;
         if room.quality {
             quality_button(shell, ui, still.translate(Vec2::new(next, 0.0)));
+        }
+        if angles {
+            let place = if room.quality { next - 40.0 } else { next };
+            angle_viewer::button(shell, ui, still.translate(Vec2::new(place, 0.0)));
         }
         let full = view.preview_full;
         let tip = if full {
@@ -8448,6 +8469,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             "sync" => sync::begin(shell, view),
             "multicam" => shell.start_multicam(),
             "flatten-multicam" => shell.flatten_multicam(),
+            "angle-viewer" => shell.toggle_angle_viewer(),
             id if id.starts_with(multicam::ANGLE_ROW) => {
                 match multicam::row_angle(cameras.as_ref(), id) {
                     Some(angle) => shell.set_angle(&angle.id),

@@ -1072,6 +1072,7 @@ mod tests {
         assert!(!root.join("outside").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_timeline_symlink_outside_the_folder_is_refused() {
         let temp = Temp::new();
@@ -1310,6 +1311,7 @@ mod tests {
         assert!(root.join("Timelines/D/draft_info.json").is_file());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_deleted_mark_does_not_remove_a_folder_outside_the_project() {
         let temp = Temp::new();

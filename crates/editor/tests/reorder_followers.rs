@@ -554,7 +554,10 @@ fn a_delete_of_two_clips_keeps_a_title_of_the_second() {
         group_id: "g".into(),
     };
     session.apply(session.revision(), &[group]).unwrap();
-    let both = cutlass_editor::ripple_delete(session.draft(), &["a".into(), "b".into()],
+    let both = cutlass_editor::ripple_delete(
+        session.draft(),
+        session.linkage(),
+        &["a".into(), "b".into()],
     );
     session.apply(session.revision(), &both).unwrap();
     assert_eq!(

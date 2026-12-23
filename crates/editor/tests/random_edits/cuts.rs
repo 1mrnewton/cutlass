@@ -190,11 +190,15 @@ fn take(world: &mut World<'_>) -> Vec<Request> {
         0 | 1 => vec![Request::Remove {
             segment_id: world.clip().id,
         }],
-        2 => ripple_delete(world.draft, &world.several(4)),
+        2 => {
+            let linkage = cutlass_model::LinkageSettings::default();
+            ripple_delete(world.draft, linkage, &world.several(4))
+        }
         3 => {
             let lane = world.any_lane();
             let at = world.moment();
-            close_gap(world.draft, &lane, at)
+            let linkage = cutlass_model::LinkageSettings::default();
+            close_gap(world.draft, linkage, &lane, at)
         }
         _ => world
             .several(4)

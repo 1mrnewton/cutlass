@@ -8476,7 +8476,8 @@ impl Shell {
         for id in &ids {
             self.refuse_locked(id)?;
         }
-        let requests = cutlass_editor::ripple_delete(self.session_draft()?, &ids);
+        let session = self.session.as_ref().ok_or(ShellError::NoProject)?;
+        let requests = cutlass_editor::ripple_delete(session.draft(), session.linkage(), &ids);
         self.apply_requests(&requests)?;
         self.selection.clear();
         Ok(())
@@ -8485,7 +8486,8 @@ impl Shell {
     /// Pull the clips after the gap at `time` on row `track_id` left by the
     /// gap's length. One undo step.
     pub fn close_gap(&mut self, track_id: &TrackId, time: Micros) -> Result<(), ShellError> {
-        let draft = self.session_draft()?;
+        let session = self.session.as_ref().ok_or(ShellError::NoProject)?;
+        let draft = session.draft();
         let locked = draft
             .tracks
             .iter()
@@ -8494,7 +8496,7 @@ impl Shell {
         if locked {
             return Err(ShellError::Locked);
         }
-        let requests = cutlass_editor::close_gap(draft, track_id, time);
+        let requests = cutlass_editor::close_gap(draft, session.linkage(), track_id, time);
         if requests.is_empty() {
             return Err(ShellError::Unavailable("there is no gap there".to_owned()));
         }

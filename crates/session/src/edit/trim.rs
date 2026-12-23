@@ -19,9 +19,7 @@ pub fn trim(
     let speed = super::speed::timeline_speed(draft, &current);
     let backward = current.plays_backward(&draft.materials);
     apply_edge(&mut next, edge, time, speed, backward)?;
-    if is_endless(draft, &current) {
-        from_the_start(&mut next);
-    } else {
+    if !reaches_anywhere(draft, &mut next) {
         within_media(draft, &next, edge, backward)?;
     }
     if super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[track_index]) {
@@ -40,8 +38,8 @@ pub fn trim(
 /// A copy of `segment` reaching from `start` to `end` on the timeline over
 /// the same footage: each frame it shares with `segment` plays at the
 /// same time, and its keys stay on the moments they were set on. A still
-/// shows its one picture however far it reaches, and a 3D model moves on;
-/// other media must reach that far.
+/// shows its one picture however far it reaches, and a 3D model moves both
+/// ways; other media must reach that far.
 pub(super) fn reach(
     draft: &Draft,
     segment: &Segment,
@@ -59,29 +57,30 @@ pub(super) fn reach(
         apply_edge(&mut next, TrimEdge::Start, start, speed, backward)?;
         apply_edge(&mut next, TrimEdge::End, end, speed, backward)?;
     }
-    if is_endless(draft, segment) {
-        from_the_start(&mut next);
-    } else {
+    if !reaches_anywhere(draft, &mut next) {
         within_media(draft, &next, TrimEdge::Start, backward)?;
         within_media(draft, &next, TrimEdge::End, backward)?;
     }
     Ok(next)
 }
 
-/// Whether the clip's media has no length of its own: a still or a 3D
-/// model, whose clip can be any length.
-fn is_endless(draft: &Draft, segment: &Segment) -> bool {
-    matches!(
-        draft.materials.get(segment.material_id.as_str()),
-        Some(MaterialRef::Video(video)) if video.is_endless()
-    )
-}
-
-/// Endless media stretched past its start plays from its start.
-fn from_the_start(segment: &mut Segment) {
-    if let Some(source) = segment.source_range.as_mut() {
+/// Whether the clip's media has no length of its own to stay within: a
+/// still or a 3D model, whose clip can be any length. A still is the same
+/// picture all through, so its range is put back to start no earlier than
+/// 0. A model's may start before 0, so that what the clip already showed
+/// stays at its times: an animation that repeats was going round before
+/// then too, and one that plays once waits in its first pose.
+fn reaches_anywhere(draft: &Draft, segment: &mut Segment) -> bool {
+    let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
+        return false;
+    };
+    if video.is_still()
+        && !video.is_model()
+        && let Some(source) = segment.source_range.as_mut()
+    {
         source.start = Micros(source.start.0.max(0));
     }
+    video.is_endless()
 }
 
 /// Move one edge of the clip. The frames the clip keeps stay at their

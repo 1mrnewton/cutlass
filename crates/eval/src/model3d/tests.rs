@@ -194,6 +194,32 @@ fn speed_curves_reverse_and_a_trimmed_start_apply() {
 }
 
 #[test]
+fn a_clip_that_starts_before_its_animation_repeats_or_waits() {
+    let folder = Folder::new();
+    let mut draft = showing(&folder.file("a.glb", &slider()), 4);
+    let range = |start: i64| Some(TimeRange::new(start, 4_000_000));
+    draft.tracks[0].segments[0].source_range = range(-500_000);
+    // A round is 2 s, so half a second before one starts is 1.5 s into it.
+    for (time, seconds) in [(1_000_000, 1.5), (1_250_000, 1.75), (2_000_000, 0.5)] {
+        assert_eq!(slid(&draft, time), seconds);
+    }
+    draft.tracks[0].segments[0].reverse = true;
+    draft.tracks[0].segments[0].source_range = range(-3_000_000);
+    // Backward from 1 s, past the start and on into the round before.
+    assert!((slid(&draft, 1_500_000) - 0.5).abs() < 1e-4);
+    assert!((slid(&draft, 2_500_000) - 1.5).abs() < 1e-4);
+    draft.tracks[0].segments[0].reverse = false;
+    draft.tracks[0].segments[0].source_range = range(-500_000);
+    draft.tracks[0].segments[0].model = Some(ModelLook {
+        repeats: false,
+        ..ModelLook::default()
+    });
+    for (time, seconds) in [(1_000_000, 0.0), (1_250_000, 0.0), (2_000_000, 0.5)] {
+        assert_eq!(slid(&draft, time), seconds);
+    }
+}
+
+#[test]
 fn a_frozen_model_holds_its_moment_and_still_answers_the_camera() {
     let folder = Folder::new();
     let path = folder.file("a.glb", &slider());

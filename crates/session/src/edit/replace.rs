@@ -46,7 +46,8 @@ pub fn replace_media(
             if range.duration.0 > length.0 {
                 return Err(EditError::SourceBounds);
             }
-            let start = if range.start.0 + range.duration.0 <= length.0 {
+            // A 3D model's clip may start before 0, and a file has nothing there.
+            let start = if range.start.0 >= 0 && range.start.0 + range.duration.0 <= length.0 {
                 range.start.0
             } else {
                 0
@@ -266,6 +267,11 @@ fn swap(draft: &mut Draft, old: &File, new: &File, group: Option<&str>) -> Resul
                 let reach = held.or_else(|| source.as_ref().map(TimeRange::end));
                 if let Some(reach) = reach.filter(|reach| reach.0 > length.0) {
                     return Err(EditError::ShortMedia {
+                // A 3D model's clip may start before 0, and a file has nothing
+                // there.
+                if let Some(range) = &mut source {
+                    range.start = Micros(range.start.0.max(0));
+                }
                         clip,
                         reach,
                         length,

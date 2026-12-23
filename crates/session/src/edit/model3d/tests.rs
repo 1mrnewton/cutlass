@@ -294,16 +294,20 @@ fn a_model_stretches_past_its_length_both_ways() {
     };
     apply(&mut session, trim(TrimEdge::End, 60)).unwrap();
     assert_eq!(clip(&session).source_range, Some(TimeRange::new(0, 58 * S)));
-    // Left past the file's start, it plays from the start.
+    // Left past the file's start, what it showed stays at its times.
     apply(&mut session, trim(TrimEdge::Start, 0)).unwrap();
     assert_eq!(clip(&session).target, TimeRange::new(0, 60 * S));
-    assert_eq!(clip(&session).source_range, Some(TimeRange::new(0, 60 * S)));
-    // Right again, its moments stay where they were.
-    apply(&mut session, trim(TrimEdge::Start, 3)).unwrap();
     assert_eq!(
         clip(&session).source_range,
-        Some(TimeRange::new(3 * S, 57 * S))
+        Some(TimeRange::new(-2 * S, 60 * S))
     );
+    // And right again.
+    apply(&mut session, trim(TrimEdge::Start, 3)).unwrap();
+    assert_eq!(clip(&session).source_range, Some(TimeRange::new(S, 57 * S)));
+    // A still has one picture, so it keeps a plain range.
+    let mut photo = with("photo");
+    apply(&mut photo, trim(TrimEdge::Start, 0)).unwrap();
+    assert_eq!(clip(&photo).source_range, Some(TimeRange::new(0, 7 * S)));
     let slipped = apply(
         &mut session,
         Request::Slip {
@@ -318,6 +322,62 @@ fn a_model_stretches_past_its_length_both_ways() {
         apply(&mut film, trim(TrimEdge::End, 60)),
         Err(EditError::SourceBounds)
     );
+}
+
+#[test]
+fn a_reversed_model_grows_at_its_end_without_moving_what_it_showed() {
+    let mut session = with("car");
+    apply(
+        &mut session,
+        reads(json!({"op":"set_reverse","segment_id":"a","reverse":true,"path":""})),
+    )
+    .unwrap();
+    apply(
+        &mut session,
+        Request::Trim {
+            segment_id: "a".into(),
+            edge: TrimEdge::End,
+            time: Micros(8 * S),
+        },
+    )
+    .unwrap();
+    // It plays from the end of its range, which is still at 5 s.
+    assert_eq!(clip(&session).source_range, Some(TimeRange::new(-S, 6 * S)));
+}
+
+#[test]
+fn a_model_lifted_from_before_its_clip_keeps_the_clips_moments() {
+    let mut session = with("car");
+    apply(
+        &mut session,
+        reads(
+            json!({"op":"lift","segment_id":"a","lift_id":"up","track_id":"carry",
+            "start":S,"end":7 * S}),
+        ),
+    )
+    .unwrap();
+    let up = &session.draft().tracks[0].segments[0];
+    assert_eq!(up.id.as_str(), "up");
+    assert_eq!(up.target, TimeRange::new(S, 6 * S));
+    assert_eq!(up.source_range, Some(TimeRange::new(-S, 6 * S)));
+}
+
+#[test]
+fn a_film_in_place_of_a_model_that_starts_early_plays_from_its_own_start() {
+    for swap in [replace, everywhere] {
+        let mut session = with("car");
+        apply(
+            &mut session,
+            Request::Trim {
+                segment_id: "a".into(),
+                edge: TrimEdge::Start,
+                time: Micros(0),
+            },
+        )
+        .unwrap();
+        apply(&mut session, swap("film")).unwrap();
+        assert_eq!(clip(&session).source_range, Some(TimeRange::new(0, 7 * S)));
+    }
 }
 
 fn replace(material: &str) -> Request {

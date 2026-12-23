@@ -173,10 +173,10 @@ fn digits_switch_but_not_while_a_name_is_typed_or_the_viewer_is_closed() {
     assert_eq!(angles(&harness), [(0, "cam-2".to_owned())]);
     harness.get_by_label("Close angle viewer").click();
     harness.run_steps(3);
-    let closed = harness.state().0.notice().to_owned();
     type_two(&mut harness);
     assert_eq!(angles(&harness), [(0, "cam-2".to_owned())]);
-    assert_eq!(harness.state().0.notice(), closed, "and says nothing");
+    let said = harness.state().0.notice();
+    assert!(said.starts_with("open the angle viewer ("), "{said}");
 }
 
 #[test]

@@ -514,16 +514,37 @@ impl Shell {
         Ok(cut.segment_id)
     }
 
+    /// Why the number of an angle shows none of them: the numbers are the
+    /// ones on the viewer's cells, and it is closed.
+    fn no_numbers(&self) -> ShellError {
+        let keys = cutlass_settings::keys_words(
+            self.settings().keys_for("angle_viewer"),
+            cfg!(target_os = "macos"),
+        );
+        let with = if keys.is_empty() {
+            String::new()
+        } else {
+            format!(" ({keys})")
+        };
+        ShellError::Unavailable(format!(
+            "open the angle viewer{with} to show an angle by its number"
+        ))
+    }
+
     /// Show the angle with the number `key` on the page of the viewer. The
-    /// keys do nothing while it is closed.
+    /// keys show nothing while it is closed, and say what to open.
     pub fn show_angle_key(&mut self, key: usize) -> Result<(), ShellError> {
         let none = || {
             Err(ShellError::Unavailable(format!(
                 "angle {key} is not available"
             )))
         };
-        if !self.angle_viewer_showing() {
+        // With no multi-camera clip a number key is any stray key.
+        if !self.has_multicam() {
             return none();
+        }
+        if !self.angle_viewer_showing() {
+            return Err(self.no_numbers());
         }
         // The page of the clip under the playhead now, which may be another
         // one than was last drawn.

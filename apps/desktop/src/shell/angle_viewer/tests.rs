@@ -255,13 +255,27 @@ fn the_keys_do_nothing_while_the_viewer_is_closed() {
     let mut desktop = viewing(&temp, 4);
     desktop.toggle_angle_viewer().unwrap();
     let before = desktop.draft().unwrap().clone();
-    let error = desktop.run_action("angle_2").unwrap_err().to_string();
-    assert!(error.contains("not available"), "said nothing: {error}");
+    desktop.set_shortcut("angle_viewer", "alt+v");
+    let mut said = || desktop.run_action("angle_2").unwrap_err().to_string();
+    let keys = if cfg!(target_os = "macos") {
+        "Opt+V"
+    } else {
+        "Alt+V"
+    };
+    assert_eq!(
+        said(),
+        format!("open the angle viewer ({keys}) to show an angle by its number")
+    );
     assert!(desktop.draft().unwrap() == &before);
     assert!(desktop.angle_wall().is_none());
     desktop.run_action("angle_viewer").unwrap();
     desktop.run_action("angle_2").unwrap();
     assert_eq!(cuts(&desktop), list(&[(0, "cam-1")]));
+    desktop.select(Some("cut".into()));
+    desktop.flatten_multicam().unwrap();
+    let error = desktop.run_action("angle_2").unwrap_err().to_string();
+    assert_eq!(error, "angle 2 is not available", "which a key keeps quiet");
+    desktop.undo().unwrap();
     // No fifth camera, and what is not a number of one.
     for action in [
         "angle_5",

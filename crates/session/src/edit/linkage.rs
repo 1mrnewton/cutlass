@@ -257,9 +257,10 @@ fn on_duration(
 /// The part of its file the sound clip `sound_id` plays once the picture it
 /// was taken off is trimmed from `old` to `new`, and how much of the
 /// timeline went from its front: its edges move in the file by as much as
-/// the picture's did, so the two stay in sync, as they do in a slip. `None` for any other follower, for a sound that no longer sits
-/// under the whole picture at its speed, and for one whose file does not
-/// reach that far; those keep the part they play.
+/// the picture's did, so the two stay in sync, as they do in a slip. `None`
+/// for any other follower, for a sound that no longer sits under the whole
+/// picture at its speed, and for one whose file does not reach that far;
+/// those keep the part they play.
 fn trimmed_sound(
     draft: &Draft,
     old: &Segment,

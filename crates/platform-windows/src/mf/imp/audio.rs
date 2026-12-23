@@ -29,7 +29,7 @@ use cutlass_decode::{
 use cutlass_encode::{AudioInput, Encoder, FrameInput, Packet as Encoded, PictureInput};
 
 use super::com::{self, Com, Hresult};
-use super::transform::{Taken, Transform};
+use super::transform::{Choose, Taken, Transform};
 use super::video::{from_hns, to_hns};
 use crate::format::Guid;
 use crate::limits::{self, audio_ok};
@@ -163,32 +163,12 @@ impl Decoder for AudioDecoder {
             to_hns(packet.duration, self.timescale),
         )
         .map_err(|_| malformed())?;
-        let mut written = vec![self.written];
-        let want_float = self.format == SampleFormat::F32;
-        let channels = self.layout.len();
-        let samples = self
-            .transform
-            .feed(&sample, &mut |mft| {
-                next_pcm(mft, want_float, channels, &mut written)
-            })
-            .map_err(|_| malformed())?;
-        self.outputs(&samples, &written)
+        self.run(|transform, choose| transform.feed(&sample, choose))
     }
 
     fn drain(&mut self) -> Result<Vec<Output>, CodecError> {
         com::enter()?;
-        let mut written = vec![self.written];
-        let want_float = self.format == SampleFormat::F32;
-        let channels = self.layout.len();
-        let samples = self
-            .transform
-            .drain(&mut |mft| next_pcm(mft, want_float, channels, &mut written))
-            .map_err(|_| malformed());
-        // A change made before a failure still holds.
-        if let Some(last) = written.last() {
-            self.written = *last;
-        }
-        self.outputs(&samples?, &written)
+        self.run(Transform::drain)
     }
 
     fn reset(&mut self) {
@@ -199,6 +179,24 @@ impl Decoder for AudioDecoder {
 }
 
 impl AudioDecoder {
+    /// The sound `step` takes out of the transform. The type of the last
+    /// stream change holds for every later step, and after a failed one too.
+    fn run(
+        &mut self,
+        step: impl FnOnce(&mut Transform, Choose<'_>) -> Result<Vec<Taken>, Hresult>,
+    ) -> Result<Vec<Output>, CodecError> {
+        let want_float = self.format == SampleFormat::F32;
+        let channels = self.layout.len();
+        let mut written = vec![self.written];
+        let samples = step(&mut self.transform, &mut |mft| {
+            next_pcm(mft, want_float, channels, &mut written)
+        });
+        if let Some(last) = written.last() {
+            self.written = *last;
+        }
+        self.outputs(&samples.map_err(|_| malformed())?, &written)
+    }
+
     /// The sound in `samples`, each read by the type it came out under.
     fn outputs(&self, samples: &[Taken], written: &[Written]) -> Result<Vec<Output>, CodecError> {
         let mut out = Vec::with_capacity(samples.len());

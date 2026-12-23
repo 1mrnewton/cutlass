@@ -1079,7 +1079,9 @@ mod tests {
         fs::write(resources.join("private-a.mp4"), b"SOUNDED-BYTES").unwrap();
         fs::write(resources.join("played-inside.mp4"), b"inside").unwrap();
         let compound = |id: &str, clips: &[(&str, String)]| {
-            let mut inner = Draft::empty(format!("{id}-inside"));
+            // As making a compound clip writes it: the draft inside has
+            // the material's id, which the material holds twice itself.
+            let mut inner = Draft::empty(id);
             for (place, (material, file)) in clips.iter().enumerate() {
                 let mut video = MaterialVideo::new(*material);
                 video.path.clone_from(file);
@@ -1090,12 +1092,7 @@ mod tests {
                     TimeRange::new(0, 1_000_000),
                 ));
             }
-            MaterialDraft {
-                id: id.into(),
-                kind: "combination".to_owned(),
-                draft: Some(Box::new(inner)),
-                ..MaterialDraft::default()
-            }
+            MaterialDraft::compound(id.into(), "Compound clip", inner)
         };
         let mut folder = Folder::read(path).unwrap();
         let draft = &mut folder.draft;

@@ -3325,6 +3325,35 @@ mod tests {
     }
 
     #[test]
+    fn a_main_clip_with_an_overlay_drops_before_one_with_an_overlay() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let source = fixture("pattern.png");
+        let photo = host.import_probed(&source, still(2_000_000)).unwrap();
+        let first = host.append(&photo).unwrap();
+        host.append(&photo).unwrap();
+        host.append(&photo).unwrap();
+        for start in [0, 4_000_000] {
+            host.add_overlay(&photo, Micros(start)).unwrap();
+        }
+        let before = host.draft().clone();
+        host.reorder(&first, 1).unwrap();
+        let starts = |main: bool| -> Vec<i64> {
+            let tracks = host.draft().tracks.iter();
+            let clips = tracks.filter(|track| track.is_main() == main);
+            clips
+                .flat_map(|track| &track.segments)
+                .map(|clip| clip.target.start.0)
+                .collect()
+        };
+        assert_eq!(starts(true), [0, 2_000_000, 4_000_000]);
+        assert_eq!(starts(false), [2_000_000, 4_000_000]);
+        host.undo().unwrap();
+        assert_eq!(host.draft(), &before);
+    }
+
+    #[test]
     fn a_main_clip_changes_places_as_one_undo_step() {
         let temp = Temp::new();
         let roots = Roots::new(&temp);

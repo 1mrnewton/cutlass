@@ -49,8 +49,17 @@ pub(crate) mod solid;
 
 pub(crate) use preroll::NestKey;
 
-/// Pictures each open clip decodes ahead of the time asked for.
+/// Pictures each open clip decodes ahead of the time asked for, unless
+/// [`OpenClips::set_read_ahead`] says another number.
 const READ_AHEAD: usize = 8;
+
+/// How a set of open clips reads its files.
+#[derive(Clone, Copy)]
+struct Reading {
+    patient: bool,
+    /// Pictures decoded ahead of the time asked for.
+    ahead: usize,
+}
 
 /// Open one clip and start its decode thread. A clip whose thread cannot
 /// start still decodes on the caller's thread.
@@ -62,7 +71,7 @@ fn open_clip(
     draft: &Draft,
     id: &SegmentId,
     root: Option<&Path>,
-    patient: bool,
+    reading: Reading,
     still_edge: u32,
     kept: Option<VideoSource>,
 ) -> Option<VideoSource> {
@@ -76,29 +85,29 @@ fn open_clip(
     if let (Some(plan), Some(source)) = (&copy, &kept)
         && source.reads(media, plan)
     {
-        return kept.map(|source| patient_as(source, patient));
+        return kept.map(|source| patient_as(source, reading.patient));
     }
     if let Some(plan) = copy
         && let Ok(mut source) = open_plan(media, plan, ClockKind::Export, 1)
     {
         source.set_still_edge(still_edge);
-        return Some(started(media, source, patient));
+        return Some(started(media, source, reading));
     }
     let own = segment_plan_in(draft, id, root).ok()?;
     if let Some(source) = kept
         && source.reads(media, &own)
     {
-        return Some(patient_as(source, patient));
+        return Some(patient_as(source, reading.patient));
     }
     let mut source = open_plan(media, own, ClockKind::Export, 1).ok()?;
     source.set_still_edge(still_edge);
-    Some(started(media, source, patient))
+    Some(started(media, source, reading))
 }
 
-/// `source` with its decode thread started and `patient` set.
-fn started(media: &ReaderFactory, mut source: VideoSource, patient: bool) -> VideoSource {
-    let _ = source.read_ahead(media, READ_AHEAD);
-    patient_as(source, patient)
+/// `source` with its decode thread started, read as `reading` says.
+fn started(media: &ReaderFactory, mut source: VideoSource, reading: Reading) -> VideoSource {
+    let _ = source.read_ahead(media, reading.ahead);
+    patient_as(source, reading.patient)
 }
 
 fn patient_as(source: VideoSource, patient: bool) -> VideoSource {
@@ -113,12 +122,12 @@ fn open_depth(
     draft: &Draft,
     id: &SegmentId,
     root: Option<&Path>,
-    patient: bool,
+    reading: Reading,
 ) -> Option<VideoSource> {
     let (path, from) = crate::relight::relight_depth(draft, root, id)?;
     let mut source = open_segment_from(media, draft, id, ClockKind::Export, 1, path, from).ok()?;
-    let _ = source.read_ahead(media, READ_AHEAD);
-    source.set_patient(patient);
+    let _ = source.read_ahead(media, reading.ahead);
+    source.set_patient(reading.patient);
     Some(source)
 }
 
@@ -129,12 +138,12 @@ fn open_matte(
     draft: &Draft,
     id: &SegmentId,
     root: Option<&Path>,
-    patient: bool,
+    reading: Reading,
 ) -> Option<VideoSource> {
     let (path, from) = crate::matte::matte_video(draft, root, id)?;
     let mut source = open_segment_from(media, draft, id, ClockKind::Export, 1, path, from).ok()?;
-    let _ = source.read_ahead(media, READ_AHEAD);
-    source.set_patient(patient);
+    let _ = source.read_ahead(media, reading.ahead);
+    source.set_patient(reading.patient);
     Some(source)
 }
 
@@ -186,6 +195,8 @@ pub struct OpenClips {
     shapes: HashMap<SegmentId, KeptShape>,
     /// Off, a clip whose picture is not decoded yet shows its last one.
     patient: bool,
+    /// Pictures each clip decodes ahead. See [`Self::set_read_ahead`].
+    ahead: usize,
     /// The longest edge a photo's picture is made at. See
     /// [`Self::set_still_edge`].
     still_edge: u32,
@@ -242,6 +253,7 @@ impl OpenClips {
             captions: HashMap::new(),
             shapes: HashMap::new(),
             patient: true,
+            ahead: READ_AHEAD,
             still_edge: cutlass_gpu::MAX_EDGE,
             lotties: HashMap::new(),
             steadies: HashMap::new(),
@@ -282,6 +294,39 @@ impl OpenClips {
         self.kept_nests.clear();
         self.nests.clear();
         self.worked.clear();
+    }
+
+    /// Decode `pictures` ahead of the time asked for in each clip, at least
+    /// one. More rides over a slow stretch; each one is a whole picture held
+    /// in memory for every open clip, so a caller with many clips open at
+    /// once asks for few. A new number closes the open clips; they open
+    /// again with it.
+    pub fn set_read_ahead(&mut self, pictures: usize) {
+        let pictures = pictures.max(1);
+        if pictures == self.ahead {
+            return;
+        }
+        self.ahead = pictures;
+        self.sources.clear();
+        self.kept.clear();
+        self.kept_nests.clear();
+        self.relights.clear();
+        self.mattes.clear();
+        self.subjects.clear();
+        self.nests.clear();
+    }
+
+    /// The pictures each clip decodes ahead of the time asked for.
+    #[must_use]
+    pub fn read_ahead(&self) -> usize {
+        self.ahead
+    }
+
+    fn reading(&self) -> Reading {
+        Reading {
+            patient: self.patient,
+            ahead: self.ahead,
+        }
     }
 
     /// The longest edge a photo's picture is made at.
@@ -405,7 +450,7 @@ impl OpenClips {
                 draft,
                 &segment.id,
                 self.root.as_deref(),
-                self.patient,
+                self.reading(),
             );
             self.relights.insert(segment.id.clone(), depth);
         }
@@ -427,7 +472,7 @@ impl OpenClips {
                 draft,
                 &segment.id,
                 self.root.as_deref(),
-                self.patient,
+                self.reading(),
             );
             self.mattes.insert(segment.id.clone(), matte);
         }
@@ -476,7 +521,7 @@ impl OpenClips {
                             from,
                         )
                         .ok()?;
-                        let _ = source.read_ahead(media, READ_AHEAD);
+                        let _ = source.read_ahead(media, self.ahead);
                         source.set_patient(self.patient);
                         Some(Subject::Made(Box::new(source)))
                     },
@@ -551,7 +596,7 @@ impl OpenClips {
     pub(crate) fn child(&mut self, id: &NestKey) -> &mut Self {
         let root = self.root.clone();
         let patient = self.patient;
-        let still_edge = self.still_edge;
+        let (still_edge, ahead) = (self.still_edge, self.ahead);
         let worked = Arc::clone(&self.worked);
         let (cameras, holding, drawn) = (self.cameras, self.holding, self.drawn);
         if !self.nests.contains_key(id)
@@ -567,6 +612,7 @@ impl OpenClips {
             child.set_patient(patient);
         }
         child.set_still_edge(still_edge);
+        child.set_read_ahead(ahead);
         child.nested = true;
         child.cameras = cameras || matches!(id, NestKey::Cameras { .. });
         child.holding = holding;
@@ -593,7 +639,7 @@ impl OpenClips {
             draft,
             id,
             self.root.as_deref(),
-            self.patient,
+            self.reading(),
             self.still_edge,
             kept,
         ) else {
@@ -5779,6 +5825,45 @@ mod tests {
             assert!(clips.ensure_clip(&media, &draft, &id));
             assert_eq!(opens(), 0);
             assert_eq!(size(&clips), (8, 8));
+        }
+
+        #[test]
+        fn a_read_ahead_set_on_the_clips_holds_in_nested_ones_too() {
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            let path =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+            let mut draft = Draft::empty("ahead");
+            let mut video = MaterialVideo::new("still");
+            video.path = path.display().to_string();
+            draft.materials.videos.push(video);
+            let mut segment = Segment::new("still", "still", TimeRange::new(0, 100));
+            segment.source_range = Some(TimeRange::new(0, 100));
+            draft.tracks[0].segments.push(segment);
+            let id = SegmentId::new("still");
+            let nest = super::super::NestKey::Clip("nest".into());
+
+            let mut clips = OpenClips::new();
+            assert_eq!(clips.read_ahead(), super::super::READ_AHEAD);
+            assert_eq!(clips.child(&nest).read_ahead(), super::super::READ_AHEAD);
+            clips.prepare(&draft, 1);
+            assert!(clips.ensure_clip(&media, &draft, &id));
+
+            // The open clips were reading the old number ahead, so they close.
+            clips.set_read_ahead(2);
+            assert_eq!(clips.read_ahead(), 2);
+            assert!(clips.sources.is_empty() && clips.nests.is_empty());
+            assert_eq!(clips.child(&nest).read_ahead(), 2);
+            // The same number again leaves them open.
+            assert!(clips.ensure_clip(&media, &draft, &id));
+            clips.set_read_ahead(2);
+            assert!(!clips.sources.is_empty() && !clips.nests.is_empty());
+            // None at all would never decode a picture on the thread.
+            clips.set_read_ahead(0);
+            assert_eq!(clips.read_ahead(), 1);
+            assert_eq!(clips.child(&nest).read_ahead(), 1);
+            opens();
         }
     }
 }

@@ -202,6 +202,12 @@ impl FrameCache {
         self.clips.set_patient(patient);
     }
 
+    /// How many pictures each clip decodes ahead. See
+    /// [`OpenClips::set_read_ahead`].
+    pub fn set_read_ahead(&mut self, pictures: usize) {
+        self.clips.set_read_ahead(pictures);
+    }
+
     /// Whether the last frame showed an earlier picture than asked for. The
     /// caller draws again until this is false.
     pub fn take_stale(&mut self) -> bool {

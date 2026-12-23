@@ -209,7 +209,7 @@ impl Shell {
                 "The speech model is ready",
             )
         };
-        self.start_job(title, move |progress| {
+        self.start_app_job(title, move |progress| {
             progress.stage(stage);
             let result = model.download(
                 &models,

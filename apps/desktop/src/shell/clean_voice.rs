@@ -365,7 +365,7 @@ impl Shell {
             return Ok(());
         }
         let models = Shell::home().models();
-        self.start_job(VOICE_MODEL_JOB, move |progress| {
+        self.start_app_job(VOICE_MODEL_JOB, move |progress| {
             progress.stage("Downloading the model");
             let download = AiModel::Voice.download();
             let result = fetch_model(&download, &models, progress).and_then(|archive| {

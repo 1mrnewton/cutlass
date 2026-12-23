@@ -302,7 +302,7 @@ impl Shell {
             return Ok(());
         }
         let root = Shell::home().models();
-        self.start_job(FACE_MODEL_JOB, move |progress| {
+        self.start_app_job(FACE_MODEL_JOB, move |progress| {
             progress.stage("Downloading the model");
             let result = fetch_model(&FACE_DOWNLOAD, &root, progress).and_then(|published| {
                 cutlass_picks::models::install(

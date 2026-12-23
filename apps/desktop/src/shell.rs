@@ -6659,12 +6659,33 @@ impl Shell {
         label: &str,
         work: impl FnOnce(&crate::jobs::Progress) -> Landing + Send + 'static,
     ) -> Result<(), ShellError> {
+        self.start_job_for(label, false, work)
+    }
+
+    /// [`Self::start_job`] for work that is the app's own and not an open
+    /// project's, such as a download. Its landing runs whatever project is
+    /// open by then, so it must not edit one.
+    pub(crate) fn start_app_job(
+        &mut self,
+        label: &str,
+        work: impl FnOnce(&crate::jobs::Progress) -> Landing + Send + 'static,
+    ) -> Result<(), ShellError> {
+        self.start_job_for(label, true, work)
+    }
+
+    fn start_job_for(
+        &mut self,
+        label: &str,
+        anywhere: bool,
+        work: impl FnOnce(&crate::jobs::Progress) -> Landing + Send + 'static,
+    ) -> Result<(), ShellError> {
         self.refuse_busy()?;
         let job = crate::jobs::Job::start(label, work)
             .map_err(|_| ShellError::Unavailable(format!("{label} could not start")))?;
         self.job = Some(RunningJob {
             job,
             project: self.path.clone(),
+            anywhere,
             stopping: false,
         });
         Ok(())
@@ -6707,14 +6728,14 @@ impl Shell {
         };
         let label = running.job.view().label;
         let elapsed = running.job.elapsed();
-        let same_project = running.project == self.path;
+        let lands_here = running.anywhere || running.project == self.path;
         let stopping = running.stopping;
         self.job = None;
         // Another clip may still lack its matte.
         self.matte_swept = None;
         let result = match landing {
             _ if stopping => Ok(()),
-            Some(_) if !same_project => Err(ShellError::Unavailable(format!(
+            Some(_) if !lands_here => Err(ShellError::Unavailable(format!(
                 "{label} finished after its project closed"
             ))),
             Some(landing) => landing(self),
@@ -10544,6 +10565,8 @@ pub fn reveal(path: &Path) -> Result<(), ShellError> {
 struct RunningJob {
     job: crate::jobs::Job<Landing>,
     project: Option<PathBuf>,
+    /// It lands whatever project is open by then.
+    anywhere: bool,
     stopping: bool,
 }
 

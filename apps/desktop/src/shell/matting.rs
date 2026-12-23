@@ -419,7 +419,7 @@ impl Shell {
         } else {
             &AUTO_DOWNLOAD
         };
-        self.start_job(MODEL_JOB, move |progress| {
+        self.start_app_job(MODEL_JOB, move |progress| {
             progress.stage("Downloading the model");
             let result = fetch_model(model, &models, progress).and_then(|published| {
                 progress.stage("Preparing the model");

@@ -129,7 +129,7 @@ impl Shell {
             return Ok(());
         }
         let models = Shell::home().models();
-        self.start_job("Download the voice model", move |progress| {
+        self.start_app_job("Download the voice model", move |progress| {
             progress.stage("Downloading the voice model");
             let result = catalog::download(&models, &|| progress.cancelled(), &|fraction| {
                 progress.fraction(fraction);

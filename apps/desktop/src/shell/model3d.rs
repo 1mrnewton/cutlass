@@ -48,6 +48,33 @@ fn are(clips: &[ModelClip]) -> String {
 }
 
 impl Shell {
+    /// The picture of `draft`, which shows a 3D model, at the start of `at`:
+    /// premultiplied RGBA, as the CPU's pictures are.
+    pub(super) fn drawn_with_models(
+        &self,
+        draft: &Draft,
+        at: &TimeRange,
+    ) -> Result<Vec<u8>, ShellError> {
+        self.refuse_undrawn_models(draft, &[at])?;
+        let sources = cutlass_export::MovieSources {
+            draft,
+            root: self.path.as_deref(),
+            readers: &self.readers,
+            fonts: &*self.face,
+            renderer: self.export_renderer(),
+            encoders: &self.encoders,
+        };
+        let (_, _, mut rgba) =
+            cutlass_export::still_picture(&sources, at.start).map_err(super::export_failure)?;
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = u8::try_from(u16::from(*channel) * alpha / 255).unwrap_or(u8::MAX);
+            }
+        }
+        Ok(rgba)
+    }
+
     /// Refuse to draw `ranges` of `draft` when they show a 3D model and
     /// there is no GPU to draw it on. Models outside them do not matter.
     pub(super) fn refuse_undrawn_models(
@@ -644,5 +671,42 @@ pub(super) mod tests {
         assert_eq!(desktop.model_loading(), None);
         let with = desktop.gpu.as_ref().unwrap().read().unwrap();
         assert!(without != with, "the model is drawn");
+    }
+
+    /// `car` in a compound clip of its own, which is selected.
+    fn boxed(desktop: &mut Shell) {
+        desktop.select(Some(SegmentId::new("car")));
+        desktop.create_compound().unwrap();
+        assert!(desktop.compound_selected());
+        desktop.seek(Micros(150_000));
+    }
+
+    #[test]
+    fn a_compound_with_a_model_is_measured_on_the_gpu() {
+        let Some(state) = window_gpu() else { return };
+        let temp = Temp::new();
+        let mut desktop = open(&temp);
+        boxed(&mut desktop);
+        let id = desktop.selected().cloned().unwrap();
+        // None to draw it on: the reason names the file, not the clip.
+        for refused in [desktop.auto_adjust(), desktop.toggle_color_correction()] {
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("the 3D model car.glb is drawn on"), "{why}");
+        }
+        desktop.attach_gpu(&state);
+        let alone = desktop.drawn_alone(&id).unwrap();
+        let pixels = alone.as_chunks::<4>().0;
+        assert_eq!(pixels.len(), 256);
+        // The model by itself, premultiplied, with nothing behind it.
+        assert!(pixels.iter().any(|pixel| pixel[3] == 255));
+        assert!(pixels.contains(&[0; 4]));
+        assert!(
+            pixels
+                .iter()
+                .all(|pixel| pixel[..3].iter().all(|channel| *channel <= pixel[3]))
+        );
+        desktop.auto_adjust().unwrap();
+        desktop.toggle_color_correction().unwrap();
+        assert!(desktop.inspection().unwrap().correction.is_some());
     }
 }

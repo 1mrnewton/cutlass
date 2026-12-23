@@ -8058,7 +8058,8 @@ impl Shell {
     }
 
     /// `segment_id` drawn alone, without its colour work, on a clear
-    /// canvas, at the playhead or the nearest frame of the clip.
+    /// canvas, at the playhead or the nearest frame of the clip:
+    /// premultiplied RGBA.
     fn drawn_alone(&self, segment_id: &SegmentId) -> Result<Vec<u8>, ShellError> {
         let mut draft = self.session_draft()?.clone();
         let mut span = None;
@@ -8098,6 +8099,10 @@ impl Shell {
         draft.canvas_config.background = None;
         let end = span.start.0.saturating_add(span.duration.0.max(1) - 1);
         let time = Micros(self.sample_time().0.clamp(span.start.0, end));
+        let at = TimeRange::new(time.0, 1);
+        if !cutlass_eval::model_clips(&draft, &at).is_empty() {
+            return self.drawn_with_models(&draft, &at);
+        }
         let alone = Session::open(draft);
         let root = self.path.clone();
         let picture = FrameCache::new()

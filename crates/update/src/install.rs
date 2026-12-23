@@ -29,7 +29,14 @@ impl Installed {
     pub fn current(platform: Platform) -> Result<Self, UpdateError> {
         let exe = std::env::current_exe()
             .map_err(|error| UpdateError::NotInstalled(format!("this app's path: {error}")))?;
-        let exe = exe.canonicalize().unwrap_or(exe);
+        // Links are followed to the real bundle. On Windows the path is left as
+        // it is: a canonical one starts with `\\?\`, which the installer and
+        // PowerShell are handed and which many programs do not take.
+        let exe = if cfg!(windows) {
+            exe
+        } else {
+            exe.canonicalize().unwrap_or(exe)
+        };
         let appimage = std::env::var_os("APPIMAGE");
         Self::detect(platform, &exe, appimage.as_deref())
     }

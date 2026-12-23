@@ -1,5 +1,5 @@
 //! What a media file is before import: a picture's upright size, a movie's
-//! length, a sound's length.
+//! length, a sound's length, a 3D model's shape.
 //!
 //! The desktop and the phones hand a path here and import what comes back,
 //! so a file reads the same on every platform. A signature that names a
@@ -8,11 +8,15 @@
 
 #![forbid(unsafe_code)]
 
+mod model;
+
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use cutlass_model::MetaType;
+
+pub use model::{ModelFile, model_file};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeError {
@@ -55,13 +59,27 @@ pub enum Probed {
     Audio {
         duration: i64,
     },
+    /// A 3D model, in one GLB file or a `.gltf` with files beside it. The
+    /// size is its shape, with 1000 for the longer side. `duration` is the
+    /// length its clip is placed at; it can play for any length.
+    /// `animations` counts the animations in the file.
+    Model {
+        width: i32,
+        height: i32,
+        duration: i64,
+        animations: usize,
+    },
 }
 
-/// Read the file at `path` without copying or decoding it.
+/// Read the file at `path` without copying or decoding it. Only a 3D model
+/// is read whole, to refuse one that could not be shown.
 pub fn probe(path: &Path) -> Result<Probed, ProbeError> {
     let header = read_prefix(path, 4_096)?;
     if header.is_empty() {
         return Err(ProbeError::new("the file is empty"));
+    }
+    if let Some(probed) = model::model(path, &header)? {
+        return Ok(probed);
     }
     if let Some(probed) = still(path, &header)? {
         return Ok(probed);
@@ -98,6 +116,11 @@ pub fn probe(path: &Path) -> Result<Probed, ProbeError> {
     }
     if let Some(reason) = unavailable(&header) {
         return Err(ProbeError::new(reason));
+    }
+    if let Some(name) = model::other_kind(path) {
+        return Err(ProbeError::new(format!(
+            "{name} models cannot be opened; export it as GLB"
+        )));
     }
     Err(ProbeError::new(
         "the file is not a media container Cutlass can open",
@@ -698,7 +721,7 @@ mod tests {
                 duration,
                 ..
             } => (meta, width, height, duration),
-            Probed::Audio { .. } => panic!("{} opened as audio", path.display()),
+            other => panic!("{} opened as {other:?}", path.display()),
         }
     }
 
@@ -706,7 +729,7 @@ mod tests {
     fn sounds(path: &Path) -> bool {
         match probe(path).expect("probe") {
             Probed::Video { has_audio, .. } => has_audio,
-            Probed::Audio { .. } => panic!("{} opened as audio", path.display()),
+            other => panic!("{} opened as {other:?}", path.display()),
         }
     }
 

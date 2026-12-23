@@ -80,8 +80,10 @@ struct SpeechModelSheet: View {
         do {
             try setSpeechChoice(root: Places.root, choice: wanted)
             failed = nil
+        } catch let EditorError.Failed(message) {
+            failed = message
         } catch {
-            failed = "\(error)"
+            failed = error.localizedDescription
         }
         load()
     }

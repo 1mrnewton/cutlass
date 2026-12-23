@@ -67,6 +67,7 @@ import UIKit
 ///   names and values are shown whole. Launch it also with
 ///   `-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityXL`.
 /// - `speech`: the speech model in use says that it is selected.
+/// - `speechrefused`: a speech model that cannot be kept says why, in words.
 /// - `previewer`: the handles of the media previewer's kept part say where
 ///   they are and take a swipe. Needs a video in the photo library and leave
 ///   to read it.
@@ -76,7 +77,7 @@ import UIKit
 ///   export gives the project back, for captions, the AI tools, picking and
 ///   Text to speech. No bytes are downloaded.
 ///
-/// `export`, `panels`, `access`, `importing`, `broken`, `missing`, `unsaved`, `noaccess`, `words`, `targets`, `largetext`, `speech`, `previewer`, `swatches` and `length` read the accessibility tree, which the system builds only
+/// `export`, `panels`, `access`, `importing`, `broken`, `missing`, `unsaved`, `noaccess`, `words`, `targets`, `largetext`, `speech`, `speechrefused`, `previewer`, `swatches` and `length` read the accessibility tree, which the system builds only
 /// when asked. In the simulator, before the launch:
 /// `simctl spawn <device> defaults write com.apple.Accessibility
 /// ApplicationAccessibilityEnabled -bool true`.
@@ -199,6 +200,7 @@ enum ScreenBench {
             case "targets": await targets(model)
             case "largetext": await largeText(model, hands)
             case "speech": await speech()
+            case "speechrefused": await speechRefused()
             case "previewer": await previewer()
             case "swatches": await swatches(hands)
             case "length": await animationLength(model, hands)
@@ -400,6 +402,30 @@ enum ScreenBench {
             }
         }
         await picture("speech")
+    }
+
+    private static func speechRefused() async {
+        let before = speechChoice(root: Places.root)
+        // Saved once, so that there is a settings file to lock.
+        try? setSpeechChoice(root: Places.root, choice: before)
+        let settings = Places.root + "/settings.json"
+        let files = FileManager.default
+        try? files.setAttributes([.posixPermissions: 0o444], ofItemAtPath: settings)
+        defer { try? files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: settings) }
+        guard let window = top?.window, var shown = window.rootViewController else { return expect(false, "a window") }
+        while let next = shown.presentedViewController { shown = next }
+        shown.present(UIHostingController(rootView: SpeechModelSheet()), animated: false)
+        await nap(1.5)
+        guard let other = speechModels(root: Places.root).first(where: { $0.id != before.model })
+        else { return expect(false, "another speech model") }
+        _ = find { $0.accessibilityLabel?.contains(other.name) == true }?.accessibilityActivate()
+        await nap(1)
+        let told = find { $0.accessibilityLabel?.contains("settings were not saved") == true }?.accessibilityLabel
+        expect(told != nil, "the sheet says: \(told ?? "nothing")")
+        for code in ["Failed(", "message:", "\"", "{"] {
+            expect(told?.contains(code) == false, "it holds no \(code)")
+        }
+        await picture("speechrefused")
     }
 
     // MARK: The media previewer

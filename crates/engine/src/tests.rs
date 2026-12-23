@@ -26,7 +26,7 @@ use crate::ahead::ReadAhead;
 use crate::clock::ClockKind;
 use crate::error::EngineError;
 use crate::map::ticks_to_micros;
-use crate::reader::{DecodedFrame, ReaderFactory, Steer};
+use crate::reader::{DecodedFrame, ReaderFactory, Recorded, Steer};
 use crate::source::open_segment;
 
 fn fixture(name: &str) -> PathBuf {
@@ -621,6 +621,78 @@ fn a_real_local_file_opens_when_the_folder_is_present() {
             .join("fixtures/04-motion-graphics.png")
             .exists()
     );
+}
+
+/// A recorder's file: 01:00:10;00 on a 29.97 drop-frame counter, and made at
+/// a known second.
+struct Stamped(Box<dyn Demux>);
+
+impl Demux for Stamped {
+    fn family(&self) -> ContainerId {
+        self.0.family()
+    }
+
+    fn streams(&self) -> &[Stream] {
+        self.0.streams()
+    }
+
+    fn gaps(&self) -> &[Gap] {
+        self.0.gaps()
+    }
+
+    fn read_packet(&mut self) -> Result<Option<FilePacket>, ReadError> {
+        self.0.read_packet()
+    }
+
+    fn seek(&mut self, to: SeekTo) -> Result<SeekLanding, ReadError> {
+        self.0.seek(to)
+    }
+
+    fn cancel(&mut self) {
+        self.0.cancel();
+    }
+
+    fn consumed(&self) -> u64 {
+        self.0.consumed()
+    }
+
+    fn clock(&mut self) -> Result<cutlass_container::FileClock, ReadError> {
+        Ok(cutlass_container::FileClock {
+            timecode: Some(cutlass_container::Timecode {
+                ticks: 108_192 * 1_001,
+                day: 2_589_408 * 1_001,
+                timescale: Timescale::new(30_000),
+            }),
+            created: Some(1_798_020_000),
+        })
+    }
+}
+
+/// The JPEG stands for the recorder's file, and the PNG for its proxy.
+fn open_stamped(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+    let plain = open_eight(path)?;
+    if path.extension().is_some_and(|end| end == "jpg") {
+        return Ok(Box::new(Stamped(plain)));
+    }
+    Ok(plain)
+}
+
+#[test]
+fn a_files_clocks_are_microseconds_and_come_from_the_file_not_its_proxy() {
+    let path = fixture("pattern.jpg");
+    let proxy = fixture("pattern.png");
+    assert_eq!(factory().recorded(&path), Ok(Recorded::default()));
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_stamped);
+    let readers = readers.with_stand_ins([(path.clone(), proxy)].into());
+    let recorded = readers.recorded(&path).expect("clocks");
+    let code = recorded.timecode.expect("timecode");
+    assert_eq!((code.start.0, code.day.0), (3_610_006_400, 86_399_913_600));
+    assert_eq!(recorded.created, Some(1_798_020_000));
+    assert!(matches!(
+        readers.recorded(Path::new("/no/such/cutlass-recording")),
+        Err(EngineError::MissingFile { .. })
+    ));
 }
 
 #[test]

@@ -92,6 +92,25 @@ pub struct MediaInfo {
     pub streams: Vec<StreamReport>,
 }
 
+/// The clocks a recorder stamped a file with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Recorded {
+    /// The time of day on its timecode at the file's time zero.
+    pub timecode: Option<RecordedTimecode>,
+    /// When the file says it was made, in seconds from the start of 1970.
+    /// Only a guess at when the recording began: see
+    /// [`cutlass_container::FileClock`].
+    pub created: Option<i64>,
+}
+
+/// A time of day in microseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordedTimecode {
+    pub start: Micros,
+    /// How long the counter's day is, after which it starts over.
+    pub day: Micros,
+}
+
 /// A decoded picture before color conversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DecodedFrame {
@@ -603,6 +622,28 @@ impl ReaderFactory {
             opened: path.to_path_buf(),
             stamp,
             still_edge: cutlass_gpu::MAX_EDGE,
+        })
+    }
+
+    /// When the file at `path` says it was recorded. This reads its header
+    /// and at most one small sample, and does not decode. A proxy is not
+    /// read in its place: it was made later.
+    ///
+    /// A clock the file does not have, or states badly, is absent.
+    pub fn recorded(&self, path: &Path) -> Result<Recorded, EngineError> {
+        let stamp = file_stamp(path)?;
+        let mut demux = self.open_demux(path, stamp.len)?;
+        let clock = demux.clock().map_err(from_read)?;
+        let timecode = clock.timecode.and_then(|timecode| {
+            let scale = timecode.timescale;
+            Some(RecordedTimecode {
+                start: ticks_to_micros(timecode.ticks, scale).ok()?,
+                day: ticks_to_micros(timecode.day, scale).ok()?,
+            })
+        });
+        Ok(Recorded {
+            timecode,
+            created: clock.created,
         })
     }
 

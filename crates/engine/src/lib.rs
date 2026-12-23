@@ -34,7 +34,8 @@ pub use mix::{
     clip_volume, mix_inputs, render, track_is_muted, volume_at,
 };
 pub use reader::{
-    DecodedFrame, HeldFrame, Media, MediaInfo, PcmReady, ReaderFactory, Steer, StreamReport,
+    DecodedFrame, HeldFrame, Media, MediaInfo, PcmReady, ReaderFactory, Recorded, RecordedTimecode,
+    Steer, StreamReport,
 };
 pub use scene::{SCENE_CELLS, SCENE_SCORE, SceneError, cut_times, scene_cuts};
 pub use source::{

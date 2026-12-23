@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod draft_diff;
 mod edit;
 mod history;
 mod patch;

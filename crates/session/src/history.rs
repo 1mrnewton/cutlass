@@ -5,15 +5,15 @@
 //! into a draft when it is undone or redone: opening a project with a long
 //! history stays fast and small.
 
-use std::borrow::Cow;
 use std::sync::{Arc, Mutex, Weak};
 
 use cutlass_model::Draft;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::draft_diff::diff_drafts;
 use crate::edit::EditError;
-use crate::patch::{Patch, apply, diff};
+use crate::patch::{Patch, apply};
 
 #[derive(Clone, Debug)]
 struct OpenHistory {
@@ -495,19 +495,9 @@ impl SavedHistory {
     /// oldest first, and each redo step the same. A step that changes
     /// nothing is left out, and so are the oldest past [`SAVED_BYTES`].
     pub fn to_value(&self, saved: &Draft) -> Result<Value, serde_json::Error> {
-        let live = |steps: &[Step]| {
-            steps
-                .last()
-                .is_some_and(|step| matches!(step.kept, Kept::Draft(_)))
-        };
-        let top = if live(&self.undo) || live(&self.redo) {
-            Some(serde_json::to_value(saved)?)
-        } else {
-            None
-        };
         let mut room = SAVED_BYTES;
-        let undo = worked_out(&self.undo, top.as_ref(), &mut room);
-        let redo = worked_out(&self.redo, top.as_ref(), &mut room);
+        let undo = worked_out(&self.undo, saved, &mut room);
+        let redo = worked_out(&self.redo, saved, &mut room);
         serde_json::to_value(SavedBody {
             undo: undo.iter().map(|patch| &**patch).collect(),
             redo: redo.iter().map(|patch| &**patch).collect(),
@@ -518,12 +508,10 @@ impl SavedHistory {
 /// The patches of `steps`, oldest first, the newest starting from `top`.
 /// Where `room` runs out, after at least one, the older are left out; so
 /// are any below a step that cannot be worked out.
-fn worked_out(steps: &[Step], top: Option<&Value>, room: &mut usize) -> Vec<Arc<Patch>> {
+fn worked_out(steps: &[Step], top: &Draft, room: &mut usize) -> Vec<Arc<Patch>> {
     let mut patches = Vec::new();
-    // The step above the one looked at, none for the top, and its draft as
-    // JSON once worked out.
+    // The step above the one looked at, none for the top.
     let mut above: Option<&Arc<Draft>> = None;
-    let mut above_value: Option<Cow<'_, Value>> = top.map(Cow::Borrowed);
     let mut below_saved = false;
     for step in steps.iter().rev() {
         let patch = match &step.kept {
@@ -535,27 +523,16 @@ fn worked_out(steps: &[Step], top: Option<&Value>, room: &mut usize) -> Vec<Arc<
             Kept::Draft(_) if below_saved => break,
             Kept::Draft(draft) => {
                 let patch = match above.and_then(|above| step.worked_from(above)) {
-                    Some(patch) => {
-                        above_value = None;
-                        Some(patch)
-                    }
+                    Some(patch) => Some(patch),
                     None => {
-                        let from = match (above_value.take(), above) {
-                            (Some(value), _) => value,
-                            (None, Some(above)) => match serde_json::to_value(&**above) {
-                                Ok(value) => Cow::Owned(value),
-                                Err(_) => break,
-                            },
-                            (None, None) => break,
-                        };
-                        let Ok(to) = serde_json::to_value(&**draft) else {
+                        let from = above.map_or(top, |above| &**above);
+                        let Ok(patch) = diff_drafts(from, draft) else {
                             break;
                         };
-                        let patch = diff(&from, &to).map(Arc::new);
+                        let patch = patch.map(Arc::new);
                         if let (Some(above), Some(patch)) = (above, &patch) {
                             step.keep_worked(above, patch);
                         }
-                        above_value = Some(Cow::Owned(to));
                         patch
                     }
                 };
@@ -889,14 +866,14 @@ mod tests {
     fn the_oldest_steps_past_the_room_are_left_out_and_the_newest_always_stays() {
         let (session, drafts) = edited();
         let history = session.history_to_save();
-        let top = serde_json::to_value(session.draft()).unwrap();
-        let all = worked_out(&history.undo, Some(&top), &mut usize::MAX.clone());
+        let top = session.draft();
+        let all = worked_out(&history.undo, top, &mut usize::MAX.clone());
         assert_eq!(all.len(), 4);
         let newest = super::json_bytes(&*all[3]);
         let two = newest + super::json_bytes(&*all[2]);
-        let kept = worked_out(&history.undo, Some(&top), &mut two.clone());
+        let kept = worked_out(&history.undo, top, &mut two.clone());
         assert_eq!(kept, all[2..]);
-        let kept = worked_out(&history.undo, Some(&top), &mut 0);
+        let kept = worked_out(&history.undo, top, &mut 0);
         assert_eq!(kept, all[3..]);
         // What is left still undoes from the top.
         let mut reopened = Session::open(session.draft().clone());

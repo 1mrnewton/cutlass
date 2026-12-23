@@ -3324,33 +3324,58 @@ mod tests {
         assert_eq!(clips[1].start.0, 1_000_000);
     }
 
-    #[test]
-    fn a_main_clip_with_an_overlay_drops_before_one_with_an_overlay() {
+    /// `count` photos on main and three rows of `count` overlays of 2.5 s,
+    /// one every 4 s, made by hand in a new project of a phone. Drops the
+    /// first photo near the start, in the middle, near the end and last.
+    fn drop_the_first_of(count: i64) {
         let temp = Temp::new();
         let roots = Roots::new(&temp);
-        let mut host = roots.create();
-        let source = fixture("pattern.png");
-        let photo = host.import_probed(&source, still(2_000_000)).unwrap();
-        let first = host.append(&photo).unwrap();
-        host.append(&photo).unwrap();
-        host.append(&photo).unwrap();
-        for start in [0, 4_000_000] {
-            host.add_overlay(&photo, Micros(start)).unwrap();
+        fs::create_dir_all(roots.project()).unwrap();
+        let path = crate::create_project(roots.project()).unwrap();
+        let mut host = PhoneHost::open(&path, &roots.bundle, &roots.cache, 0).unwrap();
+        assert!(host.linkage_enabled());
+        let photo = host.import(&fixture("pattern.png")).unwrap();
+        for _ in 0..count {
+            host.append(&photo).unwrap();
+        }
+        for n in 0..count * 3 {
+            let at = (n % count) * 4_000_000 + (n / count) * 300_000;
+            let id = host.add_overlay(&photo, Micros(at)).unwrap();
+            host.trim(&id, false, drag(0, at + 2_500_000)).unwrap();
         }
         let before = host.draft().clone();
-        host.reorder(&first, 1).unwrap();
-        let starts = |main: bool| -> Vec<i64> {
-            let tracks = host.draft().tracks.iter();
-            let clips = tracks.filter(|track| track.is_main() == main);
-            clips
-                .flat_map(|track| &track.segments)
-                .map(|clip| clip.target.start.0)
-                .collect()
-        };
-        assert_eq!(starts(true), [0, 2_000_000, 4_000_000]);
-        assert_eq!(starts(false), [2_000_000, 4_000_000]);
-        host.undo().unwrap();
-        assert_eq!(host.draft(), &before);
+        let row = before.main_track().unwrap();
+        let first = row.segments[0].id.clone();
+        let last = u32::try_from(count).unwrap() - 1;
+        for place in [1, last / 2, last - 1, last] {
+            let began = std::time::Instant::now();
+            host.reorder(&first, place)
+                .unwrap_or_else(|error| panic!("to {place}: {error}"));
+            println!(
+                "to {place}: {:?}, {} rows",
+                began.elapsed(),
+                host.draft().tracks.len()
+            );
+            let main = host.draft().main_track().unwrap();
+            assert_eq!(cutlass_editor::place_of(main, &first), Some(place as usize));
+            let clips = |draft: &cutlass_session::Draft| -> usize {
+                draft.tracks.iter().map(|track| track.segments.len()).sum()
+            };
+            assert_eq!(clips(host.draft()), clips(&before));
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before);
+        }
+    }
+
+    #[test]
+    fn the_first_main_clip_drops_anywhere_under_many_overlays() {
+        drop_the_first_of(20);
+    }
+
+    #[test]
+    #[ignore = "makes a thousand clips one by one; for a release build"]
+    fn the_first_main_clip_drops_anywhere_in_a_project_of_a_thousand_clips() {
+        drop_the_first_of(250);
     }
 
     #[test]

@@ -492,6 +492,27 @@ set_frameless: Draw the compound clip segment_id as a group (on true) instead of
 set_inside: Replace the draft a compound material plays (a whole draft with id, version, tracks and materials); a compound clip that showed all of the old one takes the new one's length. Normally from draft.query, not by hand.
 {"op":"set_inside","material_id":"compound-1-draft","inside":{"id":"compound-1-draft","version":360000,"tracks":[{"id":"main","type":"video","segments":[{"id":"a","material_id":"m-a","target_timerange":{"start":0,"duration":4000000},"source_timerange":{"start":0,"duration":4000000}}]}],"materials":{"videos":[{"id":"m-a","type":"video","path":"/media/a.mp4","width":1920,"height":1080,"duration":10000000,"has_audio":true}]}}}
 
+create_multicam: Make clips that filmed the same moment one multi-camera clip segment_id, stored as material material_id, which shows one angle at a time and can be cut between them. angles lists 2 to 64 cameras or sound recorders, each with a new id, a name (blank gives Camera 1, Sound 2 and so on by place) and its clips; each clip has its segment_id and start, when it began in microseconds on one clock all the angles share, so a camera started 2 seconds after another has a start 2000000 larger; the earliest start becomes 0 and negative ones are fine. An angle's clips are all video or compound clips, or all sounds, at normal speed and not reversed; several clips are one camera stopped and started. Leave out a sound clip taken off a camera with extract_audio: it goes back into its camera. sync says how a start was found (sound, timecode, created, start, or hand when left out), confidence is 0 to 1 and drift_ppm is a number; all three are optional. angle is the id shown first (left out, the longest one with a picture). sound is the id of the angle heard under every cut (left out, a sound recorder if there is one, else the camera with the highest confidence); follow true hears whichever angle is showing instead. The clip takes the place of the angles' clips on the video row nearest the main one and lasts from the first start to the last end; other clips there must leave it room unless the row packs. Then switch_angle or cut_angles cuts it, and ungroup takes it apart.
+{"op":"create_multicam","segment_id":"cam-1","material_id":"cam-1-draft","angles":[{"id":"wide","name":"Wide","clips":[{"segment_id":"a","start":0}]},{"id":"close","name":"Close up","clips":[{"segment_id":"b","start":1000000}]},{"id":"mic","name":"Recorder","clips":[{"segment_id":"music-1","start":-500000}]}],"angle":"wide","sound":"mic"}
+
+set_angle: Show another angle in the multi-camera clip or cut segment_id, by the angle's id; its times and the other cuts stay. An angle that is only sound is refused (use set_multicam_sound).
+{"op":"set_angle","segment_id":"cam-1","angle":"close"}
+
+switch_angle: Cut the multi-camera clip or cut segment_id at timeline time at, in microseconds, and show angle from there to that clip's end; the part before keeps its angle, and the sound plays on. right_id is a new id for the part after; left out, one is made up. At the clip's first moment it only changes the angle. Refused outside the clip and inside a transition. For many cuts at once use cut_angles.
+{"op":"switch_angle","segment_id":"cam-1","at":2000000,"angle":"close","right_id":"cam-1-b"}
+
+cut_angles: Cut the multi-camera clip segment_id into a whole list of angles in one step: each of cuts has at, a timeline time in microseconds, the angle id shown from there to the next cut or the clip's end, and optionally segment_id, a new id for the clip starting there (left out, one is made up). List 1 to 5000 cuts in time order, each later than the last and inside the clip; a cut at the clip's first moment sets its first angle. replace true first joins the clip with the cuts touching it that play on from one another and look the same, so give any one of the cuts and the whole new list to redo an edit; a cut with a look, volume or speed of its own ends what is joined and stays. Linked clips stay whole.
+{"op":"cut_angles","segment_id":"cam-1","cuts":[{"at":0,"angle":"wide"},{"at":1500000,"angle":"close"},{"at":3000000,"angle":"wide"}],"replace":true}
+
+set_multicam_sound: Choose what is heard under every cut of the multi-camera clip segment_id: angle is the id of the camera or recorder heard all through, and follow true hears the angle each cut shows instead. angle left out or null keeps the one chosen before; follow left out is false. An angle with no sound is refused.
+{"op":"set_multicam_sound","segment_id":"cam-1","angle":"wide","follow":false}
+
+slide_angle: Move one angle of the multi-camera clip segment_id in time against the others, when it is out of step: by in microseconds, later above 0 and earlier below 0 (one frame at 30 fps is 33333). It changes that angle in every cut; no cut moves, and what the other angles show stays.
+{"op":"slide_angle","segment_id":"cam-1","angle":"close","by":-1500000}
+
+rename_angle: Name an angle of the multi-camera clip segment_id, for all its cuts; names over 80 letters are cut short, and an empty one goes back to Camera or Sound and its number. The angle's id stays.
+{"op":"rename_angle","segment_id":"cam-1","angle":"close","name":"Guest"}
+
 replace_media: Play material_id (already in the library) in clip segment_id in place of its media, keeping the clip's edits; picture for picture, sound for sound; the new media must be at least as long as the part the clip plays.
 {"op":"replace_media","segment_id":"a","material_id":"m-c"}
 

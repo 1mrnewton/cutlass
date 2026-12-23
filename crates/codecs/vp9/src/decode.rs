@@ -18,7 +18,7 @@ use cutlass_encode::PixelFormat;
 
 use cutlass_simd::vp9::frame::SharedFrame;
 
-use crate::dec::frame::{Dims, MvRef, Pic};
+use crate::dec::frame::{Dims, HELD_BYTES, MvRef, Pic, spare_room};
 use crate::dec::threads::Workers;
 use crate::dec::{ParseBufs, Reuse, decode_frame};
 use crate::dsp::pixel::Pixel;
@@ -211,9 +211,12 @@ impl Decoder {
             self.persist.last_height = parsed.header.height;
             return Ok(Some(held));
         }
+        // Spare buffers of the other sample width are of no use now.
         if parsed.header.bit_depth > 8 {
+            self.spare8.clear();
             self.frame::<u16>(&parsed, rt)
         } else {
+            self.spare16.clear();
             self.frame::<u8>(&parsed, rt)
         }
     }
@@ -388,7 +391,7 @@ impl Decoder {
     /// a new one allocated and cleared.
     pub fn recycle(&mut self, held: Held) {
         fn keep<P>(spare: &mut Spare<P>, f: &Pic<P>) {
-            if spare.len() < crate::dec::frame::SPARE
+            if spare_room(spare, &f.dims, HELD_BYTES)
                 && !spare.iter().any(|(_, b)| Arc::ptr_eq(b, &f.buf))
             {
                 spare.push((f.dims, Arc::clone(&f.buf)));
@@ -593,6 +596,14 @@ struct Runtime {
 }
 
 impl Held {
+    /// The bytes of the picture's buffers.
+    fn buffer_bytes(&self) -> usize {
+        match self {
+            Held::Eight(p) => p.dims.bytes::<u8>(),
+            Held::Deep(p) => p.dims.bytes::<u16>(),
+        }
+    }
+
     fn done(&self) -> bool {
         match self {
             Held::Eight(p) => !p.made.load(Ordering::Acquire) && p.buf.published() == usize::MAX,
@@ -613,6 +624,16 @@ impl Vp9Decoder {
     /// while the caller parses (0 or 1: everything on the caller). Frames
     /// come out up to `threads` packets late; `drain` gives the rest.
     pub fn open_with_threads(params: &CodecParams, threads: usize) -> Result<Self, CodecError> {
+        Self::open_with_budget(params, threads, HELD_BYTES)
+    }
+
+    /// [`Self::open_with_threads`] with at most `budget` bytes of pictures
+    /// in the making, and as many waiting to go out, whatever `threads` is.
+    fn open_with_budget(
+        params: &CodecParams,
+        threads: usize,
+        budget: usize,
+    ) -> Result<Self, CodecError> {
         if params.codec != CodecId::Vp9 {
             return Err(CodecError::Unsupported {
                 what: "vp9 decoder",
@@ -642,7 +663,7 @@ impl Vp9Decoder {
         }
         check_open_size(params.width, params.height)?;
         let rt = if threads > 1 {
-            Workers::new(threads.min(16)).map(|workers| {
+            Workers::new(threads.min(16), budget).map(|workers| {
                 let (send, back) = channel();
                 Runtime {
                     workers,
@@ -670,18 +691,21 @@ impl Vp9Decoder {
         // small, so that a stall of one frame's parse leaves work to do;
         // large ones, past about 4 MB a worker, crowd each other out of
         // the caches, and fewer go in flight, down to one per worker
-        // and one more.
+        // and one more, and in all no more bytes than the workers' budget.
         let limit = self.rt.as_ref().map_or(0, |rt| {
             let n = rt.workers.count();
             let size = self.pending.front().map_or(1, |p| held_bytes(&p.0)).max(1);
             (2 * n * (4 << 20) / size).clamp(n + 1, 2 * n)
         });
+        let budget = self.rt.as_ref().map_or(0, |rt| rt.workers.budget());
+        let mut waiting: usize = self.pending.iter().map(|p| p.0.buffer_bytes()).sum();
         let mut out = Vec::new();
         let failed = |rt: &Option<Runtime>| rt.as_ref().is_some_and(|rt| rt.workers.take_failure());
         while let Some((held, ..)) = self.pending.front() {
-            if !(all || held.done() || self.pending.len() > limit) {
+            if !(all || held.done() || self.pending.len() > limit || waiting > budget) {
                 break;
             }
+            waiting = waiting.saturating_sub(held.buffer_bytes());
             let Some((held, pts, duration, timescale, alpha)) = self.pending.pop_front() else {
                 break;
             };
@@ -1001,7 +1025,10 @@ fn check_open_size(width: u32, height: u32) -> Result<(), CodecError> {
 
 #[cfg(test)]
 mod tests {
-    use super::Decoder;
+    use super::{Decoder, Vp9Decoder};
+    use crate::dec::frame::Dims;
+    use cutlass_decode::video::VideoDecoder;
+    use cutlass_decode::{CodecId, CodecParams, Packet};
     use cutlass_encode::video::VideoEncoder;
 
     #[test]
@@ -1026,6 +1053,67 @@ mod tests {
         assert_eq!(got.len(), yuv.len());
         let mismatch = got.iter().zip(yuv.iter()).position(|(a, b)| a != b);
         assert_eq!(mismatch, None, "first mismatch {mismatch:?}");
+    }
+
+    /// Pictures of a size few of which fit in the budget: no more wait to
+    /// go out than fit, whatever the thread count, and they are the
+    /// pictures one thread gives.
+    #[test]
+    fn waiting_pictures_are_bounded_in_bytes() {
+        let packets: Vec<Packet> = [
+            include_bytes!("../fixtures/vp9_normal32_0.bin").as_slice(),
+            include_bytes!("../fixtures/vp9_normal32_1.bin").as_slice(),
+            include_bytes!("../fixtures/vp9_normal32_2.bin").as_slice(),
+        ]
+        .iter()
+        .cycle()
+        .take(30)
+        .enumerate()
+        .map(|(i, data)| Packet::video(data.to_vec(), i as i64, 1, 30, i % 3 == 0))
+        .collect();
+        let yuv = include_bytes!("../fixtures/vp9_normal32.yuv");
+        let size = Dims::new(32, 32, 1, 1, 8).bytes::<u8>();
+        let params = CodecParams::video(CodecId::Vp9, 32, 32);
+        for fit in [0, 1, 2, 5] {
+            let mut decoder =
+                Vp9Decoder::open_with_budget(&params, 8, fit * size).expect("decoder");
+            let mut out = Vec::new();
+            for packet in &packets {
+                out.extend(decoder.push(packet).expect("push"));
+                assert!(decoder.pending.len() <= fit, "{fit} fit");
+            }
+            out.extend(decoder.drain().expect("drain"));
+            assert_eq!(out.len(), packets.len());
+            for (i, (got, want)) in out.iter().zip(yuv.chunks(1536).cycle()).enumerate() {
+                let y = &got.frame.y;
+                for row in 0..32 {
+                    assert_eq!(
+                        y.samples.get(row * y.stride..row * y.stride + 32),
+                        want.get(row * 32..row * 32 + 32),
+                        "{fit} fit, picture {i}, row {row}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Frames that are never shown wait for nothing after the decoder: only
+    /// the workers' budget bounds how many are being made.
+    #[test]
+    fn hidden_frames_in_the_making_are_bounded_in_bytes() {
+        let mut key = include_bytes!("../fixtures/vp9_normal32_0.bin").to_vec();
+        // Profile 0: show_frame is the seventh bit.
+        key[0] &= !2;
+        let size = Dims::new(32, 32, 1, 1, 8).bytes::<u8>();
+        let params = CodecParams::video(CodecId::Vp9, 32, 32);
+        let mut decoder = Vp9Decoder::open_with_budget(&params, 4, 2 * size).expect("decoder");
+        for i in 0..200 {
+            let packet = Packet::video(key.clone(), i, 1, 30, true);
+            assert!(decoder.push(&packet).expect("push").is_empty());
+        }
+        assert!(decoder.drain().expect("drain").is_empty());
+        let peak = decoder.rt.as_ref().expect("workers").workers.peak();
+        assert!((size..=2 * size).contains(&peak), "{peak} of {size} each");
     }
 
     #[test]

@@ -669,6 +669,37 @@ fn files_keep_the_english_order_and_what_people_wrote_in_them() {
 }
 
 #[test]
+fn tidy_takes_out_what_english_no_longer_has_and_nothing_else() {
+    let folder = Temporary::new();
+    let export = "# A remark that stays.\n# en: 00000000\n\
+                  menu-export = تصدير { $format } **MP4**… (⌘E)\n";
+    folder.put("ar/menu.ftl", &format!("menu-gone = قديم\n\n{export}"));
+    // The whole area is gone from English.
+    folder.put("ar/trial.ftl", "trial-name = تجربة\n");
+    folder.put("ar/glossary.txt", "clip = مقطع\n");
+    let facts = folder.get("ar/language.ftl");
+
+    let out = folder.well(&["tidy"]);
+    assert_eq!(out, "ar: 2 dropped: menu-gone, trial-name\n");
+    // A translation of older English is still asked for and still shown.
+    assert_eq!(folder.get("ar/menu.ftl"), export);
+    assert!(!folder.places.locales.join("ar/trial.ftl").exists());
+    assert_eq!(folder.get("ar/language.ftl"), facts);
+    assert!(!folder.well(&["check"]).contains("unused"));
+
+    let before = folder.everything();
+    assert_eq!(folder.well(&["tidy"]), "nothing to drop\n");
+    assert_eq!(folder.everything(), before);
+
+    // What cannot be read would be lost, so a damaged language stays.
+    folder.put("ar/menu.ftl", "menu-gone = قديم\nmenu-export = { $\n");
+    let before = folder.everything();
+    let (result, _) = folder.run(&["tidy"]);
+    assert!(result.unwrap_err().contains("must be put right first"));
+    assert_eq!(folder.everything(), before);
+}
+
+#[test]
 fn text_that_would_not_read_back_is_refused() {
     let folder = Temporary::new();
     let text = "menu-save = [حفظ\n        الآن]\n    .tooltip = حفظ\n";
@@ -929,7 +960,7 @@ fn a_new_or_changed_message_never_fails_the_check() {
     for expected in [
         "ar: 1 of 4 not translated: menu-went\n",
         "ar: 1 of 4 translated from other English than today's: menu-export\n",
-        "ar: 1 unused, as English no longer has them: menu-moved\n",
+        "ar: 1 unused, as English no longer has them (tidy takes them out): menu-moved\n",
     ] {
         assert!(out.contains(expected), "{expected}\n---\n{out}");
     }

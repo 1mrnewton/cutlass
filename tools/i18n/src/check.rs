@@ -140,7 +140,7 @@ fn language(tree: &Tree, locale: &Locale, report: &mut Report) {
     if !standing.unused.is_empty() {
         let ids: Vec<&str> = standing.unused.iter().map(|one| one.id()).collect();
         report.warnings.push(format!(
-            "{tag}: {} unused, as English no longer has them: {}",
+            "{tag}: {} unused, as English no longer has them (tidy takes them out): {}",
             ids.len(),
             ids.join(", ")
         ));

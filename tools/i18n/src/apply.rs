@@ -30,17 +30,8 @@ pub(crate) fn apply(locales: &Path, sheet: &Path) -> Result<Result<Applied, Vec<
     let tree = Tree::open(locales)?;
     let filled = Area::open(sheet)?;
     let locale = language(&tree, &filled)?;
-    for (language, name) in [(&tree.english, "The English"), (locale, "The language")] {
-        if let Some((path, fault)) = language.damage().into_iter().next() {
-            return Err(format!(
-                "{name} must be put right first. {}:{}: {} {}",
-                path.display(),
-                fault.line,
-                fault.id,
-                fault.what
-            ));
-        }
-    }
+    whole(&tree.english, "The English")?;
+    whole(locale, "The language")?;
     let mut applied = Applied {
         tag: locale.tag.clone(),
         ..Applied::default()
@@ -57,6 +48,59 @@ pub(crate) fn apply(locales: &Path, sheet: &Path) -> Result<Result<Applied, Vec<
     }
     write(&files)?;
     Ok(Ok(applied))
+}
+
+/// Takes the messages English no longer has out of every language, and a file
+/// that has none left with them. Gives the ids by language.
+pub(crate) fn tidy(locales: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
+    let tree = Tree::open(locales)?;
+    whole(&tree.english, "The English")?;
+    let mut all = Vec::new();
+    let mut files = Vec::new();
+    let mut empty = Vec::new();
+    for locale in &tree.others {
+        whole(locale, &locale.tag)?;
+        let mut applied = Applied::default();
+        for area in &locale.areas {
+            let english = tree.english.area(&area.name);
+            let known =
+                |entry: &Entry| english.is_some_and(|area| area.entry(entry.id()).is_some());
+            match english {
+                _ if area.entries.iter().all(known) => {}
+                Some(english) if area.entries.iter().any(known) => {
+                    files.push(file(english, locale, &New::new(), &mut applied)?);
+                }
+                _ => {
+                    let ids = area.entries.iter().map(|entry| entry.id().to_owned());
+                    applied.dropped.extend(ids);
+                    empty.push(area.path.clone());
+                }
+            }
+        }
+        if !applied.dropped.is_empty() {
+            all.push((locale.tag.clone(), applied.dropped));
+        }
+    }
+    write(&files)?;
+    for path in empty {
+        fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(all)
+}
+
+/// Refuses a language whose files are not all read as they are meant, since
+/// writing them again would lose what was not read.
+fn whole(language: &Locale, name: &str) -> Result<(), String> {
+    match language.damage().into_iter().next() {
+        None => Ok(()),
+        Some((path, fault)) => Err(format!(
+            "{name} must be put right first. {}:{}: {} {}",
+            path.display(),
+            fault.line,
+            fault.id,
+            fault.what
+        )),
+    }
 }
 
 /// The language a sheet is for: what its top says, or else its name.

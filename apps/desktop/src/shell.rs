@@ -96,7 +96,7 @@ mod stable;
 mod subject;
 pub use subject::install as find_subjects_live;
 mod clean_voice;
-mod sync;
+pub(crate) mod sync;
 mod template;
 mod thumbnail;
 mod translate;
@@ -11170,7 +11170,7 @@ pub(crate) fn is_body_card(card_id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{ExportRequest, SHORT_SIDES, Shell, ShellError};
     use cutlass_codec::{
         CodecId, ContainerId, FrameSize, Packet as FilePacket, StreamCodec, StreamParams,
@@ -11410,7 +11410,7 @@ mod tests {
         hash
     }
 
-    pub(super) fn shell() -> Shell {
+    pub(crate) fn shell() -> Shell {
         let (decoders, encoders) = crate::register_codecs();
         Shell::new(decoders, encoders, Settings::default())
     }
@@ -12504,12 +12504,12 @@ mod tests {
         );
     }
 
-    pub(super) struct Temp {
-        pub(super) path: PathBuf,
+    pub(crate) struct Temp {
+        pub(crate) path: PathBuf,
     }
 
     impl Temp {
-        pub(super) fn new() -> Self {
+        pub(crate) fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!(
                 "cutlass-desktop-{}-{}",

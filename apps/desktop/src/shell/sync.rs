@@ -1,19 +1,35 @@
 //! Sync video and audio: line the picked clips up by their sound.
 //!
-//! One picture clip stays where it is; every other picked clip with sound
-//! moves so the same sound plays at the same time in both. The files are
-//! read as a job, and the clips move in one undo step when it lands.
+//! One picture clip stays where it is; every other picked clip moves so the
+//! same sound plays at the same time in both, or, when its sound does not
+//! say, so their files' timecodes agree. The files are read as a job, and
+//! the clips move in one undo step when it lands.
 
-use cutlass_audio::{NoMatch, SoundMatch, match_sound};
-use cutlass_model::{SegmentId, TrackId};
-use cutlass_speech::{MediaSource, hear_recording};
-use cutlass_transcription::HeardClip;
+use std::path::PathBuf;
+
+use cutlass_audio::NoMatch;
+use cutlass_model::{Draft, SegmentId, TrackId};
+use cutlass_speech::{LineUp, LineUpMiss, LineUpStage, LinedUp, Method, SoundMiss, Take};
 
 use super::{Shell, ShellError};
 
-/// Two clocks that end up further apart than this over a clip are named
-/// when it lands: about half a frame.
-const WORTH_NAMING: i64 = 20_000;
+/// The clips a notice names before it counts the rest.
+const NAMED: usize = 3;
+/// The longest name a notice gives whole.
+const NAME_LENGTH: usize = 36;
+
+/// A clip whose sound a sync heard, with the file and range it heard.
+struct SyncClip {
+    id: SegmentId,
+    path: String,
+    take: Take,
+}
+
+/// A clip that stayed where it was, and why.
+struct Stayed {
+    name: String,
+    why: String,
+}
 
 impl Shell {
     /// Whether the picked clips can be synced: a video clip and at least
@@ -24,165 +40,273 @@ impl Shell {
             .is_some_and(|draft| cutlass_editor::sync_plan(draft, self.selection()).is_ok())
     }
 
+    /// Whether there is a separate sound recording among the picked clips,
+    /// so a sync can mute the video's own sound for it.
+    #[must_use]
+    pub fn sync_can_mute(&self) -> bool {
+        self.draft().is_some_and(|draft| {
+            cutlass_editor::sync_plan(draft, self.selection())
+                .is_ok_and(|plan| plan.has_recorder(draft))
+        })
+    }
+
     /// Line the picked clips up by their sound, as a job. The video clip on
     /// the main track, else the earliest video clip, stays; the others move
-    /// to where their sound matches its sound. A clip whose sound matches
-    /// nowhere stays where it is and is named when the job lands.
-    pub fn start_sync(&mut self) -> Result<(), ShellError> {
+    /// to where their sound or their timecode puts them. A clip neither
+    /// says anything of stays where it is and is named when the job lands.
+    /// With `mute_camera`, the videos in sync with a sound clip are muted
+    /// in the same undo step.
+    pub fn start_sync(&mut self, mute_camera: bool) -> Result<(), ShellError> {
         let draft = self.session_draft()?;
         let plan = cutlass_editor::sync_plan(draft, self.selection())
             .map_err(|miss| ShellError::Unavailable(miss.to_string()))?;
         for id in &plan.others {
             self.refuse_locked(id)?;
         }
+        if mute_camera {
+            self.refuse_locked(&plan.reference)?;
+        }
         let draft = self.session_draft()?;
-        let heard = |id: &SegmentId| -> Result<(HeardClip, std::path::PathBuf), ShellError> {
-            let clip = cutlass_transcription::heard_clip(draft, id)
+        let clip = |id: &SegmentId| -> Result<SyncClip, ShellError> {
+            let heard = cutlass_transcription::heard_clip(draft, id)
                 .map_err(|_| ShellError::Unavailable("the clip has no sound".to_owned()))?;
-            let file = self.sound_file(&clip.path)?;
-            Ok((clip, file))
+            let path: PathBuf = self.sound_file(&heard.path)?;
+            Ok(SyncClip {
+                id: id.clone(),
+                path: heard.path,
+                take: Take {
+                    path,
+                    range: heard.range,
+                },
+            })
         };
-        let reference = heard(&plan.reference)?;
-        let others: Vec<(HeardClip, std::path::PathBuf)> =
-            plan.others.iter().filter_map(|id| heard(id).ok()).collect();
-        if others.is_empty() {
+        let mut clips = vec![clip(&plan.reference)?];
+        clips.extend(plan.others.iter().filter_map(|id| clip(id).ok()));
+        if clips.len() < 2 {
             return Err(ShellError::Unavailable(
                 cutlass_editor::SyncMiss::TooFew.to_string(),
             ));
         }
-        let anchor = plan.reference.clone();
         let readers = self.readers.clone();
         self.start_job("Sync", move |progress| {
-            progress.stage("Listening to the video");
-            let total = others.len() as f32 + 1.0;
-            let stop = || progress.cancelled();
-            let lead = hear_recording(
-                &mut MediaSource::new(&readers, &reference.1),
-                &reference.0.range,
-                &stop,
-            );
-            let mut found: Vec<(SegmentId, SoundMatch)> = Vec::new();
-            let mut missed: Vec<NoMatch> = Vec::new();
-            if let Some(lead) = &lead {
-                for (index, (clip, file)) in others.iter().enumerate() {
-                    progress.stage("Matching the sound");
-                    progress.fraction((index as f32 + 1.0) / total);
-                    let mut source = MediaSource::new(&readers, file);
-                    match hear_recording(&mut source, &clip.range, &stop)
-                        .ok_or(NoMatch::NoSound)
-                        .and_then(|heard| match_sound(lead, &heard, &stop))
-                    {
-                        Ok(at) => found.push((clip.source_id.clone(), at)),
-                        Err(why) => missed.push(why),
+            let takes: Vec<Take> = clips.iter().map(|clip| clip.take.clone()).collect();
+            let mut stage = None;
+            let up = cutlass_speech::line_up(
+                &readers,
+                &takes,
+                &mut |now, done| {
+                    if stage != Some(now) {
+                        stage = Some(now);
+                        progress.stage(match now {
+                            LineUpStage::Listening => "Listening to the clips",
+                            LineUpStage::Matching => "Matching the sound",
+                        });
                     }
-                }
-            }
-            let cancelled = progress.cancelled();
-            let silent = lead.is_none();
-            Box::new(move |shell: &mut Shell| {
-                if cancelled {
-                    return Ok(());
-                }
-                if silent {
-                    return Err(ShellError::Unavailable(
-                        "the video's sound could not be read".to_owned(),
-                    ));
-                }
-                shell.land_sync(&anchor, &found, &missed)
+                    progress.fraction(done);
+                },
+                &|| progress.cancelled(),
+            );
+            Box::new(move |shell: &mut Shell| match up {
+                Err(LineUpMiss::Cancelled) => Ok(()),
+                Err(miss) => Err(ShellError::Unavailable(miss.to_string())),
+                Ok(up) => shell.land_sync(&clips, &up, mute_camera),
             })
         })
     }
 
-    /// Move the clips to the shifts a sync found, as one undo step, and say
-    /// what happened.
+    /// Move the clips to where a sync found they belong, as one undo step,
+    /// and say what happened. The first of `clips` is the one that stays.
     fn land_sync(
         &mut self,
-        reference: &SegmentId,
-        found: &[(SegmentId, SoundMatch)],
-        missed: &[NoMatch],
+        clips: &[SyncClip],
+        up: &LineUp,
+        mute_camera: bool,
     ) -> Result<(), ShellError> {
-        if found.is_empty() {
-            return Err(ShellError::Unavailable(why_none(missed).to_owned()));
+        let draft = self.session_draft()?;
+        // The clips may have been edited while their files were read.
+        let same = |clip: &SyncClip| {
+            cutlass_transcription::heard_clip(draft, &clip.id)
+                .is_ok_and(|now| now.path == clip.path && now.range == clip.take.range)
+        };
+        let Some(anchor) = clips.first().filter(|_| clips.iter().all(same)) else {
+            return Err(ShellError::Unavailable(
+                "the clips changed while their sound was read; sync them again".to_owned(),
+            ));
+        };
+        let mut shifts: Vec<(SegmentId, i64)> = Vec::new();
+        let mut stayed: Vec<Stayed> = Vec::new();
+        let mut apart = 0_i64;
+        let mut by_timecode = 0_usize;
+        for (index, clip) in clips.iter().enumerate().skip(1) {
+            let Some(shift) = up.surely_after(0, index) else {
+                stayed.push(Stayed {
+                    name: name_of(draft, &clip.id),
+                    why: miss_of(up, index)
+                        .map_or_else(|| NoMatch::Unmatched.to_string(), |miss| miss.to_string()),
+                });
+                continue;
+            };
+            shifts.push((clip.id.clone(), shift));
         }
-        let shifts: Vec<(SegmentId, i64)> =
-            found.iter().map(|(id, at)| (id.clone(), at.lag)).collect();
+        if shifts.is_empty() {
+            return Err(ShellError::Unavailable(why_none(up).to_owned()));
+        }
         // The lane names are taken before the draft is borrowed; one that
         // is not needed is simply not used.
         let mut lanes: Vec<TrackId> = (0..shifts.len())
             .map(|_| TrackId::new(self.fresh("track")))
             .collect();
         let draft = self.session_draft()?;
-        let before: Vec<Option<i64>> = shifts
-            .iter()
-            .map(|(id, _)| {
-                draft
-                    .tracks
-                    .iter()
-                    .flat_map(|track| &track.segments)
-                    .find(|segment| segment.id == *id)
-                    .map(|segment| segment.target.start.0)
-            })
-            .collect();
-        let (requests, left) = cutlass_editor::sync_requests(draft, reference, &shifts, || {
-            lanes.pop().unwrap_or_else(|| TrackId::new("track-sync"))
-        });
+        let (mut requests, left) =
+            cutlass_editor::sync_requests(draft, &anchor.id, &shifts, || {
+                lanes.pop().unwrap_or_else(|| TrackId::new("track-sync"))
+            });
+        stayed.extend(left.iter().map(|id| Stayed {
+            name: name_of(draft, id),
+            why: "it starts before the timeline does".to_owned(),
+        }));
+        let mut synced = vec![anchor.id.clone()];
+        for (index, clip) in clips.iter().enumerate().skip(1) {
+            if left.contains(&clip.id) || up.surely_after(0, index).is_none() {
+                continue;
+            }
+            synced.push(clip.id.clone());
+            let between = up.between(0, index);
+            by_timecode += usize::from(between.iter().any(by_its_timecode));
+            // One place lines two clocks up; name how far they part from it.
+            apart = between
+                .iter()
+                .filter_map(|link| link.drift.filter(cutlass_speech::Drift::worth_saying))
+                .map(|drift| drift.apart)
+                .fold(apart, i64::max);
+        }
         let moved = requests
             .iter()
             .filter(|request| matches!(request, cutlass_session::Request::Move { .. }))
             .count();
-        if !requests.is_empty() {
-            self.apply_requests(&requests)?;
+        if synced.len() < 2 {
+            return Err(ShellError::Unavailable(stayed_words(&stayed)));
         }
-        let stayed = missed.len() + left.len();
-        let in_place = before.len().saturating_sub(moved + left.len());
-        let mut said = match (moved, in_place) {
-            (0, 0) => String::new(),
-            (0, _) => "The clips were already in sync".to_owned(),
-            (1, _) => "Synced 1 clip to the video".to_owned(),
-            (moved, _) => format!("Synced {moved} clips to the video"),
+        let mute = if mute_camera {
+            cutlass_editor::mute_camera_requests(draft, &synced)
+        } else {
+            Vec::new()
         };
-        if stayed > 0 {
-            if !said.is_empty() {
-                said.push_str("; ");
-            }
-            said.push_str(&match stayed {
-                1 => "1 clip did not match and stayed".to_owned(),
-                stayed => format!("{stayed} clips did not match and stayed"),
+        let has_recorder = synced.iter().any(|id| {
+            draft.tracks.iter().any(|track| {
+                track.kind == cutlass_model::TrackType::Audio
+                    && track.segments.iter().any(|segment| segment.id == *id)
+            })
+        });
+        let mut said = match moved {
+            0 => "The clips were already in sync".to_owned(),
+            1 => "Synced 1 clip to the video".to_owned(),
+            moved => format!("Synced {moved} clips to the video"),
+        };
+        match (moved, by_timecode) {
+            (0, _) | (_, 0) => {}
+            _ if by_timecode + 1 == synced.len() => said.push_str(" by timecode"),
+            _ => said.push_str(&format!(", {by_timecode} by timecode")),
+        }
+        if mute_camera {
+            said.push_str(match (has_recorder, mute.is_empty()) {
+                (true, false) if moved == 0 => "; muted the video's own sound",
+                (true, false) => " and muted the video's own sound",
+                (true, true) => "; the video was already muted",
+                (false, _) => "; the video keeps its sound, as no recording matched it",
             });
         }
-        if moved == 0 && in_place == 0 {
-            return Err(ShellError::Unavailable(
-                "the clips' sound does not match the video's".to_owned(),
-            ));
+        if !stayed.is_empty() {
+            said.push_str("; ");
+            said.push_str(&stayed_words(&stayed));
         }
-        // One place lines two clocks up; name how far they part from it.
-        let apart = found
-            .iter()
-            .filter(|(id, _)| !left.contains(id))
-            .map(|(_, at)| at.apart_at_ends())
-            .max()
-            .unwrap_or(0);
-        if apart >= WORTH_NAMING {
+        if apart > 0 {
             said.push_str(&format!(
                 "; the recorders' clocks differ, by {} ms at the clip's ends",
                 (apart + 500) / 1_000
             ));
+        }
+        requests.extend(mute);
+        if !requests.is_empty() {
+            self.apply_requests(&requests)?;
         }
         self.set_notice(said);
         Ok(())
     }
 }
 
+fn by_its_timecode(link: &&LinedUp) -> bool {
+    link.method == Method::Timecode
+}
+
+/// A clip's name for a notice, cut when it is long.
+fn name_of(draft: &Draft, id: &SegmentId) -> String {
+    let name = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .find(|segment| segment.id == *id)
+        .map(|segment| super::clip_name(draft, segment))
+        .unwrap_or_default();
+    if name.chars().count() <= NAME_LENGTH {
+        return name;
+    }
+    let mut cut: String = name.chars().take(NAME_LENGTH - 1).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// "a.wav, b.wav and 2 more stayed", with why when all share the reason.
+fn stayed_words(stayed: &[Stayed]) -> String {
+    let mut names: Vec<String> = stayed
+        .iter()
+        .take(NAMED)
+        .map(|clip| clip.name.clone())
+        .collect();
+    if stayed.len() > NAMED {
+        names.push(format!("{} more", stayed.len() - NAMED));
+    }
+    let last = names.pop().unwrap_or_default();
+    let names = if names.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", names.join(", "))
+    };
+    match stayed.first() {
+        Some(first) if stayed.iter().all(|clip| clip.why == first.why) => {
+            format!("{names} stayed: {}", first.why)
+        }
+        _ => format!("{names} stayed"),
+    }
+}
+
+/// Why the sound does not tie clip `index` to the video, the first clip.
+/// The longest clip was not matched to the others but they to it, so what
+/// was found of it is said of the video.
+fn miss_of(up: &LineUp, index: usize) -> Option<SoundMiss> {
+    let miss = |index: usize| up.clips.get(index).and_then(|clip| clip.missed);
+    miss(index).or_else(|| miss(0))
+}
+
 /// Why no clip was lined up, when all of them say the same.
-fn why_none(missed: &[NoMatch]) -> &'static str {
-    let all = |why: NoMatch| !missed.is_empty() && missed.iter().all(|miss| *miss == why);
-    if all(NoMatch::NotSure) {
+fn why_none(up: &LineUp) -> &'static str {
+    match up.clips.first().and_then(|video| video.missed) {
+        Some(SoundMiss::Unreadable) => return "the video's sound could not be read",
+        Some(SoundMiss::Match(NoMatch::NoSound)) => {
+            return "the video has no sound to match, and no timecode the others share";
+        }
+        _ => {}
+    }
+    let all = |why: SoundMiss| (1..up.clips.len()).all(|index| miss_of(up, index) == Some(why));
+    if all(SoundMiss::Unreadable) {
+        "the clips' sound could not be read"
+    } else if all(SoundMiss::Match(NoMatch::NotSure)) {
         "the clips' sound repeats, so it fits the video's in more than one place"
-    } else if all(NoMatch::NoSound) {
+    } else if all(SoundMiss::Match(NoMatch::NoSound)) {
         "there is no sound to match"
-    } else if all(NoMatch::TooShort) {
+    } else if all(SoundMiss::Match(NoMatch::TooShort)) {
         "there is too little sound to match"
-    } else if all(NoMatch::TooLong) {
+    } else if all(SoundMiss::Match(NoMatch::TooLong)) {
         "recordings over 12 hours long cannot be matched"
     } else {
         "the clips' sound does not match the video's"
@@ -190,7 +314,7 @@ fn why_none(missed: &[NoMatch]) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use cutlass_model::{
@@ -199,7 +323,11 @@ mod tests {
     };
     use cutlass_store::Folder;
 
-    use super::SoundMatch;
+    use cutlass_audio::NoMatch;
+    use cutlass_speech::{Drift, LineUp, LinedUp, Method, SoundMiss};
+
+    use super::{SyncClip, Take, stayed_words};
+    use crate::shell::Shell;
     use crate::shell::tests::{Temp, land_job, shell};
 
     const RATE: u32 = 8_000;
@@ -235,6 +363,11 @@ mod tests {
     }
 
     fn write_wav(path: &Path, samples: &[f32]) {
+        write_wav_at(path, samples, None);
+    }
+
+    /// `seconds` is the time of day the recorder's clock said at the start.
+    fn write_wav_at(path: &Path, samples: &[f32], seconds: Option<f64>) {
         let data = (samples.len() * 2) as u32;
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"RIFF");
@@ -252,14 +385,29 @@ mod tests {
         for sample in samples {
             bytes.extend_from_slice(&((sample.clamp(-1.0, 1.0) * 30_000.0) as i16).to_le_bytes());
         }
+        if let Some(seconds) = seconds {
+            bytes.extend_from_slice(b"bext");
+            bytes.extend_from_slice(&602_u32.to_le_bytes());
+            bytes.extend_from_slice(&[0; 338]);
+            let reference = (seconds * f64::from(RATE)) as u64;
+            bytes.extend_from_slice(&reference.to_le_bytes());
+            bytes.extend_from_slice(&[0; 256]);
+            let size = (bytes.len() - 8) as u32;
+            bytes[4..8].copy_from_slice(&size.to_le_bytes());
+        }
         std::fs::write(path, bytes).unwrap();
     }
 
     /// A camera clip on the main track from one second, and on a sound
     /// lane a recorder's take of the same room, started 6.2 seconds into
     /// the camera's, and a take of another room.
-    fn project(dir: &Path) {
+    pub(crate) fn project(dir: &Path) {
         std::fs::create_dir_all(dir).unwrap();
+        write_sounds(dir);
+        Folder::new(project_draft()).save(dir).unwrap();
+    }
+
+    fn write_sounds(dir: &Path) {
         let camera = room(11, 24);
         write_wav(&dir.join("camera.wav"), &camera);
         let from = (6.2 * RATE as f32) as usize;
@@ -269,7 +417,9 @@ mod tests {
             .collect();
         write_wav(&dir.join("take.wav"), &take);
         write_wav(&dir.join("elsewhere.wav"), &room(5, 8));
+    }
 
+    fn project_draft() -> Draft {
         let mut draft = Draft::empty("draft");
         draft.config.maintrack_adsorb = false;
         draft.canvas_config.width = 2;
@@ -303,21 +453,39 @@ mod tests {
             .segments
             .push(whole("elsewhere", "elsewhere", 30_000_000, 8_000_000));
         draft.tracks.push(sound);
-        Folder::new(draft).save(dir).unwrap();
+        draft
     }
 
-    fn start_of(desktop: &crate::shell::Shell, id: &str) -> i64 {
-        desktop
-            .draft()
-            .unwrap()
-            .tracks
+    fn segment<'a>(desktop: &'a Shell, id: &str) -> &'a Segment {
+        let tracks = &desktop.draft().unwrap().tracks;
+        tracks
             .iter()
             .flat_map(|track| &track.segments)
             .find(|segment| segment.id.as_str() == id)
             .unwrap()
-            .target
-            .start
-            .0
+    }
+
+    fn start_of(desktop: &Shell, id: &str) -> i64 {
+        segment(desktop, id).target.start.0
+    }
+
+    pub(crate) fn volume_of(desktop: &Shell, id: &str) -> f64 {
+        segment(desktop, id).volume
+    }
+
+    /// The project of [`project`] open, with `picked` picked.
+    fn opened(temp: &Temp, picked: &[&str]) -> Shell {
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        for id in picked {
+            desktop.toggle_selected(SegmentId::new(*id));
+        }
+        desktop
+    }
+
+    fn sync(desktop: &mut Shell, mute: bool) {
+        desktop.start_sync(mute).unwrap();
+        land_job(desktop);
     }
 
     #[test]
@@ -331,17 +499,17 @@ mod tests {
         desktop.select(Some(SegmentId::new("video")));
         assert!(!desktop.sync_enabled());
         assert_eq!(
-            desktop.start_sync().unwrap_err().to_string(),
+            desktop.start_sync(false).unwrap_err().to_string(),
             "pick a video clip and the sound that goes with it"
         );
         desktop.select(Some(SegmentId::new("take")));
         desktop.toggle_selected(SegmentId::new("elsewhere"));
         assert!(!desktop.sync_enabled());
-        assert!(desktop.start_sync().is_err());
+        assert!(desktop.start_sync(false).is_err());
 
         desktop.toggle_selected(SegmentId::new("video"));
         assert!(desktop.sync_enabled());
-        desktop.start_sync().unwrap();
+        desktop.start_sync(false).unwrap();
         assert_eq!(desktop.job().map(|job| job.label), Some("Sync".to_owned()));
         land_job(&mut desktop);
         // The video starts at one second and the take belongs 6.2 seconds
@@ -352,16 +520,16 @@ mod tests {
         assert_eq!(start_of(&desktop, "elsewhere"), 30_000_000);
         assert_eq!(
             desktop.notice(),
-            "Synced 1 clip to the video; 1 clip did not match and stayed"
+            "Synced 1 clip to the video; elsewhere.wav stayed: the sound does not match"
         );
 
         // Again, it is already in place; one undo puts the take back.
-        desktop.start_sync().unwrap();
+        desktop.start_sync(false).unwrap();
         land_job(&mut desktop);
         assert_eq!(start_of(&desktop, "take"), landed);
         assert_eq!(
             desktop.notice(),
-            "The clips were already in sync; 1 clip did not match and stayed"
+            "The clips were already in sync; elsewhere.wav stayed: the sound does not match"
         );
         desktop.undo().unwrap();
         assert_eq!(start_of(&desktop, "take"), 0);
@@ -376,7 +544,7 @@ mod tests {
         let before = desktop.draft().unwrap().clone();
         desktop.select(Some(SegmentId::new("video")));
         desktop.toggle_selected(SegmentId::new("elsewhere"));
-        desktop.start_sync().unwrap();
+        desktop.start_sync(false).unwrap();
         land_job(&mut desktop);
         assert_eq!(
             desktop.notice(),
@@ -387,14 +555,14 @@ mod tests {
         // The video's file is gone: nothing can be matched to it.
         std::fs::remove_file(temp.path.join("camera.wav")).unwrap();
         desktop.toggle_selected(SegmentId::new("take"));
-        desktop.start_sync().unwrap();
+        desktop.start_sync(false).unwrap();
         land_job(&mut desktop);
         assert_eq!(desktop.notice(), "the video's sound could not be read");
         assert_eq!(desktop.draft().unwrap(), &before);
 
         // A cancelled sync moves nothing and says nothing new.
         std::fs::write(temp.path.join("camera.wav"), b"not sound").unwrap();
-        desktop.start_sync().unwrap();
+        desktop.start_sync(false).unwrap();
         desktop.cancel_job();
         land_job(&mut desktop);
         assert_eq!(desktop.draft().unwrap(), &before);
@@ -412,7 +580,7 @@ mod tests {
         let before = desktop.draft().unwrap().clone();
         desktop.select(Some(SegmentId::new("video")));
         desktop.toggle_selected(SegmentId::new("take"));
-        desktop.start_sync().unwrap();
+        desktop.start_sync(false).unwrap();
         land_job(&mut desktop);
         assert_eq!(
             desktop.notice(),
@@ -421,29 +589,257 @@ mod tests {
         assert_eq!(desktop.draft().unwrap(), &before);
     }
 
+    fn lined(start: i64, method: Method, group: usize) -> LinedUp {
+        LinedUp {
+            start,
+            method,
+            against: (method != Method::Reference).then_some(0),
+            group,
+            confidence: 1.0,
+            drift: None,
+            missed: None,
+            loudness: None,
+            clips: false,
+        }
+    }
+
+    /// The clips `ids` as the job would have heard them.
+    fn heard(desktop: &Shell, ids: &[&str]) -> Vec<SyncClip> {
+        ids.iter()
+            .map(|id| {
+                let id = SegmentId::new(*id);
+                let clip = cutlass_transcription::heard_clip(desktop.draft().unwrap(), &id);
+                let clip = clip.unwrap();
+                SyncClip {
+                    id,
+                    take: Take {
+                        path: clip.path.clone().into(),
+                        range: clip.range,
+                    },
+                    path: clip.path,
+                }
+            })
+            .collect()
+    }
+
     #[test]
     fn clocks_that_part_are_named() {
         let temp = Temp::new();
         project(&temp.path);
-        let mut desktop = shell();
-        desktop.open_folder(&temp.path).unwrap();
-        let at = |drift_ppm: f32| SoundMatch {
-            lag: 2_000_000,
-            drift_ppm,
-            overlap: 1_000_000_000,
-            confidence: 1.0,
+        let mut desktop = opened(&temp, &["video", "take"]);
+        let clips = heard(&desktop, &["video", "take"]);
+        let up = |ppm: f32, apart: i64| LineUp {
+            reference: 0,
+            clips: vec![
+                lined(0, Method::Reference, 0),
+                LinedUp {
+                    drift: Some(Drift { ppm, apart }),
+                    ..lined(2_000_000, Method::Sound, 0)
+                },
+            ],
         };
-        let video = SegmentId::new("video");
-        let take = SegmentId::new("take");
         desktop
-            .land_sync(&video, &[(take.clone(), at(-90.0))], &[])
+            .land_sync(&clips, &up(-90.0, 45_000), false)
             .unwrap();
         assert_eq!(start_of(&desktop, "take"), 3_000_000);
         assert_eq!(
             desktop.notice(),
             "Synced 1 clip to the video; the recorders' clocks differ, by 45 ms at the clip's ends"
         );
-        desktop.land_sync(&video, &[(take, at(20.0))], &[]).unwrap();
+        // Ten milliseconds from end to end is not worth saying.
+        desktop.land_sync(&clips, &up(20.0, 5_000), false).unwrap();
         assert_eq!(desktop.notice(), "The clips were already in sync");
+    }
+
+    #[test]
+    fn a_place_by_creation_time_never_moves_a_clip() {
+        let temp = Temp::new();
+        project(&temp.path);
+        let mut desktop = opened(&temp, &["video", "take", "elsewhere"]);
+        let before = desktop.draft().unwrap().clone();
+        let guess = |start: i64, method: Method, group: usize| LinedUp {
+            missed: Some(SoundMiss::Match(NoMatch::NoSound)),
+            ..lined(start, method, group)
+        };
+        let mut up = LineUp {
+            reference: 0,
+            clips: vec![
+                lined(0, Method::Reference, 0),
+                guess(3_000_000, Method::Created, 1),
+                // Tied to the second alone, so where it is against the video
+                // is as much of a guess.
+                lined(4_000_000, Method::Sound, 1),
+            ],
+        };
+        up.clips[2].against = Some(1);
+        let clips = heard(&desktop, &["video", "take", "elsewhere"]);
+        assert!(desktop.land_sync(&clips, &up, true).is_err());
+        assert_eq!(desktop.draft().unwrap(), &before);
+
+        // The same in whole files: two silent movies made 3 seconds apart.
+        for (name, second) in [("camera.wav", 0), ("take.wav", 3)] {
+            let made = std::process::Command::new("ffmpeg")
+                .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+                .args(["color=duration=24:size=32x32:rate=5", "-c:v", "mpeg4"])
+                .arg("-metadata")
+                .arg(format!("creation_time=2026-12-23T10:00:0{second}Z"))
+                .args(["-f", "mp4"])
+                .arg(temp.path.join(name))
+                .status();
+            if !made.is_ok_and(|status| status.success()) {
+                eprintln!("not available: ffmpeg");
+                return;
+            }
+        }
+        desktop.toggle_selected(SegmentId::new("elsewhere"));
+        sync(&mut desktop, false);
+        assert_eq!(
+            desktop.notice(),
+            "the video has no sound to match, and no timecode the others share"
+        );
+        assert_eq!(desktop.draft().unwrap(), &before);
+    }
+
+    #[test]
+    fn muting_the_camera_is_one_undo_step_with_the_move() {
+        let temp = Temp::new();
+        project(&temp.path);
+        let mut desktop = opened(&temp, &["video", "take", "elsewhere"]);
+        assert!(desktop.sync_can_mute());
+        let before = desktop.draft().unwrap().clone();
+        sync(&mut desktop, true);
+        assert!((start_of(&desktop, "take") - 7_200_000).abs() <= 10_000);
+        assert_eq!(volume_of(&desktop, "video"), 0.0);
+        assert_eq!(volume_of(&desktop, "take"), 1.0);
+        assert_eq!(volume_of(&desktop, "elsewhere"), 1.0);
+        assert_eq!(
+            desktop.notice(),
+            "Synced 1 clip to the video and muted the video's own sound; \
+             elsewhere.wav stayed: the sound does not match"
+        );
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap().tracks, before.tracks);
+
+        // Clips already in sync are still muted for.
+        desktop.redo().unwrap();
+        desktop.undo().unwrap();
+        sync(&mut desktop, false);
+        assert_eq!(volume_of(&desktop, "video"), 1.0);
+        sync(&mut desktop, true);
+        assert_eq!(volume_of(&desktop, "video"), 0.0);
+        assert!(
+            desktop
+                .notice()
+                .starts_with("The clips were already in sync; muted the video's own sound")
+        );
+    }
+
+    #[test]
+    fn a_video_whose_recording_did_not_match_keeps_its_sound() {
+        let temp = Temp::new();
+        project(&temp.path);
+        let mut desktop = opened(&temp, &["video", "elsewhere"]);
+        let before = desktop.draft().unwrap().clone();
+        sync(&mut desktop, true);
+        assert_eq!(desktop.draft().unwrap(), &before);
+    }
+
+    #[test]
+    fn timecode_places_what_sound_does_not() {
+        let temp = Temp::new();
+        project(&temp.path);
+        let dir = &temp.path;
+        write_wav_at(&dir.join("camera.wav"), &room(11, 24), Some(36_000.0));
+        write_wav_at(&dir.join("take.wav"), &room(5, 8), Some(36_006.5));
+        write_wav_at(&dir.join("elsewhere.wav"), &room(7, 8), Some(50_000.0));
+        let mut desktop = opened(&temp, &["video", "take", "elsewhere"]);
+        sync(&mut desktop, false);
+        assert_eq!(start_of(&desktop, "take"), 7_500_000);
+        assert_eq!(start_of(&desktop, "elsewhere"), 30_000_000);
+        assert_eq!(
+            desktop.notice(),
+            "Synced 1 clip to the video by timecode; \
+             elsewhere.wav stayed: the sound does not match"
+        );
+    }
+
+    #[test]
+    fn a_notice_names_a_few_clips_and_counts_the_rest() {
+        let stayed = |names: &[(&str, &str)]| {
+            let clips: Vec<super::Stayed> = names
+                .iter()
+                .map(|(name, why)| super::Stayed {
+                    name: (*name).to_owned(),
+                    why: (*why).to_owned(),
+                })
+                .collect();
+            stayed_words(&clips)
+        };
+        assert_eq!(stayed(&[("a", "x")]), "a stayed: x");
+        assert_eq!(stayed(&[("a", "x"), ("b", "y")]), "a and b stayed");
+        assert_eq!(
+            stayed(&[("a", "x"), ("b", "x"), ("c", "x"), ("d", "x"), ("e", "x")]),
+            "a, b, c and 2 more stayed: x"
+        );
+    }
+
+    /// A real film and its own sound, recorded badly: half a minute of it
+    /// from 21.337 s in, thin, quiet, noisy and packed small. The film is
+    /// read only.
+    #[test]
+    fn a_real_film_and_its_spoiled_sound_sync_within_five_milliseconds() {
+        const FILM: &str = "Expo - You Don't Need a Mac to Build iOS Apps Anymore.mp4";
+        let film = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files")
+            .join(FILM);
+        if !film.is_file() {
+            eprintln!("not available: {}", film.display());
+            return;
+        }
+        let temp = Temp::new();
+        std::fs::create_dir_all(&temp.path).unwrap();
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-i"])
+            .arg(&film)
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "anoisesrc=color=pink:amplitude=0.02:seed=7",
+            ])
+            .arg("-filter_complex")
+            .arg(
+                "[0:a]atrim=21.337:51.337,asetpts=PTS-STARTPTS,\
+                 aformat=sample_rates=16000:channel_layouts=mono,\
+                 highpass=f=300,lowpass=f=3400,volume=0.25[a];\
+                 [1:a]aformat=sample_rates=16000:channel_layouts=mono[n];\
+                 [a][n]amix=duration=first:normalize=0,\
+                 acompressor=threshold=0.05:ratio=6[out]",
+            )
+            .args(["-map", "[out]", "-c:a", "pcm_s16le"])
+            .arg(temp.path.join("take.wav"))
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            eprintln!("not available: ffmpeg");
+            return;
+        }
+        std::fs::copy(&film, temp.path.join("camera.mp4")).unwrap();
+        let mut draft = project_draft();
+        draft.materials.videos[0].path = "camera.mp4".to_owned();
+        draft.materials.videos[0].duration = Micros(60_000_000);
+        let video = &mut draft.tracks[0].segments[0];
+        video.target.duration = Micros(60_000_000);
+        video.source_range = Some(TimeRange::new(0, 60_000_000));
+        draft.materials.audios[0].duration = Micros(30_000_000);
+        let take = &mut draft.tracks[1].segments[0];
+        take.target.duration = Micros(30_000_000);
+        take.source_range = Some(TimeRange::new(0, 30_000_000));
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = opened(&temp, &["video", "take"]);
+        sync(&mut desktop, true);
+        let off = start_of(&desktop, "take") - 22_337_000;
+        eprintln!("off by {off} us: {}", desktop.notice());
+        assert!(off.abs() <= 5_000, "{off}: {}", desktop.notice());
+        assert_eq!(volume_of(&desktop, "video"), 0.0);
     }
 }

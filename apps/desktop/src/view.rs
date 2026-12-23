@@ -42,6 +42,7 @@ mod scene;
 mod shape;
 mod space;
 mod speed;
+mod sync;
 mod template;
 mod track_matte;
 
@@ -243,6 +244,8 @@ pub struct ViewState {
     approval: Option<Approval>,
     /// The Linkage settings dialog is open, with the kinds as ticked so far.
     linkage_kinds: Option<cutlass_model::KindSwitches>,
+    /// The Sync dialog's choice to mute the video's sound, while it is open.
+    sync_mute: Option<bool>,
     /// The model and language picked beside Transcribe while its menu is
     /// open, by id and code; `None` until it opens, when the settings' fill it.
     transcribe_with: Option<(String, String)>,
@@ -393,6 +396,7 @@ impl Default for ViewState {
             local_models: None,
             approval: None,
             linkage_kinds: None,
+            sync_mute: None,
             transcribe_with: None,
             transcribe_search: String::new(),
             export: ExportRequest::default(),
@@ -618,6 +622,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     if view.linkage_kinds.is_some() {
         linkage_dialog(shell, ui, view);
+    }
+    if view.sync_mute.is_some() {
+        sync::dialog(shell, ui, view);
     }
     if shell.wants_speech_model() {
         speech_model_dialog(shell, ui);
@@ -8423,7 +8430,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             }
             "open-compound" => shell.open_compound(),
             "preprocess-compound" => shell.precompile_selected(),
-            "sync" => shell.start_sync(),
+            "sync" => sync::begin(shell, view),
             "auto-beats" => shell.auto_beats(),
             "edit-effects" => match effects.first() {
                 Some(effect) => shell.edit_clip_effect(&effect.segment_id),

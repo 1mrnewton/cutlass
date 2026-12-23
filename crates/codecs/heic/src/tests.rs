@@ -9,7 +9,7 @@ use cutlass_decode::{
 use cutlass_encode::{VideoEncoder, VideoInput};
 use cutlass_hevc::HevcEncoder;
 
-use super::decode_heic;
+use super::{HeifImage, decode_heic, decode_tiles};
 
 /// Full-range BT.601 Y′CbCr of red, green, blue and white.
 const RED: [u8; 3] = [76, 85, 255];
@@ -21,17 +21,22 @@ const TILE: u32 = 64;
 
 /// One flat tile of `colour`: the decoder configuration and the picture.
 fn tile(colour: [u8; 3]) -> (Vec<u8>, Vec<u8>) {
-    let mut params = CodecParams::video(CodecId::Hevc, TILE, TILE);
+    tile_of(colour, TILE, TILE)
+}
+
+/// [`tile`] of `width` by `height`.
+fn tile_of(colour: [u8; 3], width: u32, height: u32) -> (Vec<u8>, Vec<u8>) {
+    let mut params = CodecParams::video(CodecId::Hevc, width, height);
     params.range = ColorRange::Full;
     params.matrix = MatrixCoefficients::Bt601;
     let mut encoder = HevcEncoder::open(&params).unwrap();
-    let side = TILE as usize;
+    let samples = (width * height) as usize;
     let picture = Yuv420p::try_new(
-        TILE,
-        TILE,
-        vec![colour[0]; side * side],
-        vec![colour[1]; side * side / 4],
-        vec![colour[2]; side * side / 4],
+        width,
+        height,
+        vec![colour[0]; samples],
+        vec![colour[1]; samples / 4],
+        vec![colour[2]; samples / 4],
     )
     .unwrap();
     let mut packets = encoder
@@ -396,4 +401,31 @@ fn a_broken_file_is_an_error_and_not_a_panic() {
     // A grid output larger than its tiles cover.
     let too_big = heic(&Layout::grid(2, 2, 200, 100), &[RED, GREEN, BLUE, WHITE]);
     assert!(decode_heic(&too_big).is_err());
+}
+
+#[test]
+fn tiles_larger_than_their_share_of_the_photo_are_refused() {
+    let (config, bytes) = tile_of(RED, 256, 256);
+    // A grid whose every cell names the same bytes: each cell is decoded
+    // and kept.
+    let layout = |columns: u32, rows: u32| HeifImage {
+        coded_width: 1024,
+        coded_height: 1024,
+        width: 1024,
+        height: 1024,
+        columns,
+        rows,
+        config: config.clone(),
+        tiles: vec![vec![(0, bytes.len())]; (columns * rows) as usize],
+        transforms: Vec::new(),
+        color: None,
+        icc: Vec::new(),
+    };
+    assert_eq!(decode_tiles(&bytes, &layout(4, 4)).unwrap().len(), 16);
+    assert_eq!(
+        decode_tiles(&bytes, &layout(64, 64)).map(|tiles| tiles.len()),
+        Err(CodecError::Limit {
+            what: "pictures in one packet"
+        })
+    );
 }

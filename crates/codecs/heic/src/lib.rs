@@ -26,6 +26,14 @@ use cutlass_decode::{
 use cutlass_hevc::HevcDecoder;
 use cutlass_still::heif::{HeifImage, Nclx, Transform};
 
+/// The most pixels of a photo, as for the other still pictures: each one
+/// costs some ten bytes while the photo is made.
+const MAX_PIXELS: u64 = 67_108_864;
+
+/// The most samples of all tiles together, before they are cut to the
+/// photo: half as many again as its own, for the tiles its edges cut.
+const MAX_TILE_SAMPLES: u64 = MAX_PIXELS / 2 * 3;
+
 #[cfg(test)]
 mod tests;
 
@@ -128,7 +136,10 @@ struct Tile {
 }
 
 /// Every tile decoded, in the layout's order. Tiles are shared out over
-/// the machine's cores, one single-threaded decoder each.
+/// the machine's cores, one single-threaded decoder each. They are all
+/// kept until they are joined, and many may name the same bytes of the
+/// file, so each may only be as large as its share of
+/// [`MAX_TILE_SAMPLES`]: a larger one is refused from its headers.
 fn decode_tiles(file: &[u8], layout: &HeifImage) -> Result<Vec<Tile>, CodecError> {
     let count = layout.tiles.len();
     let workers = std::thread::available_parallelism()
@@ -142,6 +153,7 @@ fn decode_tiles(file: &[u8], layout: &HeifImage) -> Result<Vec<Tile>, CodecError
             let mut params = CodecParams::video(CodecId::Hevc, 0, 0);
             params.extra.clone_from(&layout.config);
             let mut decoder = HevcDecoder::open_with_threads(&params, 1)?;
+            decoder.set_packet_limit(MAX_TILE_SAMPLES / count.max(1) as u64);
             loop {
                 let index = {
                     let mut next = next.lock().map_err(|_| CodecError::Cancelled)?;

@@ -11,7 +11,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.Cut
@@ -20,8 +19,8 @@ import uniffi.cutlass_ffi_bindings.Tile
 
 /**
  * What the timeline keeps beside the model: the cuts between main clips,
- * the cover picture, the frames of a trim being dragged, and the slide of
- * time under a held clip or edge. The model holds one; the strip and its
+ * the cover picture, the frames of a trim being dragged, the clip or edge
+ * held, and the slide of time under it. The model holds one; the strip and its
  * sheets read it through the extensions below.
  */
 class TimelineState(internal val scope: CoroutineScope) {
@@ -52,7 +51,13 @@ class TimelineState(internal val scope: CoroutineScope) {
     internal var coverRead: Pair<String, Long>? = null
     internal var trimAsk: TrimAsk? = null
     internal var trimReading = false
-    internal var edgeSpeed = 0.0
+
+    /** The clip or edge held on the strip (StripHold.kt), and how near a target pulls it, as time. */
+    var held by mutableStateOf<HeldClip?>(null)
+        internal set
+    internal var holdSnapUs = 0L
+
+    /** Time sliding under a clip or edge held near a side of the strip. */
     internal var edgeSliding: Job? = null
     internal val fetching = mutableSetOf<String>()
 }
@@ -102,33 +107,6 @@ internal fun EditorModel.showTimeline(cuts: List<Cut>, path: String?) {
 
 /** Mute or unmute every clip on a row. */
 fun EditorModel.setMuted(lane: Lane, muted: Boolean) = edit { it.setRowMuted(lane.id, muted) }
-
-/**
- * While a dragged clip or edge is held near a side of the strip, slide
- * time under it at `speed` dp a second, later in time when positive. 0
- * stops. A new speed takes over the running slide.
- */
-fun EditorModel.edgeSlide(speed: Double) {
-    val state = timeline
-    state.edgeSpeed = speed
-    if (speed == 0.0) {
-        state.edgeSliding?.cancel()
-        state.edgeSliding = null
-        return
-    }
-    if (state.edgeSliding != null) return
-    stopCoast()
-    state.edgeSliding = state.scope.launch {
-        var last = System.nanoTime()
-        while (isActive) {
-            delay(16)
-            val now = System.nanoTime()
-            val seconds = (now - last) / 1e9
-            last = now
-            seek(playheadUs + (state.edgeSpeed * seconds / pixelSize).toLong())
-        }
-    }
-}
 
 /**
  * While an edge of `clip` is dragged to `timeUs`, read the clip's tiles as

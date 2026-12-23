@@ -49,7 +49,6 @@ import uniffi.cutlass_ffi_bindings.Keyframes
 import uniffi.cutlass_ffi_bindings.Lane
 import uniffi.cutlass_ffi_bindings.LaneKind
 import uniffi.cutlass_ffi_bindings.MaskHandles
-import uniffi.cutlass_ffi_bindings.MoveLanding
 import uniffi.cutlass_ffi_bindings.PresentStep
 import uniffi.cutlass_ffi_bindings.ShapeStyle
 import uniffi.cutlass_ffi_bindings.Snapshot
@@ -146,13 +145,6 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     var scrollY by mutableFloatStateOf(0f)
         private set
 
-    /** While a clip is held to move, the rows stay as they are; the focus catches up on release. */
-    var holdingRows: Boolean = false
-        set(value) {
-            val was = field
-            field = value
-            if (was && !value) followSelection()
-        }
     var durationUs by mutableLongStateOf(0L)
         private set
     private var playheadValue by mutableLongStateOf(0L)
@@ -161,6 +153,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         private set(value) {
             if (value != playheadValue) {
                 playheadValue = value
+                // Time sliding under a held clip or edge moves it too.
+                lookHeld()
                 if (selectedClip != null) followPlayhead()
             }
         }
@@ -832,15 +826,6 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
     }
 
-    /** Where `clip` would land if let go there, as [moveClip] reads it: null when it would miss the rows or Rust refused. */
-    fun moveLanding(clip: String, to: DropSpot, startUs: Long, snapUs: Long, then: (MoveLanding?) -> Unit) {
-        val at = playheadUs
-        ask({ it.moveLanding(clip, to.row, to.between, startUs.coerceAtLeast(0), snapUs, at) }) {
-            then(it.getOrNull())
-        }
-    }
-
-    /** Drag the start or end edge of `clip` to `timeUs`. `landed` runs as the rows are read back, refused or not. */
     /**
      * Snapping for a timeline drag starting now: of the whole clip when `edge` is null, else of its
      * start (`true`) or end edge. `got` hears it on the main thread; a refusal shows nothing, and the
@@ -850,6 +835,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         ask({ it.dragSnap(clip, edge, snapUs) }) { result -> result.onSuccess(got) }
     }
 
+    /** Drag the start or end edge of `clip` to `timeUs`. `landed` runs as the rows are read back, refused or not. */
     fun trim(clip: String, startEdge: Boolean, timeUs: Long, snapUs: Long, landed: () -> Unit = {}) {
         val at = playheadUs
         edit(read = landed) { it.trim(clip, startEdge, timeUs, snapUs, at) }
@@ -1555,9 +1541,11 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         rust.send({ it.editor.snapshot() }) { applySnapshot(it) }
     }
 
-    /** The focus the selection leaves, as Rust decides it. */
-    private fun followSelection() {
-        if (holdingRows) return
+    /**
+     * The focus the selection leaves, as Rust decides it. While a clip is held to move it stays as it is, so the
+     * finger keeps its place.
+     */
+    internal fun followSelection() {
         val next = strip.focusAfter(selectedClip)
         if (next != rowFocus) rowFocus = next
     }
@@ -1586,6 +1574,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      */
     fun measureStrip(width: Float, shown: Float) {
         scrollY = strip.setView(width.toDouble(), shown.toDouble(), pixelSize).toFloat()
+        lookHeld()
     }
 
     /** Scroll the rows after main to [y] dp, as far as they go. */
@@ -1610,6 +1599,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             if (lanes != read.lanes) {
                 lanes = read.lanes
                 lay(strip.setLanes(lanes, rowFocus))
+                heldLanesChanged()
             }
             durationUs = read.durationUs
             if (ratios != read.ratios) ratios = read.ratios

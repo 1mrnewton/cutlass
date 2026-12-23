@@ -68,25 +68,18 @@ pub(super) fn pack(draft: &mut Draft, linkage: &LinkageSettings) -> Result<(), E
     let shifts: Vec<(SegmentId, String, i64)> = draft.tracks[index]
         .segments
         .iter()
-        .map(|segment| {
-            (
-                segment.id.clone(),
-                segment.group_id.clone(),
-                segment.target.start.0,
-            )
+        .filter_map(|segment| before.get(&segment.id).map(|old| (segment, *old)))
+        .map(|(segment, old)| {
+            let delta = segment
+                .target
+                .start
+                .0
+                .checked_sub(old)
+                .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
+            Ok((segment.id.clone(), segment.group_id.clone(), delta))
         })
-        .collect();
-    let mut moved = std::collections::BTreeSet::new();
-    for (id, group, start) in shifts {
-        let Some(old) = before.get(&id) else {
-            continue;
-        };
-        let delta = start
-            .checked_sub(*old)
-            .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
-        super::linkage::follow_pack_shift(draft, &id, &group, delta, linkage, &mut moved)?;
-    }
-    Ok(())
+        .collect::<Result<_, EditError>>()?;
+    super::linkage::follow_pack_shifts(draft, &shifts, linkage)
 }
 
 #[cfg(test)]

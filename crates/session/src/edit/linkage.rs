@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cutlass_model::{
     Draft, LinkPair, LinkageSettings, MaterialRef, Micros, Relationship, Segment, SegmentId,
@@ -65,7 +65,7 @@ pub fn remove(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError
 /// Every segment of a draft by id: what [`after_request`] compares the
 /// edited draft against. The segments are all linkage reads, so the rest of
 /// the draft (its materials, most of its size) is not copied per request.
-pub type Segments = std::collections::BTreeMap<SegmentId, Segment>;
+pub type Segments = BTreeMap<SegmentId, Segment>;
 
 /// The segments of `draft`, kept before a request runs.
 #[must_use]
@@ -152,44 +152,48 @@ fn on_edit(
     Ok(())
 }
 
-/// Shift followers and group mates by the extra distance a packed main
+/// Shift followers and group mates by the extra distance each packed main
 /// clip moved, so they stay with it: a grouped clip the magnet takes back
-/// takes its group back too.
+/// takes its group back too. `shifts` holds each main clip, its group and
+/// how far it moved.
 ///
-/// The clip itself is already at its packed start, and so are the clips
-/// on the main lane with it. Followers move only while linkage is on;
-/// a group moves either way. `moved` holds the groups this pack has
-/// shifted already, so one with two clips on the main lane moves once.
-/// `group` is the clip's own.
-pub(super) fn follow_pack_shift(
+/// The main clips are already at their packed starts. Followers move only
+/// while linkage is on; a group moves either way, and once, though it may
+/// have two clips on the main lane.
+pub(super) fn follow_pack_shifts(
     draft: &mut Draft,
-    owner: &SegmentId,
-    group: &str,
-    delta: i64,
+    shifts: &[(SegmentId, String, i64)],
     settings: &LinkageSettings,
-    moved: &mut BTreeSet<String>,
 ) -> Result<(), EditError> {
-    if delta == 0 {
-        return Ok(());
-    }
-    let mut ids = BTreeSet::new();
-    if !group.is_empty()
-        && moved.insert(group.to_owned())
-        && let Some(packed) = segment(draft, owner).cloned()
-    {
-        ids = group_mates(draft, &packed);
-    }
-    if settings.enabled {
-        ids.extend(following(draft, owner, settings));
-    }
-    for id in ids {
-        if track_of(draft, &id).is_some_and(|index| draft.tracks[index].is_main()) {
+    let mut groups: BTreeSet<&str> = BTreeSet::new();
+    let mut moves: BTreeMap<SegmentId, i64> = BTreeMap::new();
+    for (owner, group, delta) in shifts {
+        if *delta == 0 {
             continue;
         }
-        shift_start(draft, &id, delta)?;
+        let mut ids = BTreeSet::new();
+        if !group.is_empty()
+            && groups.insert(group)
+            && let Some(packed) = segment(draft, owner)
+        {
+            ids = group_mates(draft, packed);
+        }
+        ids.extend(following(draft, owner, settings));
+        for id in ids {
+            if track_of(draft, &id).is_some_and(|index| draft.tracks[index].is_main()) {
+                continue;
+            }
+            let sum = moves.entry(id).or_default();
+            *sum = sum
+                .checked_add(*delta)
+                .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
+        }
     }
-    if settings.enabled {
-        reap(draft, owner, settings)?;
+    shift_starts(draft, &moves)?;
+    for (owner, _, delta) in shifts {
+        if *delta != 0 {
+            reap(draft, owner, settings)?;
+        }
     }
     Ok(())
 }
@@ -208,9 +212,7 @@ fn on_move(
             }
         }
     }
-    for id in ids {
-        shift_start(draft, &id, delta)?;
-    }
+    shift_starts(draft, &ids.into_iter().map(|id| (id, delta)).collect())?;
     reap(draft, &old.id, settings)
 }
 
@@ -222,16 +224,17 @@ fn on_start_trim(
     settings: &LinkageSettings,
 ) -> Result<(), EditError> {
     let dependents = following(draft, &old.id, settings);
-    for dependent_id in &dependents {
-        let duration = segment(draft, dependent_id)
-            .map(|item| item.target.duration.0)
-            .ok_or(EditError::MissingSegment)?;
-        let in_sync = trimmed_sound(draft, old, new, dependent_id);
-        shift_start(draft, dependent_id, offset)?;
-        let scaled = scale_duration(duration, old.target.duration.0, new.target.duration.0)?;
-        set_duration(draft, dependent_id, scaled)?;
-        play_part(draft, dependent_id, in_sync)?;
+    let in_sync = trimmed_sounds(draft, old, new, &dependents);
+    let shifts = dependents.iter().map(|id| (id.clone(), offset)).collect();
+    // Room is made before it is taken.
+    if new.target.duration < old.target.duration {
+        scale_durations(draft, old, new, &in_sync)?;
+        shift_starts(draft, &shifts)?;
+    } else {
+        shift_starts(draft, &shifts)?;
+        scale_durations(draft, old, new, &in_sync)?;
     }
+    play_parts(draft, in_sync)?;
     reap(draft, &old.id, settings)
 }
 
@@ -242,16 +245,65 @@ fn on_duration(
     settings: &LinkageSettings,
 ) -> Result<(), EditError> {
     let dependents = following(draft, &old.id, settings);
-    for dependent_id in &dependents {
-        let duration = segment(draft, dependent_id)
-            .map(|item| item.target.duration.0)
-            .ok_or(EditError::MissingSegment)?;
-        let in_sync = trimmed_sound(draft, old, new, dependent_id);
-        let scaled = scale_duration(duration, old.target.duration.0, new.target.duration.0)?;
-        set_duration(draft, dependent_id, scaled)?;
-        play_part(draft, dependent_id, in_sync)?;
-    }
+    let in_sync = trimmed_sounds(draft, old, new, &dependents);
+    scale_durations(draft, old, new, &in_sync)?;
+    play_parts(draft, in_sync)?;
     reap(draft, &old.id, settings)
+}
+
+/// A follower, with what [`trimmed_sound`] finds for it.
+type Follower = (SegmentId, Option<(TimeRange, i64)>);
+
+fn trimmed_sounds(
+    draft: &Draft,
+    old: &Segment,
+    new: &Segment,
+    dependents: &[SegmentId],
+) -> Vec<Follower> {
+    dependents
+        .iter()
+        .map(|id| (id.clone(), trimmed_sound(draft, old, new, id)))
+        .collect()
+}
+
+fn play_parts(draft: &mut Draft, followers: Vec<Follower>) -> Result<(), EditError> {
+    for (id, part) in followers {
+        play_part(draft, &id, part)?;
+    }
+    Ok(())
+}
+
+/// Scale each follower's length as the clip it follows went from `old` to
+/// `new`. One that grows stops at the next clip on its row, as captions laid
+/// back to back each grow into the next; a sound in sync with its picture
+/// keeps the picture's length or is refused.
+fn scale_durations(
+    draft: &mut Draft,
+    old: &Segment,
+    new: &Segment,
+    followers: &[Follower],
+) -> Result<(), EditError> {
+    for (id, in_sync) in followers {
+        let (track_index, segment_index) = locate(draft, id)?;
+        let row = &draft.tracks[track_index].segments;
+        let target = &row[segment_index].target;
+        let mut length = scale_duration(
+            target.duration.0,
+            old.target.duration.0,
+            new.target.duration.0,
+        )?;
+        if in_sync.is_none() && length > target.duration.0 {
+            let room = row
+                .iter()
+                .filter(|other| &other.id != id && other.target.start >= target.start)
+                .map(|other| other.target.start.0.saturating_sub(target.start.0))
+                .min()
+                .unwrap_or(i64::MAX);
+            length = length.min(room.max(target.duration.0));
+        }
+        set_duration(draft, id, length)?;
+    }
+    Ok(())
 }
 
 /// The part of its file the sound clip `sound_id` plays once the picture it
@@ -401,7 +453,7 @@ fn follow_allows(draft: &Draft, dependent_id: &SegmentId, settings: &LinkageSett
     track_of(draft, dependent_id).is_some_and(|index| settings.follow.allows(&draft.tracks[index]))
 }
 
-fn group_mates(draft: &Draft, segment: &Segment) -> BTreeSet<SegmentId> {
+pub(super) fn group_mates(draft: &Draft, segment: &Segment) -> BTreeSet<SegmentId> {
     let mut ids = BTreeSet::new();
     if segment.group_id.is_empty() {
         return ids;
@@ -520,28 +572,35 @@ fn scale_duration(duration: i64, old_owner: i64, new_owner: i64) -> Result<i64, 
     Ok(rounded as i64)
 }
 
-fn shift_start(draft: &mut Draft, segment_id: &SegmentId, delta: i64) -> Result<(), EditError> {
-    if delta == 0 {
-        return Ok(());
+/// Move each clip by its distance. All are lifted before any is put back,
+/// so clips that touch and move together are not in each other's way.
+fn shift_starts(draft: &mut Draft, shifts: &BTreeMap<SegmentId, i64>) -> Result<(), EditError> {
+    let mut lifted = Vec::with_capacity(shifts.len());
+    for (id, delta) in shifts {
+        if *delta == 0 {
+            continue;
+        }
+        let (track_index, segment_index) = locate(draft, id)?;
+        ensure_unlocked(draft.tracks[track_index].attribute)?;
+        let mut moved = draft.tracks[track_index].segments.remove(segment_index);
+        moved.target.start = moved
+            .target
+            .start
+            .0
+            .checked_add(*delta)
+            .map(Micros)
+            .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
+        lifted.push((track_index, moved));
     }
-    let (track_index, segment_index) = locate(draft, segment_id)?;
-    ensure_unlocked(draft.tracks[track_index].attribute)?;
-    let mut moved = draft.tracks[track_index].segments[segment_index].clone();
-    let start = moved
-        .target
-        .start
-        .0
-        .checked_add(delta)
-        .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
-    moved.target.start = Micros(start);
-    ensure_clear(draft, track_index, &moved, segment_id)?;
-    draft.tracks[track_index].segments.remove(segment_index);
-    let index = draft.tracks[track_index]
-        .segments
-        .iter()
-        .position(|existing| existing.target.start > moved.target.start)
-        .unwrap_or(draft.tracks[track_index].segments.len());
-    draft.tracks[track_index].segments.insert(index, moved);
+    for (track_index, moved) in lifted {
+        ensure_clear(draft, track_index, &moved, &moved.id)?;
+        let row = &mut draft.tracks[track_index].segments;
+        let index = row
+            .iter()
+            .position(|existing| existing.target.start > moved.target.start)
+            .unwrap_or(row.len());
+        row.insert(index, moved);
+    }
     Ok(())
 }
 
@@ -626,7 +685,7 @@ fn ensure_clear(
 }
 
 fn index(draft: &Draft) -> Segments {
-    let mut segments = std::collections::BTreeMap::new();
+    let mut segments = BTreeMap::new();
     for track in &draft.tracks {
         for segment in &track.segments {
             segments.insert(segment.id.clone(), segment.clone());
@@ -745,6 +804,143 @@ mod tests {
             owner: owner.into(),
             dependent: dependent.into(),
         }
+    }
+
+    fn link(owner: &str, dependent: &str) -> Request {
+        Request::Link {
+            owner: owner.into(),
+            dependent: dependent.into(),
+        }
+    }
+
+    fn row(session: &Session, track: &TrackId) -> Vec<(String, i64, i64)> {
+        let draft = session.draft();
+        let track = draft.tracks.iter().find(|row| &row.id == track).unwrap();
+        track
+            .segments
+            .iter()
+            .map(|clip| {
+                (
+                    clip.id.to_string(),
+                    clip.target.start.0,
+                    clip.target.duration.0,
+                )
+            })
+            .collect()
+    }
+
+    /// Clips `a` and `b` of three seconds on main, each with captions laid
+    /// back to back under it.
+    fn captioned() -> (Session, TrackId, TrackId) {
+        let (mut session, main, over) = open();
+        session
+            .apply(
+                0,
+                &[
+                    place(&main, "a", 0, 3_000_000),
+                    place(&main, "b", 3_000_000, 3_000_000),
+                    place(&over, "a1", 0, 1_500_000),
+                    place(&over, "a2", 1_500_000, 1_500_000),
+                    place(&over, "b1", 3_000_000, 1_000_000),
+                    place(&over, "b2", 4_000_000, 1_000_000),
+                    link("a", "a1"),
+                    link("a", "a2"),
+                    link("b", "b1"),
+                    link("b", "b2"),
+                ],
+            )
+            .unwrap();
+        (session, main, over)
+    }
+
+    #[test]
+    fn captions_that_touch_move_with_the_clips_a_new_one_pushes_along() {
+        let (mut session, main, over) = captioned();
+        session
+            .apply(1, &[Request::SetMagnet { on: true }])
+            .unwrap();
+        session
+            .apply(2, &[place(&main, "c", 0, 1_000_000)])
+            .unwrap();
+        let at = |id: &str, start, length| (id.to_owned(), start, length);
+        assert_eq!(
+            row(&session, &over),
+            [
+                at("a1", 1_000_000, 1_500_000),
+                at("a2", 2_500_000, 1_500_000),
+                at("b1", 4_000_000, 1_000_000),
+                at("b2", 5_000_000, 1_000_000),
+            ]
+        );
+    }
+
+    #[test]
+    fn captions_that_touch_move_and_grow_with_their_clip() {
+        let (mut session, main, over) = captioned();
+        let at = |id: &str, start, length| (id.to_owned(), start, length);
+        session
+            .apply(
+                1,
+                &[Request::Move {
+                    segment_id: "b".into(),
+                    track_id: main,
+                    start: Micros(3_500_000),
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            row(&session, &over)[2..],
+            [
+                at("b1", 3_500_000, 1_000_000),
+                at("b2", 4_500_000, 1_000_000)
+            ]
+        );
+        // Twice as long, the first caption grows only up to the second.
+        session
+            .apply(
+                2,
+                &[Request::SetConstantSpeed {
+                    segment_id: "b".into(),
+                    speed: 0.5,
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            row(&session, &over)[2..],
+            [
+                at("b1", 3_500_000, 1_000_000),
+                at("b2", 4_500_000, 2_000_000)
+            ]
+        );
+    }
+
+    #[test]
+    fn grouped_clips_that_touch_move_together_and_not_onto_another() {
+        let (mut session, _, over) = open();
+        session
+            .apply(
+                0,
+                &[
+                    placed(&over, "x", 0, 1_000_000, "g"),
+                    placed(&over, "y", 1_000_000, 1_000_000, "g"),
+                    place(&over, "z", 4_000_000, 1_000_000),
+                ],
+            )
+            .unwrap();
+        let to = |start| Request::Move {
+            segment_id: "x".into(),
+            track_id: over.clone(),
+            start: Micros(start),
+        };
+        session.apply(1, &[to(500_000)]).unwrap();
+        let at = |id: &str, start| (id.to_owned(), start, 1_000_000);
+        let moved = [at("x", 500_000), at("y", 1_500_000), at("z", 4_000_000)];
+        assert_eq!(row(&session, &over), moved);
+        assert!(matches!(
+            session.apply(2, &[to(2_500_000)]),
+            Err(EditError::Overlap { .. })
+        ));
+        assert_eq!(row(&session, &over), moved);
     }
 
     #[test]

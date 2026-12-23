@@ -11,7 +11,7 @@
 
 use cutlass_model::{
     Draft, FreezeInfo, MaterialRef, MaterialVideo, MetaType, Micros, SegmentId, TimeRange,
-    TrackAttribute,
+    TrackAttribute, segment_beats, segment_time_mark,
 };
 use cutlass_session::{ImportedMedium, Request};
 
@@ -30,7 +30,8 @@ pub struct FreezeImage {
 /// Later clips on the clip's row move right by `duration`, taking what is
 /// linked to them; a packed main row makes that room by itself. The still
 /// keeps the clip's look (position, scale, crop, filters) but plays at
-/// normal speed with no transition, animation, fade or keyframes. It shows
+/// normal speed with no transition, animation, fade, markers, beats or
+/// keyframes. It shows
 /// `image`, a new photo in the library that keeps the clip's crop and
 /// `freeze` as the record of its frame. `fresh` makes an unused id from a
 /// prefix.
@@ -121,16 +122,27 @@ pub fn freeze_requests(
     still.group_id.clear();
     still.common_keyframes.clear();
     still.keyframe_refs.clear();
+    // The clip's markers and beats stay with its pieces: the split gives
+    // them lists of their own, and the one listed here may be gone.
+    let marked: Vec<&str> = [
+        segment_time_mark(&draft.materials, segment),
+        segment_beats(&draft.materials, segment),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|raw| raw.id.as_str())
+    .collect();
     still.extra_material_refs.retain(|id| {
-        !matches!(
-            draft.materials.get(id.as_str()),
-            Some(
-                MaterialRef::Speed(_)
-                    | MaterialRef::Fade(_)
-                    | MaterialRef::Transition(_)
-                    | MaterialRef::Animations(_)
+        !marked.contains(&id.as_str())
+            && !matches!(
+                draft.materials.get(id.as_str()),
+                Some(
+                    MaterialRef::Speed(_)
+                        | MaterialRef::Fade(_)
+                        | MaterialRef::Transition(_)
+                        | MaterialRef::Animations(_)
+                )
             )
-        )
     });
     requests.push(Request::Import {
         medium: ImportedMedium::Video(Box::new(photo)),
@@ -196,6 +208,41 @@ mod tests {
         move |prefix: &str| {
             n += 1;
             format!("{prefix}{n}")
+        }
+    }
+
+    /// The split gives the pieces marker lists of their own, so the still
+    /// listed one that was gone.
+    #[test]
+    fn a_still_of_a_marked_clip_has_no_markers() {
+        let mut session = session(true);
+        let mark = Request::AddTimeMark {
+            segment_id: Some("a".into()),
+            at: Micros(1_500_000),
+            color: "#ff8800".to_owned(),
+            material_id: "marks".into(),
+        };
+        session.apply(0, &[mark]).unwrap();
+        let requests = freeze_requests(
+            session.draft(),
+            &"a".into(),
+            Micros(1_000_000),
+            held(1_000_000),
+            image(),
+            Micros(500_000),
+            &mut ids(),
+        )
+        .unwrap();
+        session.apply(session.revision(), &requests).unwrap();
+        let draft = session.draft();
+        for segment in &draft.tracks[0].segments {
+            for id in &segment.extra_material_refs {
+                assert!(
+                    draft.materials.get(id.as_str()).is_some(),
+                    "{} lists {id:?}, which is gone",
+                    segment.id.as_str()
+                );
+            }
         }
     }
 

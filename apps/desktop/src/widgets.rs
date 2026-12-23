@@ -70,6 +70,33 @@ pub fn dialog_drawn(ctx: &egui::Context) -> bool {
     drawn == Some(ctx.cumulative_frame_nr())
 }
 
+/// Where the top of the job strips, and the frame that drew them, is kept.
+const STRIP_TOP: &str = "job strip top";
+/// The space kept between a sheet's foot and the job strips under it.
+const STRIP_GAP: f32 = 8.0;
+
+/// Tell the sheets where the job strips at the window's foot are this
+/// frame. The strips are drawn over everything, a sheet's foot does not
+/// scroll, and both stand in the window's middle, so a sheet ends above
+/// them: its Cancel is not under a strip's Close or a running job's Cancel.
+pub fn keep_clear_of_strip(ctx: &egui::Context, strip: Rect) {
+    let id = egui::Id::unique(STRIP_TOP);
+    let frame = ctx.cumulative_frame_nr();
+    let last: Option<(u64, f32)> = ctx.data(|data| data.get_temp(id));
+    ctx.data_mut(|data| data.insert_temp(id, (frame, strip.top())));
+    // A sheet drawn earlier in this frame laid itself out by the old place.
+    if last.is_none_or(|(_, top)| (top - strip.top()).abs() > 0.5) {
+        ctx.request_repaint();
+    }
+}
+
+/// The top of the job strips, when they were drawn in the last frame or
+/// in this one.
+fn strip_top(ctx: &egui::Context) -> Option<f32> {
+    let (frame, top): (u64, f32) = ctx.data(|data| data.get_temp(egui::Id::unique(STRIP_TOP)))?;
+    (frame + 1 >= ctx.cumulative_frame_nr()).then_some(top)
+}
+
 /// Dim the window and take the pointer, so nothing under a dialog reacts.
 fn scrim(ui: &mut Ui, title: &str) {
     let screen = ui.max_rect();
@@ -225,8 +252,13 @@ pub fn sheet_with_foot<R>(
     foot: SheetFoot<'_>,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, SheetEnd) {
-    let screen = ui.max_rect();
+    let window = ui.max_rect();
     scrim(ui, title);
+    // The sheet has the window down to the job strips, when any are up.
+    let screen = match strip_top(ui.ctx()) {
+        Some(top) => window.with_max_y(window.bottom().min(top - STRIP_GAP + 16.0)),
+        None => window,
+    };
     // The height the sheet took last frame centers it; the first frame
     // guesses.
     let id = egui::Id::unique(("sheet", title));
@@ -248,7 +280,10 @@ pub fn sheet_with_foot<R>(
     let height = last.min(room);
     let origin = egui::pos2(
         screen.center().x - width * 0.5,
-        (screen.center().y - height * 0.5).max(screen.top() + 16.0),
+        // In the window's middle, and higher only as far as the strips ask.
+        (window.center().y - height * 0.5)
+            .min(screen.bottom() - 16.0 - height)
+            .max(screen.top() + 16.0),
     );
     let radius = tokens::DIALOG_RADIUS;
     let body = ui.painter().add(egui::Shape::Noop);

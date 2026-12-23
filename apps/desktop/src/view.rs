@@ -726,7 +726,7 @@ fn job_strip(shell: &mut Shell, ui: &Ui, full: Rect) {
     if job.is_none() && shell.failed_job().is_none() && shell.exported().is_none() {
         return;
     }
-    egui::Area::new(ui.scope_id().with("job"))
+    let area = egui::Area::new(ui.scope_id().with("job"))
         .order(egui::Order::Foreground)
         .pivot(Align2::CENTER_BOTTOM)
         .fixed_pos(Pos2::new(full.center().x, full.bottom() - 20.0))
@@ -738,6 +738,7 @@ fn job_strip(shell: &mut Shell, ui: &Ui, full: Rect) {
                 running_strip(shell, ui, &job, WIDTH);
             }
         });
+    widgets::keep_clear_of_strip(ui.ctx(), area.response.rect);
 }
 
 /// The running job: what it is, where it has got to, and Cancel.
@@ -24047,6 +24048,110 @@ mod tests {
             harness.run_steps(2);
             let (shell, view) = harness.state_mut();
             assert!(!view.export_open, "{window:?}: {}", shell.notice());
+            shell.stop_job(std::time::Duration::from_secs(60));
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+    }
+
+    /// The strips at the window's foot are drawn over everything, so the
+    /// sheet ends above them: with a finished export and a failed job still
+    /// up, or a job running, Cancel and Export are clear of every strip,
+    /// and a click on Cancel closes the sheet and nothing else.
+    #[test]
+    fn the_export_foot_is_clear_of_the_job_strips() {
+        use egui_kittest::kittest::Queryable as _;
+        const REASON: &str = "the movie file could not be written: No space left on device \
+            (os error 28), and the folder it was going to is on a disk with 12 MB free";
+        for (window, running) in [
+            (Vec2::new(1280.0, 800.0), false),
+            (Vec2::new(1100.0, 700.0), false),
+            (Vec2::new(1280.0, 800.0), true),
+        ] {
+            let (mut harness, temp) = export_harness("export-strips", window, |_| {});
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            {
+                let (shell, view) = harness.state_mut();
+                set_export_place(shell, view, &temp.join("cut.mp4"));
+                shell
+                    .start_app_job("Still", |_| {
+                        Box::new(|_: &mut Shell| Err(ShellError::Unavailable(REASON.to_owned())))
+                    })
+                    .unwrap();
+                while shell.poll_job() {
+                    std::thread::yield_now();
+                }
+                shell.set_notice("");
+                shell.set_exported(temp.join("first.mp4"));
+                if running {
+                    shell
+                        .start_app_job("Download", move |_| {
+                            let _ = wait.recv();
+                            Box::new(|_: &mut Shell| Ok(()))
+                        })
+                        .unwrap();
+                }
+            }
+            harness.run_steps(4);
+            keep_picture(
+                &mut harness,
+                &format!("export-strips-{}-{running}", window.x),
+            );
+            let rect_of = |harness: &egui_kittest::Harness<'_, (Shell, ViewState)>, label: &str| {
+                harness
+                    .query_all_by_label(label)
+                    .map(|node| node.rect())
+                    .next_back()
+                    .unwrap_or_else(|| panic!("{label} is not on screen"))
+            };
+            // The strips' own words and buttons, from the top one down.
+            let mut strips = vec![
+                rect_of(&harness, "Still failed"),
+                rect_of(&harness, "Exported first.mp4"),
+                rect_of(&harness, crate::shell::REVEAL_LABEL),
+            ];
+            if running {
+                strips.push(rect_of(&harness, "Download"));
+            }
+            let strips_top = strips
+                .iter()
+                .map(|rect| rect.top())
+                .fold(f32::INFINITY, f32::min);
+            let export = rect_of(&harness, "Export");
+            // The sheet's Cancel is the one level with Export; a running
+            // job has its own, in its strip.
+            let cancel = harness
+                .query_all_by_label("Cancel")
+                .map(|node| node.rect())
+                .min_by(|a, b| {
+                    let off = |rect: &Rect| (rect.center().y - export.center().y).abs();
+                    off(a).total_cmp(&off(b))
+                })
+                .expect("the sheet's Cancel");
+            for (name, button) in [("Export", export), ("Cancel", cancel)] {
+                assert!(
+                    button.bottom() <= strips_top,
+                    "{window:?} running {running}: {name} at {button:?} is under the strips \
+                     from y {strips_top}"
+                );
+                assert!(button.top() >= 16.0, "{name} at {button:?}");
+            }
+            assert!(strips_top < window.y - 60.0, "the strips are up");
+            for pressed in [true, false] {
+                harness.hover_at(cancel.center());
+                harness.event(egui::Event::PointerButton {
+                    pos: cancel.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(2);
+            }
+            let (shell, view) = harness.state_mut();
+            assert!(!view.export_open, "{window:?}: Cancel closed the sheet");
+            assert!(shell.exported().is_some(), "the finished export is kept");
+            assert_eq!(shell.failed_jobs().count(), 1);
+            assert_eq!(shell.job().is_some(), running, "no job was stopped");
+            drop(go);
             shell.stop_job(std::time::Duration::from_secs(60));
             let _ = std::fs::remove_dir_all(&temp);
         }

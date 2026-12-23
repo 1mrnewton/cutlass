@@ -78,6 +78,8 @@ extension EditorModel {
         #endif
         holdSnapUs = start.snapUs
         askSnap()
+        // Squares taken near a side scroll before the finger moves.
+        slideEdge(start.look.ticking)
     }
 
     /// The finger has gone by `travel` since it took the clip, and is `x`

@@ -437,7 +437,8 @@ fn the_shipped_caps_are_the_ones_agreed() {
         "this model has too many triangles; the most is 2,000,000"
     );
 
-    // Each part one triangle more than fits, seen before a vertex is read.
+    // Triangles with no normals share no vertex, and there is still room for
+    // as many of them as a model may have: five parts of a third of a million.
     let mut glb = Glb::new();
     let count = 1_000_000;
     let view = glb.view(&vec![0; count * 4]);
@@ -449,10 +450,13 @@ fn the_shipped_caps_are_the_ones_agreed() {
     let part = json!({"attributes": {"POSITION": places}});
     glb.mesh(json!(vec![part; 5]));
     glb.root(json!({"mesh": 0}));
+    assert_eq!(refusal(&glb), None);
     assert_eq!(
-        words(&glb),
-        "this model has too many vertices; the most is 4,000,000"
+        GlbError::Limit(Cap::Vertices, 6_000_000).to_string(),
+        "this model has too many vertices; the most is 6,000,000"
     );
+    let limits = Limits::default();
+    assert_eq!(limits.vertices, limits.triangles * 3);
 
     let mut glb = triangle();
     let nodes = |count: usize| -> Vec<Value> { vec![json!({}); count] };

@@ -25,7 +25,8 @@ pub struct Limits {
     pub json_objects: usize,
     /// Triangles drawn, a mesh counted once for each node that shows it.
     pub triangles: usize,
-    /// Vertices held, a mesh counted once.
+    /// Vertices held, a mesh counted once. A file with no normals has three
+    /// for each triangle.
     pub vertices: usize,
     /// Primitives drawn, a mesh counted once for each node that shows it.
     pub draws: usize,
@@ -66,7 +67,7 @@ impl Default for Limits {
             json_values: 2_000_000,
             json_objects: 250_000,
             triangles: 2_000_000,
-            vertices: 4_000_000,
+            vertices: 6_000_000,
             draws: 50_000,
             images: 128,
             image_edge_read: 8_192,

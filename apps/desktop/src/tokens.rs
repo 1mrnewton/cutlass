@@ -124,6 +124,11 @@ pub const RADIUS_MD: u8 = 8;
 pub const RADIUS_LG: u8 = 10;
 pub const DIALOG_RADIUS: u8 = 12;
 pub const ICON_RADIUS: u8 = 6;
+
+/// The ring round the control the keyboard is on: the space left between
+/// them, and how thick it is.
+pub const FOCUS_GAP: f32 = 1.0;
+pub const FOCUS_WIDTH: f32 = 2.0;
 pub const SELECTED_EDGE: f32 = 1.0;
 pub const STROKE: f32 = 1.5;
 

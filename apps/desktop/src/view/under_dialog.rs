@@ -38,6 +38,7 @@ mod tests {
     use crate::shell::Shell;
     use cutlass_model::SegmentId;
     use cutlass_settings::Settings;
+    use egui_kittest::kittest::Queryable as _;
 
     /// A project with one selected clip, in a window that has drawn twice.
     fn stage(name: &str) -> (std::path::PathBuf, Shell, ViewState, egui::Context) {
@@ -119,6 +120,115 @@ mod tests {
         press(&ctx, egui::Key::Space, &mut shell, &mut view);
         press(&ctx, egui::Key::Backspace, &mut shell, &mut view);
         assert_eq!(clips(&shell), 0, "Backspace deletes the selected clip");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Tab to the button called `name`, as a person with no mouse does.
+    fn tab_to(harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str) -> Rect {
+        for _ in 0..200 {
+            harness.key_press(egui::Key::Tab);
+            harness.run_steps(2);
+            let focused = harness.ctx.memory(|memory| memory.focused());
+            let Some(control) = focused.and_then(|id| harness.ctx.read_response(id)) else {
+                continue;
+            };
+            let found = harness
+                .query_all_by_label(name)
+                .any(|node| node.rect() == control.rect);
+            if found {
+                return control.rect;
+            }
+        }
+        panic!("Tab never reached {name}");
+    }
+
+    fn driven<'a>(shell: Shell, view: ViewState) -> egui_kittest::Harness<'a, (Shell, ViewState)> {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        harness.run_steps(3);
+        harness
+    }
+
+    /// Whether the last frame drew the ring round the focused control.
+    fn ringed(harness: &egui_kittest::Harness<'_, (Shell, ViewState)>) -> bool {
+        let stroke = egui::Stroke::new(crate::tokens::FOCUS_WIDTH, crate::tokens::ACCENT);
+        harness.output().shapes.iter().any(
+            |clipped| matches!(&clipped.shape, egui::Shape::Rect(rect) if rect.stroke == stroke),
+        )
+    }
+
+    #[test]
+    fn space_and_the_arrows_are_the_focused_buttons_and_no_shortcut() {
+        let (temp, shell, view, _) = stage("focus-keys");
+        let mut harness = driven(shell, view);
+        assert!(!ringed(&harness));
+        tab_to(&mut harness, "Assistant");
+        assert!(ringed(&harness), "the focused button shows no ring");
+        let playhead = harness.state().0.playhead();
+        harness.key_press(egui::Key::ArrowLeft);
+        harness.run_steps(2);
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run_steps(2);
+        assert_eq!(harness.state().0.playhead(), playhead, "an arrow stepped");
+        tab_to(&mut harness, "Assistant");
+        let was = harness.state().1.assistant.open;
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(2);
+        let (shell, view) = harness.state();
+        assert_ne!(view.assistant.open, was, "Space presses the button");
+        assert!(!shell.playing(), "Space also played the film");
+        // Escape lets go of the button, and Space plays again.
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        assert!(!ringed(&harness));
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(2);
+        assert!(harness.state().0.playing());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn every_tab_stop_in_the_window_is_shown() {
+        let (temp, shell, view, _) = stage("focus-stops");
+        let mut harness = driven(shell, view);
+        for stop in 0..60 {
+            harness.key_press(egui::Key::Tab);
+            harness.run_steps(2);
+            assert!(
+                ringed(&harness) || harness.ctx.text_edit_focused(),
+                "stop {stop} shows nothing"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn tab_stays_in_a_dialog_and_enter_presses_nothing_under_it() {
+        let (temp, shell, view, _) = stage("focus-dialog");
+        let mut harness = driven(shell, view);
+        tab_to(&mut harness, "Export");
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(harness.state().1.export_open, "Enter opens Export");
+        let sheet = Rect::from_center_size(egui::pos2(640.0, 400.0), Vec2::new(520.0, 768.0));
+        for stop in 0..80 {
+            let id = harness.ctx.memory(|memory| memory.focused());
+            let at = id
+                .and_then(|id| harness.ctx.read_response(id))
+                .map(|control| control.rect)
+                .unwrap_or_else(|| panic!("stop {stop} has no focus"));
+            assert!(
+                at.left() >= sheet.left() && at.right() <= sheet.right(),
+                "stop {stop} is under the dialog: {at:?}"
+            );
+            harness.key_press(egui::Key::Tab);
+            harness.run_steps(2);
+        }
+        assert!(harness.state().1.export_open);
         let _ = std::fs::remove_dir_all(&temp);
     }
 
@@ -212,7 +322,6 @@ mod tests {
 
     #[test]
     fn a_key_in_the_frame_a_dialog_closes_is_not_a_key_for_the_project() {
-        use egui_kittest::kittest::Queryable as _;
         // Cancel closes the sheet while it is being drawn, so it is gone
         // from the view by the time the keys are read. A dialog drawn in
         // the frame holds them all the same.

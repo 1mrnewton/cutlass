@@ -7,6 +7,7 @@
 mod button;
 mod choice;
 mod field;
+pub mod focus;
 mod scroll;
 mod slider;
 mod surface;

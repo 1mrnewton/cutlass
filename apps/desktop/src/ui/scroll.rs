@@ -5,6 +5,7 @@
 
 use egui::{CornerRadius, Id, IdSalt, Pos2, Rect, ScrollArea, Sense, Ui, Vec2b, scroll_area};
 
+use super::focus::Follow;
 use crate::tokens;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +120,12 @@ impl Scroll {
                 Axis::Horizontal => area.horizontal_scroll_offset(offset),
             };
         }
-        let output = area.show(ui, add);
+        let output = area.show(ui, |ui| {
+            let follow = Follow::start(ui.ctx());
+            let inner = add(ui);
+            follow.finish(ui, key);
+            inner
+        });
         if self.bar {
             let a = self.axis.along();
             bar(
@@ -203,7 +209,7 @@ fn bar(ui: &Ui, key: Id, axis: Axis, view: Rect, content: f32, offset: f32) {
     };
     let a = axis.along();
     let grab_key = key.with("grab");
-    let response = ui.interact(bar.track, key.with("bar"), Sense::click_and_drag());
+    let response = ui.interact(bar.track, key.with("bar"), Sense::CLICK | Sense::DRAG);
     let pointer: Option<Pos2> = response.interact_pointer_pos();
 
     // Where along the thumb the pointer holds it. A press off the thumb

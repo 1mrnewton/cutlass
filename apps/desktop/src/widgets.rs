@@ -79,8 +79,9 @@ fn scrim(ui: &mut Ui, title: &str) {
     let _ = ui.interact(
         screen,
         egui::Id::unique(("scrim", title)),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
+    ui::focus::move_into_dialog(ui.ctx());
 }
 
 /// In a dialog of a set height, the space between the head and the body,

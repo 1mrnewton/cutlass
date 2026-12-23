@@ -645,6 +645,7 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     restart_for_update(shell, ui, view);
     let templates = template::templates_root(&projects_root(view));
     dropped_files(shell, ui, &templates);
+    ui::focus::paint_ring(ui.ctx());
 }
 
 /// Files dragged over the window are named on a scrim; dropped, a project
@@ -1389,7 +1390,7 @@ fn window_buttons(shell: &mut Shell, ui: &mut Ui, bar: Rect) {
     let drag = ui.interact(
         bar,
         egui::Id::unique("cutlass window drag"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     if drag.drag_started_by(egui::PointerButton::Primary) {
         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -3147,7 +3148,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
     let grid = column.available_rect_before_wrap();
     // The space between and below the cards. Cards sit above it, so a
     // click here missed every card.
-    let back = column.interact(grid, column.scope_id().with("library-back"), Sense::click());
+    let back = column.interact(grid, column.scope_id().with("library-back"), Sense::CLICK);
     if back.clicked() {
         view.library_picked.clear();
         view.library_anchor = None;
@@ -4059,7 +4060,10 @@ fn card_grid(
     // view so a box can start under the last row.
     let room = (ui.clip_rect().bottom() - ui.cursor().top()).max(0.0);
     let (area, space) = if bin {
-        ui.allocate_exact_size(Vec2::new(width, height.max(room)), Sense::click_and_drag())
+        ui.allocate_exact_size(
+            Vec2::new(width, height.max(room)),
+            Sense::CLICK | Sense::DRAG,
+        )
     } else {
         ui.allocate_exact_size(Vec2::new(width, height), Sense::hover())
     };
@@ -5065,7 +5069,7 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         )
     });
     if view.preview_zoom.is_some() {
-        let pan = ui.interact(frame, ui.scope_id().with("preview-pan"), Sense::drag());
+        let pan = ui.interact(frame, ui.scope_id().with("preview-pan"), Sense::DRAG);
         view.preview_pan += pan.drag_delta();
     } else {
         view.preview_pan = Vec2::ZERO;
@@ -5191,7 +5195,7 @@ fn pen_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: Ve
         .interact(
             area,
             ui.scope_id().with("preview-pen"),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         )
         .on_hover_cursor(egui::CursorIcon::Crosshair);
     let to_canvas = |pos: Pos2| {
@@ -5379,7 +5383,7 @@ fn draw_layer(
     }
     let area = placed.intersect(frame);
     let response = ui
-        .interact(area, ui.scope_id().with("preview-draw"), Sense::drag())
+        .interact(area, ui.scope_id().with("preview-draw"), Sense::DRAG)
         .on_hover_cursor(egui::CursorIcon::Crosshair);
     let over_bar = response
         .interact_pointer_pos()
@@ -5648,7 +5652,7 @@ fn stage_input(
     let response = ui.interact(
         area.intersect(frame),
         ui.scope_id().with("preview-stage"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     let selected = shell
         .selected()
@@ -5990,7 +5994,7 @@ fn pick_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: V
     }
     let area = placed.intersect(frame);
     let response = ui
-        .interact(area, ui.scope_id().with("preview-pick"), Sense::click())
+        .interact(area, ui.scope_id().with("preview-pick"), Sense::CLICK)
         .on_hover_cursor(egui::CursorIcon::Crosshair);
     if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
@@ -6026,7 +6030,7 @@ fn paint_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: 
     }
     let area = placed.intersect(frame);
     let response = ui
-        .interact(area, ui.scope_id().with("preview-paint"), Sense::drag())
+        .interact(area, ui.scope_id().with("preview-paint"), Sense::DRAG)
         .on_hover_cursor(egui::CursorIcon::None);
     if (response.drag_started() || response.dragged())
         && let Some(pos) = response.interact_pointer_pos()
@@ -6135,7 +6139,7 @@ fn track_layer(
         .interact(
             area,
             ui.scope_id().with("preview-track"),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         )
         .on_hover_cursor(egui::CursorIcon::Crosshair);
     let pointer = response
@@ -7884,7 +7888,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
     let marquee = ui.interact(
         lane_area,
         ui.scope_id().with("marquee"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     if rows.is_empty() {
         paint_empty_main(ui, lane_area);
@@ -7979,7 +7983,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
     let ruler_hit = ui.interact(
         lane_ruler(ruler, lanes_left),
         ui.scope_id().with("ruler"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     let mut scrubbing = false;
     if (lanes_left..=tracks.right()).contains(&playhead_x) {
@@ -7987,7 +7991,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
             Pos2::new(playhead_x - 5.5, ruler.top() + 2.0),
             Vec2::new(11.0, 14.0),
         );
-        let response = ui.interact(mark, ui.scope_id().with("playhead"), Sense::drag());
+        let response = ui.interact(mark, ui.scope_id().with("playhead"), Sense::DRAG);
         // The line drags too, over the lanes and the clips on them.
         let line = Rect::from_min_max(
             Pos2::new(playhead_x - PLAYHEAD_GRAB, mark.bottom()),
@@ -8005,7 +8009,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
         let body = if on_key && !ui.ctx().is_being_dragged(body_id) {
             None
         } else {
-            Some(ui.interact(line, body_id, Sense::drag()))
+            Some(ui.interact(line, body_id, Sense::DRAG))
         };
         for grab in std::iter::once(&response).chain(body.as_ref()) {
             if grab.hovered() || grab.dragged() {
@@ -8872,7 +8876,7 @@ fn resize_lane(
         .interact(
             edge,
             ui.scope_id().with(("lane-edge", index)),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         )
         .on_hover_cursor(egui::CursorIcon::ResizeVertical);
     if response.double_clicked() {
@@ -9913,7 +9917,7 @@ fn paint_transitions(
                 strip,
                 ui.scope_id()
                     .with((&salt, edge == cutlass_editor::BarEdge::Start)),
-                Sense::drag(),
+                Sense::DRAG,
             );
             if response.hovered() || response.dragged() {
                 ui.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -10578,7 +10582,7 @@ fn paint_clip(
         let response = ui.interact(
             body,
             ui.scope_id().with(("clip", index, clip.id.as_str())),
-            Sense::drag(),
+            Sense::DRAG,
         );
         response.clone().on_hover_text(span.clone());
         // A double-click on a compound clip opens it.
@@ -10909,7 +10913,7 @@ fn drag_clip_edge(
         rect,
         ui.scope_id()
             .with(("clip-edge", index, clip.id.as_str(), edge_name(edge))),
-        Sense::drag(),
+        Sense::DRAG,
     );
     response.clone().on_hover_text(&clip.name);
     if response.hovered() || response.dragged_by(egui::PointerButton::Primary) {
@@ -12360,6 +12364,9 @@ fn shortcuts(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
         shell.stop_drawing();
         return;
     }
+    if ui::focus::holds_key(ui.ctx()) {
+        return;
+    }
     if let Some(chord) = ui.input(pressed_chord)
         && let Err(error) = shell.run_shortcut(&chord)
         && !error.to_string().contains("not available")
@@ -12433,7 +12440,7 @@ fn panel(ui: &mut Ui, rect: Rect) {
 }
 
 fn drag_gap(ui: &mut Ui, rect: Rect, mut on_drag: impl FnMut(Vec2)) {
-    let response = ui.allocate_rect(rect, Sense::drag());
+    let response = ui.allocate_rect(rect, Sense::DRAG);
     if response.dragged() {
         on_drag(response.drag_delta());
     }

@@ -55,6 +55,8 @@ struct HomeScreen: View {
     let openTemplate: (ProjectSummary, [PlacePick]) -> Void
 
     @State private var projects: [ProjectSummary] = []
+    /// The last read of them, which one asked for later replaces.
+    @State private var reading: Task<Void, Never>?
     @State private var failure: String?
     @State private var library = MediaLibrary(kinds: .all)
     @State private var glow = HomeScreen.lastGlow
@@ -502,8 +504,13 @@ struct HomeScreen: View {
         return "\(count), \(mediaLength(lengthUs: length))"
     }
 
+    /// Read the projects again; the ones shown stay until that is done.
     private func reload() {
-        projects = listProjects(root: Places.root)
+        reading?.cancel()
+        reading = Task {
+            let read = await ProjectList.read(root: Places.root)
+            if !Task.isCancelled { projects = read }
+        }
     }
 
     /// Make a project, open it and bring `items` onto its main row. An

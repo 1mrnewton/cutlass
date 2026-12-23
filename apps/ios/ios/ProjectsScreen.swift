@@ -94,6 +94,7 @@ struct AppScreen: View {
         .task { await PreviewBench.run() }
         .task { await PhotoBench.run() }
         .task { await LastSaveBench.run() }
+        .task { await ListBench.run { closed += 1 } }
         #endif
     }
 }
@@ -106,7 +107,10 @@ struct ProjectsScreen: View {
     let onOpen: (ProjectSummary) -> Void
     /// A project was saved as a template, which shows on another tab.
     let onTemplate: () -> Void
-    @State private var projects: [ProjectSummary] = []
+    /// Nil until they were read once.
+    @State private var projects: [ProjectSummary]?
+    /// The last read of them, which one asked for later replaces.
+    @State private var reading: Task<Void, Never>?
     @State private var failure: String?
     @State private var showsRatios = false
     /// The project being renamed, and the name typed so far.
@@ -132,13 +136,13 @@ struct ProjectsScreen: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
-                if projects.isEmpty {
+                if projects?.isEmpty == true {
                     Text("No projects yet.")
                         .font(.subheadline)
                         .foregroundStyle(Palette.muted)
                 }
                 LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(projects, id: \.path) { project in
+                    ForEach(projects ?? [], id: \.path) { project in
                         // The more button sits beside the name and date, off
                         // the picture.
                         ZStack(alignment: .bottomTrailing) {
@@ -171,7 +175,7 @@ struct ProjectsScreen: View {
             }
         }
         .newProjectRatio(isPresented: $showsRatios, start: newProject)
-        .onAppear(perform: reload)
+        .onAppear { reload() }
         .onChange(of: closed) { reload() }
         // The dialogs hand their project to the buttons: the binding is
         // cleared before a button's action runs.
@@ -252,17 +256,24 @@ struct ProjectsScreen: View {
         change { try deleteProject(root: Places.root, project: project.path) }
     }
 
-    private func reload() {
-        projects = listProjects(root: Places.root)
+    /// Read the projects again; the ones shown stay until that is done.
+    /// `then` runs with the new list, unless a later read replaced this one.
+    private func reload(then: @escaping ([ProjectSummary]) -> Void = { _ in }) {
+        reading?.cancel()
+        reading = Task {
+            let read = await ProjectList.read(root: Places.root)
+            guard !Task.isCancelled else { return }
+            projects = read
+            then(read)
+        }
     }
 
     private func newProject(ratio: String) {
         do {
             let path = try createProjectIn(root: Places.root, ratio: ratio)
             failure = nil
-            reload()
-            if let made = projects.first(where: { $0.path == path }) {
-                onOpen(made)
+            reload { read in
+                if let made = read.first(where: { $0.path == path }) { onOpen(made) }
             }
         } catch let EditorError.Failed(message) {
             failure = message

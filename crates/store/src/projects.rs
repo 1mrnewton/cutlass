@@ -75,13 +75,17 @@ pub fn list_projects(root: &Path) -> Vec<ListedProject> {
             projects.push(project);
         }
     }
+    newest_first(&mut projects);
+    projects
+}
+
+pub(crate) fn newest_first(projects: &mut [ListedProject]) {
     projects.sort_by(|left, right| {
         right
             .modified
             .cmp(&left.modified)
             .then_with(|| left.name.cmp(&right.name))
     });
-    projects
 }
 
 /// Write a new empty project under `root` and return its folder.

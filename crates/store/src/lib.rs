@@ -19,6 +19,7 @@ mod folder;
 mod history;
 mod hold;
 mod json;
+mod listing;
 mod matte;
 mod projects;
 mod proxies;
@@ -48,6 +49,7 @@ pub use folder::{
 pub use history::{HISTORY_FILE, NoHistory, read_history};
 pub use hold::{Hold, Holder, held_address, hold, holder, name_holder};
 pub use json::{JsonLimit, parse_draft, write_draft};
+pub use listing::ProjectList;
 pub use matte::{MatteKey, find_matte, matte_file, remove_mattes_but};
 pub use projects::{
     ListedProject, create_project, create_project_sized, delete_project, duplicate_project,

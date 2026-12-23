@@ -1280,6 +1280,45 @@ mod tests {
         }
     }
 
+    /// A sound with no period a grain could fall back into step with: the
+    /// windows of a compound clip join only if its stream runs on.
+    #[test]
+    fn a_compound_clips_windows_are_the_same_sound_whatever_their_lengths() {
+        let path = temp("group-lengths");
+        let samples: Vec<i16> = (0..48_000_u32 * 4)
+            .map(|n| {
+                let at = f64::from(n) / 48_000.0;
+                let turn = std::f64::consts::TAU * at;
+                let sweep = (turn * (200.0 + 90.0 * at) * at).sin();
+                ((turn * 330.0).sin() * 6_000.0 + (turn * 777.7).sin() * 5_000.0 + sweep * 4_000.0)
+                    as i16
+            })
+            .collect();
+        write_tone_at(&path, &samples, 48_000);
+        let mut inner = audio_draft(&path.display().to_string(), 1.0, false);
+        inner.duration = Micros(4_000_000);
+        inner.materials.audios[0].duration = Micros(4_000_000);
+        inner.tracks[0].segments[0].target = TimeRange::new(0, 4_000_000);
+        inner.tracks[0].segments[0].source_range = Some(TimeRange::new(0, 4_000_000));
+        for (speed, target, source) in [(1.5, 2_000_000, 3_000_000), (0.8, 2_000_000, 1_600_000)] {
+            let draft = grouped_at(inner.clone(), (target, source), speed);
+            let exported = followed_in_windows(&draft, 0, target, 33_333);
+            let ntsc = followed_in_windows(&draft, 0, target, 33_367);
+            let played = followed_in_windows(&draft, 0, target, 20_000);
+            assert!(exported == played, "{speed}x: playback and export differ");
+            assert!(exported == ntsc, "{speed}x: 30 and 29.97 fps differ");
+            // Each window alone is another sound: the jumps.
+            let alone = mixed_in_windows(&draft, 0, target, 33_333);
+            let apart = exported
+                .iter()
+                .zip(&alone)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(apart > 0.05, "{speed}x: {apart}");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn a_sped_clip_inside_a_sped_compound_clip_keeps_the_tone() {
         // 1.5x inside and 1.5x outside: 2.25 s of the file in a second.

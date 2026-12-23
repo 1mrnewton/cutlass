@@ -27,10 +27,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -301,67 +303,81 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
     ) {
         // The sheet's own back handling hides it; while busy, back does nothing.
         BackHandler(enabled = busy) {}
-        Box(
-            Modifier
-                .fillMaxWidth()
-                // As tall as the choices need, never under the progress's height.
-                .heightIn(min = 280.dp),
-        ) {
-            if (!busy) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 5.dp)
-                        .size(width = 36.dp, height = 5.dp)
-                        .background(Palette.white(0.35), CircleShape),
+        ExportSheetBody(busy = busy, close = close) {
+            when (val now = phase) {
+                ExportSheetPhase.Choosing -> ExportSheetChoosing(
+                    model,
+                    sides = sides,
+                    side = side,
+                    chooseSide = { side = it },
+                    rates = rates,
+                    rate = rate,
+                    chooseRate = { rate = it },
+                    quality = quality,
+                    chooseQuality = { quality = it },
+                    start = { start() },
+                )
+                is ExportSheetPhase.Cleaning -> ExportSheetCleaning(
+                    step = now.step,
+                    share = now.share,
+                    stop = exportRun.cleaner?.let { cleaner -> { cleaner.stop() } },
+                )
+                is ExportSheetPhase.Writing -> ExportSheetWriting(
+                    share = now.share,
+                    saving = false,
+                    stop = { exportRun.listener?.stop() },
+                )
+                ExportSheetPhase.Saving -> ExportSheetWriting(share = 1.0, saving = true, stop = {})
+                is ExportSheetPhase.Finished -> ExportSheetFinished(
+                    saved = now.saved,
+                    share = {
+                        runCatching { shareExportedMovie(context, now.file) }
+                            .onFailure { model.show(it) }
+                    },
+                    done = close,
+                )
+                is ExportSheetPhase.Failed -> ExportSheetFailed(
+                    message = now.message,
+                    retry = { phase = ExportSheetPhase.Choosing },
                 )
             }
-            Column(
+        }
+    }
+}
+
+/**
+ * What the sheet holds: the grip, the title and the phase's rows. The rows
+ * scroll when they are taller than the sheet can be, as they are with the
+ * phone sideways or with large text, so the last row (the Export button)
+ * can always be reached.
+ */
+@Composable
+internal fun ExportSheetBody(busy: Boolean, close: () -> Unit, rows: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            // As tall as the choices need, never under the progress's height.
+            .heightIn(min = 280.dp),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            ExportSheetHeader(busy = busy, close = close)
+            rows()
+        }
+        if (!busy) {
+            Box(
                 Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                ExportSheetHeader(busy = busy, close = close)
-                when (val now = phase) {
-                    ExportSheetPhase.Choosing -> ExportSheetChoosing(
-                        model,
-                        sides = sides,
-                        side = side,
-                        chooseSide = { side = it },
-                        rates = rates,
-                        rate = rate,
-                        chooseRate = { rate = it },
-                        quality = quality,
-                        chooseQuality = { quality = it },
-                        start = { start() },
-                    )
-                    is ExportSheetPhase.Cleaning -> ExportSheetCleaning(
-                        step = now.step,
-                        share = now.share,
-                        stop = exportRun.cleaner?.let { cleaner -> { cleaner.stop() } },
-                    )
-                    is ExportSheetPhase.Writing -> ExportSheetWriting(
-                        share = now.share,
-                        saving = false,
-                        stop = { exportRun.listener?.stop() },
-                    )
-                    ExportSheetPhase.Saving -> ExportSheetWriting(share = 1.0, saving = true, stop = {})
-                    is ExportSheetPhase.Finished -> ExportSheetFinished(
-                        saved = now.saved,
-                        share = {
-                            runCatching { shareExportedMovie(context, now.file) }
-                                .onFailure { model.show(it) }
-                        },
-                        done = close,
-                    )
-                    is ExportSheetPhase.Failed -> ExportSheetFailed(
-                        message = now.message,
-                        retry = { phase = ExportSheetPhase.Choosing },
-                    )
-                }
-            }
+                    .align(Alignment.TopCenter)
+                    .padding(top = 5.dp)
+                    .size(width = 36.dp, height = 5.dp)
+                    .background(Palette.white(0.35), CircleShape),
+            )
         }
     }
 }
@@ -422,7 +438,7 @@ private fun ExportSheetHeader(busy: Boolean, close: () -> Unit) {
 }
 
 @Composable
-private fun ExportSheetChoosing(
+internal fun ExportSheetChoosing(
     model: EditorModel,
     sides: List<UInt>,
     side: UInt,

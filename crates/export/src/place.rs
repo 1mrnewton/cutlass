@@ -56,13 +56,23 @@ fn move_beside(finished: &Path, wanted: &Path) -> Option<PathBuf> {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(_) => return None,
         }
-        if fs::rename(finished, &free).is_ok() {
+        // Whatever held its place may hold the finished file itself: a
+        // scanner or a sync program reading it. It can still be read, so it
+        // is copied, and the first one goes only once the copy is whole.
+        if fs::rename(finished, &free).is_ok() || copy_over(finished, &free).is_ok() {
             return Some(free);
         }
         let _ = fs::remove_file(&free);
         return None;
     }
     None
+}
+
+fn copy_over(finished: &Path, claimed: &Path) -> std::io::Result<()> {
+    fs::copy(finished, claimed)?;
+    File::options().write(true).open(claimed)?.sync_all()?;
+    let _ = fs::remove_file(finished);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -119,6 +129,20 @@ mod tests {
         let error = error.without_kept();
         assert!(matches!(error, ExportError::File(_)), "{error:?}");
         assert!(!kept.exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_finished_file_that_cannot_be_moved_is_copied_whole() {
+        let folder = folder("copied");
+        let (finished, claimed) = (folder.join(".cut.mp4.part"), folder.join("cut 2.mp4"));
+        fs::write(&finished, b"new").unwrap();
+        fs::write(&claimed, b"").unwrap();
+        super::copy_over(&finished, &claimed).unwrap();
+        assert_eq!(fs::read(&claimed).unwrap(), b"new");
+        assert!(!finished.exists());
+        // With nothing to copy, the claim is not said to hold it.
+        assert!(super::copy_over(&finished, &claimed).is_err());
         fs::remove_dir_all(&folder).unwrap();
     }
 

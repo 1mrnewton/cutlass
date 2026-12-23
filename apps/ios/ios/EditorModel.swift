@@ -240,6 +240,8 @@ final class EditorModel {
     private var readingStage = false
     private var stageAgain: (now: Bool, draw: Bool)?
     private(set) var exporting = false
+    /// Counts the asks of `keepTyped`; a field sends its words when it changes.
+    private(set) var typedAsks = 0
     /// What waits for the export under way to give the project back.
     @ObservationIgnored private var afterExport: [() -> Void] = []
     private var drawing = false
@@ -653,6 +655,21 @@ final class EditorModel {
         exporting = true
         return editor
     }
+
+    /// Wait for every call sent before the export took the project, so an
+    /// edit sent just before, as words a field gave up when Export was
+    /// tapped, is in the movie.
+    func sentBeforeExport() async {
+        guard let opened else { return }
+        await withCheckedContinuation { done in
+            opened.send({ _ in }, then: { _ in done.resume() })
+        }
+    }
+
+    /// Have every field send the words typed in it that the project does
+    /// not have yet: Export is tapped, and the movie is made from the
+    /// project, not from the fields.
+    func keepTyped() { typedAsks += 1 }
 
     func endExport() {
         exporting = false
@@ -1904,6 +1921,29 @@ final class EditorModel {
                     edits: edits, playhead: stamp.playhead == nil ? nil : playheadUs, also: stamp.also)
                 if now != stamp { fetch(key, now, fallback, read) }
             }
+        })
+    }
+
+    /// Read `key` again after every call sent before, whatever is held for
+    /// it. `then` hears once `reading` gives that answer, so what a field
+    /// holds meanwhile can give way to the project's own value with nothing
+    /// older shown between. During an export that is once it ends.
+    func readAgain<T: Equatable>(
+        _ key: String, or fallback: T,
+        _ read: @escaping @Sendable (Editor) throws -> T, then: @escaping () -> Void
+    ) {
+        guard let rust else {
+            guard exporting else { return then() }
+            afterExport.append { [weak self] in self?.readAgain(key, or: fallback, read, then: then) }
+            return
+        }
+        let stamp = ReadStamp(edits: edits, playhead: nil, also: nil)
+        rust.send({ try read($0.editor) }, then: { [weak self] result in
+            guard let self else { return }
+            readStamps[key] = stamp
+            let value = (try? result.get()) ?? fallback
+            if readings[key].flatMap({ $0 as? T }) != value || readings[key] == nil { readings[key] = value }
+            then()
         })
     }
 

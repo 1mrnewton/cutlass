@@ -20,6 +20,12 @@ extension EditorModel {
         }
     }
 
+    /// Read the template again behind everything sent; `then` hears once
+    /// `templateView` gives what was read.
+    func readTemplateView(_ clip: String, then: @escaping () -> Void) {
+        readAgain("templateView:" + clip, or: nil as TemplateView?, { try $0.templateView(clipId: clip) }, then: then)
+    }
+
     /// `read` hears that the project was read again, the words kept or not.
     func setTemplateText(_ clip: String, _ text: String, _ words: String, read: @escaping () -> Void = {}) {
         edit({ try $0.setTemplateText(clipId: clip, textId: text, words: words) }, read: read)
@@ -77,6 +83,9 @@ struct TemplatePanel: View {
     /// with no entry says what the project says, so it follows an Undo.
     @State private var words: [String: String] = [:]
     @State private var unsent: Set<String> = []
+    /// How many times each text's words were sent: only the last send's
+    /// answer lets the field go back to the project's words.
+    @State private var sends: [String: Int] = [:]
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -115,6 +124,7 @@ struct TemplatePanel: View {
         .onChange(of: scenePhase) { was, _ in
             if was == .active { keepWords() }
         }
+        .onChange(of: model.typedAsks) { keepWords() }
         .mediaBrowser(isPresented: $picking, most: 1, kinds: fillingKinds) { fill($0) }
         .fileImporter(
             isPresented: $choosingMusic, allowedContentTypes: [.audio], allowsMultipleSelection: false
@@ -203,25 +213,33 @@ struct TemplatePanel: View {
     }
 
     /// Give the project the words typed since they were last sent: when
-    /// the panel closes, and when the app leaves the screen, where iOS may
-    /// remove it.
+    /// the panel closes, when the app leaves the screen, where iOS may
+    /// remove it, and when Export is tapped.
     private func keepWords() {
         for text in unsent {
             if let typed = words[text] { send(text, typed) }
         }
     }
 
-    /// Give the project `typed` as the words of `text`. Once the project
-    /// is read again the field says what it says, unless more was typed
-    /// meanwhile: so words that were refused, or taken back by Undo, do
-    /// not stay in the field as if the project held them.
+    /// Give the project `typed` as the words of `text`. Once the template
+    /// is read again behind that edit the field says what it says, unless
+    /// more was typed or sent meanwhile: so words that were refused, or
+    /// taken back by Undo, do not stay in the field as if the project held
+    /// them. Until that reading is here the field keeps the typed words:
+    /// the one held from before the edit would put the old words back for
+    /// a moment, and a letter typed then would be added to those.
     private func send(_ text: String, _ typed: String) {
         // Closed because its clip went, or while an export has the project.
         guard model.takesEdits, model.lanes.contains(where: { $0.clips.contains { $0.id == clip } })
         else { return }
         unsent.remove(text)
+        let mine = (sends[text] ?? 0) + 1
+        sends[text] = mine
+        let clip = clip
         model.setTemplateText(clip, text, typed) {
-            if !unsent.contains(text) { words[text] = nil }
+            model.readTemplateView(clip) {
+                if sends[text] == mine, !unsent.contains(text) { words[text] = nil }
+            }
         }
     }
 

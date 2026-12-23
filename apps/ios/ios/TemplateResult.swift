@@ -99,7 +99,7 @@ struct TemplateResultScreen: View {
                     }
                 } else if let clip, case let .words(id) = tool,
                           let text = result?.texts.first(where: { $0.textId == id }) {
-                    WordsField(words: text.words, close: { tool = nil }) { words in
+                    WordsField(words: text.words, asks: model.typedAsks, close: { tool = nil }) { words in
                         model.edit { try $0.setTemplateText(clipId: clip, textId: id, words: words) }
                     }
                     .id(id)
@@ -472,17 +472,20 @@ private func nothing(_ text: String) -> some View {
 }
 
 /// One text's words over the keyboard. They are kept however it is closed,
-/// and when the app leaves the screen: iOS may remove it there.
+/// when the app leaves the screen, as iOS may remove it there, and when
+/// Export is tapped, which `asks` counts: the movie is made from the project.
 private struct WordsField: View {
     let words: String
+    let asks: Int
     let close: () -> Void
     let set: (String) -> Void
     @State private var typed: String
     @FocusState private var focused: Bool
     @Environment(\.scenePhase) private var scenePhase
 
-    init(words: String, close: @escaping () -> Void, set: @escaping (String) -> Void) {
+    init(words: String, asks: Int, close: @escaping () -> Void, set: @escaping (String) -> Void) {
         self.words = words
+        self.asks = asks
         self.close = close
         self.set = set
         _typed = State(initialValue: words)
@@ -502,6 +505,7 @@ private struct WordsField: View {
         .onChange(of: scenePhase) { was, _ in
             if was == .active { keep() }
         }
+        .onChange(of: asks) { keep() }
     }
 
     private func keep() {

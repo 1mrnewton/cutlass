@@ -321,6 +321,8 @@ struct ExportSheet: View {
         removeFile()
         phase = .cleaning("Checking the sound", nil)
         Task {
+            // What was sent before is in the project first.
+            await model.sentBeforeExport()
             let due = await Task.detached(priority: .userInitiated) {
                 (try? editor.voiceSweepDue(forExport: true)) ?? 0
             }.value

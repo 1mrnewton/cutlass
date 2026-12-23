@@ -402,6 +402,9 @@ struct EditorScreen: View {
         let ready = model.hasClips && !model.isOpening && !model.isImporting
         return Button {
             model.pause()
+            // Words still in a field go into the project before the sheet
+            // can start the movie.
+            model.keepTyped()
             exporting = true
         } label: {
             Text("Export")

@@ -58,7 +58,8 @@ import UIKit
 /// - `taps`: play tapped again right after a pause plays, and a pause right
 ///   after play leaves nothing playing.
 /// - `words`: words typed into a template's text are in the project once the
-///   app has left the screen, with the field still open. It prints `BENCH
+///   app has left the screen, with the field still open, and once Export
+///   is tapped; after Done the timeline's field never says older words. It prints `BENCH
 ///   screen leave now`, twice: bring another app to the front then, and this
 ///   one back some seconds later (`simctl launch` does both).
 ///
@@ -854,6 +855,18 @@ enum ScreenBench {
         model.undo()
         await nap(1)
         expect(await written(model) == "Hello there", "one undo takes them back")
+        // Export tapped with words still in the field: the sheet makes the
+        // movie from the project, so they have to be in it by then.
+        _ = find { $0.accessibilityLabel == "Hello there" }?.accessibilityActivate()
+        await nap(1.5)
+        (fields(top?.view).first(where: \.isFirstResponder) as? UITextInput)?.insertText(" now")
+        await nap(0.5)
+        await tapExport(model, "the result's field", says: "Hello there now", hands)
+        _ = find { $0.accessibilityLabel == "Done" }?.accessibilityActivate()
+        await nap(1)
+        model.undo()
+        await nap(1)
+        expect(await written(model) == "Hello there", "and one undo takes those back")
 
         _ = find { $0.accessibilityLabel == "Edit" }?.accessibilityActivate()
         await nap(1.5)
@@ -878,6 +891,7 @@ enum ScreenBench {
         await nap(0.5)
         // Done on the keyboard, by whichever road this system takes it.
         var again = await written(model)
+        var done: (() -> Void)?
         if let field = field as? UITextField {
             let roads: [(String, () -> Void)] = [
                 ("the delegate", { _ = field.delegate?.textFieldShouldReturn?(field) }),
@@ -890,10 +904,54 @@ enum ScreenBench {
                 await nap(1)
                 again = await written(model)
                 say("Done by \(road): the project says \(again ?? "nothing")")
+                if again == "Hello there again" { done = press }
             }
         }
         expect(again == "Hello there again", "Done after the undo: the project says \(again ?? "nothing")")
         await picture("panel")
+        // After Done the field keeps the typed words until the template is
+        // read again, with the road to Rust busy, as when it draws or
+        // decodes: never the words from before, which a letter typed then
+        // would be added to.
+        if let field = field as? UITextField, let done {
+            field.becomeFirstResponder()
+            await nap(0.5)
+            field.insertText(" more")
+            await nap(0.3)
+            done()
+            for _ in 0..<3 { model.ask({ _ in Thread.sleep(forTimeInterval: 0.15) }, then: { _ in }) }
+            var seen: [String] = []
+            let until = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < until {
+                let says = field.text ?? ""
+                if seen.last != says { seen.append(says) }
+                await nap(0.002)
+            }
+            expect(seen == ["Hello there again more"], "after Done the field says only the typed words: \(seen)")
+            let kept = await written(model)
+            expect(kept == "Hello there again more", "and the project has them: \(kept ?? "nothing")")
+            // A letter typed in that moment is added to the typed words.
+            field.becomeFirstResponder()
+            await nap(0.3)
+            field.insertText(" and")
+            await nap(0.3)
+            done()
+            for _ in 0..<3 { model.ask({ _ in Thread.sleep(forTimeInterval: 0.15) }, then: { _ in }) }
+            await nap(0.2)
+            field.insertText("!")
+            await nap(2)
+            let shown = field.text ?? ""
+            expect(shown == "Hello there again more and!", "a letter typed right after Done joins them: \(shown)")
+            await tapExport(model, "the timeline's field", says: "Hello there again more and!", hands)
+            model.undo()
+            await nap(0.5)
+            model.undo()
+            await nap(0.5)
+            model.undo()
+            await nap(1)
+            let back = field.text ?? ""
+            expect(back == "Hello there again", "three undos later the field says \(back)")
+        }
         field?.becomeFirstResponder()
         await nap(0.5)
         (field as? UITextField)?.insertText("!")
@@ -901,6 +959,20 @@ enum ScreenBench {
         hands.panel(nil)
         await nap(1)
         expect(await written(model) == "Hello there again!", "closing the panel keeps what was typed")
+    }
+
+    /// Tap Export with words typed and not sent; the project has to say
+    /// `says` once the sheet is up. Then close the sheet.
+    private static func tapExport(_ model: EditorModel, _ name: String, says: String, _ hands: Hands) async {
+        let export = find { $0.accessibilityLabel == "Export" && $0.accessibilityTraits.contains(.button) }
+        expect(export?.accessibilityActivate() == true, "\(name): Export is tapped")
+        await nap(2)
+        expect(covered, "\(name): the export sheet is up")
+        let kept = await written(model)
+        expect(kept == says, "\(name), Export tapped: the project says \(kept ?? "nothing")")
+        await picture("words-export")
+        hands.export(false)
+        await nap(1.5)
     }
 
     /// Two seconds of silence, as a sound file.

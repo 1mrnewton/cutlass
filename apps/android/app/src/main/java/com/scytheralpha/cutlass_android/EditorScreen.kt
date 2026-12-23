@@ -85,6 +85,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -221,6 +223,10 @@ private fun EditorScreenLaidOut(project: ProjectSummary, home: () -> Unit) {
     }
 
     DisposableEffect(model) { onDispose { model.close() } }
+    // Home, another app or a call over the editor stops play: the playhead
+    // would go on moving unseen and the sound play over whatever is in
+    // front. An export is not play, and goes on.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (model.isPlaying) model.pause() }
     if (PicksBench.on) {
         LaunchedEffect(model) { PicksBench.run(model) }
     }

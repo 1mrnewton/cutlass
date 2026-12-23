@@ -76,6 +76,7 @@ pub fn run() -> eframe::Result {
             let loaded = crate::load_settings_file(&file);
             // Before anything has words: a notice made below, the menu bar
             // and the first frame are all in the user's language.
+            crate::direction::install(&creation.egui_ctx);
             let mut language = crate::language::Follower::default();
             language.follow(&loaded.settings.language, &creation.egui_ctx);
             let (decoders, encoders) = crate::register_codecs_with(&loaded.settings.hardware);

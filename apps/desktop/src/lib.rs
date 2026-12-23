@@ -6,6 +6,7 @@ pub mod assistant;
 pub mod cli;
 pub mod cloud;
 mod dialogs;
+pub mod direction;
 mod face;
 mod gpu;
 pub mod gpu_trust;

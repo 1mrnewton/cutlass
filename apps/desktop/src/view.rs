@@ -1141,6 +1141,7 @@ fn sizes(shell: &Shell, window: Vec2) -> Sizes {
 fn style(ui: &mut Ui) {
     ui.ctx().set_theme(egui::ThemePreference::Dark);
     install_fonts(ui.ctx());
+    crate::direction::install(ui.ctx());
     ui.style_mut().interaction.selectable_labels = false;
     ui.ctx().global_style_mut(install_style);
     ui.ctx().style_mut_of(egui::Theme::Dark, install_style);
@@ -7010,15 +7011,20 @@ fn fact_field(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         fact_label(ui, label);
-        let response = ui.add(
+        let letters = crate::direction::Letters {
+            font: FontId::proportional(FACT_SIZE),
+            ..crate::direction::Letters::body(ui, tokens::TEXT)
+        };
+        let width = ui.available_width();
+        let response = crate::direction::edit(ui, text, &letters, |text| {
             egui::TextEdit::singleline(text)
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::symmetric(0, 7))
                 .hint_text(RichText::new(hint).color(tokens::FAINT))
                 .text_color(tokens::TEXT)
                 .font(FontId::proportional(FACT_SIZE))
-                .desired_width(ui.available_width()),
-        );
+                .desired_width(width)
+        });
         if commits(ui, &response) {
             edited = Some(text.clone());
         }

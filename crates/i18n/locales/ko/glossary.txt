@@ -1,0 +1,93 @@
+# The word this language uses for each editing term. What a term means is in
+# locales/en/glossary.txt.
+
+# The project
+
+project = 프로젝트
+media = 미디어
+library = 라이브러리
+timeline = 타임라인
+clip = 클립
+track = 트랙
+main track = 메인 트랙
+playhead = 재생 헤드
+preview = 미리보기
+canvas = 캔버스
+cover = 커버
+template = 템플릿
+compound clip = 컴파운드 클립
+export = 내보내기
+import = 가져오기
+
+# Editing on the timeline
+
+split = 분할
+trim = 트리밍
+crop = 자르기
+ripple delete = 리플 삭제
+slip = 슬립
+freeze frame = 정지 프레임
+marker = 마커
+mark in = 시작점
+mark out = 종료점
+snap = 스냅
+magnet = 자석
+linkage = 연결
+group = 그룹
+ungroup = 그룹 해제
+undo = 실행 취소
+redo = 다시 실행
+
+# The picture
+
+keyframe = 키프레임
+transition = 전환
+effect = 효과
+filter = 필터
+adjustment = 조정
+overlay = 오버레이
+opacity = 불투명도
+blend mode = 혼합 모드
+mask = 마스크
+matte = 매트
+chroma key = 크로마 키
+cutout = 배경 제거
+stabilize = 흔들림 보정
+tracking = 트래킹
+motion blur = 모션 블러
+aspect ratio = 화면 비율
+reframe = 리프레임
+frame = 프레임
+frame rate = 프레임 레이트
+speed curve = 속도 곡선
+reverse = 역재생
+LUT = LUT
+stroke = 외곽선
+letterbox = 레터박스
+still = 스틸
+
+# Words on the picture
+
+title = 제목
+caption = 자막
+sticker = 스티커
+text style = 텍스트 스타일
+
+# Sound
+
+volume = 음량
+fade = 페이드
+mute = 음소거
+solo = 솔로
+beat = 비트
+voiceover = 보이스오버
+loudness = 라우드니스
+limiter = 리미터
+
+# Files and speed
+
+proxy = 프록시
+render = 렌더링
+bitrate = 비트레이트
+codec = 코덱
+resolution = 해상도

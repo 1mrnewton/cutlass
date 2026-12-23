@@ -3,10 +3,17 @@ use serde_json::{Value, json};
 
 use super::*;
 
+mod held;
+mod held_host;
+
 const ROWS: &str = include_str!("../../tests/data/strip/rows.json");
 
 fn cases() -> Vec<Value> {
-    let file: Value = serde_json::from_str(ROWS).unwrap();
+    cases_of(ROWS)
+}
+
+fn cases_of(text: &str) -> Vec<Value> {
+    let file: Value = serde_json::from_str(text).unwrap();
     list(&file["cases"]).to_vec()
 }
 

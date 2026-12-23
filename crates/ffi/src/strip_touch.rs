@@ -3,8 +3,9 @@
 //!
 //! A phone draws the strip and recognizes the touches; this decides what
 //! they mean, so both phones agree. It holds the rows' lanes, the kind in
-//! focus, the strip's size, its zoom and its scroll, and nothing that locks,
-//! reads a file or waits on the editor, so it answers on the main thread.
+//! focus, the strip's size, its zoom, its scroll and the clip being held, and
+//! nothing that locks, reads a file or waits on the editor, so it answers on
+//! the main thread.
 //!
 //! Points on an iPhone and dp on Android are the same unit here. Heights run
 //! down from the top of main, which is pinned there. The rows after main
@@ -20,6 +21,10 @@ use cutlass_model::TrackType;
 use cutlass_session::{Micros, SegmentId};
 
 use crate::timeline::{PhoneClip, PhoneLane};
+
+mod held;
+
+pub use held::{Dropped, Grab, HeldLook, HeldPlace, HeldStart, Tick};
 
 const MAIN_HEIGHT: f64 = 56.0;
 const ROW_HEIGHT: f64 = 40.0;
@@ -126,6 +131,9 @@ pub struct StripTouch {
     scroll: f64,
     rows: Vec<LaidRow>,
     height: f64,
+    held: Option<held::Held>,
+    /// The number of the last drag to begin.
+    last_drag: u64,
 }
 
 impl Default for StripTouch {
@@ -149,27 +157,43 @@ impl StripTouch {
             scroll: 0.0,
             rows: Vec::new(),
             height: 0.0,
+            held: None,
+            last_drag: 0,
         }
     }
 
     /// The rows for `lanes`, top first as [`crate::phone_lanes`] lists them,
     /// with `focus` in focus. A focus no lane holds draws as none.
+    ///
+    /// A drag goes on, but not once its clip has gone or its lane is locked.
+    /// It loses its snapping when the lanes differ: ask for it again.
     pub fn set_lanes(&mut self, lanes: Vec<PhoneLane>, focus: Option<RowGroup>) -> StripRows {
+        let differ = self.held.is_some() && self.lanes != lanes;
         self.lanes = lanes;
+        if differ {
+            self.lanes_changed();
+        }
         self.set_focus(focus)
     }
 
-    /// The rows for the same lanes with `focus` in focus.
+    /// The rows for the same lanes with `focus` in focus. While a clip is
+    /// held to move, and until it is read back, the focus stays as it was.
     pub fn set_focus(&mut self, focus: Option<RowGroup>) -> StripRows {
-        self.focus = focus;
+        if !self.keeps_rows() {
+            self.focus = focus;
+        }
         self.lay_out()
     }
 
     /// The focus once `clip` is selected: `None` with no clip or one no lane
     /// holds, kept for a main clip, and the clip's own group otherwise. The
-    /// rows stay as they are until [`Self::set_focus`].
+    /// rows stay as they are until [`Self::set_focus`]. While a clip is held
+    /// to move, and until it is read back, it is the focus there is.
     #[must_use]
     pub fn focus_after(&self, clip: Option<&SegmentId>) -> Option<RowGroup> {
+        if self.keeps_rows() {
+            return self.focus;
+        }
         let selected = clip
             .and_then(|id| self.lane_of(id))
             .and_then(|own| self.lanes.get(own))

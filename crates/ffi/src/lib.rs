@@ -193,7 +193,10 @@ pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
 pub use stable::PhoneSteadying;
 pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
-pub use strip_touch::{DropSpot, StripAdd, StripLine, StripRow, StripRows, StripTouch, StripView};
+pub use strip_touch::{
+    DropSpot, Dropped, Grab, HeldLook, HeldPlace, HeldStart, StripAdd, StripLine, StripRow,
+    StripRows, StripTouch, StripView, Tick,
+};
 pub use template::PhoneTemplateMark;
 pub use template_make::{MakeClip, MakeSound, MakeText, PhoneTemplateMaking};
 pub use template_pick::{PickItem, PickPlace, PlaceTap, TemplatePick, place_length};

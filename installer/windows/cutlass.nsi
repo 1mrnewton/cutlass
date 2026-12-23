@@ -60,6 +60,11 @@ Function .onInit
   !endif
 FunctionEnd
 
+; Part of a program that did not fit on the disk is of no use.
+Function .onInstFailed
+  Delete "$INSTDIR\cutlass.new.exe"
+FunctionEnd
+
 Page directory
 Page instfiles
 UninstPage uninstConfirm
@@ -67,23 +72,35 @@ UninstPage instfiles
 
 Section "Cutlass"
   SetOutPath "$INSTDIR"
-  ; An agent's "cutlass mcp" may still be running from this file. Windows
+  ; The new program is written whole under a name of its own first. A full
+  ; disk ends the section inside File, before anything below it runs, and
+  ; the program that is there must still be there then.
+  Delete "$INSTDIR\cutlass.new.exe"
+  ClearErrors
+  File "/oname=cutlass.new.exe" "${SOURCE}\cutlass.exe"
+  ${If} ${Errors}
+    Delete "$INSTDIR\cutlass.new.exe"
+    Abort "cutlass.exe could not be written. Cutlass was left as it was."
+  ${EndIf}
+  ; An agent's "cutlass mcp" may still be running from cutlass.exe. Windows
   ; does not let a running program be written over, and a silent install
   ; would skip it without a word and leave the old program with the new
   ; models. It can be renamed, so it is moved aside. One moved aside by an
   ; earlier update may be running still and keep its name, so the first free
-  ; one is taken: cutlass.old.exe, cutlass.old1.exe and so on.
-  Delete "$INSTDIR\cutlass.old*.exe"
+  ; one is taken: cutlass.old.exe, cutlass.old1.exe and so on. None is
+  ; deleted until the new program is in its place.
   StrCpy $0 ""
   ${While} ${FileExists} "$INSTDIR\cutlass.old$0.exe"
     IntOp $0 $0 + 1
   ${EndWhile}
   Rename "$INSTDIR\cutlass.exe" "$INSTDIR\cutlass.old$0.exe"
   ClearErrors
-  File "${SOURCE}\cutlass.exe"
+  Rename "$INSTDIR\cutlass.new.exe" "$INSTDIR\cutlass.exe"
   ${If} ${Errors}
-    Delete "$INSTDIR\cutlass.exe"
+    ; Only what was moved aside just now goes back; with the old program
+    ; still in its place this rename does nothing.
     Rename "$INSTDIR\cutlass.old$0.exe" "$INSTDIR\cutlass.exe"
+    Delete "$INSTDIR\cutlass.new.exe"
     Abort "cutlass.exe could not be replaced. Close Cutlass and any agent using it, then try again."
   ${EndIf}
   ; One that is still running stays until an install after it has ended.
@@ -136,6 +153,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Cutlass.lnk"
   Delete "$INSTDIR\cutlass.exe"
   Delete "$INSTDIR\cutlass.old*.exe"
+  Delete "$INSTDIR\cutlass.new.exe"
   Delete "$INSTDIR\cutlass.ico"
   RMDir /r "$INSTDIR\models"
   Delete "$INSTDIR\uninstall.exe"

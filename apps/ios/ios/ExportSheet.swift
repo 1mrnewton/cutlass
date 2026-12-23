@@ -442,12 +442,20 @@ struct ExportSheet: View {
             LongDownload.begin("export model", "Downloading the model") { listener.stop() }
         }
         let root = Places.root
+        let guarded = Self.guarded
+        if guarded { Front.shared.watch() }
         Task {
             let made = await Task.detached(priority: .userInitiated) {
                 Result {
                     if downloading {
                         for feature in download {
                             try downloadPickModels(root: root, feature: feature, progress: listener)
+                        }
+                    } else if guarded {
+                        // A matte drawn while the app is away would be
+                        // kept wrong for good, and go into every export.
+                        try listener.drawing {
+                            try editor.sweepMattes(forExport: true, progress: listener)
                         }
                     } else {
                         try editor.sweepMattes(forExport: true, progress: listener)
@@ -460,6 +468,10 @@ struct ExportSheet: View {
             switch made {
             case .success:
                 if downloading { cutOut(download: []) } else { write() }
+            // The app left in the middle of a frame, and the one in hand
+            // was not kept: make what is left, now that it is back.
+            case .failure(is Front.Left):
+                cutOut(download: [])
             case let .failure(error):
                 giveBack()
                 if listener.stopped {
@@ -490,6 +502,9 @@ struct ExportSheet: View {
             let written = await Task.detached(priority: .userInitiated) {
                 Result {
                     defer { listener.finish() }
+                    // Not even the first frame is drawn while the app is
+                    // away, as when the steps before ended there.
+                    guard listener.waitToStart() else { throw CancellationError() }
                     return try editor.exportWith(
                         path: file.path(percentEncoded: false),
                         options: options,
@@ -621,6 +636,18 @@ final class ExportListener: ExportProgress, @unchecked Sendable {
         }
         if fresh { report(share) }
         if done >= total { return !stopped }
+        return waitHeld()
+    }
+
+    /// Before the export begins: wait while it is held, so that its first
+    /// frame is not drawn away from the front either. False when it was
+    /// stopped meanwhile.
+    nonisolated func waitToStart() -> Bool {
+        waitHeld()
+    }
+
+    /// Wait while the export is held; false once it is stopped.
+    private nonisolated func waitHeld() -> Bool {
         // A suspended app's threads stop here with it, and go on from
         // here when it is in front again.
         while true {
@@ -648,7 +675,7 @@ final class ExportHold {
     private var watching: [NSObjectProtocol] = []
 
     init(_ listener: ExportListener) {
-        if UIApplication.shared.applicationState != .active { listener.hold(true) }
+        if Self.away { listener.hold(true) }
         let center = NotificationCenter.default
         let wait = Self.wait
         let watch = { (name: Notification.Name, then: @escaping @Sendable () -> Void) in
@@ -662,6 +689,14 @@ final class ExportHold {
             },
             watch(UIApplication.didBecomeActiveNotification) { listener.hold(false) },
         ]
+    }
+
+    /// Whether the app is not in front as an export begins.
+    private static var away: Bool {
+        #if DEBUG
+        if ExportBench.startsAway { return true }
+        #endif
+        return UIApplication.shared.applicationState != .active
     }
 
     /// The export is over: stop watching.

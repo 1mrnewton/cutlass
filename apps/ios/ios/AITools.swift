@@ -19,17 +19,46 @@ struct AIAsk: Equatable {
 
 /// Hears an AI job's or download's steps and share on Rust's threads, and
 /// hands them to the main thread. A stop is kept here for Rust to read.
+///
+/// A job that draws with the GPU and keeps what it drew runs inside
+/// [`drawing`]: Rust asks after each frame whether to go on, so that is
+/// where it waits while the app is not in front ([`Front`]).
 final class AIListener: AiProgress, @unchecked Sendable {
     private let report: @Sendable (String?, Double?) -> Void
-    private let state = OSAllocatedUnfairLock(initialState: (stop: false, shown: Float(-1)))
+    private let state = OSAllocatedUnfairLock(
+        initialState: (stop: false, shown: Float(-1), began: Int?.none, left: false))
 
     init(report: @escaping @Sendable (String?, Double?) -> Void) {
         self.report = report
     }
 
-    var stopped: Bool { state.withLock { $0.stop } }
+    nonisolated var stopped: Bool { state.withLock { $0.stop } }
 
-    func stop() { state.withLock { $0.stop = true } }
+    nonisolated func stop() { state.withLock { $0.stop = true } }
+
+    /// Run `work`, which draws with the GPU and keeps what it drew, such
+    /// as a matte. It starts once the app is in front, and each
+    /// [`fraction`] it asks waits while the app is not. When the app went
+    /// to the background in the middle of a frame, the work is stopped and
+    /// this throws [`Front.Left`]: what was drawn then may be wrong, and
+    /// Rust keeps nothing of a job that was told to stop.
+    nonisolated func drawing<T>(_ work: () throws -> T) throws -> T {
+        let front = Front.shared
+        guard let began = front.begin(stopped: { self.state.withLock { $0.stop } }) else {
+            throw CancellationError()
+        }
+        state.withLock { $0.began = began }
+        defer {
+            state.withLock { $0.began = nil }
+            front.end()
+        }
+        do {
+            return try work()
+        } catch {
+            if state.withLock({ $0.left && !$0.stop }) { throw Front.Left() }
+            throw error
+        }
+    }
 
     nonisolated func stage(text: String) {
         state.withLock { $0.shown = -1 }
@@ -37,13 +66,22 @@ final class AIListener: AiProgress, @unchecked Sendable {
     }
 
     nonisolated func fraction(done: Float) -> Bool {
-        let (stop, fresh) = state.withLock { state in
+        let (stop, fresh, began) = state.withLock { state in
             let fresh = done - state.shown >= 0.005 || done >= 1
             if fresh { state.shown = done }
-            return (state.stop, fresh)
+            return (state.stop, fresh, state.began)
         }
         if fresh { report(nil, Double(done)) }
-        return !stop
+        guard !stop else { return false }
+        guard let began else { return true }
+        let front = Front.shared
+        guard front.pass(stopped: { self.state.withLock { $0.stop } }) else { return false }
+        // The app went to the background while a frame was being drawn.
+        if front.spoils != began {
+            state.withLock { $0.left = true }
+            return false
+        }
+        return true
     }
 }
 

@@ -22,6 +22,11 @@ import UIKit
 ///
 /// `-cutlassBenchExportBare` runs the sheet without its screen hold and
 /// background hold, to show what the bench says without them.
+///
+/// `-cutlassBenchExportAway` begins the export as if the app were not in
+/// front, as when the steps before the frames ended in the background,
+/// and tells it three seconds later that the app is active again. No
+/// frame may be written before that, not even the first.
 @MainActor
 enum ExportBench {
     struct Asked {
@@ -47,6 +52,10 @@ enum ExportBench {
 
     nonisolated static let bare =
         ProcessInfo.processInfo.arguments.contains("-cutlassBenchExportBare")
+
+    /// Whether the export begins held, as if the app were not in front.
+    nonisolated static let startsAway =
+        ProcessInfo.processInfo.arguments.contains("-cutlassBenchExportAway")
 
     static let projectName = "Export test"
 
@@ -133,6 +142,10 @@ enum ExportBench {
     /// The most frames written during one stay in the background.
     private static var writtenAway: UInt64 = 0
     private static var task = UIBackgroundTaskIdentifier.invalid
+    /// Frames written while the export was held from its start; nil
+    /// until that was looked at.
+    private static var writtenHeld: UInt64?
+    private static var releasing = false
 
     /// The sheet moved to `phase`; `listener` hears its frames.
     static func saw(_ phase: ExportSheet.Phase, _ listener: ExportListener?) {
@@ -154,6 +167,18 @@ enum ExportBench {
         }
         say("\(name): screen kept on \(on)")
         if working, !on, !dimmed.contains(name) { dimmed.append(name) }
+        if case .writing = phase, startsAway, !releasing {
+            releasing = true
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                let done = self.listener?.done ?? 0
+                writtenHeld = done
+                say("held from the start for 3 s: \(done) frames written, "
+                    + "waiting \(self.listener?.parked ?? false)")
+                NotificationCenter.default.post(
+                    name: UIApplication.didBecomeActiveNotification, object: nil)
+            }
+        }
         switch phase {
         case let .finished(file, photos):
             let size = (try? FileManager.default.attributesOfItem(
@@ -162,6 +187,7 @@ enum ExportBench {
             say("frames \(self.listener?.done ?? 0), trips to the background \(trips), "
                 + "most frames written away \(writtenAway)")
             let passed = dimmed.isEmpty && (!on || StayAwake.always) && writtenAway <= 1 && size > 0
+                && (!startsAway || writtenHeld == 0)
             if !dimmed.isEmpty { say("the screen could dim while " + dimmed.joined(separator: ", ")) }
             say(passed ? "PASS" : "FAIL")
             say("DONE")

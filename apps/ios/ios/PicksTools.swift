@@ -170,9 +170,14 @@ extension EditorModel {
                 let listener = self.picksListener()
                 self.aiListener = listener
                 StayAwake.keep(self.job("mattes"), true)
+                Front.shared.watch()
                 Task.detached(priority: .utility) {
+                    // A matte drawn while the app is away would be kept
+                    // wrong for good: the sweep waits in front instead.
                     let swept = Result {
-                        try editor.sweepMattes(forExport: false, progress: listener)
+                        try listener.drawing {
+                            try editor.sweepMattes(forExport: false, progress: listener)
+                        }
                     }
                     await MainActor.run {
                         StayAwake.keep(self.job("mattes"), false)
@@ -180,6 +185,8 @@ extension EditorModel {
                         self.aiListener = nil
                         switch swept {
                         case .success: self.reload()
+                        // The one in hand was not kept: make it again.
+                        case .failure(is Front.Left): self.sweepMattes()
                         case let .failure(error): if !listener.stopped { self.show(error) }
                         }
                     }
@@ -212,8 +219,10 @@ extension EditorModel {
         work: @escaping @Sendable (Editor, AIListener) throws -> Void
     ) {
         withPickModels(feature) { [weak self] in
+            Front.shared.watch()
             self?.runAI(tool, clip: clip, needs: []) { editor, listener in
-                try work(editor, listener)
+                // What it draws is kept: not while the app is away.
+                try listener.drawing { try work(editor, listener) }
                 return 0
             } done: { _ in
                 done()

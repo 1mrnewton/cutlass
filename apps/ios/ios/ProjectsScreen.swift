@@ -91,6 +91,7 @@ struct AppScreen: View {
         .onAppear { if open == nil { open = ScreenBench.summary().map { Opened(project: $0) } } }
         .task { await GapsBenchB.run() }
         .task { await CoreMLBench.run() }
+        .task { await FrontBench.run() }
         .task { await PreviewBench.run() }
         .task { await PhotoBench.run() }
         .task { await LastSaveBench.run() }

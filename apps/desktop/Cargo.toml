@@ -10,6 +10,7 @@ description = "The desktop editor."
 public-release = ["cutlass-logger/public-release"]
 
 [dependencies]
+cutlass-files = { path = "../../crates/files", version = "0.9.1" }
 cutlass-decode = { path = "../../crates/decode", version = "0.9.1" }
 cutlass-encode = { path = "../../crates/encode", version = "0.9.1" }
 cutlass-editor = { path = "../../crates/editor", version = "0.9.1" }

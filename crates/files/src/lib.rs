@@ -17,7 +17,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Times a name is cleared and asked for again before it is given up, when
@@ -51,6 +51,69 @@ pub fn write_fresh(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = create_fresh(path)?;
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+/// Replace the file at `path` with `bytes` in one step, in a folder others
+/// may fill too: a link at `path` is replaced, not followed. On any failure
+/// what was there stays.
+pub fn replace_here(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    swap(path, |aside| write_fresh(aside, bytes))
+}
+
+/// [`replace_here`] with a copy of the file at `source`.
+pub fn copy_here(source: &Path, path: &Path) -> io::Result<()> {
+    swap(path, |aside| {
+        // The copy is made by name, so the name is cleared first and not
+        // opened here: some disks copy a large file at once that way.
+        clear(aside)?;
+        fs::copy(source, aside).map(|_| ())
+    })
+}
+
+/// Fill a hidden file beside `path` and give it `path`'s name.
+fn swap(path: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "no file name"))?;
+    let mut aside = OsString::from(".");
+    aside.push(name);
+    aside.push(".saving");
+    let aside = path.with_file_name(aside);
+    let written = fill(&aside).and_then(|()| fs::rename(&aside, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&aside);
+    }
+    written
+}
+
+/// The folder `relative` under `root`, made when it is not there. One that
+/// a link, or a `..`, leads out of `root` is refused, and nothing is made
+/// outside.
+pub fn folder_inside(root: &Path, relative: &str) -> io::Result<PathBuf> {
+    let leaves = || {
+        io::Error::new(
+            ErrorKind::PermissionDenied,
+            format!("{relative} leads out of the folder {}", root.display()),
+        )
+    };
+    fs::create_dir_all(root)?;
+    let real = root.canonicalize()?;
+    let mut folder = root.to_path_buf();
+    for part in Path::new(relative).components() {
+        let Component::Normal(name) = part else {
+            return Err(leaves());
+        };
+        folder.push(name);
+        match fs::create_dir(&folder) {
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        // A link that points at nothing has no real place, and is refused.
+        if !folder.canonicalize()?.starts_with(&real) {
+            return Err(leaves());
+        }
+    }
+    Ok(folder)
 }
 
 /// Replace the user's own file at `path` with `bytes` in one step, keeping
@@ -129,13 +192,18 @@ fn options() -> OpenOptions {
     options
 }
 
+/// Take away the file or the link at `path`, if there is one.
+fn clear(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 fn fresh(path: &Path, options: &OpenOptions) -> io::Result<File> {
     let mut tries = 0;
     loop {
-        match fs::remove_file(path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
+        clear(path)?;
         match options.open(path) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists && tries < TRIES => tries += 1,
             opened => return opened,
@@ -149,7 +217,9 @@ mod tests {
     use std::io::{ErrorKind, Write};
     use std::path::PathBuf;
 
-    use super::{create_fresh, create_new, is_taken, replace, replace_private};
+    #[cfg(unix)]
+    use super::{copy_here, create_new, is_taken, replace_here, replace_private};
+    use super::{create_fresh, folder_inside, replace};
 
     fn folder(name: &str) -> PathBuf {
         let folder =
@@ -189,6 +259,61 @@ mod tests {
         }
         assert_eq!(fs::read(&outside).unwrap(), b"mine");
         assert!(!folder.join("nothing").exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_replaced_in_a_shared_folder_goes_through_no_link() {
+        use std::os::unix::fs::symlink;
+        let folder = folder("here");
+        let outside = folder.join("outside");
+        fs::write(&outside, b"mine").unwrap();
+        let source = folder.join("source");
+        fs::write(&source, b"new").unwrap();
+        let path = folder.join("cut.srt");
+        for copied in [false, true] {
+            let _ = fs::remove_file(&path);
+            symlink(&outside, &path).unwrap();
+            symlink(&outside, folder.join(".cut.srt.saving")).unwrap();
+            if copied {
+                copy_here(&source, &path).unwrap();
+            } else {
+                replace_here(&path, b"new").unwrap();
+            }
+            assert_eq!(fs::read(&outside).unwrap(), b"mine");
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            assert!(!is_taken(&folder.join(".cut.srt.saving")));
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_folder_inside_is_made_and_one_that_leads_out_is_refused() {
+        let folder = folder("inside");
+        let root = folder.join("project");
+        fs::create_dir(&root).unwrap();
+        assert_eq!(
+            folder_inside(&root, "Resources/matte").unwrap(),
+            root.join("Resources").join("matte")
+        );
+        assert!(root.join("Resources/matte").is_dir());
+        assert!(folder_inside(&root, "Resources/matte").is_ok());
+        assert!(folder_inside(&root, "../else").is_err());
+        assert!(!folder.join("else").exists());
+        #[cfg(unix)]
+        {
+            let home = folder.join("home");
+            fs::create_dir(&home).unwrap();
+            fs::remove_dir_all(root.join("Resources")).unwrap();
+            for target in [&home, &folder.join("nothing")] {
+                std::os::unix::fs::symlink(target, root.join("Resources")).unwrap();
+                assert!(folder_inside(&root, "Resources/matte").is_err());
+                fs::remove_file(root.join("Resources")).unwrap();
+            }
+            assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+            assert!(!is_taken(&folder.join("nothing")));
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 

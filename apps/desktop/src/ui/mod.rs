@@ -6,6 +6,7 @@
 
 mod button;
 mod choice;
+mod dial;
 mod field;
 mod scroll;
 mod slider;
@@ -14,6 +15,7 @@ mod toggle;
 
 pub use button::{Button, ButtonKind};
 pub use choice::{Choice, Segmented};
+pub use dial::{Dial, DialFace};
 pub use field::{Field, FieldResponse};
 pub use scroll::Scroll;
 pub use slider::Slider;

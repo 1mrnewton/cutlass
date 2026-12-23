@@ -95,7 +95,16 @@ fn entries() -> Vec<Entry> {
             shelf: Shelved::Animation,
             name: preset.name.to_owned(),
             category: String::new(),
-            also: vec![kind, preset.resource_id.to_owned(), only_for.to_owned()],
+            also: vec![
+                kind,
+                preset.resource_id.to_owned(),
+                only_for.to_owned(),
+                if preset.motion.is_for_space() {
+                    "3d model object rotate orbit showcase".to_owned()
+                } else {
+                    String::new()
+                },
+            ],
         });
     }
     for family in cutlass_fonts::FAMILIES {
@@ -285,6 +294,8 @@ mod tests {
             ("wheel", "Spin"),
             ("ticks", "Clock Wipe"),
             ("dial", "Clock Wipe"),
+            ("3d model", "Turntable"),
+            ("rotate", "Turntable"),
         ] {
             let found = found(query);
             assert!(

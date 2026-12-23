@@ -137,6 +137,11 @@ pub fn install_bundle(file: &Path, root: &Path) -> Result<PathBuf, StoreError> {
                 .strip_prefix(FOLDER)
                 .and_then(safe_relative)
                 .ok_or_else(|| refused("the bundle names a file outside its template"))?;
+            if cfg!(windows) && !portable_path(&relative) {
+                return Err(refused(
+                    "the template holds a file whose name Windows does not allow",
+                ));
+            }
             let target = aside.join(&relative);
             match member.kind {
                 Kind::Folder => {
@@ -243,6 +248,17 @@ fn safe_relative(name: &str) -> Option<PathBuf> {
     path.components()
         .all(|part| matches!(part, Component::Normal(_)))
         .then(|| path.to_path_buf())
+}
+
+/// Whether every part of `path` is a name Windows takes as that file: a
+/// template from a Mac may hold others, and one made to do harm may hide a
+/// file in another's stream or write to a device.
+fn portable_path(path: &Path) -> bool {
+    path.components().all(|part| {
+        part.as_os_str()
+            .to_str()
+            .is_some_and(crate::names::portable)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -570,6 +586,16 @@ mod tests {
         let file = temp.path.join("x.cutlassb");
         assert!(export_template(&temp.path, &file).is_err());
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_path_windows_reads_another_way_is_told_apart() {
+        for path in ["Resources/clip.mp4", "draft.json", "Resources/a b/.temp"] {
+            assert!(super::portable_path(Path::new(path)), "{path}");
+        }
+        for path in ["Resources/a:b.mp4", "NUL", "Resources/con.mp4", "a./clip"] {
+            assert!(!super::portable_path(Path::new(path)), "{path}");
+        }
     }
 
     #[test]

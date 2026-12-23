@@ -22,4 +22,5 @@ pub use imp::{
 #[cfg(target_os = "macos")]
 pub use imp::{
     listen_for_opened_files, menu_keys_shown_only, take_opened_files, wake_on_opened_files,
+    window_buttons_at_right,
 };

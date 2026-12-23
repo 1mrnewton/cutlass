@@ -1274,16 +1274,34 @@ const MENUS_LEFT: f32 = 78.0;
 #[cfg(not(target_os = "macos"))]
 const MENUS_LEFT: f32 = 8.0;
 
-/// What the window buttons take from the right end of the bar. macOS puts its
-/// own at the left whatever Cutlass's language is, and that is the bar's right
-/// end where the window is turned over.
+/// What the window buttons take from the right end of the bar, as it is laid
+/// out.
 #[cfg(target_os = "macos")]
 fn caption_width() -> f32 {
-    if cutlass_i18n::current().rtl() {
-        MENUS_LEFT
-    } else {
+    caption_room(buttons_at_right(), cutlass_i18n::current().rtl())
+}
+
+/// macOS puts its buttons by the system's language and not by Cutlass's. They
+/// are at the end of the bar where the two run different ways: at the left in a
+/// window that is turned over, or at the right in one that is not.
+#[cfg(target_os = "macos")]
+fn caption_room(buttons_at_right: bool, turned_over: bool) -> f32 {
+    if buttons_at_right == turned_over {
         0.0
+    } else {
+        MENUS_LEFT
     }
+}
+
+/// Whether macOS has put the window's buttons at its right end.
+#[cfg(target_os = "macos")]
+fn buttons_at_right() -> bool {
+    static SIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // Without a window yet the answer is not kept.
+    SIDE.get().copied().unwrap_or_else(|| {
+        cutlass_platform_apple::window_buttons_at_right()
+            .is_some_and(|side| *SIDE.get_or_init(|| side))
+    })
 }
 #[cfg(not(target_os = "macos"))]
 fn caption_width() -> f32 {
@@ -12514,6 +12532,15 @@ mod tests {
         let mut kept: Vec<i64> = textures.shown.keys().map(|key| key.time.0).collect();
         kept.sort_unstable();
         assert_eq!(kept, [0, 6, 7]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_bar_keeps_clear_of_the_macs_buttons_on_either_side() {
+        assert_eq!(caption_room(false, false), 0.0, "an English Mac and window");
+        assert_eq!(caption_room(false, true), MENUS_LEFT, "an Arabic window");
+        assert_eq!(caption_room(true, false), MENUS_LEFT, "an Arabic Mac");
+        assert_eq!(caption_room(true, true), 0.0, "both in Arabic");
     }
 
     #[test]

@@ -4,15 +4,25 @@
 //! tests on others, so this program has a `main` of its own. It answers the
 //! listing `cargo nextest` asks for. The menu bar is this process's: a program
 //! that never becomes the active app shows none, so nothing on the screen
-//! changes.
+//! changes. It also asks which side a window's buttons are at, of a window
+//! that is never put up, in a process of its own for each way a Mac may run.
 
 // Clippy knows a test by the harness this one goes without.
 #![allow(clippy::expect_used, clippy::panic, clippy::print_stdout)]
 
 const NAME: &str = "the_menu_bar_is_renamed_in_place";
 
+/// The argument a process is started with to tell where the buttons are.
+#[cfg(target_os = "macos")]
+const BUTTONS: &str = "tell-where-the-buttons-are";
+
 fn main() {
     let asked: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    if asked.first().is_some_and(|first| first == BUTTONS) {
+        buttons::tell();
+        return;
+    }
     let has = |flag: &str| asked.iter().any(|argument| argument == flag);
     if has("--list") {
         if cfg!(target_os = "macos") && !has("--ignored") {
@@ -29,7 +39,52 @@ fn main() {
     #[cfg(target_os = "macos")]
     if !filtered && !has("--ignored") {
         renamed_in_place::run();
+        buttons::run();
         println!("test {NAME} ... ok");
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod buttons {
+    use cutlass_platform_apple::window_buttons_at_right;
+    use objc2_app_kit::{
+        NSApplication, NSView, NSViewController, NSWindow, NSWindowButton, NSWindowStyleMask,
+    };
+    use objc2_foundation::{MainThreadMarker, NSSize};
+
+    /// Prints what the call says, and where AppKit really has the button.
+    pub fn tell() {
+        let main = MainThreadMarker::new().expect("the main thread");
+        let _app = NSApplication::sharedApplication(main);
+        let before = window_buttons_at_right();
+        // Never ordered in, so it is not on the screen.
+        let content = NSViewController::new(main);
+        content.setView(&NSView::new(main));
+        let window = NSWindow::windowWithContentViewController(&content);
+        window.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable);
+        window.setContentSize(NSSize::new(900.0, 600.0));
+        let close = window
+            .standardWindowButton(NSWindowButton::CloseButton)
+            .expect("a close button");
+        let seen = close.convertRect_toView(close.bounds(), None).origin.x > 450.0;
+        println!("{before:?} {:?} {seen}", window_buttons_at_right());
+    }
+
+    pub fn run() {
+        let told = |system: &[&str]| {
+            let this = std::env::current_exe().expect("this program");
+            let done = std::process::Command::new(this)
+                .arg(super::BUTTONS)
+                .args(system)
+                .output()
+                .expect("it runs");
+            String::from_utf8_lossy(&done.stdout).trim().to_owned()
+        };
+        // The defaults that turn the windows of any app over.
+        let arabic = ["-AppleTextDirection", "YES"];
+        let turned = ["-NSForceRightToLeftWritingDirection", "YES"];
+        assert_eq!(told(&[]), "None Some(false) false");
+        assert_eq!(told(&[arabic, turned].concat()), "None Some(true) true");
     }
 }
 

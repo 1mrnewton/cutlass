@@ -28,10 +28,11 @@
 use std::time::{Duration, Instant};
 
 use cutlass_color::nv12::{self, Layout};
+use cutlass_color::{Curve, Depth, Input, Matrix, Outcome, Picture, Request};
 use cutlass_decode::nal::{self, Nal};
 use cutlass_decode::{
-    CodecError, CodecId, CodecParams, ColorMatrix, ColorPrimaries, Decoder, Output, Packet,
-    PictureInfo, PictureOutput, PixelFormat, Transfer,
+    CodecError, CodecId, CodecParams, ColorMatrix, ColorPrimaries, ColorRange, Decoder, Output,
+    Packet, PictureInfo, PictureOutput, PixelFormat, Transfer,
 };
 
 use super::ndk::{
@@ -108,6 +109,10 @@ struct Color {
     primaries: ColorPrimaries,
     transfer: Transfer,
     matrix: ColorMatrix,
+    /// Full when the codec says so. Anything else is unspecified: a codec
+    /// also says limited of a stream that names no range, and there the
+    /// container's word counts.
+    range: ColorRange,
 }
 
 impl Default for Color {
@@ -116,6 +121,7 @@ impl Default for Color {
             primaries: ColorPrimaries::Bt709,
             transfer: Transfer::Bt709,
             matrix: ColorMatrix::Bt709,
+            range: ColorRange::Unspecified,
         }
     }
 }
@@ -434,7 +440,7 @@ impl VideoDecoder {
             })??;
         let micros = info.presentation_us;
         let (pixel, bytes) = if self.rgba {
-            (PixelFormat::Rgba8, to_rgba(&planes, &bytes)?)
+            (PixelFormat::Rgba8, to_rgba(&planes, self.color, &bytes)?)
         } else {
             (planes.pixel(), bytes)
         };
@@ -450,6 +456,7 @@ impl VideoDecoder {
             self.color.transfer,
         );
         info.matrix = self.color.matrix;
+        info.range = self.color.range;
         PictureOutput::cpu(info, bytes, pts, self.timescale)
     }
 
@@ -631,8 +638,12 @@ fn video_size(width: u32, height: u32) -> Result<(u32, u32), CodecError> {
     Ok((width, height))
 }
 
-/// Eight-bit planar 4:2:0 to RGBA, through NV12. Ten bits drop two.
-fn to_rgba(planes: &Planes, yuv: &[u8]) -> Result<Vec<u8>, CodecError> {
+/// Planar 4:2:0 to RGBA. Limited range goes through NV12, where ten bits
+/// drop two.
+fn to_rgba(planes: &Planes, color: Color, yuv: &[u8]) -> Result<Vec<u8>, CodecError> {
+    if color.range == ColorRange::Full {
+        return full_to_rgba(planes, color, yuv);
+    }
     let eight;
     let yuv = if planes.depth > 8 {
         eight = yuv
@@ -649,7 +660,47 @@ fn to_rgba(planes: &Planes, yuv: &[u8]) -> Result<Vec<u8>, CodecError> {
     nv12::to_rgba(Layout::packed(planes.width, planes.height), &packed)
 }
 
-/// `color-standard`, `color-transfer`, from the output format.
+/// Full-range planar 4:2:0 to RGBA.
+fn full_to_rgba(planes: &Planes, color: Color, yuv: &[u8]) -> Result<Vec<u8>, CodecError> {
+    let failed = |_| CodecError::Unsupported {
+        what: "full range picture",
+    };
+    let depth = if planes.depth > 8 {
+        Depth::Ten
+    } else {
+        Depth::Eight
+    };
+    let sample = if planes.depth > 8 { 2 } else { 1 };
+    let luma = planes.width as usize * planes.height as usize * sample;
+    let (y, chroma) = yuv.split_at_checked(luma).ok_or(CodecError::Unsupported {
+        what: "full range picture",
+    })?;
+    let (u, v) = chroma.split_at(chroma.len() / 2);
+    let picture = Picture {
+        layout: cutlass_color::Layout::Yuv420,
+        depth,
+        width: planes.width,
+        height: planes.height,
+        y,
+        u,
+        v,
+        y_stride: 0,
+        chroma_stride: 0,
+        range: color.range,
+        matrix: Matrix::from_matrix(color.matrix).map_err(failed)?,
+        primaries: color.primaries,
+        // The samples keep their own curve, as they do through NV12.
+        curve: Curve::Unspecified,
+    };
+    match cutlass_color::convert(Input::Cpu(picture), &Request::default()).map_err(failed)? {
+        Outcome::Working(working) => Ok(working.rgba),
+        Outcome::Platform { .. } => Err(CodecError::Unsupported {
+            what: "full range picture",
+        }),
+    }
+}
+
+/// `color-standard`, `color-transfer`, `color-range`, from the output format.
 fn color_of(format: &Format) -> Color {
     let mut color = Color::default();
     match format.i32(c"color-standard") {
@@ -667,6 +718,9 @@ fn color_of(format: &Format) -> Color {
         Some(6) => color.transfer = Transfer::Pq,
         Some(7) => color.transfer = Transfer::Hlg,
         _ => {}
+    }
+    if format.i32(c"color-range") == Some(1) {
+        color.range = ColorRange::Full;
     }
     color
 }

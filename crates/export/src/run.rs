@@ -922,6 +922,16 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
         }
         None => frame_in(&snapshot, time, device, media, clips, 0, root).map_err(map_eval)?,
     };
+    // A clip whose file is there and did not open was left out of this
+    // picture: the file would show a hole where the draft has a clip.
+    if let Some(failed) = clips.take_failed().into_iter().next() {
+        return Err(ExportError::Picture(format!(
+            "clip {} did not open {}: {}",
+            failed.segment.as_str(),
+            failed.path.display(),
+            failed.cause
+        )));
+    }
     let picture = wait_export_frame::<D::Error>(time, ready_at, picture).map_err(map_eval)?;
     let width = u32::try_from(draft.canvas_config.width).map_err(|_| ExportError::Canvas)?;
     let height = u32::try_from(draft.canvas_config.height).map_err(|_| ExportError::Canvas)?;
@@ -1440,6 +1450,9 @@ pub(crate) fn stop<M: Mux>(mux: &mut M, error: ExportError) -> ExportError {
 }
 
 #[cfg(test)]
+mod cuts;
+
+#[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, OnceLock};
@@ -1599,7 +1612,7 @@ mod tests {
         Err(CodecError::Unsupported { what: "platform" })
     }
 
-    fn factory() -> EncodeFactory {
+    pub(super) fn factory() -> EncodeFactory {
         let mut factory = EncodeFactory::new();
         factory.register(CodecId::Gif, open_rgba);
         factory.register(CodecId::H264, open_rgba);

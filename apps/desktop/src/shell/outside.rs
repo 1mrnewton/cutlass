@@ -56,7 +56,7 @@ pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use cutlass_agent::{Forward, ToolCall, ToolSink};
+    use cutlass_agent::{Forward, ToolCall, ToolOutcome, ToolSink};
     use cutlass_model::Draft;
     use cutlass_settings::{McpServer, Settings};
     use cutlass_store::Folder;
@@ -134,6 +134,51 @@ done
         drop(desktop);
         assert!(slow.join().unwrap().is_error);
         assert!(began.elapsed() < Duration::from_secs(30));
+    }
+
+    /// Start the call that never answers on `shell`; what hears it end.
+    fn slow_call(shell: &mut Shell) -> std::sync::mpsc::Receiver<ToolOutcome> {
+        let (done, outcome) = std::sync::mpsc::channel();
+        shell.run_outside_tool(mcp("slow"), Arc::default(), move |outcome| {
+            let _ = done.send(outcome);
+        });
+        // Let the request reach the server.
+        assert!(outcome.recv_timeout(Duration::from_millis(400)).is_err());
+        outcome
+    }
+
+    #[test]
+    fn a_server_changed_in_settings_ends_the_call_waiting_on_it() {
+        let changes: [fn(&mut Settings); 3] = [
+            // Taken out.
+            |settings| settings.mcp_servers.clear(),
+            // Switched off.
+            |settings| settings.mcp_servers[0].enabled = false,
+            // Another program.
+            |settings| settings.mcp_servers[0].args = vec!["-c".to_owned(), "cat".to_owned()],
+        ];
+        for change in changes {
+            let temp = Temp::new();
+            let mut desktop = window(&temp.path);
+            let outcome = slow_call(&mut desktop);
+            let began = Instant::now();
+            // As the Settings window does it, with no other call made.
+            desktop.update_settings(change);
+            let outcome = outcome
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the call ends with its server");
+            assert!(outcome.is_error, "{}", outcome.content);
+            assert!(began.elapsed() < Duration::from_secs(10));
+        }
+        // A setting that is not the server's leaves the call alone.
+        let temp = Temp::new();
+        let mut desktop = window(&temp.path);
+        let outcome = slow_call(&mut desktop);
+        desktop.update_settings(|settings| {
+            settings.mcp_servers[0].name.clone_from(&"local".to_owned())
+        });
+        desktop.update_settings(|settings| settings.sandbox.local = !settings.sandbox.local);
+        assert!(outcome.recv_timeout(Duration::from_millis(400)).is_err());
     }
 
     #[test]

@@ -624,6 +624,7 @@ impl Shell {
             );
             self.settings = settings_now.settings;
             self.settings_file = Some((path, settings_now.generation));
+            self.mcp_servers.configure(&self.settings.mcp_servers);
         }
         self.agent_speech_jobs = jobs;
         self.keep_track_ids(&tracks.now);

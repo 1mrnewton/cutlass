@@ -107,7 +107,8 @@ fn end(child: &mut Child) {
 
 impl McpServers {
     /// Take the servers in `servers` as the ones that may be started. A
-    /// running server whose settings changed or went away is stopped.
+    /// running server whose settings changed, that was switched off or
+    /// that went away is stopped, and a call waiting on it ends.
     pub fn configure(&mut self, servers: &[McpServer]) {
         let mut before = std::mem::take(&mut self.known);
         for server in servers {
@@ -116,14 +117,22 @@ impl McpServers {
             }
             let kept = before
                 .remove(&server.name)
-                .filter(|known| same_place(server, &known.settings));
+                .filter(|known| same_place(server, &known.settings))
+                .filter(|known| server.enabled || !known.settings.enabled);
             self.known.insert(
                 server.name.clone(),
-                kept.unwrap_or_else(|| Server {
-                    settings: server.clone(),
-                    line: Line::default(),
-                    program: Program::default(),
-                }),
+                match kept {
+                    // The same place, as it is set now.
+                    Some(mut known) => {
+                        known.settings = server.clone();
+                        known
+                    }
+                    None => Server {
+                        settings: server.clone(),
+                        line: Line::default(),
+                        program: Program::default(),
+                    },
+                },
             );
         }
     }

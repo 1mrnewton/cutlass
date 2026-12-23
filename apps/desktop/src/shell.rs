@@ -3583,6 +3583,11 @@ impl Shell {
                 changed_settings(&before, &self.settings).join(", ")
             );
             self.save_settings();
+            // A server taken out, switched off or pointed elsewhere stops
+            // now, with a call still waiting on it, not at the next call.
+            if self.settings.mcp_servers != before.mcp_servers {
+                self.mcp_servers.configure(&self.settings.mcp_servers);
+            }
         }
     }
 

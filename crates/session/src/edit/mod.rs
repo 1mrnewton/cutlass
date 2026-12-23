@@ -1894,7 +1894,8 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::ReplaceMedia {
             segment_id,
             material_id,
-        } => replace::replace_media(draft, segment_id, material_id),
+            plain,
+        } => replace::replace_media(draft, segment_id, material_id, *plain),
         Request::ReplaceMediaEverywhere {
             segment_id,
             material_id,

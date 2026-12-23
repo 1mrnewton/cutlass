@@ -688,6 +688,7 @@ impl PhoneHost {
             Request::ReplaceMedia {
                 segment_id: segment_id.clone(),
                 material_id: cutlass_model::MaterialId::new(id),
+                plain: false,
             },
         ];
         if let Err(error) = self.apply(self.revision(), &requests) {

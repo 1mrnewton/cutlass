@@ -294,6 +294,7 @@ pub fn template_fill_requests(
         requests.push(Request::ReplaceMedia {
             segment_id,
             material_id: music.id.clone(),
+            plain: true,
         });
     }
     Ok(requests)
@@ -329,6 +330,8 @@ fn slot_fill_requests(
     let mut requests = vec![Request::ReplaceMedia {
         segment_id: segment_id.clone(),
         material_id: material.id.clone(),
+        // The place is framed for the new media below, not as the sample was.
+        plain: true,
     }];
     let current = match draft.materials.get(segment.material_id.as_str()) {
         Some(MaterialRef::Video(video)) => Some(shown_size(video)),
@@ -830,6 +833,48 @@ mod tests {
         let again = template_fill_requests(session.draft(), &fill("square", (500, 500))).unwrap();
         session.apply(session.revision(), &again).unwrap();
         assert!((segment(session.draft(), "two").clip.scale.x - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_places_new_media_is_not_cropped_or_frozen_as_its_sample_was() {
+        for fit in [SlotFit::Fit, SlotFit::Fill] {
+            let mut draft = template();
+            draft.tracks[0].segments[0].template_mark = Some(TemplateMark::Slot {
+                takes: SlotTakes::Either,
+                filled: false,
+                group: 0,
+                fit,
+                muted: false,
+                cover: None,
+                shape: None,
+            });
+            let sample = &mut draft.materials.videos[0];
+            sample.crop = Crop::window((1.0, 1.0), (1080.0, 1920.0), (0.5, 0.0)).unwrap();
+            sample.stable = Some(cutlass_model::VideoStable {
+                level: 2,
+                ..Default::default()
+            });
+            let square = video("mine", MetaType::Video, (1000, 1000), 6_000_000);
+            let fill = TemplateFill {
+                media: vec![(SegmentId::new("one"), square)],
+                ..TemplateFill::default()
+            };
+            let requests = template_fill_requests(&draft, &fill).unwrap();
+            let mut session = Session::open(draft);
+            session.apply(0, &requests).unwrap();
+            let filled = session.draft();
+            let id = segment(filled, "one").material_id.as_str();
+            let Some(MaterialRef::Video(shown)) = filled.materials.get(id) else {
+                panic!("no media");
+            };
+            // As square as the place, so all of it shows.
+            let whole = [
+                Crop::default(),
+                Crop::window((1.0, 1.0), (1.0, 1.0), (0.5, 0.5)).unwrap(),
+            ];
+            assert!(whole.contains(&shown.crop), "{fit:?}: {:?}", shown.crop);
+            assert_eq!(shown.stable, None);
+        }
     }
 
     #[test]

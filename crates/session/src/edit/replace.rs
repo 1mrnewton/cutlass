@@ -3,7 +3,7 @@
 
 use cutlass_model::{
     Draft, FreezeInfo, MaterialAudio, MaterialId, MaterialRef, MaterialVideo, Micros, SegmentId,
-    TimeRange,
+    TimeRange, VideoStable,
 };
 
 use super::locate;
@@ -24,11 +24,14 @@ pub(super) fn medium(draft: &Draft, material_id: &MaterialId) -> Option<(bool, O
 /// Point `segment_id` at `material_id`. A picture takes a picture and a
 /// sound a sound. The new media must be as long as the part the clip
 /// plays; the clip keeps its source start when the new media reaches that
-/// far, and starts at the beginning otherwise.
+/// far, and starts at the beginning otherwise. What the clip's own copy of
+/// the old media was cropped, frozen, steadied and enhanced to carries over,
+/// unless `plain`.
 pub fn replace_media(
     draft: &mut Draft,
     segment_id: &SegmentId,
     material_id: &MaterialId,
+    plain: bool,
 ) -> Result<(), EditError> {
     let (track_index, segment_index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track_index].attribute)?;
@@ -53,8 +56,27 @@ pub fn replace_media(
         (Some(range), None) => Some(TimeRange::new(0, range.duration.0)),
         (None, _) => None,
     };
+    let edited = File::of(draft, &segment.material_id)
+        .filter(|_| !plain)
+        .zip(File::of(draft, material_id))
+        .and_then(|(old, new)| new.edited_as(&old))
+        .map(|edited| {
+            // The held frame moves with the clip's start, and is the first
+            // one when the new media ends before it.
+            let (was, now) = (&segment.source_range, &source);
+            let moved = was
+                .as_ref()
+                .zip(now.as_ref())
+                .map_or(0, |(was, now)| was.start.0 - now.start.0);
+            let own = format!("{}:{}", segment_id.as_str(), material_id.as_str());
+            edited.holding(moved, length).named(MaterialId::new(own))
+        });
+    let stored = match edited {
+        Some(edited) => edited.store(draft),
+        None => material_id.clone(),
+    };
     let segment = &mut draft.tracks[track_index].segments[segment_index];
-    segment.material_id = material_id.clone();
+    segment.material_id = stored;
     segment.source_range = source;
     Ok(())
 }
@@ -103,9 +125,10 @@ impl File {
         }
     }
 
-    /// `self` with what a clip's own copy `old` was cut to and frozen at.
-    /// What was worked out from the old file, such as its reversed copy,
-    /// is not carried. `None` when `old` was changed in no such way.
+    /// `self` with what a clip's own copy `old` was cut to and frozen at,
+    /// and its steadying, reframing and enhancing. What was worked out from
+    /// the old file, such as its reversed copy, is not carried. `None` when
+    /// `old` was changed in no such way.
     fn edited_as(&self, old: &Self) -> Option<Self> {
         let (Self::Picture(new), Self::Picture(old)) = (self, old) else {
             return None;
@@ -115,8 +138,14 @@ impl File {
         made.crop_scale = old.crop_scale;
         made.crop = old.crop;
         made.has_sound_separated = old.has_sound_separated;
-        // A still is one frame already, and its range starts at 0.
+        // A still is one frame already, and its range starts at 0. Nor is
+        // there anything in it to steady, follow or fill in.
         if !new.is_still() {
+            made.stable = old.stable.clone().map(|stable| VideoStable {
+                matrix_path: String::new(),
+                ..stable
+            });
+            made.video_algorithm.clone_from(&old.video_algorithm);
             made.freeze = old.freeze.clone().map(|freeze| FreezeInfo {
                 source_material_id: new.id.as_str().to_owned(),
                 source_material_path: new.path.clone(),
@@ -125,6 +154,19 @@ impl File {
             });
         }
         (made != *new).then_some(Self::Picture(made))
+    }
+
+    /// `self` with its held frame `moved` earlier, as the clip's start was,
+    /// or the first frame when media `length` long has none there.
+    fn holding(mut self, moved: i64, length: Option<Micros>) -> Self {
+        if let Self::Picture(video) = &mut self
+            && let Some(freeze) = &mut video.freeze
+        {
+            let held = freeze.timestamp.0.saturating_sub(moved);
+            let inside = held >= 0 && length.is_none_or(|length| held < length.0);
+            freeze.timestamp = Micros(if inside { held } else { 0 });
+        }
+        self
     }
 
     fn named(mut self, id: MaterialId) -> Self {
@@ -363,6 +405,7 @@ mod tests {
         Request::ReplaceMedia {
             segment_id: "a".into(),
             material_id: material.into(),
+            plain: false,
         }
     }
 
@@ -455,6 +498,142 @@ mod tests {
             material_id: material.into(),
             scope,
         }
+    }
+
+    /// `session` with clip `a` cropped, frozen at `held`, steadied, reframed
+    /// and enhanced, and the media `new`, `short` and `png` imported.
+    fn worked(held: i64) -> Session {
+        let mut session = session();
+        let crop = cutlass_model::Crop::window((1.0, 1.0), (2.0, 1.0), (0.0, 0.0)).unwrap();
+        let segment_id: cutlass_model::SegmentId = "a".into();
+        let requests = [
+            Request::SetCrop {
+                segment_id: segment_id.clone(),
+                crop,
+            },
+            Request::SetFreeze {
+                segment_id: segment_id.clone(),
+                freeze: Some(FreezeInfo {
+                    timestamp: Micros(held),
+                    ..FreezeInfo::default()
+                }),
+            },
+            Request::SetStable {
+                segment_id: segment_id.clone(),
+                level: 2,
+            },
+            Request::SetReframe {
+                segment_id: segment_id.clone(),
+                ratio: "9:16".to_owned(),
+                stability: 2,
+                speed: 2,
+            },
+            Request::SetEnhance {
+                segment_id,
+                level: 1,
+            },
+            video("new", "video", 8_000_000),
+            video("middling", "video", 4_500_000),
+            video("short", "video", 2_500_000),
+            video("png", "photo", 3_000_000),
+        ];
+        session.apply(0, &requests).unwrap();
+        session
+    }
+
+    fn shown(draft: &Draft) -> &MaterialVideo {
+        let id = plays(draft, "a").0;
+        let mut videos = draft.materials.videos.iter();
+        videos.find(|video| video.id.as_str() == id).unwrap()
+    }
+
+    #[test]
+    fn a_replaced_clip_keeps_its_crop_freeze_steadying_and_enhancing() {
+        let mut session = worked(3_400_000);
+        let before = session.draft().clone();
+        let old = shown(&before).clone();
+        assert!(old.stable.is_some() && old.reframe().is_some() && old.enhance().is_some());
+        session.apply(1, &[replace("new")]).unwrap();
+        let new = shown(session.draft());
+        assert_eq!(new.duration, Micros(8_000_000), "it is the new media");
+        assert_eq!(new.crop, old.crop);
+        assert_eq!(new.stable, old.stable);
+        assert_eq!(new.video_algorithm, old.video_algorithm);
+        let freeze = new.freeze.as_ref().unwrap();
+        assert_eq!(freeze.timestamp, Micros(3_400_000));
+        assert_eq!(freeze.source_material_id, "new");
+        // The library's own stays as it was imported.
+        let library = session.draft().materials.videos.iter();
+        let library: Vec<_> = library.filter(|video| video.id.as_str() == "new").collect();
+        assert_eq!(library.len(), 1);
+        assert_eq!(library[0].crop, cutlass_model::Crop::default());
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+    }
+
+    #[test]
+    fn a_held_frame_moves_with_a_start_the_new_media_does_not_reach() {
+        let cases = [
+            ("short", 3_400_000, 400_000),
+            ("middling", 3_400_000, 400_000),
+            ("short", 5_000_000, 2_000_000),
+        ];
+        for (media, held, now) in cases {
+            let mut session = worked(held);
+            session.apply(1, &[replace(media)]).unwrap();
+            assert_eq!(plays(session.draft(), "a").1.start, Micros(0));
+            let freeze = shown(session.draft()).freeze.as_ref().unwrap();
+            assert_eq!(freeze.timestamp, Micros(now), "{media}");
+        }
+    }
+
+    #[test]
+    fn a_still_in_its_place_keeps_the_crop_alone() {
+        let mut session = worked(3_400_000);
+        let old = shown(session.draft()).clone();
+        session.apply(1, &[replace("png")]).unwrap();
+        let new = shown(session.draft());
+        assert!(new.is_still());
+        assert_eq!(new.crop, old.crop);
+        assert_eq!(
+            (&new.freeze, &new.stable, &new.video_algorithm),
+            (&None, &None, &None)
+        );
+    }
+
+    #[test]
+    fn a_plain_replace_takes_the_media_as_it_is() {
+        let mut session = worked(3_400_000);
+        let plain = Request::ReplaceMedia {
+            segment_id: "a".into(),
+            material_id: "new".into(),
+            plain: true,
+        };
+        session.apply(1, &[plain]).unwrap();
+        assert_eq!(plays(session.draft(), "a").0, "new");
+    }
+
+    #[test]
+    fn every_copy_keeps_its_steadying_and_enhancing() {
+        let mut session = copies();
+        let steady = Request::SetStable {
+            segment_id: "b".into(),
+            level: 3,
+        };
+        let enhance = Request::SetEnhance {
+            segment_id: "b".into(),
+            level: 1,
+        };
+        session.apply(1, &[steady, enhance]).unwrap();
+        session
+            .apply(2, &[everywhere("a", "new", ReplaceScope::Project)])
+            .unwrap();
+        let id = plays(session.draft(), "b").0;
+        let mut videos = session.draft().materials.videos.iter();
+        let video = videos.find(|video| video.id.as_str() == id).unwrap();
+        assert_eq!(video.stable.as_ref().map(|stable| stable.level), Some(3));
+        assert!(video.enhance().is_some());
+        assert_eq!(plays(session.draft(), "a").0, "new");
     }
 
     /// The path-or-id of what clip `id` of `draft` plays, and from where.

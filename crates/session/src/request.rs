@@ -1534,10 +1534,15 @@ pub enum Request {
         inside: Box<cutlass_model::Draft>,
     },
     /// Play `material_id` in `segment_id` in place of its media, keeping
-    /// the clip's edits. A picture takes a picture, a sound a sound.
+    /// the clip's edits. A picture takes a picture, a sound a sound. What
+    /// the old media was cropped, frozen, steadied, reframed and enhanced
+    /// to is kept too, unless `plain`, as a template's place is, which is
+    /// framed for its new media.
     ReplaceMedia {
         segment_id: SegmentId,
         material_id: MaterialId,
+        #[serde(default)]
+        plain: bool,
     },
     /// Play `material_id` in every clip of `scope` that plays the same file
     /// as `segment_id`, in place of it. Each clip keeps its edits and its

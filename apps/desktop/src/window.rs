@@ -201,19 +201,31 @@ fn least_size(monitor: Option<egui::Vec2>) -> egui::Vec2 {
     }
 }
 
+/// The least size the window was last given, in points, and the pixels in
+/// a point when it was given.
+type Given = Option<(egui::Vec2, f32)>;
+
 /// Keep the window's least size to what its screen has room for, as it
 /// opens and when it moves to another. A window that opens taller than the
 /// room is made to fit it.
-fn fit_screen(given: &mut Option<egui::Vec2>, ctx: &egui::Context) {
+///
+/// The size is sent again when the pixels in a point change, though the
+/// size in points is the same: the window library takes the least size in
+/// pixels, and on Windows keeps those pixels when the window moves to a
+/// screen of another scaling. Left alone, a least size given on a screen at
+/// 200% is twice as many points on a screen at 100% beside it, more than
+/// that screen has, and half as many the other way round.
+fn fit_screen(given: &mut Given, ctx: &egui::Context) {
     let (monitor, inner, spread) = ctx.input(|input| {
         let window = input.viewport();
         let spread = window.maximized == Some(true) || window.fullscreen == Some(true);
         (window.monitor_size, window.inner_rect, spread)
     });
     let least = least_size(monitor);
+    let scale = ctx.pixels_per_point();
     // Windows takes a window out of maximised when its least size is set,
     // so that waits until the user has done so.
-    if *given == Some(least) || spread {
+    if *given == Some((least, scale)) || spread {
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(least));
@@ -226,7 +238,7 @@ fn fit_screen(given: &mut Option<egui::Vec2>, ctx: &egui::Context) {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fitted));
         }
     }
-    *given = Some(least);
+    *given = Some((least, scale));
 }
 
 /// The longest a quit waits for the running job to stop. An export looks
@@ -237,8 +249,8 @@ struct DesktopWindow {
     shell: Shell,
     view: ViewState,
     last_time: Option<f64>,
-    /// The least size the window was last given.
-    least: Option<egui::Vec2>,
+    /// The least size the window was last given, and at what scaling.
+    least: Given,
     /// The system menu bar, kept for as long as the window is up.
     #[cfg(target_os = "macos")]
     menu_bar: Option<crate::menubar::Native>,
@@ -360,13 +372,24 @@ mod tests {
 
     /// The commands `fit_screen` sends for a window of `inner` on `monitor`.
     fn fitted(
-        given: &mut Option<egui::Vec2>,
+        given: &mut super::Given,
         monitor: Option<egui::Vec2>,
         inner: egui::Vec2,
+    ) -> Vec<egui::ViewportCommand> {
+        fitted_at(given, monitor, inner, 1.0)
+    }
+
+    /// [`fitted`] on a screen with `scale` pixels in a point.
+    fn fitted_at(
+        given: &mut super::Given,
+        monitor: Option<egui::Vec2>,
+        inner: egui::Vec2,
+        scale: f32,
     ) -> Vec<egui::ViewportCommand> {
         let ctx = egui::Context::default();
         let mut input = egui::RawInput::default();
         let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        window.native_pixels_per_point = Some(scale);
         window.monitor_size = monitor;
         window.inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, inner));
         let mut output = ctx.run_ui(input, |ui| super::fit_screen(given, ui.ctx()));
@@ -428,12 +451,53 @@ mod tests {
         let mut output = ctx.run_ui(input, |ui| super::fit_screen(&mut given, ui.ctx()));
         output.textures_delta.clear();
         assert_eq!(sizes_asked(&output), []);
-        assert_eq!(given, Some(wanted));
+        assert_eq!(given, Some((wanted, 1.0)));
         // A window with room opens as it was asked for.
         assert_eq!(
             fitted(&mut None, large, vec2(1280.0, 800.0)),
             [ViewportCommand::MinInnerSize(wanted)]
         );
+    }
+
+    /// A 3840x2160 screen at 200% beside a 1920x1080 screen at 100%: both
+    /// are 1920x1080 points, so the least size in points is the same on
+    /// each, but the window library holds it in pixels, 2200x1400 from the
+    /// first, which is more than the second has.
+    #[test]
+    fn the_least_size_is_sent_again_on_a_screen_of_another_scaling() {
+        use egui::{ViewportCommand, vec2};
+        let wanted = vec2(
+            crate::tokens::MIN_WINDOW_WIDTH,
+            crate::tokens::MIN_WINDOW_HEIGHT,
+        );
+        let screen = Some(vec2(1920.0, 1080.0));
+        let window = vec2(1280.0, 800.0);
+        let again = [ViewportCommand::MinInnerSize(wanted)];
+        let mut given = None;
+        assert_eq!(fitted_at(&mut given, screen, window, 2.0), again);
+        assert_eq!(fitted_at(&mut given, screen, window, 2.0), []);
+        // Dragged to the screen at 100%, and back.
+        assert_eq!(fitted_at(&mut given, screen, window, 1.0), again);
+        assert_eq!(fitted_at(&mut given, screen, window, 1.0), []);
+        assert_eq!(fitted_at(&mut given, screen, window, 2.0), again);
+        // A 2880x1800 laptop at 200% to a 1920x1080 monitor at 100%: the
+        // points differ too, and it is sent once, not twice.
+        let mut given = None;
+        let laptop = Some(vec2(1440.0, 900.0));
+        assert_eq!(fitted_at(&mut given, laptop, window, 2.0), again);
+        assert_eq!(fitted_at(&mut given, screen, window, 1.0), again);
+        assert_eq!(fitted_at(&mut given, screen, window, 1.0), []);
+        // While maximised nothing is sent, and what is owed is sent after.
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        root.native_pixels_per_point = Some(2.0);
+        root.monitor_size = screen;
+        root.maximized = Some(true);
+        let mut output = ctx.run_ui(input, |ui| super::fit_screen(&mut given, ui.ctx()));
+        output.textures_delta.clear();
+        assert_eq!(sizes_asked(&output), []);
+        assert_eq!(fitted_at(&mut given, screen, window, 2.0), again);
     }
 
     #[test]

@@ -12,7 +12,9 @@ use unic_langid::{CharacterDirection, LanguageIdentifier};
 
 use crate::catalog::{Catalog, Folder};
 use crate::support::format;
-use crate::{CATALOG, EMBEDDED, Language, both, choose, current, languages, matches, text, within};
+use crate::{
+    CATALOG, EMBEDDED, Language, both, choose, current, decimal, languages, matches, text, within,
+};
 use crate::{scan, t};
 
 /// The languages the app shipped with first. A new one is found without a line
@@ -450,6 +452,64 @@ fn odd_numbers_do_not_panic() {
 }
 
 #[test]
+fn a_fraction_has_the_sign_its_language_writes() {
+    let size = |language| {
+        within(language, || {
+            t!(
+                "settings-speech-note",
+                about = "",
+                size = decimal(2.5, 1),
+                license = "MIT"
+            )
+        })
+    };
+    for tag in ["de", "es", "fr", "id", "it", "pt-BR", "ru"] {
+        assert!(size(language(tag)).contains("2,5"), "{tag}");
+    }
+    for tag in ["en", "ar", "hi", "ja", "ko", "zh-CN", "zh-TW"] {
+        assert!(size(language(tag)).contains("2.5"), "{tag}");
+    }
+}
+
+#[test]
+fn a_fraction_keeps_its_plural_and_its_places() {
+    let root = Scratch::new("fractions");
+    let choice = "menu-size = { $size ->\n    [one] { $size } one\n   *[other] { $size } other\n }";
+    root.write("en/menu.ftl", choice);
+    for (tag, sign) in [("de", ","), ("fr", ","), ("lt", ",")] {
+        root.write(
+            &std::format!("{tag}/language.ftl"),
+            &std::format!("language-name = {tag}\nlanguage-decimal = {sign}"),
+        );
+        root.write(&std::format!("{tag}/menu.ftl"), choice);
+    }
+    let catalog = root.catalog();
+    let say =
+        |tag: &str, size: FluentValue<'_>| fill(&catalog, tag, "menu-size", &[("size", size)]);
+    for (tag, size, shown) in [
+        ("en", decimal(1.0, 1), "1.0 other"),
+        ("en", decimal(1.0, 0), "1 one"),
+        ("en", 1.5.into(), "1.5 other"),
+        ("de", decimal(1.0, 1), "1,0 other"),
+        ("de", decimal(-2.549, 2), "-2,55 other"),
+        ("de", decimal(-0.01, 1), "0,0 other"),
+        ("de", 1.5.into(), "1,5 other"),
+        ("de", 1.into(), "1 one"),
+        // One and a half is singular in French.
+        ("fr", 1.5.into(), "1,5 one"),
+        ("fr", decimal(2.0, 1), "2,0 other"),
+        // Through a stand-in for the rules that misread it.
+        ("lt", 21.5.into(), "21,5 other"),
+        // What is no number is no fraction either, and text is left alone.
+        ("de", decimal(f64::INFINITY, 1), "inf other"),
+        ("de", "2.5".into(), "2.5 other"),
+    ] {
+        assert_eq!(say(tag, size), shown, "{tag}");
+    }
+    assert!(say("de", decimal(0.1, usize::MAX)).starts_with("0,1"));
+}
+
+#[test]
 fn a_language_is_added_by_adding_its_folder() {
     let root = Scratch::new("new-language");
     root.write(
@@ -471,7 +531,7 @@ fn a_language_is_added_by_adding_its_folder() {
     // glossary that is not a message file.
     root.write(
         "sw/language.ftl",
-        "language-name = Kiswahili\nlanguage-direction = ltr",
+        "language-name = Kiswahili\nlanguage-direction = ltr\nlanguage-decimal = .",
     );
     root.write("sw/menu.ftl", "menu-save = Hifadhi");
     root.write("sw/glossary.txt", "clip = klipu");

@@ -732,6 +732,26 @@ fn every_arabic_text_of_the_menus_and_settings_is_read_in_order() {
     }
 }
 
+#[test]
+fn the_speech_part_writes_its_size_as_the_language_does() {
+    let bench = Bench::new("speech");
+    let mut harness = bench.window("de");
+    harness.set_size(egui::vec2(1280.0, 1800.0));
+    harness.run_steps(2);
+    open_settings(&mut harness);
+    let whisper = cutlass_speech::model::WHISPER;
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::RadioButton, whisper.short)
+        .click();
+    harness.run_steps(4);
+    let size = format!("{:.1} GB", whisper.bytes() as f64 / 1e9).replace('.', ",");
+    let note = painted(&harness)
+        .into_iter()
+        .find(|(text, _)| text.contains(whisper.license) && text.contains(&size));
+    assert!(note.is_some(), "no {size}");
+    picture(&mut harness, "language-speech");
+}
+
 /// What a frame of the English window costs, for `/usr/bin/time -l`: run it
 /// with `CUTLASS_FRAMES` at two counts and take the difference.
 #[test]

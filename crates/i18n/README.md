@@ -7,7 +7,7 @@ a message a language lacks shows in English.
 The files are [Fluent](https://projectfluent.org/fluent/guide/):
 
 ```
-locales/<tag>/language.ftl    the language's own name, and its direction
+locales/<tag>/language.ftl    the language's own name, its direction and its decimal sign
 locales/<tag>/<area>.ftl      one file per area of the app: menu, settings, ...
 locales/<tag>/glossary.txt    the word to use for each editing term
 ```
@@ -45,6 +45,7 @@ gets a language. The commands are explained [below](#the-commands).
    text(&format!("action-{id}"))        // an id made at run time: declare it,
    keys!("action-");                    // so the tool counts it as used
    matches("effect-glow", query)        // a search, in English and the language
+   t!("menu-size", size = decimal(gigabytes, 1))   // 2.5, and 2,5 in German
    ```
 
 3. **Make a sheet for each language**, all at once.
@@ -87,6 +88,9 @@ every other language.
   Crop.
 - Never build a sentence out of pieces: word order differs. Give the message a
   variable. A plural always goes through `{ $count -> ... }`.
+- Give a message its number as a number, never as text from `format!`, which keeps the
+  English point in every language. `decimal(number, places)` rounds one and shows all
+  its places. Digits are 0 to 9 in every language, and thousands are not grouped.
 - Do not use terms (`-brand`), other messages (`{ menu-save }`) or functions in a
   message: a language that lacks the other one could not fall back to English.
 
@@ -95,7 +99,9 @@ every other language.
 Swift and Kotlin get the same words through `ffi`: `languages()` for the list in
 the settings, `setLanguage(setting, systemTags)` at start and when the setting
 changes, `text(id, args)` for one message and `texts(ids)` for a screen's words
-in one call. A count goes in as `TextValue.whole`, so that it picks the plural.
+in one call. A count goes in as `TextValue.whole`, so that it picks the plural. A
+fraction goes in as `TextValue.decimal`, rounded first; it gets the language's own
+decimal sign.
 
 The tool does not read Swift or Kotlin. Declare the ids only they ask for, or the
 start those share, with `keys!` in `crates/ffi/src/language.rs`; without that the
@@ -163,6 +169,7 @@ with a `language.ftl` in it. Any other file and any message may be missing.
 ```
 language-name = Kiswahili
 language-direction = ltr
+language-decimal = .
 ```
 
 That is all: no line of code changes, and the language is in `languages()` at

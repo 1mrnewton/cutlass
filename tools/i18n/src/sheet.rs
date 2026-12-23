@@ -13,7 +13,7 @@ use crate::pattern::{
     BLANK, Key, Message, Pattern, Reading, Select, canonical, fingerprint, is_blank, parts,
 };
 use crate::plurals::{Form, forms, listed};
-use crate::tree::{Area, DIRECTION, Entry, FACTS, Locale, NAME, Tree, mark};
+use crate::tree::{Area, DIRECTION, Entry, FACTS, Locale, SAID, Tree, mark};
 
 /// Starts the line at the top that says which language a sheet is for.
 pub(crate) const LANGUAGE: &str = "Language: ";
@@ -83,7 +83,7 @@ pub(crate) fn sheet(tree: &Tree, locale: &Locale) -> Result<Option<Sheet>, Strin
 fn facts(tree: &Tree, locale: &Locale) -> Vec<String> {
     let told = locale.area(FACTS);
     let mut asked = Vec::new();
-    for id in [NAME, DIRECTION] {
+    for id in SAID {
         if told.is_some_and(|area| area.entry(id).is_some()) {
             continue;
         }

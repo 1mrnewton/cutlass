@@ -17,6 +17,10 @@ use crate::pattern::{Message, Reading, fingerprint, parts};
 pub(crate) const FACTS: &str = "language";
 pub(crate) const NAME: &str = "language-name";
 pub(crate) const DIRECTION: &str = "language-direction";
+pub(crate) const DECIMAL: &str = "language-decimal";
+
+/// What a language says about itself, in the order it is written.
+pub(crate) const SAID: [&str; 3] = [NAME, DIRECTION, DECIMAL];
 
 /// The area only the crate's own tests use. It is not translated.
 pub(crate) const SAMPLE: &str = "sample";
@@ -412,7 +416,7 @@ impl Tree {
             .map(|(area, entry)| (entry.id(), (area, entry)))
             .collect();
         let mut standing = Standing::default();
-        let mut known: Vec<&str> = vec![NAME, DIRECTION];
+        let mut known: Vec<&str> = SAID.to_vec();
         for english in self.wanted() {
             known.push(english.id());
             standing.total += 1;

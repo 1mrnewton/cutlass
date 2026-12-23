@@ -2950,7 +2950,7 @@ fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
                 Kind::Parakeet => t!("settings-speech-parakeet"),
                 Kind::Whisper => t!("settings-speech-whisper"),
             },
-            size = format!("{:.1}", model.bytes() as f64 / 1e9),
+            size = cutlass_i18n::decimal(model.bytes() as f64 / 1e9, 1),
             license = model.license
         ),
     );

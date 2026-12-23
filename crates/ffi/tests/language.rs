@@ -122,6 +122,17 @@ fn a_number_picks_the_plural_and_words_are_put_in() {
     assert_eq!(clips(TextValue::Whole(0)), "0 clips");
     assert_eq!(clips(TextValue::Whole(2)), "2 clips");
     assert_eq!(clips(TextValue::Decimal(1.5)), "1.5 clips");
+    set_language("de", &[]);
+    let note = text(
+        "settings-speech-note",
+        &[
+            arg("about", TextValue::Words(String::new())),
+            arg("size", TextValue::Decimal(2.5)),
+            arg("license", TextValue::Words("MIT".to_owned())),
+        ],
+    );
+    assert!(note.contains("2,5"), "{note}");
+    set_language("en", &[]);
     let name = TextValue::Words("a { $b } \u{1f3ac}.mp4".to_owned());
     assert_eq!(
         text("sample-saved", &[arg("name", name)]),

@@ -11,12 +11,36 @@
 //! Here such a number is replaced by a smaller one that the rules read
 //! rightly and that takes the same plural, and carries the digits to show
 //! beside it.
+//!
+//! Fluent also writes every fraction with a point. One in a language that
+//! writes a comma carries its digits in the same way.
 
 use fluent_bundle::FluentValue;
 use fluent_bundle::types::{FluentNumber, FluentNumberOptions};
 
-/// `value` as Fluent can take it in `language`.
-pub(crate) fn countable<'v>(language: &str, value: &FluentValue<'v>) -> FluentValue<'v> {
+/// The most decimals [`decimal`] shows: past these an `f64` has none.
+const MAX_PLACES: usize = 17;
+
+/// `number` rounded to `places` decimals, all of them shown.
+pub(crate) fn decimal(number: f64, places: usize) -> FluentValue<'static> {
+    let places = places.min(MAX_PLACES);
+    match format!("{number:.places$}").parse::<FluentNumber>() {
+        Ok(mut rounded) => {
+            // No minus before a zero.
+            rounded.value += 0.0;
+            FluentValue::Number(rounded)
+        }
+        Err(_) => FluentValue::from(number),
+    }
+}
+
+/// `value` as Fluent can take it in `language`, whose fractions start with
+/// `point`.
+pub(crate) fn countable<'v>(
+    language: &str,
+    point: char,
+    value: &FluentValue<'v>,
+) -> FluentValue<'v> {
     let FluentValue::Number(number) = value else {
         return value.clone();
     };
@@ -24,22 +48,35 @@ pub(crate) fn countable<'v>(language: &str, value: &FluentValue<'v>) -> FluentVa
         // Choosing a plural for it would panic inside Fluent.
         return FluentValue::String(number.value.to_string().into());
     }
+    let mut shown = number.as_string().into_owned();
+    let another_point = point != '.' && shown.contains('.');
+    if another_point {
+        shown = shown.replace('.', point.encode_utf8(&mut [0; 4]));
+    }
+    // The one field free to hold text. Nothing here formats money, and
+    // `NUMBER()` is not offered. It also keeps the stand-in from equalling a
+    // variant written as a number.
+    let currency = Some(shown);
     match stand_in(language, number.value.abs()) {
         Some(value) => FluentValue::Number(FluentNumber::new(
             value,
             FluentNumberOptions {
-                // The one field free to hold text. Nothing here formats
-                // money, and `NUMBER()` is not offered. It also keeps the
-                // stand-in from equalling a variant written as a number.
-                currency: Some(number.as_string().into_owned()),
+                currency,
                 ..FluentNumberOptions::default()
+            },
+        )),
+        None if another_point => FluentValue::Number(FluentNumber::new(
+            number.value,
+            FluentNumberOptions {
+                currency,
+                ..number.options.clone()
             },
         )),
         None => value.clone(),
     }
 }
 
-/// The digits to show for a number that [`countable`] replaced. This is the
+/// The digits to show for a number that [`countable`] gave some. This is the
 /// bundle's formatter; for everything else it leaves the work to Fluent.
 pub(crate) fn digits<M>(value: &FluentValue<'_>, _: &M) -> Option<String> {
     match value {

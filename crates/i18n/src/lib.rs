@@ -162,6 +162,14 @@ pub fn matches(id: &str, query: &str) -> bool {
     CATALOG.matches(current(), id, query)
 }
 
+/// `number` for a message, rounded to `places` decimals, all of them shown:
+/// `t!("...", size = decimal(2.5, 1))` reads 2.5 in English and 2,5 in German.
+/// Text made with `format!` would keep the English point.
+#[must_use]
+pub fn decimal(number: f64, places: usize) -> support::Value<'static> {
+    plural::decimal(number, places)
+}
+
 /// The words of a message, in the current language.
 ///
 /// ```

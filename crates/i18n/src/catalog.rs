@@ -11,7 +11,8 @@ use unic_langid::LanguageIdentifier;
 
 use crate::{Language, fold, plural, pseudo};
 
-/// The file that names a language and its direction.
+/// The file in which a language names itself, its direction and its decimal
+/// sign.
 const ABOUT: &str = "language.ftl";
 
 /// How many wrong ids are kept. The ids come from our own code, so a count
@@ -52,6 +53,8 @@ pub(crate) struct About {
     pub(crate) tag: String,
     pub(crate) name: String,
     pub(crate) rtl: bool,
+    /// What stands between a number's whole part and its decimals.
+    point: char,
     id: LanguageIdentifier,
 }
 
@@ -331,10 +334,8 @@ impl Catalog {
         let arguments = |language: &About| {
             let mut arguments = FluentArgs::with_capacity(variables.len());
             for (name, value) in variables {
-                arguments.set(
-                    *name,
-                    plural::countable(language.id.language.as_str(), value),
-                );
+                let id = language.id.language.as_str();
+                arguments.set(*name, plural::countable(id, language.point, value));
             }
             arguments
         };
@@ -461,6 +462,7 @@ fn introduce(folder: &Folder) -> About {
         tag: folder.tag.to_string(),
         name: folder.tag.to_string(),
         rtl: false,
+        point: '.',
         id,
     };
     if folder.pseudo {
@@ -494,6 +496,9 @@ fn introduce(folder: &Folder) -> About {
         about.name = name;
     }
     about.rtl = line("language-direction").is_some_and(|direction| direction == "rtl");
+    if let Some(point) = line("language-decimal").and_then(|sign| sign.chars().next()) {
+        about.point = point;
+    }
     about
 }
 

@@ -11,7 +11,7 @@ use crate::pattern::{BLANK, Reading, canonical, fingerprint, is_blank, parts};
 use crate::plurals::forms;
 use crate::sheet::{LANGUAGE, written};
 use crate::tree::{
-    Area, DIRECTION, Entry, FACTS, Fault, Locale, NAME, SAMPLE, Tree, mark, optional,
+    Area, DECIMAL, DIRECTION, Entry, FACTS, Fault, Locale, NAME, SAMPLE, Tree, mark, optional,
 };
 
 /// What a sheet did.
@@ -236,8 +236,8 @@ fn sort<'t, 's>(
             id: id.to_owned(),
             what,
         }));
-        if sound && id == DIRECTION {
-            faults.extend(direction(entry));
+        if sound {
+            faults.extend(wrong_fact(entry));
         }
         let same = have.get(id).is_some_and(|have| {
             canonical(&have.message) == canonical(&entry.message)
@@ -280,22 +280,32 @@ fn sort<'t, 's>(
                 what: "must be filled in: the language has no name to be picked by".to_owned(),
             });
         }
-    } else if !have.contains_key(DIRECTION) && !new.contains_key(DIRECTION) && !new.is_empty() {
-        faults.push(Fault {
-            line: lines.get(DIRECTION).copied().unwrap_or(1),
-            id: DIRECTION.to_owned(),
-            what: "must be filled in: ltr or rtl".to_owned(),
-        });
+    } else if !new.is_empty() {
+        for (id, choice) in [(DIRECTION, "ltr or rtl"), (DECIMAL, "a point or a comma")] {
+            if !have.contains_key(id) && !new.contains_key(id) {
+                faults.push(Fault {
+                    line: lines.get(id).copied().unwrap_or(1),
+                    id: id.to_owned(),
+                    what: format!("must be filled in: {choice}"),
+                });
+            }
+        }
     }
     faults.sort_by_key(|fault| fault.line);
     applied.written = new.len() + terms.len();
     Ok((new, terms, faults))
 }
 
-/// A direction that is neither of the two.
-pub(crate) fn direction(entry: &Entry) -> Option<Fault> {
+/// What is wrong with a direction or a decimal sign that is not one of the
+/// two there are.
+pub(crate) fn wrong_fact(entry: &Entry) -> Option<Fault> {
     let said = entry.words();
-    (!matches!(said.as_deref(), Some("ltr" | "rtl"))).then(|| entry.fault("must be ltr or rtl"))
+    match (entry.id(), said.as_deref()) {
+        (DIRECTION, Some("ltr" | "rtl")) | (DECIMAL, Some("." | ",")) => None,
+        (DIRECTION, _) => Some(entry.fault("must be ltr or rtl")),
+        (DECIMAL, _) => Some(entry.fault("must be a point or a comma")),
+        _ => None,
+    }
 }
 
 /// An area's file with the new entries in it, in the English order.

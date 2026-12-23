@@ -5,12 +5,12 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::apart::{self, alike, unlike};
-use crate::apply::direction;
+use crate::apply::wrong_fact;
 use crate::glossary::ASKED;
 use crate::judge::{judge, sound};
 use crate::pattern::{Reading, parts};
 use crate::plurals::forms;
-use crate::tree::{Area, DIRECTION, Entry, FACTS, Fault, Locale, NAME, Pair, Tree};
+use crate::tree::{Area, Entry, FACTS, Fault, Locale, Pair, SAID, Tree};
 
 /// A fault, with its file.
 #[derive(Debug)]
@@ -201,10 +201,10 @@ fn wrong(area: &Area, entry: &Entry, faults: Vec<(Option<String>, String)>, repo
     }
 }
 
-/// A language must name itself and its direction, or it cannot be picked.
+/// A language must name itself, its direction and its decimal sign.
 fn facts(locale: &Locale, report: &mut Report) {
     let area = locale.area(FACTS);
-    for id in [NAME, DIRECTION] {
+    for id in SAID {
         let entry = area.and_then(|area| area.entry(id));
         if let (Some(area), Some(entry)) = (area, entry) {
             let bare = parts(&entry.message).count() == 1
@@ -213,9 +213,7 @@ fn facts(locale: &Locale, report: &mut Report) {
                 });
             if !bare || entry.words().is_none_or(|words| words.is_empty()) {
                 report.error(area, entry.fault("must be plain words"));
-            } else if id == DIRECTION
-                && let Some(fault) = direction(entry)
-            {
+            } else if let Some(fault) = wrong_fact(entry) {
                 report.error(area, fault);
             }
         } else {

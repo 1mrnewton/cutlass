@@ -36,6 +36,8 @@ const LANGUAGE: &str = "\
 language-name = English
 # ltr or rtl.
 language-direction = ltr
+# A point or a comma.
+language-decimal = .
 ";
 
 /// The Arabic for all of [`MENU`].
@@ -95,7 +97,7 @@ impl Temporary {
         );
         folder.put(
             "ar/language.ftl",
-            "language-name = العربية\nlanguage-direction = rtl\n",
+            "language-name = العربية\nlanguage-direction = rtl\nlanguage-decimal = .\n",
         );
         folder
     }
@@ -544,7 +546,7 @@ fn one_refused_sheet_does_not_stop_the_others() {
     let folder = Temporary::new();
     folder.put(
         "de/language.ftl",
-        "language-name = Deutsch\nlanguage-direction = ltr\n",
+        "language-name = Deutsch\nlanguage-direction = ltr\nlanguage-decimal = ,\n",
     );
     let bad = folder.sheet("ar.ftl", "menu-save = حفظ\n");
     let good = folder.sheet(
@@ -773,7 +775,7 @@ fn a_new_language_starts_with_every_english_message() {
         "cutlass_i18n::keys!(\"settings-\");",
     );
     let out = folder.well(&["new-language", "ru"]);
-    assert!(out.contains("8 to translate in "), "{out}");
+    assert!(out.contains("9 to translate in "), "{out}");
     assert_eq!(
         folder.get("ru/glossary.txt").lines().last(),
         Some("clip = ____")
@@ -806,10 +808,23 @@ fn a_new_language_starts_with_every_english_message() {
         words.replace("language-name = ____", "language-name = Русский"),
     )
     .unwrap();
+    let (result, out) = folder.run(&["apply", path]);
+    assert_eq!(result, Ok(false));
+    assert!(
+        out.contains("language-decimal must be filled in: a point or a comma"),
+        "{out}"
+    );
+    fs::write(
+        path,
+        words
+            .replace("language-name = ____", "language-name = Русский")
+            .replace("language-decimal = ____", "language-decimal = ,"),
+    )
+    .unwrap();
     folder.well(&["apply", path]);
     assert_eq!(
         folder.get("ru/language.ftl"),
-        "language-name = Русский\n\nlanguage-direction = ltr\n"
+        "language-name = Русский\n\nlanguage-direction = ltr\n\nlanguage-decimal = ,\n"
     );
     assert!(folder.well(&["check"]).contains("0 errors"));
     assert!(
@@ -907,6 +922,16 @@ fn check_fails_on_what_is_broken() {
             "language.ftl:2: language-direction must be ltr or rtl",
         ),
         (
+            "ar/language.ftl",
+            "language-name = العربية\nlanguage-direction = rtl\n",
+            "language.ftl:1: language-decimal is missing",
+        ),
+        (
+            "ar/language.ftl",
+            "language-name = العربية\nlanguage-direction = rtl\nlanguage-decimal = 2,5\n",
+            "language.ftl:3: language-decimal must be a point or a comma",
+        ),
+        (
             "sw/menu.ftl",
             "menu-save = x\n    .tooltip = x\n",
             "language.ftl:1: language-name is missing",
@@ -974,7 +999,7 @@ fn a_language_with_one_form_needs_no_choice() {
     let folder = Temporary::new();
     folder.put(
         "ja/language.ftl",
-        "language-name = 日本語\nlanguage-direction = ltr\n",
+        "language-name = 日本語\nlanguage-direction = ltr\nlanguage-decimal = .\n",
     );
     let sheet = folder.well(&["todo", "--lang", "ja", "--out", "-"]);
     assert!(sheet.contains("\nmenu-clips = ____\n"), "{sheet}");
@@ -997,7 +1022,7 @@ fn a_number_with_words_of_its_own_and_two_counts_in_a_line() {
     );
     folder.put(
         "de/language.ftl",
-        "language-name = Deutsch\nlanguage-direction = ltr\n",
+        "language-name = Deutsch\nlanguage-direction = ltr\nlanguage-decimal = ,\n",
     );
     folder.well(&["check"]);
     let sheet = folder.well(&["todo", "--lang", "de", "--out", "-"]);

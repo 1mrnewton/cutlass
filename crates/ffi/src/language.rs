@@ -39,6 +39,7 @@ impl From<Language> for PhoneLanguage {
 pub enum TextValue {
     Words(String),
     Whole(i64),
+    /// Shown as it is, with the decimal sign of the language: round it first.
     Decimal(f64),
 }
 

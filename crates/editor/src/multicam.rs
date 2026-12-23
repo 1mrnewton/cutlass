@@ -177,7 +177,7 @@ fn is_silent(draft: &Draft, track: &Track, segment: &Segment) -> bool {
     })
 }
 
-fn links(draft: &Draft) -> impl Iterator<Item = &LinkPair> {
+pub(crate) fn links(draft: &Draft) -> impl Iterator<Item = &LinkPair> {
     draft
         .relationships
         .iter()
@@ -187,7 +187,7 @@ fn links(draft: &Draft) -> impl Iterator<Item = &LinkPair> {
 
 /// Whether `pair` is a picture and the sound extracted from it, which still
 /// plays the same part of it the same way, so it can go back in.
-fn takes_back(draft: &Draft, pair: &LinkPair) -> bool {
+pub(crate) fn takes_back(draft: &Draft, pair: &LinkPair) -> bool {
     let find = |id: &SegmentId| {
         draft
             .tracks

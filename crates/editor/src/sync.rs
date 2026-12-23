@@ -151,6 +151,9 @@ pub struct SyncMoves {
     /// The clips that start before the timeline does, with how much of
     /// their beginning is cut off for it, in microseconds.
     pub trimmed: Vec<(SegmentId, i64)>,
+    /// The clips that move. A camera's own extracted sound, which goes where
+    /// the camera does, is in none of these lists.
+    pub moved: Vec<SegmentId>,
 }
 
 /// Whether clips are linked to follow clip `id`, such as captions heard
@@ -210,14 +213,53 @@ impl Planned {
         self.requests.extend(requests);
     }
 
+    /// Make `edit` to clip `id` with the clips of `picked` that are linked to
+    /// it left where they are, as each of those is placed for itself. `edit`
+    /// gives the id the clip goes by after it.
+    fn alone(
+        &mut self,
+        id: &SegmentId,
+        picked: &[SegmentId],
+        edit: impl FnOnce(&mut Self) -> SegmentId,
+    ) -> SegmentId {
+        let apart: Vec<SegmentId> = crate::multicam::links(self.draft())
+            .filter(|pair| pair.owner == *id && picked.contains(&pair.dependent))
+            .map(|pair| pair.dependent.clone())
+            .collect();
+        self.add(
+            apart
+                .iter()
+                .map(|dependent| Request::Unlink {
+                    segment_id: dependent.clone(),
+                })
+                .collect(),
+        );
+        let plays = edit(self);
+        self.add(
+            apart
+                .into_iter()
+                .map(|dependent| Request::Link {
+                    owner: plays.clone(),
+                    dependent,
+                })
+                .collect(),
+        );
+        plays
+    }
+
+    /// Whether clip `id` is on the timeline and does not start at `start`.
+    fn is_off(&self, id: &SegmentId, start: i64) -> bool {
+        clip_of(self.draft(), id).is_some_and(|(_, segment)| segment.target.start.0 != start)
+    }
+
     /// Put clip `id` at `start`, on its lane when that is free there and
-    /// does not pack, else on a new one named by `fresh`. Whether it moved.
-    fn put(&mut self, id: &SegmentId, start: i64, fresh: &mut impl FnMut() -> TrackId) -> bool {
+    /// does not pack, else on a new one named by `fresh`.
+    fn put(&mut self, id: &SegmentId, start: i64, fresh: &mut impl FnMut() -> TrackId) {
         let Some((track, segment)) = clip_of(self.draft(), id) else {
-            return false;
+            return;
         };
         if segment.target.start.0 == start {
-            return false;
+            return;
         }
         let end = start.saturating_add(segment.target.duration.0);
         let packed = track.is_main() && self.draft().config.maintrack_adsorb;
@@ -241,8 +283,21 @@ impl Planned {
             start: Micros(start),
         });
         self.add(requests);
-        true
     }
+}
+
+/// The camera whose own sound the clip `id` is, extracted and still played
+/// in step with it, when `picked` has both.
+fn camera_of<'a>(
+    draft: &'a Draft,
+    id: &SegmentId,
+    picked: impl Fn(&SegmentId) -> bool,
+) -> Option<&'a SegmentId> {
+    crate::multicam::links(draft)
+        .find(|pair| {
+            pair.dependent == *id && picked(&pair.owner) && crate::multicam::takes_back(draft, pair)
+        })
+        .map(|pair| &pair.owner)
 }
 
 /// The requests that line clips up to `reference`, as one undo step.
@@ -255,8 +310,9 @@ impl Planned {
 /// that was started before it can belong before the timeline's start: the
 /// part there is trimmed off, and the rest plays from the start. A clip
 /// others are linked to is cut there instead, and what is left of it has an
-/// id of its own, so a request that names it goes before these. `linkage`
-/// is how the session that takes the requests follows its links.
+/// id of its own, so a request that names it goes before these. A camera's
+/// own extracted sound goes where the camera does, whatever its shift says.
+/// `linkage` is how the session that takes the requests follows its links.
 pub fn sync_requests(
     draft: &Draft,
     linkage: LinkageSettings,
@@ -275,52 +331,89 @@ pub fn sync_requests(
         session,
         requests: Vec::new(),
     };
-    // Each clip by the id it goes by after its own edit, and where it goes.
-    let mut wanted: Vec<(SegmentId, i64)> = Vec::new();
+    let picked: Vec<SegmentId> = shifts.iter().map(|(id, _)| id.clone()).collect();
+    let shift_of = |id: &SegmentId| {
+        if id == reference {
+            return Some(0);
+        }
+        let mut all = shifts.iter();
+        all.find(|(other, _)| other == id).map(|(_, shift)| *shift)
+    };
+    // Each clip by its id and the one it goes by after its own edit, and
+    // where it goes.
+    let mut wanted: Vec<(&SegmentId, SegmentId, i64)> = Vec::new();
     for (id, shift) in shifts {
-        let start = anchor.target.start.0.saturating_add(*shift);
+        let camera = camera_of(draft, id, |other| shift_of(other).is_some());
+        let shift = camera.and_then(shift_of).unwrap_or(*shift);
+        let start = anchor.target.start.0.saturating_add(shift);
         let placed = clip_of(planned.draft(), id).map(|(_, segment)| segment.target.clone());
         let Some(target) = placed.filter(|target| start.saturating_add(target.duration.0) > 0)
         else {
-            moves.left.push(id.clone());
+            if camera.is_none() {
+                moves.left.push(id.clone());
+            }
             continue;
         };
-        let mut plays = id.clone();
-        if start < 0 {
-            let early = start.saturating_neg();
-            let time = Micros(target.start.0.saturating_add(early));
-            if owns_links(planned.draft(), id) {
-                // A trimmed start pushes linked clips along with it. A cut
-                // leaves each with the piece it plays under, and the first
-                // piece goes with what was only under that.
-                plays = unused_id(planned.draft(), id);
-                planned.add(vec![
-                    Request::Split {
-                        segment_id: id.clone(),
-                        at: time,
-                        right_id: plays.clone(),
-                    },
-                    Request::Remove {
-                        segment_id: id.clone(),
-                    },
-                ]);
-            } else {
-                planned.add(vec![Request::Trim {
-                    segment_id: id.clone(),
-                    edge: TrimEdge::Start,
-                    time,
-                }]);
-            }
-            moves.trimmed.push((id.clone(), early));
+        if start == target.start.0 {
+            wanted.push((id, id.clone(), start));
+            continue;
         }
-        planned.put(&plays, start.max(0), &mut fresh);
-        wanted.push((plays, start.max(0)));
+        let plays = planned.alone(id, &picked, |planned| {
+            let mut plays = id.clone();
+            if start < 0 {
+                let early = start.saturating_neg();
+                let time = Micros(target.start.0.saturating_add(early));
+                if owns_links(planned.draft(), id) {
+                    // A trimmed start pushes linked clips along with it. A cut
+                    // leaves each with the piece it plays under, and the first
+                    // piece goes with what was only under that.
+                    plays = unused_id(planned.draft(), id);
+                    planned.add(vec![
+                        Request::Split {
+                            segment_id: id.clone(),
+                            at: time,
+                            right_id: plays.clone(),
+                        },
+                        Request::Remove {
+                            segment_id: id.clone(),
+                        },
+                    ]);
+                } else {
+                    planned.add(vec![Request::Trim {
+                        segment_id: id.clone(),
+                        edge: TrimEdge::Start,
+                        time,
+                    }]);
+                }
+            }
+            planned.put(&plays, start.max(0), &mut fresh);
+            plays
+        });
+        if start < 0 && camera.is_none() {
+            moves.trimmed.push((id.clone(), start.saturating_neg()));
+        }
+        wanted.push((id, plays, start.max(0)));
     }
     // One in its place already goes out of it when a clip before it leaves a
     // packed row, or one it is linked to moves.
-    for (id, start) in &wanted {
-        planned.put(id, *start, &mut fresh);
+    for (_, plays, start) in &wanted {
+        if planned.is_off(plays, *start) {
+            planned.alone(plays, &picked, |planned| {
+                planned.put(plays, *start, &mut fresh);
+                plays.clone()
+            });
+        }
     }
+    moves.moved = wanted
+        .iter()
+        .filter(|(id, plays, _)| {
+            camera_of(draft, id, |other| shift_of(other).is_some()).is_none()
+                && planned.requests.iter().any(
+                    |request| matches!(request, Request::Move { segment_id, .. } if segment_id == plays),
+                )
+        })
+        .map(|(id, _, _)| (*id).clone())
+        .collect();
     moves.requests = planned.requests;
     moves
 }
@@ -466,6 +559,7 @@ mod tests {
             requests,
             left,
             trimmed,
+            ..
         } = sync_requests(
             &draft,
             LinkageSettings::default(),
@@ -781,6 +875,49 @@ mod tests {
             let (_, after) = lined_up(&draft, "a", &shifts);
             assert_eq!(plays(&after, "b").0, TimeRange::new(S, 5 * S));
             assert_eq!(plays(&after, "c").0, TimeRange::new(25 * S, 20 * S));
+        }
+    }
+
+    #[test]
+    fn a_camera_and_its_own_extracted_sound_picked_together_stay_in_step() {
+        const S: i64 = 1_000_000;
+        for magnet in [true, false] {
+            for shift in [-3 * S, 2 * S] {
+                let mut draft = packed(&[("b", 20)]);
+                draft.config.maintrack_adsorb = magnet;
+                let mut above = Track::main("above");
+                above.flag = cutlass_model::TrackFlag::SubVideo;
+                above.segments = draft.tracks[0].segments.split_off(1);
+                above.segments[0].target.start = Micros(0);
+                draft.tracks.insert(0, above);
+                let mut session = Session::open(draft);
+                let extract = Request::ExtractAudio {
+                    source_id: "b".into(),
+                    track_id: "own".into(),
+                    segment_id: "b-sound".into(),
+                    material_id: "m-b-sound".into(),
+                };
+                session.apply(0, &[extract]).unwrap();
+                let draft = session.draft().clone();
+                let plan = sync_plan(&draft, &ids(&["a", "b", "b-sound"])).unwrap();
+                assert_eq!(plan.others, ids(&["b", "b-sound"]));
+                // Heard twice, the same sound is placed a little apart.
+                let shifts = [("b", shift), ("b-sound", shift - 1_500)];
+                let (moves, after) = lined_up(&draft, "a", &shifts);
+                assert!(moves.left.is_empty());
+                let cut = (-shift).max(0);
+                let wanted = (TimeRange::new(shift.max(0), 20 * S - cut), cut);
+                assert_eq!(plays(&after, "b"), wanted, "{magnet} {shift}");
+                assert_eq!(plays(&after, "b-sound"), wanted, "{magnet} {shift}");
+                // The sound can still go back into its camera.
+                let recover = Request::RecoverAudio {
+                    segment_id: "b".into(),
+                };
+                let mut session = Session::open(after);
+                session.apply(0, &[recover]).unwrap();
+                let mut left = session.draft().tracks.iter().flat_map(|t| &t.segments);
+                assert!(left.all(|clip| clip.id.as_str() != "b-sound"));
+            }
         }
     }
 }

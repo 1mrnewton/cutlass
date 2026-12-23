@@ -162,7 +162,7 @@ impl Shell {
             mut requests,
             left,
             trimmed,
-            ..
+            moved,
         } = cutlass_editor::sync_requests(draft, linkage, &anchor.id, &shifts, || {
             lanes.pop().unwrap_or_else(|| TrackId::new("track-sync"))
         });
@@ -185,10 +185,6 @@ impl Shell {
                 .map(|drift| drift.apart)
                 .fold(apart, i64::max);
         }
-        let moved = requests
-            .iter()
-            .filter(|request| matches!(request, cutlass_session::Request::Move { .. }))
-            .count();
         if synced.len() < 2 {
             return Err(ShellError::Unavailable(stayed_words(&stayed)));
         }
@@ -203,19 +199,19 @@ impl Shell {
                     && track.segments.iter().any(|segment| segment.id == *id)
             })
         });
-        let mut said = match moved {
+        let mut said = match moved.len() {
             0 => "The clips were already in sync".to_owned(),
             1 => "Synced 1 clip to the video".to_owned(),
             moved => format!("Synced {moved} clips to the video"),
         };
-        match (moved, by_timecode) {
+        match (moved.len(), by_timecode) {
             (0, _) | (_, 0) => {}
             _ if by_timecode + 1 == synced.len() => said.push_str(" by timecode"),
             _ => said.push_str(&format!(", {by_timecode} by timecode")),
         }
         if mute_camera {
             said.push_str(match (has_recorder, mute.is_empty()) {
-                (true, false) if moved == 0 => "; muted the video's own sound",
+                (true, false) if moved.is_empty() => "; muted the video's own sound",
                 (true, false) => " and muted the video's own sound",
                 (true, true) => "; the video was already muted",
                 (false, _) => "; the video keeps its sound, as no recording matched it",

@@ -10,10 +10,17 @@ the current user and needs no administrator. It is for the processor the
 binary was built for, read from the binary itself (x86_64 or aarch64),
 and refuses to install on a machine that cannot run it.
 
+A binary that names VCRUNTIME140.dll or another Visual C++ runtime DLL is
+refused: those are not part of Windows, the installer does not carry them,
+and the program would install and then not start. The build links the C
+runtime into the program instead (`.cargo/config.toml`, `scripts/pgo.py`).
+
 Signing: with `SIGNTOOL_CERT` (a .pfx file) and `SIGNTOOL_PASSWORD` set,
 the binary and the installer are signed with signtool and timestamped.
 Without them both stay unsigned, and SmartScreen warns on first run.
 """
+
+from __future__ import annotations
 
 import os
 import shutil
@@ -53,6 +60,71 @@ def arch(binary: Path) -> str:
     return MACHINES[machine]
 
 
+def imports(binary: Path) -> list[str]:
+    """The DLLs a Windows program names, at load and delayed."""
+    data = binary.read_bytes()
+    header = int.from_bytes(data[0x3C:0x40], "little")
+    if data[:2] != b"MZ" or data[header:header + 4] != b"PE\0\0":
+        raise SystemExit(f"{binary} is not a Windows program")
+    count = int.from_bytes(data[header + 6:header + 8], "little")
+    optional = header + 24
+    magic = int.from_bytes(data[optional:optional + 2], "little")
+    if magic not in (0x10B, 0x20B):
+        raise SystemExit(f"{binary} has an optional header of kind {magic:#x}")
+    # The data directories follow the fixed fields: 96 bytes of them in a
+    # 32-bit program, 112 in a 64-bit one.
+    directories = optional + (112 if magic == 0x20B else 96)
+    listed = int.from_bytes(data[directories - 4:directories], "little")
+    table = optional + int.from_bytes(data[header + 20:header + 22], "little")
+    sections = []
+    for index in range(count):
+        at = table + 40 * index
+        size, address, raw_size, raw = (
+            int.from_bytes(data[at + field:at + field + 4], "little") for field in (8, 12, 16, 20)
+        )
+        sections.append((address, max(size, raw_size), raw, raw_size))
+
+    def place(rva: int) -> int | None:
+        for address, size, raw, raw_size in sections:
+            if address <= rva < address + size and rva - address < raw_size:
+                return raw + rva - address
+        return None
+
+    def text(rva: int) -> str | None:
+        at = place(rva)
+        if at is None:
+            return None
+        end = data.find(b"\0", at)
+        return data[at:end].decode("ascii", "replace") if end > at else None
+
+    names = []
+    # The import table (directory 1) is rows of 20 bytes with the name at
+    # 12; the delayed one (directory 13) rows of 32 with the name at 4.
+    # Each ends at a row of zeros.
+    for directory, row, name_at in ((1, 20, 12), (13, 32, 4)):
+        if directory >= listed:
+            continue
+        entry = directories + 8 * directory
+        at = place(int.from_bytes(data[entry:entry + 4], "little"))
+        while at is not None and at + row <= len(data) and any(data[at:at + row]):
+            name = text(int.from_bytes(data[at + name_at:at + name_at + 4], "little"))
+            if name is None:
+                raise SystemExit(f"{binary} has an import table that cannot be read")
+            names.append(name)
+            at += row
+    return names
+
+
+# The Visual C++ runtime: DLLs that come with Visual Studio or its
+# redistributable, not with Windows.
+RUNTIME = ("vcruntime", "msvcp", "vcomp", "concrt")
+
+
+def needs_runtime(binary: Path) -> list[str]:
+    """The Visual C++ runtime DLLs `binary` cannot start without."""
+    return [name for name in imports(binary) if name.lower().startswith(RUNTIME)]
+
+
 def sign(path: Path) -> None:
     cert = os.environ.get("SIGNTOOL_CERT")
     if not cert:
@@ -72,6 +144,13 @@ def main() -> None:
     if not binary.is_file():
         raise SystemExit(f"{binary} is not a file; build it first")
     built_for = arch(binary)
+    missing = needs_runtime(binary)
+    if missing:
+        raise SystemExit(
+            f"{binary.name} needs {', '.join(missing)}, which a clean Windows does not have and "
+            "this installer does not carry: build it with the C runtime inside "
+            "(-C target-feature=+crt-static, as .cargo/config.toml and scripts/pgo.py set)"
+        )
     named = [name for name in MACHINES.values() if name in output.name]
     if named and named != [built_for]:
         raise SystemExit(f"{output.name} names {named[0]}, but {binary.name} is built for {built_for}")

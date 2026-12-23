@@ -151,6 +151,9 @@ menu-multicam = Crear clip multicámara
 # en: 369e738e
 menu-save-preset = Guardar preajuste
 
+# en: bc9667d8
+menu-delete-preset = Eliminar preajuste
+
 # en: bd8cbbe2
 menu-export-clips = Exportar clips seleccionados
 

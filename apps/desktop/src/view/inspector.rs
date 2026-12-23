@@ -17,6 +17,7 @@ use crate::shell::{
     Inspection, KeyedSetting, LetterCase, Panel, SILENT_DB, Shell, ShellError, TextLook, volume_db,
 };
 use crate::{icons, tokens, ui};
+use cutlass_i18n::t;
 use cutlass_model::{AnimType, Micros};
 
 use super::ViewState;
@@ -2235,7 +2236,7 @@ fn grade_presets(shell: &mut Shell, ui: &mut Ui) {
                 picked = Some(index);
             }
             response.context_menu(|ui| {
-                if ui.button("Delete").clicked() {
+                if ui.button(t!("action-delete")).clicked() {
                     forget = Some(index);
                     ui.close();
                 }
@@ -3394,7 +3395,7 @@ fn preset_styles(shell: &mut Shell, ui: &mut Ui) {
                 picked = Some(Pick::Saved(index));
             }
             response.context_menu(|ui| {
-                if ui.button("Delete preset").clicked() {
+                if ui.button(t!("menu-delete-preset")).clicked() {
                     picked = Some(Pick::Delete(index));
                     ui.close();
                 }

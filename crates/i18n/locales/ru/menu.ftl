@@ -151,6 +151,9 @@ menu-multicam = Создать многокамерный клип
 # en: 369e738e
 menu-save-preset = Сохранить пресет
 
+# en: bc9667d8
+menu-delete-preset = Удалить пресет
+
 # en: bd8cbbe2
 menu-export-clips = Экспортировать выбранные клипы
 

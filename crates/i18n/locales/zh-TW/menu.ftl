@@ -151,6 +151,9 @@ menu-multicam = 建立多機位片段
 # en: 369e738e
 menu-save-preset = 儲存預設組
 
+# en: bc9667d8
+menu-delete-preset = 刪除預設組
+
 # en: bd8cbbe2
 menu-export-clips = 輸出所選片段
 

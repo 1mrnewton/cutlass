@@ -151,6 +151,9 @@ menu-multicam = إنشاء مقطع متعدد الكاميرات
 # en: 369e738e
 menu-save-preset = حفظ إعداد مسبق
 
+# en: bc9667d8
+menu-delete-preset = حذف الإعداد المسبق
+
 # en: bd8cbbe2
 menu-export-clips = تصدير المقاطع المحددة
 

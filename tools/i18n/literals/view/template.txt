@@ -20,7 +20,6 @@ Down
 Draw it ahead so the preview plays it smoothly
 Editable in template
 Every clip is replaced.
-Export…
 Fill
 Fill together
 First frame

@@ -151,6 +151,9 @@ menu-multicam = マルチカメラクリップを作成
 # en: 369e738e
 menu-save-preset = プリセットを保存
 
+# en: bc9667d8
+menu-delete-preset = プリセットを削除
+
 # en: bd8cbbe2
 menu-export-clips = 選択したクリップを書き出す
 

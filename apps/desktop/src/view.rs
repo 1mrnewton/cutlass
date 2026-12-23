@@ -25997,6 +25997,124 @@ mod tests {
         assert!(over.is_empty(), "{over:#?}");
     }
 
+    /// The rows of the menus that a saved colour, a saved title style and a
+    /// template open are in the window's language like every other menu.
+    #[test]
+    fn the_menus_of_saved_presets_and_templates_follow_the_language() {
+        /// What a right click where `place` says brings to the window.
+        fn opened(
+            shell: &mut Shell,
+            view: &mut ViewState,
+            place: impl Fn(&egui::FullOutput) -> Option<Pos2>,
+        ) -> Vec<String> {
+            let ctx = egui::Context::default();
+            let mut frame = |events: Vec<egui::Event>| {
+                let size = Vec2::new(1600.0, 2400.0);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| show(shell, ui, view, None));
+                output.textures_delta.clear();
+                output
+            };
+            for _ in 0..3 {
+                let _ = frame(Vec::new());
+            }
+            let before = frame(Vec::new());
+            let pos = place(&before).expect("something to click");
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = frame(vec![egui::Event::PointerMoved(pos)]);
+            let _ = frame(vec![press(true)]);
+            let _ = frame(vec![press(false)]);
+            let _ = frame(Vec::new());
+            let mut after = galleys(&frame(Vec::new()));
+            let before = galleys(&before);
+            after.retain(|line| !before.contains(line));
+            after
+        }
+        /// The last tile of a title's styles, which is the saved one.
+        fn last_tile(output: &egui::FullOutput) -> Option<Pos2> {
+            let tiles = output.shapes.iter().filter_map(|clipped| {
+                let egui::Shape::Rect(tile) = &clipped.shape else {
+                    return None;
+                };
+                let is_tile = tile.rect.size() == Vec2::splat(36.0) && tile.fill == tokens::RAISED;
+                is_tile.then(|| tile.rect.center())
+            });
+            tiles.last()
+        }
+        let temp = std::env::temp_dir().join(format!("cutlass-menu-words-{}", std::process::id()));
+        let page = |tab, page| {
+            let mut view = ViewState::new();
+            view.inspector.focus(inspector::Focus {
+                tab,
+                page,
+                section: None,
+            });
+            view
+        };
+
+        let mut shell = text_inspector_shell(&temp);
+        shell.keep_presets_file(temp.join("looks.json"));
+        shell.select(Some(SegmentId::new("words")));
+        shell.save_text_preset().unwrap();
+        let mut view = page(0, 0);
+        let style = cutlass_i18n::within(cutlass_i18n::Language::from_tag("de").unwrap(), || {
+            opened(&mut shell, &mut view, last_tile)
+        });
+        assert!(
+            style.iter().any(|line| line == "Preset löschen"),
+            "{style:?}"
+        );
+
+        let mut draft = cutlass_model::Draft::empty("draft");
+        let movie = cutlass_model::MaterialVideo::new("movie");
+        draft.materials.videos.push(movie);
+        let time = cutlass_model::TimeRange::new(0, 2_000_000);
+        let mut clip = cutlass_model::Segment::new("a", "movie", time);
+        let takes = cutlass_model::SlotTakes::Either;
+        clip.template_mark = Some(cutlass_model::TemplateMark::slot(takes));
+        draft.tracks[0].segments.push(clip);
+        let project = temp.join("Projects").join("Trip");
+        cutlass_store::Folder::new(draft).save(&project).unwrap();
+        shell.open_folder(&project).unwrap();
+        shell.keep_grades_file(temp.join("colour.json"));
+        shell.select(Some(SegmentId::new("a")));
+        shell
+            .set_adjust(cutlass_effects::AdjustKey::Contrast, 0.5)
+            .unwrap();
+        shell.save_grade_preset().unwrap();
+        let mut view = page(4, 0);
+        let colour = cutlass_i18n::within(cutlass_i18n::Language::from_tag("de").unwrap(), || {
+            opened(&mut shell, &mut view, |output| {
+                Some(text_pos(output, "Preset 1")? + Vec2::new(4.0, 6.0))
+            })
+        });
+        assert!(colour.iter().any(|line| line == "Löschen"), "{colour:?}");
+
+        shell
+            .save_as_template(&temp.join("Templates"), "Beach", "")
+            .unwrap();
+        shell.close_project().unwrap();
+        let mut view = ViewState::new();
+        view.projects_root = Some(temp.join("Projects"));
+        view.template.tab = template::HomeTab::Templates;
+        let card = cutlass_i18n::within(cutlass_i18n::Language::from_tag("de").unwrap(), || {
+            opened(&mut shell, &mut view, |output| {
+                Some(text_pos(output, "Beach")? - Vec2::new(0.0, 30.0))
+            })
+        });
+        assert!(card.iter().any(|line| line == "Exportieren…"), "{card:?}");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     /// The text and caption inspector painted by the real renderer: the
     /// Basic page plain and styled, the caption's tabs, its Templates and its
     /// Bubble page.

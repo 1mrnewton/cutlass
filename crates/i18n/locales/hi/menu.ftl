@@ -151,6 +151,9 @@ menu-multicam = मल्टी-कैमरा क्लिप बनाएँ
 # en: 369e738e
 menu-save-preset = प्रीसेट सहेजें
 
+# en: bc9667d8
+menu-delete-preset = प्रीसेट मिटाएँ
+
 # en: bd8cbbe2
 menu-export-clips = चुनी हुई क्लिप एक्सपोर्ट करें
 

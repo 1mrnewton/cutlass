@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Ui, Vec2};
 
+use cutlass_i18n::t;
 use cutlass_model::{SlotFit, SlotTakes, TemplateMark};
 use cutlass_store::ListedTemplate;
 
@@ -374,7 +375,7 @@ pub(super) fn templates_page(
                 chosen = Some(template.path.clone());
             }
             card.context_menu(|ui| {
-                if ui.button("Export…").clicked() {
+                if ui.button(t!("menu-export")).clicked() {
                     asks = Some(FileAsk::Export {
                         template: template.path.clone(),
                         name: template.name.clone(),

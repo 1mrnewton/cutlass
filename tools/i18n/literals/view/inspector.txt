@@ -109,8 +109,6 @@ Curve
 Curves
 Curves
 Delay
-Delete
-Delete preset
 Delete this caption
 Distance
 Drift

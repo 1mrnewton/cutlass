@@ -151,6 +151,9 @@ menu-multicam = 新建多机位片段
 # en: 369e738e
 menu-save-preset = 保存预设
 
+# en: bc9667d8
+menu-delete-preset = 删除预设
+
 # en: bd8cbbe2
 menu-export-clips = 导出所选片段
 

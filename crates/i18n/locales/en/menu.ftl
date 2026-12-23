@@ -29,7 +29,7 @@ menu-save-as-template = Save as template…
 menu-import = Import…
 # File menu. Brings in a file of captions, such as .srt.
 menu-import-captions = Import captions…
-# File menu. Writes the finished video to a file.
+# File menu. Writes the finished video to a file. Also a template's right-click menu, where it writes the template to a file.
 menu-export = Export…
 # File menu, and the app's own menu on a Mac. Opens the settings window.
 menu-settings = Settings…
@@ -114,6 +114,8 @@ menu-preprocess-compound = Pre-process compound clip (subproject)
 menu-multicam = Create multi-camera clip
 # Keeps the clip's look, to give it to other clips later.
 menu-save-preset = Save preset
+# Right-click menu of a title style the user saved. Deletes the style, not the title.
+menu-delete-preset = Delete preset
 # Writes only the picked clips to a file. Also in the library's menus.
 menu-export-clips = Export selected clips
 # Hides the clip and silences it without deleting it.

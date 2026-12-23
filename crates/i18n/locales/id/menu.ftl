@@ -151,6 +151,9 @@ menu-multicam = Buat klip multikamera
 # en: 369e738e
 menu-save-preset = Simpan preset
 
+# en: bc9667d8
+menu-delete-preset = Hapus preset
+
 # en: bd8cbbe2
 menu-export-clips = Ekspor klip yang dipilih
 

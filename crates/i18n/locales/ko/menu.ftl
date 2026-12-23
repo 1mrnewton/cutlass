@@ -151,6 +151,9 @@ menu-multicam = 멀티캠 클립 만들기
 # en: 369e738e
 menu-save-preset = 프리셋 저장
 
+# en: bc9667d8
+menu-delete-preset = 프리셋 삭제
+
 # en: bd8cbbe2
 menu-export-clips = 선택한 클립 내보내기
 

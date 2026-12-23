@@ -916,23 +916,17 @@ nonisolated public func FfiConverterTypeAiProgress_lower(_ value: AiProgress) ->
 
 
 /**
- * One drag's snapping, taken when the drag starts. Asking it does not wait
- * on the editor, so a phone asks on every finger move, or gives it to its
- * [`StripTouch`](crate::strip_touch::StripTouch).
+ * One drag's snapping, taken when the drag starts, for
+ * [`StripTouch`](crate::strip_touch::StripTouch) to ask on every finger move
+ * without waiting on the editor.
  */
 nonisolated public protocol DragSnapProtocol: AnyObject, Sendable {
     
-    /**
-     * Where the clip starts, or the edge sits, with the finger at
-     * `time_us` and the playhead at `playhead_us`.
-     */
-    func at(timeUs: Int64, playheadUs: Int64)  -> SnapLook
-    
 }
 /**
- * One drag's snapping, taken when the drag starts. Asking it does not wait
- * on the editor, so a phone asks on every finger move, or gives it to its
- * [`StripTouch`](crate::strip_touch::StripTouch).
+ * One drag's snapping, taken when the drag starts, for
+ * [`StripTouch`](crate::strip_touch::StripTouch) to ask on every finger move
+ * without waiting on the editor.
  */
 nonisolated open class DragSnap: DragSnapProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -986,21 +980,6 @@ nonisolated open class DragSnap: DragSnapProtocol, @unchecked Sendable {
 
     
 
-    
-    /**
-     * Where the clip starts, or the edge sits, with the finger at
-     * `time_us` and the playhead at `playhead_us`.
-     */
-nonisolated open func at(timeUs: Int64, playheadUs: Int64) -> SnapLook  {
-    return try!  FfiConverterTypeSnapLook_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(
-            self.uniffiCloneHandle(),
-        FfiConverterInt64.lower(timeUs),
-        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
-    )
-})
-}
     
 
     
@@ -15045,75 +15024,6 @@ nonisolated public func FfiConverterTypeSlipLook_lower(_ value: SlipLook) -> Rus
 
 
 /**
- * Where a dragged clip or edge sits, and the snap line it is pulled to.
- */
-nonisolated public struct SnapLook: Equatable, Hashable {
-    /**
-     * A moved clip's start, or a trimmed edge's time.
-     */
-    public var timeUs: Int64
-    /**
-     * Where to draw the snap line; `None` when nothing is near.
-     */
-    public var lineUs: Int64?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(
-        /**
-         * A moved clip's start, or a trimmed edge's time.
-         */timeUs: Int64, 
-        /**
-         * Where to draw the snap line; `None` when nothing is near.
-         */lineUs: Int64?) {
-        self.timeUs = timeUs
-        self.lineUs = lineUs
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-nonisolated extension SnapLook: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public struct FfiConverterTypeSnapLook: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SnapLook {
-        return
-            try SnapLook(
-                timeUs: FfiConverterInt64.read(from: &buf), 
-                lineUs: FfiConverterOptionInt64.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: SnapLook, into buf: inout [UInt8]) {
-        FfiConverterInt64.write(value.timeUs, into: &buf)
-        FfiConverterOptionInt64.write(value.lineUs, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeSnapLook_lift(_ buf: RustBuffer) throws -> SnapLook {
-    return try FfiConverterTypeSnapLook.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeSnapLook_lower(_ value: SnapLook) -> RustBuffer {
-    return FfiConverterTypeSnapLook.lower(value)
-}
-
-
-/**
  * What the phone redraws after an edit, read in one trip; see
  * [`Editor::snapshot`].
  */
@@ -27415,9 +27325,6 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_tap() != 34435) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at() != 798) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() != 50612) {

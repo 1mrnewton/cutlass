@@ -1639,8 +1639,6 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_librarypick_tap(
     ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at(
-    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_striptouch_begin(
@@ -2342,8 +2340,6 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_free_dragsnap(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
-    external fun uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(`ptr`: Long,`timeUs`: Long,`playheadUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_clone_jobprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_free_jobprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -4036,9 +4032,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_librarypick_tap() and 0xFFFF) != 34435) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at() and 0xFFFF) != 798) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() and 0xFFFF) != 50612) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -5031,25 +5024,19 @@ public object FfiConverterTypeAiProgress: FfiConverter<AiProgress, Long> {
 
 
 /**
- * One drag's snapping, taken when the drag starts. Asking it does not wait
- * on the editor, so a phone asks on every finger move, or gives it to its
- * [`StripTouch`](crate::strip_touch::StripTouch).
+ * One drag's snapping, taken when the drag starts, for
+ * [`StripTouch`](crate::strip_touch::StripTouch) to ask on every finger move
+ * without waiting on the editor.
  */
 public interface DragSnapInterface {
-    
-    /**
-     * Where the clip starts, or the edge sits, with the finger at
-     * `time_us` and the playhead at `playhead_us`.
-     */
-    fun `at`(`timeUs`: kotlin.Long, `playheadUs`: kotlin.Long): SnapLook
     
     companion object
 }
 
 /**
- * One drag's snapping, taken when the drag starts. Asking it does not wait
- * on the editor, so a phone asks on every finger move, or gives it to its
- * [`StripTouch`](crate::strip_touch::StripTouch).
+ * One drag's snapping, taken when the drag starts, for
+ * [`StripTouch`](crate::strip_touch::StripTouch) to ask on every finger move
+ * without waiting on the editor.
  */
 open class DragSnap: Disposable, AutoCloseable, DragSnapInterface
 {
@@ -5151,25 +5138,6 @@ open class DragSnap: Disposable, AutoCloseable, DragSnapInterface
             UniffiLib.uniffi_cutlass_ffi_bindings_fn_clone_dragsnap(handle, status)
         }
     }
-
-    
-    /**
-     * Where the clip starts, or the edge sits, with the finger at
-     * `time_us` and the playhead at `playhead_us`.
-     */override fun `at`(`timeUs`: kotlin.Long, `playheadUs`: kotlin.Long): SnapLook {
-            return FfiConverterTypeSnapLook.lift(
-    callWithHandle {
-    uniffiRustCall() { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(
-        it,
-        
-        FfiConverterLong.lower(`timeUs`),
-        FfiConverterLong.lower(`playheadUs`),_status)
-}
-    }
-    )
-    }
-    
 
     
 
@@ -20145,53 +20113,6 @@ public object FfiConverterTypeSlipLook: FfiConverterRustBuffer<SlipLook> {
             FfiConverterLong.write(value.`lengthUs`, buf)
             FfiConverterLong.write(value.`mediaUs`, buf)
             FfiConverterSequenceTypeTile.write(value.`tiles`, buf)
-    }
-}
-
-
-
-/**
- * Where a dragged clip or edge sits, and the snap line it is pulled to.
- */
-data class SnapLook (
-    /**
-     * A moved clip's start, or a trimmed edge's time.
-     */
-    var `timeUs`: kotlin.Long
-    , 
-    /**
-     * Where to draw the snap line; `None` when nothing is near.
-     */
-    var `lineUs`: kotlin.Long?
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeSnapLook: FfiConverterRustBuffer<SnapLook> {
-    override fun read(buf: ByteBuffer): SnapLook {
-        return SnapLook(
-            FfiConverterLong.read(buf),
-            FfiConverterOptionalLong.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: SnapLook) = (
-            FfiConverterLong.allocationSize(value.`timeUs`) +
-            FfiConverterOptionalLong.allocationSize(value.`lineUs`)
-    )
-
-    override fun write(value: SnapLook, buf: ByteBuffer) {
-            FfiConverterLong.write(value.`timeUs`, buf)
-            FfiConverterOptionalLong.write(value.`lineUs`, buf)
     }
 }
 

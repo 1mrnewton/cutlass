@@ -1890,11 +1890,6 @@ uint64_t uniffi_cutlass_ffi_bindings_fn_clone_dragsnap(uint64_t handle, RustCall
 void uniffi_cutlass_ffi_bindings_fn_free_dragsnap(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_DRAGSNAP_AT
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_DRAGSNAP_AT
-RustBuffer uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(uint64_t ptr, int64_t time_us, int64_t playhead_us, RustCallStatus *_Nonnull out_status
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_CLONE_JOBPROGRESS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_CLONE_JOBPROGRESS
 uint64_t uniffi_cutlass_ffi_bindings_fn_clone_jobprogress(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -5511,12 +5506,6 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_librarypick_set_part(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_LIBRARYPICK_TAP
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_LIBRARYPICK_TAP
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_librarypick_tap(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_DRAGSNAP_AT
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_DRAGSNAP_AT
-uint16_t uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at(void
     
 );
 #endif

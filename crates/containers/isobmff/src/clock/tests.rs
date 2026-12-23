@@ -194,9 +194,10 @@ fn an_edit_list_moves_the_timecode_with_the_picture() {
 
 #[test]
 fn a_timecode_that_cannot_be_right_is_absent_and_the_file_still_opens() {
+    type Spoil = fn(&mut Movie);
     let good = ntsc(1_800, false);
     assert!(good.ticks().is_some());
-    let broken: [(&str, fn(&mut Movie)); 11] = [
+    let broken: [(&str, Spoil); 11] = [
         ("negative", |movie| movie.samples[0].0 = -1),
         ("a day and more", |movie| movie.samples[0].0 = 86_400 * 30),
         ("the largest", |movie| movie.samples[0].0 = i32::MAX),

@@ -947,6 +947,61 @@ fn a_transition_stops_a_rolled_cut_where_it_still_fits() {
 mod real_edit;
 
 #[test]
+fn an_angle_that_was_not_filming_all_through_the_cut_says_so() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    // The clip starts at 1 s or where the first camera did, and runs 24 s;
+    // the second camera filmed from 6.2 to 14.2 s of it.
+    let (left, right) = cut_at(&mut desktop, 10);
+    let filmed = angle(&desktop, 1);
+    assert!((filmed.ends.0 - 14_200_000).abs() <= 10_000, "{filmed:?}");
+    desktop.select(Some(right.clone()));
+    let last = 24.0 - 14.2;
+    let missing = angle(&desktop, 1).missing.unwrap();
+    assert_eq!(missing.when(), format!("for the last {last:.1} s"));
+    assert_eq!(missing.short(), format!("for {last:.1} s"));
+    assert!(angle(&desktop, 0).missing.is_none(), "it filmed all of it");
+
+    // Said when it is picked.
+    desktop.select(Some(left.clone()));
+    desktop.set_notice("");
+    desktop.set_angle("angle-2").unwrap();
+    assert_eq!(
+        desktop.notice(),
+        "Camera 2 has no picture for the first 6.2 s of this cut"
+    );
+    // One that has it all through says nothing.
+    desktop.set_notice("");
+    desktop.set_angle("angle-1").unwrap();
+    assert_eq!(desktop.notice(), "");
+
+    // Played backwards, the end comes first.
+    desktop
+        .apply(Request::SetReverse {
+            segment_id: right.clone(),
+            reverse: true,
+            path: String::new(),
+        })
+        .unwrap();
+    desktop.select(Some(right.clone()));
+    let missing = angle(&desktop, 1).missing.unwrap();
+    assert_eq!(missing.when(), format!("for the first {last:.1} s"));
+
+    // Cut where it had stopped, there is none of it.
+    desktop.undo().unwrap();
+    desktop
+        .apply(Request::Trim {
+            segment_id: right.clone(),
+            edge: TrimEdge::Start,
+            time: Micros(20 * SECOND),
+        })
+        .unwrap();
+    desktop.select(Some(right));
+    let missing = angle(&desktop, 1).missing.unwrap();
+    assert_eq!(missing, super::Missing::Whole);
+}
+
+#[test]
 fn a_caption_goes_with_the_camera_it_was_heard_from() {
     let temp = Temp::new();
     cameras(&temp.path);

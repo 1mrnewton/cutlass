@@ -51,6 +51,8 @@ pub struct AngleView {
     pub guess: bool,
     /// How long after the clip's first moment it starts.
     pub starts: Micros,
+    /// How long after the clip's first moment the last of it ends.
+    pub ends: Micros,
     /// What the picked cut plays while the angle was not recording. `None`
     /// when it was all through.
     pub missing: Option<Missing>,
@@ -158,6 +160,21 @@ impl Missing {
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
         format!("for {}", list(&parts))
     }
+
+    /// The same in a few words, for a list of angles: "for 3.5 s", or
+    /// "here".
+    #[must_use]
+    pub fn short(&self) -> String {
+        match self {
+            Self::Whole => "here".to_owned(),
+            Self::Part => "for part".to_owned(),
+            Self::Times {
+                first,
+                last,
+                between,
+            } => format!("for {}", seconds(Micros(first.0 + last.0 + between.0))),
+        }
+    }
 }
 
 impl MulticamView {
@@ -254,6 +271,11 @@ fn angle_view(
         how,
         guess,
         starts: first.map_or(Micros(0), |clip| clip.target.start),
+        ends: clips
+            .iter()
+            .map(|clip| clip.target.end())
+            .max()
+            .unwrap_or_default(),
         missing: Missing::of(draft, cut, &angle.id),
     }
 }
@@ -712,7 +734,18 @@ impl Shell {
         self.apply(Request::SetAngle {
             segment_id: view.segment_id,
             angle: angle.to_owned(),
-        })
+        })?;
+        let shown = view.angles.iter().find(|known| known.id == angle);
+        if let Some(shown) = shown
+            && let Some(missing) = &shown.missing
+        {
+            self.set_notice(format!(
+                "{} has no picture {} of this cut",
+                shown.name,
+                missing.when()
+            ));
+        }
+        Ok(())
     }
 
     /// Name an angle of the picked multi-camera clip, in all of its cuts.

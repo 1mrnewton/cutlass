@@ -27,10 +27,12 @@ pub(super) fn menu_rows(view: Option<&MulticamView>) -> Vec<(String, String)> {
     view.pictures()
         .enumerate()
         .map(|(place, angle)| {
-            let label = if angle.id == view.shown {
-                format!("{} (showing)", angle.name)
-            } else {
-                angle.name.clone()
+            let label = match (angle.id == view.shown, &angle.missing) {
+                (true, _) => format!("{} (showing)", angle.name),
+                (false, Some(missing)) => {
+                    format!("{} (no picture {})", angle.name, missing.short())
+                }
+                (false, None) => angle.name.clone(),
             };
             (format!("{ANGLE_ROW}{place}"), label)
         })
@@ -77,12 +79,14 @@ fn missing_line(ui: &mut Ui, text: &str) {
 }
 
 /// A dropdown of `angles` with `current` in it; the id of another one
-/// picked.
+/// picked. `lacks` is what an angle has none of while it was not recording,
+/// said beside its name when this cut plays such a moment.
 fn angle_box(
     ui: &mut Ui,
     salt: &str,
     angles: &[&AngleView],
     current: Option<&str>,
+    lacks: Option<&str>,
 ) -> Option<String> {
     let named = angles
         .iter()
@@ -97,11 +101,13 @@ fn angle_box(
         .show_ui(ui, |ui| {
             for angle in angles {
                 let on = Some(angle.id.as_str()) == current;
-                if ui
-                    .add(ui::Choice::new(on, angle.name.as_str()).wide())
-                    .clicked()
-                    && !on
-                {
+                let name = match (lacks, &angle.missing) {
+                    (Some(lacks), Some(missing)) => {
+                        format!("{} (no {lacks} {})", angle.name, missing.short())
+                    }
+                    _ => angle.name.clone(),
+                };
+                if ui.add(ui::Choice::new(on, name.as_str()).wide()).clicked() && !on {
                     picked = Some(angle.id.clone());
                 }
             }
@@ -143,10 +149,20 @@ pub(super) fn angles_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
     let pictures: Vec<&AngleView> = view.pictures().collect();
     let mut picked = None;
     label_row(ui, "This cut shows", |ui| {
-        picked = angle_box(ui, "angle-shown", &pictures, Some(&view.shown));
+        picked = angle_box(
+            ui,
+            "angle-shown",
+            &pictures,
+            Some(&view.shown),
+            Some("picture"),
+        );
     });
     if let Some(angle) = picked {
         send(shell, |shell| shell.set_angle(&angle));
+    }
+    let shown = pictures.iter().find(|angle| angle.id == view.shown);
+    if let Some(missing) = shown.and_then(|angle| angle.missing.as_ref()) {
+        missing_line(ui, &format!("No picture {} of this cut", missing.when()));
     }
     sound(shell, ui, &view);
     heading(ui, "Angles, in every cut of this clip");
@@ -213,7 +229,13 @@ fn sound(shell: &mut Shell, ui: &mut Ui, view: &MulticamView) {
     }
     let mut picked = None;
     label_row(ui, "Hear", |ui| {
-        picked = angle_box(ui, "angle-heard", &sounding, view.sound.as_deref());
+        picked = angle_box(
+            ui,
+            "angle-heard",
+            &sounding,
+            view.sound.as_deref(),
+            Some("sound"),
+        );
     });
     if let Some(angle) = picked {
         send(shell, |shell| shell.set_multicam_sound(Some(&angle), false));
@@ -262,9 +284,11 @@ fn angle_row(
         angle.name.clone_into(typed);
     }
     let mut file = angle.file.clone();
-    if angle.starts.0 > 0 {
-        file.push_str(&format!(", from {}", shell.timecode_at(angle.starts)));
-    }
+    file.push_str(&format!(
+        ", {} to {}",
+        shell.timecode_at(angle.starts),
+        shell.timecode_at(angle.ends)
+    ));
     ui.add(
         egui::Label::new(RichText::new(&file).size(11.0).color(tokens::MUTED))
             .truncate()
@@ -338,7 +362,7 @@ fn slide(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, view: &Mult
     let every: Vec<&AngleView> = view.angles.iter().collect();
     let mut picked = None;
     label_row(ui, "Angle", |ui| {
-        picked = angle_box(ui, "angle-slid", &every, Some(&angle.id));
+        picked = angle_box(ui, "angle-slid", &every, Some(&angle.id), None);
     });
     if let Some(next) = picked.and_then(|id| view.angles.iter().position(|angle| angle.id == id)) {
         state.chips.insert(PICKED, next);
@@ -520,7 +544,8 @@ mod tests {
         keep(&mut harness, "multicam-menu");
         assert!(text_pos(harness.output(), "Camera 1 (showing)").is_some());
         // A recorder has no picture to show.
-        row(&mut harness, "Camera 2");
+        // The second camera ran for 8 of the clip's 24 seconds.
+        row(&mut harness, "Camera 2 (no picture for 16.0 s)");
         assert_eq!(angles(&harness).shown, "angle-2");
         let shell = &mut harness.state_mut().0;
         shell.undo().unwrap();
@@ -553,8 +578,11 @@ mod tests {
         let mut harness = window(desktop, Vec2::new(1280.0, 1200.0));
         keep(&mut harness, "multicam-panel");
         assert_eq!(angles(&harness).shown, "angle-2");
-        // The cut runs on after the recorder stopped.
-        for line in ["Silent for the last 2.0 s of this cut"] {
+        // The cut runs on after the second camera and the recorder stopped.
+        for line in [
+            "No picture for the last 9.8 s of this cut",
+            "Silent for the last 2.0 s of this cut",
+        ] {
             assert!(text_pos(harness.output(), line).is_some(), "{line}");
         }
 

@@ -16,7 +16,7 @@
 mod file;
 mod shortcuts;
 
-pub use file::{Loaded, SettingsError, load, save};
+pub use file::{Loaded, Opened, SettingsError, load, open, save};
 pub use shortcuts::{ACTIONS, Shortcut, action_label, default_keys, keys_label, keys_words};
 
 use serde::{Deserialize, Serialize};

@@ -3,12 +3,14 @@
 //! A load returns the generation stored in the file. A save sends that
 //! generation. A mismatch writes nothing. A successful save stores the
 //! next generation. An absent file is generation 0 and is not itself a
-//! document. A file that cannot be parsed is left as it was.
+//! document. A file that cannot be parsed is left as it was by both;
+//! [`open`] is what a program starts with, and moves such a file aside.
 
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
 
@@ -75,6 +77,71 @@ impl std::error::Error for SettingsError {}
 pub fn load(path: &Path) -> Result<Loaded, SettingsError> {
     let bytes = read_required(path)?;
     parse(&bytes, path)
+}
+
+/// Settings to run with, and what had to be done to have them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opened {
+    pub loaded: Loaded,
+    /// Where a file that could not be read was moved to.
+    pub set_aside: Option<PathBuf>,
+}
+
+/// Read the settings file for a program that starts.
+///
+/// An absent file gives the defaults at generation 0. So does one that
+/// cannot be parsed, which is first moved aside as `<name>.damaged`: left
+/// in place it would refuse every later save, and nothing the user changed
+/// would be kept. Of a file that is still a JSON object only the parts
+/// that do not read are lost. A file the disk refuses to read or to move
+/// is an error.
+pub fn open(path: &Path) -> Result<Opened, SettingsError> {
+    let nothing_yet = || Loaded {
+        generation: 0,
+        settings: Settings::default(),
+    };
+    let bytes = match read_required(path) {
+        Ok(bytes) => bytes,
+        Err(SettingsError::Missing { .. }) => {
+            return Ok(Opened {
+                loaded: nothing_yet(),
+                set_aside: None,
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    if let Ok(loaded) = parse(&bytes, path) {
+        return Ok(Opened {
+            loaded,
+            set_aside: None,
+        });
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".damaged");
+    let aside = path.with_file_name(name);
+    fs::rename(path, &aside).map_err(|error| io_error(path, error))?;
+    let mut loaded = nothing_yet();
+    loaded.settings = readable_parts(&bytes);
+    Ok(Opened {
+        loaded,
+        set_aside: Some(aside),
+    })
+}
+
+/// The settings in `bytes` with every part that does not read left at its
+/// default; all of them when `bytes` is not a JSON object.
+fn readable_parts(bytes: &[u8]) -> Settings {
+    let Ok(Value::Object(object)) = serde_json::from_slice(bytes) else {
+        return Settings::default();
+    };
+    let kept: Map<String, Value> = object
+        .into_iter()
+        .filter(|(key, value)| {
+            let alone = Map::from_iter([(key.clone(), value.clone())]);
+            key != "generation" && serde_json::from_value::<Settings>(Value::Object(alone)).is_ok()
+        })
+        .collect();
+    serde_json::from_value(Value::Object(kept)).unwrap_or_default()
 }
 
 /// Write `settings` when `expected` is the generation [`load`] returned.
@@ -160,8 +227,36 @@ fn encode(generation: u64, settings: &Settings, path: &Path) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
+/// Replace the file in one step: the bytes go to a file beside it, reach
+/// the disk, and take its name. A full disk or a crash part way leaves the
+/// settings that were there.
 fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
-    fs::write(path, bytes).map_err(|error| io_error(path, error))
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // A link is followed, so the file it names is the one replaced.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // The window and an assistant's host may save at the same moment.
+    let mut name = std::ffi::OsString::from(".");
+    name.push(target.file_name().unwrap_or_default());
+    name.push(format!(
+        ".{}-{}.saving",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temp = target.with_file_name(name);
+    let written = (|| {
+        let mut file = fs::File::create(&temp)?;
+        // Who may read the file stays as the user set it.
+        if let Ok(before) = fs::metadata(&target) {
+            file.set_permissions(before.permissions())?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, &target)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written.map_err(|error| io_error(path, error))
 }
 
 fn json_error(path: &Path, message: impl Into<String>) -> SettingsError {
@@ -186,7 +281,7 @@ mod tests {
 
     use serde_json::Value;
 
-    use super::{SettingsError, load, save};
+    use super::{SettingsError, load, open, save};
     use crate::{Panel, Settings, Shortcut};
 
     struct Temp {
@@ -321,6 +416,76 @@ mod tests {
             assert!(matches!(error, SettingsError::Json { .. }));
             assert_eq!(fs::read(&path).unwrap(), before);
         }
+    }
+
+    #[test]
+    fn a_file_that_does_not_read_is_moved_aside_and_saves_work_again() {
+        let temp = Temp::new();
+        let path = temp.path.join("settings.json");
+        let absent = open(&path).unwrap();
+        assert_eq!(absent.loaded.generation, 0);
+        assert_eq!(absent.set_aside, None);
+        assert!(!path.exists());
+        for bytes in [b"{\"generation\":7,\"step_c".as_slice(), b"", b"[]"] {
+            fs::write(&path, bytes).unwrap();
+            let opened = open(&path).unwrap();
+            assert_eq!(opened.loaded.settings, Settings::default());
+            let aside = opened.set_aside.unwrap();
+            assert_eq!(aside, temp.path.join("settings.json.damaged"));
+            assert_eq!(fs::read(&aside).unwrap(), bytes);
+            let mut settings = opened.loaded.settings;
+            settings.playback.loop_playback = true;
+            save(&path, opened.loaded.generation, &settings).unwrap();
+            let again = open(&path).unwrap();
+            assert!(again.loaded.settings.playback.loop_playback);
+            assert_eq!(again.set_aside, None);
+        }
+    }
+
+    #[test]
+    fn one_part_that_does_not_read_costs_only_itself() {
+        let temp = Temp::new();
+        let path = temp.path.join("settings.json");
+        let raw = br#"{"generation":2,"shortcuts":"split","step_cap":9,"future":1}"#;
+        fs::write(&path, raw).unwrap();
+        let opened = open(&path).unwrap();
+        assert!(opened.set_aside.is_some());
+        assert_eq!(opened.loaded.settings.step_cap, 9);
+        assert_eq!(opened.loaded.settings.rest["future"], 1);
+        assert!(opened.loaded.settings.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn a_save_never_writes_into_the_file_that_is_there() {
+        let temp = Temp::new();
+        let path = temp.path.join("settings.json");
+        save(&path, 0, &Settings::default()).unwrap();
+        // A second name for the first file: written in place it would change.
+        let first = temp.path.join("first.json");
+        fs::hard_link(&path, &first).unwrap();
+        let before = fs::read(&first).unwrap();
+        save(&path, 1, &Settings::default()).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), before);
+        assert_eq!(load(&path).unwrap().generation, 2);
+        fs::remove_file(&first).unwrap();
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_who_may_read_the_file_and_follows_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new();
+        let real = temp.path.join("real.json");
+        let path = temp.path.join("settings.json");
+        save(&real, 0, &Settings::default()).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        save(&path, 1, &Settings::default()).unwrap();
+        assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert_eq!(load(&real).unwrap().generation, 2);
+        let mode = fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

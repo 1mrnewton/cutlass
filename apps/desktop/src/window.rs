@@ -72,7 +72,8 @@ pub fn run() -> eframe::Result {
         },
         Box::new(move |creation| {
             let file = Shell::settings_path();
-            let loaded = crate::load_settings_file(&file);
+            let opened = crate::open_settings_file(&file);
+            let loaded = opened.loaded;
             let (decoders, encoders) = crate::register_codecs_with(&loaded.settings.hardware);
             let mut shell = Shell::new(decoders, encoders, loaded.settings);
             shell.keep_settings_file(file, loaded.generation);
@@ -90,6 +91,8 @@ pub fn run() -> eframe::Result {
             let named = crate::cli::named_files(std::env::args_os().skip(1));
             if let Err(error) = shell.drop_files(&named) {
                 shell.notice_error(&error);
+            } else if let Some(aside) = &opened.set_aside {
+                shell.set_notice(crate::settings_note(aside));
             }
             if let Some(state) = creation.wgpu_render_state.as_ref() {
                 shell.attach_gpu(state);

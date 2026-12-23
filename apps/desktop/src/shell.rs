@@ -1822,6 +1822,12 @@ impl Shell {
         if let Err(cutlass_settings::SettingsError::GenerationMismatch { actual, .. }) = written {
             written = cutlass_settings::save(&path, actual, &self.settings);
         }
+        // Damaged since it was read: what this window holds takes its place.
+        if let Err(cutlass_settings::SettingsError::Json { .. }) = written {
+            written = cutlass_settings::open(&path).and_then(|opened| {
+                cutlass_settings::save(&path, opened.loaded.generation, &self.settings)
+            });
+        }
         match written {
             Ok(next) => self.settings_file = Some((path, next)),
             Err(error) => cutlass_logger::warn!("settings: {error}"),
@@ -13088,6 +13094,22 @@ mod tests {
         );
         assert!(said.contains(".locked"), "{said}");
         assert!(second.draft().is_none());
+    }
+
+    #[test]
+    fn a_settings_file_damaged_while_the_window_is_open_is_written_whole_again() {
+        let temp = Temp::new();
+        let file = temp.path.join("settings.json");
+        let mut desktop = shell();
+        desktop.keep_settings_file(file.clone(), 0);
+        desktop.update_settings(|settings| settings.step_cap = 9);
+        std::fs::write(&file, b"{\"generation\":1,\"st").unwrap();
+        desktop.update_settings(|settings| settings.playback.loop_playback = true);
+        let kept = cutlass_settings::load(&file).unwrap().settings;
+        assert_eq!(kept.step_cap, 9);
+        assert!(kept.playback.loop_playback);
+        desktop.update_settings(|settings| settings.step_cap = 10);
+        assert_eq!(cutlass_settings::load(&file).unwrap().settings.step_cap, 10);
     }
 
     #[test]

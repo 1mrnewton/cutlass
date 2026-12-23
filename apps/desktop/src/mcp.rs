@@ -2901,6 +2901,29 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_settings_file_does_not_keep_the_server_from_starting() {
+        let project = Project::new("settings-damaged");
+        let settings = project.0.join("settings-home").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, br#"{"generation":7,"step_c"#).unwrap();
+        let (client, heard, host) = typed_host_with(&project.0, &settings);
+        client
+            .send(call_line(
+                1,
+                "settings_set",
+                json!({"expected_generation": 0, "changes": {"step_cap": 16}}),
+            ))
+            .unwrap();
+        let set = heard.answer(1, || {});
+        assert_eq!(set["result"]["isError"], false, "{}", said(&set));
+        let kept = cutlass_settings::load(&settings).unwrap().settings;
+        assert_eq!(kept.step_cap, 16);
+        assert!(settings.with_file_name("settings.json.damaged").is_file());
+        drop(client);
+        host.join().unwrap().unwrap();
+    }
+
+    #[test]
     #[ignore = "decodes seconds of a real movie; slow in a debug build"]
     fn with_no_window_a_track_runs_to_the_end_and_is_saved() {
         let movie = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

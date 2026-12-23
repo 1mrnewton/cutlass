@@ -431,6 +431,15 @@ impl OutputQueue {
         self.shared.stream.clear();
     }
 
+    /// Whether the device still plays: an error once its thread has ended,
+    /// as it does when the device is unplugged. Open a new queue then.
+    pub fn resume(&self) -> Result<(), QueueError> {
+        match &self.thread {
+            Some(thread) if !thread.is_finished() => Ok(()),
+            _ => Err(QueueError::NoDevice),
+        }
+    }
+
     /// A handle another thread can append through while this queue plays.
     #[must_use]
     pub fn sink(&self) -> StreamSink {
@@ -667,6 +676,33 @@ mod tests {
         assert_eq!(ticks_to_frames(0, 48_000), 0);
         assert_eq!(ticks_to_frames(-5, 48_000), 0);
         assert_eq!(ticks_to_frames(i64::MAX, 48_000), 44_272_185_776_902_923);
+    }
+
+    #[test]
+    fn a_queue_whose_device_is_gone_does_not_resume() {
+        let (hold, wait) = mpsc::channel::<()>();
+        let queue = OutputQueue {
+            shared: Arc::new(Shared {
+                stream: Stream::new(8).expect("stream"),
+            }),
+            stop: Arc::new(AtomicBool::new(false)),
+            event: Arc::new(EventHandle::create().expect("event")),
+            thread: Some(thread::spawn(move || drop(wait.recv()))),
+            timing: Timing {
+                period: 0,
+                latency: 0,
+            },
+        };
+        assert_eq!(queue.resume(), Ok(()));
+        drop(hold);
+        while queue
+            .thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            thread::yield_now();
+        }
+        assert_eq!(queue.resume(), Err(QueueError::NoDevice));
     }
 
     #[test]

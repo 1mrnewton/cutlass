@@ -252,13 +252,15 @@ impl SampleBuffer {
         None
     }
 
-    /// Start the device again. False when it would not start.
+    /// Start the device again. False when it would not start, or was
+    /// unplugged.
     fn resume(&self) -> bool {
-        #[cfg(target_vendor = "apple")]
-        if let Some(queue) = &self.live {
-            return queue.resume().is_ok();
-        }
-        #[cfg(target_os = "android")]
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "linux"
+        ))]
         if let Some(queue) = &self.live {
             return queue.resume().is_ok();
         }

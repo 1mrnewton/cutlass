@@ -324,6 +324,15 @@ impl OutputQueue {
         self.stream.clear();
     }
 
+    /// Whether the device still plays: an error once its thread has ended,
+    /// as it does when the device is unplugged. Open a new queue then.
+    pub fn resume(&self) -> Result<(), QueueError> {
+        match &self.thread {
+            Some(thread) if !thread.is_finished() => Ok(()),
+            _ => Err(QueueError::NoDevice),
+        }
+    }
+
     /// A handle another thread can append through while this queue plays.
     #[must_use]
     pub fn sink(&self) -> StreamSink {
@@ -353,6 +362,27 @@ mod tests {
             OutputQueue::open(48_000, 1),
             Err(QueueError::Format)
         ));
+    }
+
+    #[test]
+    fn a_queue_whose_device_is_gone_does_not_resume() {
+        let (hold, wait) = mpsc::channel::<()>();
+        let queue = OutputQueue {
+            stream: Arc::new(Stream::new(8).expect("stream")),
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: Some(thread::spawn(move || drop(wait.recv()))),
+            device_frames: 0,
+        };
+        assert_eq!(queue.resume(), Ok(()));
+        drop(hold);
+        while queue
+            .thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            thread::yield_now();
+        }
+        assert_eq!(queue.resume(), Err(QueueError::NoDevice));
     }
 
     #[test]

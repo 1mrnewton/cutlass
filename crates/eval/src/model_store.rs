@@ -416,6 +416,8 @@ struct State {
     kept: HashMap<PathBuf, Kept>,
     revision: u64,
     frame: u64,
+    /// The frame models were last read ahead in.
+    ahead: Option<u64>,
     /// See [`MOST`].
     most: usize,
     /// A model was asked for that is still being read, or held back.
@@ -432,6 +434,7 @@ impl Default for State {
             kept: HashMap::new(),
             revision: 0,
             frame: 0,
+            ahead: None,
             most: MOST,
             waiting: false,
             held: false,
@@ -489,9 +492,20 @@ impl Models {
     /// Starts reading the models `draft`, in the project folder `root`,
     /// draws between `from` and `until`, its compounds' too, and those that
     /// are read are shown to the gate, so that the GPU has them in time.
+    ///
+    /// The frames may be drawn from elsewhere, as while a movie stands for
+    /// this stretch, so with none drawn from here since the last call this
+    /// one counts as a frame: those read ahead longest ago go.
     pub(crate) fn preroll(&self, root: Option<&Path>, draft: &Draft, from: Micros, until: Micros) {
         if !has_model(draft) {
             return;
+        }
+        let undrawn = {
+            let state = locked(&self.state);
+            state.ahead == Some(state.frame)
+        };
+        if undrawn {
+            self.next_frame();
         }
         let range = TimeRange::new(from.0, until.0.saturating_sub(from.0).max(1));
         for clip in crate::nested::drawn_soon(draft, &range) {
@@ -504,6 +518,8 @@ impl Models {
                 }
             }
         }
+        let mut state = locked(&self.state);
+        state.ahead = Some(state.frame);
     }
 
     /// `draft`, in the project folder `root`, has changed: the models it no

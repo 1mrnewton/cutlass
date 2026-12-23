@@ -295,6 +295,47 @@ fn past_what_they_may_take_the_models_shown_longest_ago_go() {
     holds(&[1, 3]);
 }
 
+#[test]
+fn models_read_ahead_and_drawn_from_elsewhere_are_let_go_too() {
+    let folder = Folder::new();
+    let paths: Vec<PathBuf> = (0..6)
+        .map(|at| folder.file(&format!("{at}.glb"), &triangle().bytes()))
+        .collect();
+    let named: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let mut draft = using(&named);
+    for (at, path) in (0..).zip(&paths) {
+        let id = path.to_string_lossy();
+        let target = cutlass_model::TimeRange::new(at * 1_000_000, 1_000_000);
+        let mut segment = cutlass_model::Segment::new(id.as_ref(), id.as_ref(), target);
+        segment.source_range = Some(cutlass_model::TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(segment);
+    }
+    let models = Models::default();
+    models.hold_at_most(read_model(&paths[0]).unwrap().bytes() * 2);
+    // No frame is drawn from these: a render plays, or a pre-processed clip.
+    let mut most = 0;
+    for tick in 0..55 {
+        let now = tick * 100_000;
+        models.preroll(None, &draft, Micros(now), Micros(now + 500_000));
+        // What the coming half second plays is there, and never let go.
+        for time in [now, now + 499_999] {
+            if let Some(path) = paths.get((time / 1_000_000) as usize) {
+                read_model(path).unwrap();
+                assert!(
+                    models.holding().contains(path),
+                    "{tick}: {}",
+                    path.display()
+                );
+            }
+        }
+        most = most.max(models.holding().len());
+    }
+    assert!(most <= 3, "{most} models held at once");
+    for path in &paths {
+        assert_eq!(reads(path), 1 + usize::from(path == &paths[0]));
+    }
+}
+
 /// A triangle with an animation of each length, called as it says.
 fn moving(list: &[(&str, f32)]) -> Glb {
     let mut glb = triangle();

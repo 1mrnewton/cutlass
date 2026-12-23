@@ -712,6 +712,8 @@ fn polygon_edges(
     map: Affine,
 ) -> Result<Vec<Edge>, LottieError> {
     let mut edges = Vec::new();
+    let mut rows = 0_u64;
+    let height = context.height as f32;
     for polygon in polygons {
         let mapped: Vec<(f32, f32)> = polygon
             .iter()
@@ -724,10 +726,13 @@ fn polygon_edges(
             let (x1, y1) = mapped[(index + 1) % mapped.len()];
             if y0 != y1 && x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() {
                 edges.push(Edge { x0, y0, x1, y1 });
+                let top = y0.min(y1).clamp(0.0, height).floor();
+                let bottom = y0.max(y1).clamp(0.0, height).ceil();
+                rows += (bottom - top) as u64;
             }
         }
     }
-    context.budget.edges(edges.len())?;
+    context.budget.edges(edges.len(), rows)?;
     Ok(edges)
 }
 

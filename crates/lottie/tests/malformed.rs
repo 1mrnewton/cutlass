@@ -407,6 +407,40 @@ fn the_gpu_is_told_how_large_the_canvases_of_groups_are() {
 }
 
 #[test]
+fn edges_as_tall_as_the_frame_are_counted_by_their_rows() {
+    // 20 fills of a zigzag of 2,000 straight edges, each over all of a
+    // 512 high frame: few edges, and each is looked at again
+    // for every row.
+    let fills = |count: usize| {
+        let points: Vec<(i64, i64)> = (0..2_000).map(|at| (at % 30, at % 2 * 63)).collect();
+        // Handles a third of the way along: a line that is not cut up.
+        let toward = |step: usize| {
+            let handles: Vec<String> = (0..points.len())
+                .map(|at| {
+                    let (x, y) = points[at];
+                    let (to_x, to_y) = points[(at + step) % points.len()];
+                    format!("[{},{}]", (to_x - x) as f64 / 3.0, (to_y - y) as f64 / 3.0)
+                })
+                .collect();
+            handles.join(",")
+        };
+        let corners: Vec<String> = points.iter().map(|(x, y)| format!("[{x},{y}]")).collect();
+        let path = format!(
+            r#"{{"ty":"sh","ks":{{"k":{{"c":true,"v":[{}],"i":[{}],"o":[{}]}}}}}}"#,
+            corners.join(","),
+            toward(points.len() - 1),
+            toward(1)
+        );
+        let text = shape_layer(&format!("{path},{}", vec![RED; count].join(",")));
+        Animation::parse(text.as_bytes())
+            .expect("a file")
+            .scene(0.0, 512, 512)
+    };
+    assert!(fills(2).is_ok());
+    assert_eq!(fills(20), Err(LottieError::Limit("tall edges in a frame")));
+}
+
+#[test]
 fn a_composition_is_found_among_many_at_once() {
     // 4,000 layers that each name the last of 200,000 compositions.
     let mut assets: Vec<String> = (0..200_000)

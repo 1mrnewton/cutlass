@@ -54,6 +54,11 @@ pub const MAX_FRAME_CANVAS_PIXELS: u64 = 1 << 30;
 pub const MAX_FRAME_FILL_PIXELS: u64 = 1 << 31;
 /// Line edges in one frame.
 pub const MAX_FRAME_EDGES: usize = 1 << 20;
+/// Pixel rows the edges of one frame reach, each edge's counted. A row is
+/// drawn from every edge across it, so a million edges as tall as the frame
+/// are minutes of work and a million small ones a second. This is a
+/// thousand shapes as tall as a 4K frame.
+pub const MAX_FRAME_EDGE_ROWS: u64 = 1 << 22;
 
 /// What a file has used so far.
 #[derive(Debug, Default)]
@@ -100,6 +105,7 @@ pub(crate) struct Budget {
     listed: usize,
     draws: usize,
     edges: usize,
+    edge_rows: u64,
     shapes: usize,
     curves: usize,
     points: usize,
@@ -162,9 +168,15 @@ impl Budget {
         )
     }
 
-    pub(crate) fn edges(&mut self, count: usize) -> Result<(), LottieError> {
+    /// `count` edges that reach `rows` pixel rows between them.
+    pub(crate) fn edges(&mut self, count: usize, rows: u64) -> Result<(), LottieError> {
         self.edges = self.edges.saturating_add(count);
-        check(self.edges <= MAX_FRAME_EDGES, "edges in a frame")
+        check(self.edges <= MAX_FRAME_EDGES, "edges in a frame")?;
+        self.edge_rows = self.edge_rows.saturating_add(rows);
+        check(
+            self.edge_rows <= MAX_FRAME_EDGE_ROWS,
+            "tall edges in a frame",
+        )
     }
 }
 

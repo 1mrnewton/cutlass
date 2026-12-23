@@ -273,6 +273,7 @@ fn scene(material: &MaterialDraft) -> Arc<WallScene> {
         draft: wall.draft,
         root: None,
         readers: readers(),
+        files: 0,
         fonts: Arc::new(NoFonts),
     })
 }

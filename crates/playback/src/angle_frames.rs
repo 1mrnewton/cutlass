@@ -35,6 +35,9 @@ pub struct WallScene {
     pub root: Option<PathBuf>,
     /// The preview's readers, which open proxies.
     pub readers: ReaderFactory,
+    /// Another number than the scene before says its files may have changed
+    /// on disk, and to open them again.
+    pub files: u64,
     pub fonts: Arc<dyn Fonts + Send + Sync>,
 }
 
@@ -175,10 +178,9 @@ where
             let revision = open
                 .as_ref()
                 .map_or(0, |(_, session)| session.revision().wrapping_add(1));
-            if open
-                .as_ref()
-                .is_some_and(|(known, _)| known.angles != scene.angles)
-            {
+            if open.as_ref().is_some_and(|(known, _)| {
+                known.angles != scene.angles || known.files != scene.files
+            }) {
                 cache.clear();
             }
             let session = Session::open(scene.draft.clone()).starting_at(revision);

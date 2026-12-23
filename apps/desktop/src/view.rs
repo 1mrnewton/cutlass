@@ -715,50 +715,59 @@ fn dropped_files(shell: &mut Shell, ui: &Ui, templates: &std::path::Path) {
     }
 }
 
-/// The running job above the foot of the window: what it is, where it has
-/// got to, and Cancel.
+/// The jobs above the foot of the window, one strip over the next: each
+/// that failed and why, the movie the last export wrote, and the running
+/// job with where it has got to and Cancel. None hides another, so a
+/// failed import left unclosed does not cover an export that finished, and
+/// a later failure does not take an earlier one's place.
 fn job_strip(shell: &mut Shell, ui: &Ui, full: Rect) {
     const WIDTH: f32 = 340.0;
-    let Some(job) = shell.job() else {
-        if shell.failed_job().is_some() {
-            failed_strip(shell, ui, full, WIDTH);
-        } else {
-            exported_strip(shell, ui, full, WIDTH);
-        }
+    let job = shell.job();
+    if job.is_none() && shell.failed_job().is_none() && shell.exported().is_none() {
         return;
-    };
-    let top_left = Pos2::new(full.center().x - WIDTH / 2.0, full.bottom() - 72.0);
+    }
     egui::Area::new(ui.scope_id().with("job"))
         .order(egui::Order::Foreground)
-        .fixed_pos(top_left)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(Pos2::new(full.center().x, full.bottom() - 20.0))
         .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_width(WIDTH);
-                ui.horizontal(|ui| {
-                    let line = if job.stage.is_empty() {
-                        job.label.clone()
-                    } else {
-                        format!("{}: {}", job.label, job.stage)
-                    };
-                    ui.label(line);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(ui::Button::new("Cancel")).clicked() {
-                            shell.cancel_job();
-                        }
-                    });
-                });
-                let bar = egui::ProgressBar::new(job.fraction.unwrap_or(0.0));
-                ui.add(match (job.fraction, job.left) {
-                    (Some(_), Some(left)) => bar.text(format!(
-                        "{:.0}%, about {} left",
-                        job.fraction.unwrap_or(0.0) * 100.0,
-                        spoken_duration(left)
-                    )),
-                    (Some(_), None) => bar.show_percentage(),
-                    (None, _) => bar.animate(true),
-                });
+            ui.spacing_mut().item_spacing.y = 6.0;
+            failed_strips(shell, ui, WIDTH);
+            exported_strip(shell, ui, WIDTH);
+            if let Some(job) = job {
+                running_strip(shell, ui, &job, WIDTH);
+            }
+        });
+}
+
+/// The running job: what it is, where it has got to, and Cancel.
+fn running_strip(shell: &mut Shell, ui: &mut Ui, job: &crate::jobs::JobView, width: f32) {
+    egui::Frame::popup(ui.style()).show(ui, |ui| {
+        ui.set_width(width);
+        ui.horizontal(|ui| {
+            let line = if job.stage.is_empty() {
+                job.label.clone()
+            } else {
+                format!("{}: {}", job.label, job.stage)
+            };
+            ui.label(line);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(ui::Button::new("Cancel")).clicked() {
+                    shell.cancel_job();
+                }
             });
         });
+        let bar = egui::ProgressBar::new(job.fraction.unwrap_or(0.0));
+        ui.add(match (job.fraction, job.left) {
+            (Some(_), Some(left)) => bar.text(format!(
+                "{:.0}%, about {} left",
+                job.fraction.unwrap_or(0.0) * 100.0,
+                spoken_duration(left)
+            )),
+            (Some(_), None) => bar.show_percentage(),
+            (None, _) => bar.animate(true),
+        });
+    });
 }
 
 /// A wait as people say it: seconds under two minutes, then minutes.
@@ -771,35 +780,37 @@ pub(crate) fn spoken_duration(left: std::time::Duration) -> String {
     }
 }
 
-/// The last job that failed and why, until it is closed: whoever left it
-/// running reads it on coming back. It grows upward with its reason.
-fn failed_strip(shell: &mut Shell, ui: &Ui, full: Rect, width: f32) {
-    let Some((label, reason)) = shell.failed_job() else {
-        return;
-    };
-    let (title, reason) = (format!("{label} failed"), reason.to_owned());
-    egui::Area::new(ui.scope_id().with("failed"))
-        .order(egui::Order::Foreground)
-        .pivot(Align2::CENTER_BOTTOM)
-        .fixed_pos(Pos2::new(full.center().x, full.bottom() - 20.0))
-        .show(ui.ctx(), |ui| {
+/// Each job that failed and why, until it is closed: whoever left it
+/// running reads it on coming back. A strip grows with its reason.
+fn failed_strips(shell: &mut Shell, ui: &mut Ui, width: f32) {
+    let failed: Vec<(String, String)> = shell
+        .failed_jobs()
+        .map(|(label, reason)| (format!("{label} failed"), reason.to_owned()))
+        .collect();
+    let mut closed = None;
+    for (index, (title, reason)) in failed.into_iter().enumerate() {
+        ui.push_id(("failed", index), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.label(title);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(ui::Button::new("Close")).clicked() {
-                            shell.forget_failed_job();
+                            closed = Some(index);
                         }
                     });
                 });
                 ui.add(egui::Label::new(RichText::new(reason).color(tokens::MUTED)).wrap());
             });
         });
+    }
+    if let Some(index) = closed {
+        shell.forget_failed_job(index);
+    }
 }
 
 /// The movie the last export wrote, with a way to its folder.
-fn exported_strip(shell: &mut Shell, ui: &Ui, full: Rect, width: f32) {
+fn exported_strip(shell: &mut Shell, ui: &mut Ui, width: f32) {
     let Some(path) = shell.exported().map(std::path::Path::to_path_buf) else {
         return;
     };
@@ -807,32 +818,26 @@ fn exported_strip(shell: &mut Shell, ui: &Ui, full: Rect, width: f32) {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let top_left = Pos2::new(full.center().x - width / 2.0, full.bottom() - 72.0);
-    egui::Area::new(ui.scope_id().with("exported"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(top_left)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_width(width);
-                ui.horizontal(|ui| {
-                    ui.label(format!("Exported {name}"));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(ui::Button::new("Close")).clicked() {
-                            shell.forget_export();
-                        }
-                        if ui
-                            .add(ui::Button::new(crate::shell::REVEAL_LABEL))
-                            .clicked()
-                        {
-                            if let Err(error) = crate::shell::reveal(&path) {
-                                shell.notice_error(&error);
-                            }
-                            shell.forget_export();
-                        }
-                    });
-                });
+    egui::Frame::popup(ui.style()).show(ui, |ui| {
+        ui.set_width(width);
+        ui.horizontal(|ui| {
+            ui.label(format!("Exported {name}"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(ui::Button::new("Close")).clicked() {
+                    shell.forget_export();
+                }
+                if ui
+                    .add(ui::Button::new(crate::shell::REVEAL_LABEL))
+                    .clicked()
+                {
+                    if let Err(error) = crate::shell::reveal(&path) {
+                        shell.notice_error(&error);
+                    }
+                    shell.forget_export();
+                }
             });
         });
+    });
 }
 
 fn projects_root(view: &ViewState) -> std::path::PathBuf {
@@ -23921,6 +23926,79 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let image = window_image(harness);
         image.save(dir.join(format!("{name}.png"))).unwrap();
+    }
+
+    /// A failure left unclosed does not hide what came after it: an export
+    /// that finished is still offered, and each failure has its own Close.
+    #[test]
+    fn an_old_failure_does_not_hide_a_finished_export() {
+        let (mut shell, temp) = blue_project("failed-then-exported");
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        let pass = |shell: &mut Shell, view: &mut ViewState, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(shell, ui, view, None));
+            output.textures_delta.clear();
+            output
+        };
+        let fail = |shell: &mut Shell, label: &str, reason: &'static str| {
+            shell
+                .start_job(label, move |_| {
+                    Box::new(move |_: &mut Shell| Err(ShellError::Unavailable(reason.to_owned())))
+                })
+                .unwrap();
+            while shell.poll_job() {
+                std::thread::yield_now();
+            }
+        };
+        fail(&mut shell, "Import", "this file is not a movie");
+        shell.set_exported(temp.join("cut.mp4"));
+        fail(&mut shell, "Still", "the picture could not be written");
+        shell.set_notice("");
+        pass(&mut shell, &mut view, Vec::new());
+        pass(&mut shell, &mut view, Vec::new());
+        let output = pass(&mut shell, &mut view, Vec::new());
+        let text = painted_text(&output);
+        for wanted in [
+            "Import failed",
+            "this file is not a movie",
+            "Still failed",
+            "the picture could not be written",
+            "Exported cut.mp4",
+            crate::shell::REVEAL_LABEL,
+        ] {
+            assert!(text.contains(wanted), "{wanted} is not shown in: {text}");
+        }
+        // All of it is inside the window, the oldest failure on top.
+        let import = text_pos(&output, "Import failed").unwrap();
+        let still = text_pos(&output, "Still failed").unwrap();
+        let exported = text_pos(&output, "Exported cut.mp4").unwrap();
+        assert!(screen.contains(import) && import.y < still.y && still.y < exported.y);
+        assert!(exported.y < screen.bottom() - 20.0);
+        // Close on the first strip closes that failure and no other.
+        let close = Pos2::new(text_pos(&output, "Close").unwrap().x + 4.0, import.y + 4.0);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos: close,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            pass(
+                &mut shell,
+                &mut view,
+                vec![egui::Event::PointerMoved(close), press],
+            );
+        }
+        let failed: Vec<&str> = shell.failed_jobs().map(|(label, _)| label).collect();
+        assert_eq!(failed, ["Still"]);
+        assert!(shell.exported().is_some());
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     /// Export's own button is in the window without a scroll, whatever the

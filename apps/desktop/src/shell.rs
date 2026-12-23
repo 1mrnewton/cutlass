@@ -1147,7 +1147,8 @@ pub struct Shell {
     agent_export: Option<assistant::AgentExport>,
     /// Work running off the window thread, and the project it was started in.
     job: Option<RunningJob>,
-    failed_job: Option<FailedJob>,
+    /// The jobs that failed and were not closed yet, the oldest first.
+    failed_jobs: Vec<FailedJob>,
     /// The movie the last export wrote.
     exported: Option<PathBuf>,
     /// Bumped when the cover file is written or removed.
@@ -1330,7 +1331,7 @@ impl Shell {
             agent_exports: 0,
             agent_export: None,
             job: None,
-            failed_job: None,
+            failed_jobs: Vec::new(),
             exported: None,
             cover_version: 0,
             cover_strip: None,
@@ -1941,7 +1942,7 @@ impl Shell {
         self.close_media();
         self.close_proxies();
         self.waiting_imports.clear();
-        self.failed_job.take_if(|failed| !failed.anywhere);
+        self.failed_jobs.retain(|failed| failed.anywhere);
         self.lanes_cache.replace(None);
         self.cut_draft.take();
         self.bars_cache.replace(None);
@@ -2139,6 +2140,9 @@ impl Shell {
             .frame_rate()
             .unwrap_or(FrameRate::FPS_30);
         self.path = Some(path.to_path_buf());
+        // One project opened straight over another: the other's failures are not this one's.
+        self.failed_jobs
+            .retain(|failed| failed.anywhere || failed.project.as_deref() == Some(path));
         let has_pairs = draft_has_linkage(&opened.folder.draft);
         let linkage = linkage_from_biz(
             opened.folder.biz_config.as_ref(),
@@ -6792,7 +6796,8 @@ impl Shell {
         self.refuse_busy()?;
         let job = crate::jobs::Job::start(label, work)
             .map_err(|_| ShellError::Unavailable(format!("{label} could not start")))?;
-        self.failed_job.take_if(|failed| failed.label == label);
+        // Another try takes the place of the last one's failure.
+        self.failed_jobs.retain(|failed| failed.label != label);
         self.job = Some(RunningJob {
             job,
             project: self.path.clone(),
@@ -6866,6 +6871,7 @@ impl Shell {
         let elapsed = running.job.elapsed();
         let lands_here = running.anywhere || running.project == self.path;
         let (stopping, anywhere) = (running.stopping, running.anywhere);
+        let project = running.project.clone();
         self.job = None;
         // A job may have put a file where one was missing.
         self.media_paths.forget_missing();
@@ -6897,17 +6903,23 @@ impl Shell {
             // Whoever left it running may not be looking when it fails. One
             // dropped because its project closed did not fail.
             if lands_here {
-                self.failed_job = Some(FailedJob {
+                self.keep_failed(FailedJob {
                     label,
                     reason: error.to_string(),
                     anywhere,
+                    project,
                 });
             }
         }
         if stopping {
             self.waiting_imports.clear();
         } else if let Some(next) = self.waiting_imports.pop_front() {
-            if let Err(error) = self.start_import(&next) {
+            // The next file of a batch is not another try at the last one:
+            // a file that failed stays told while the rest go in.
+            let failed = std::mem::take(&mut self.failed_jobs);
+            let started = self.start_import(&next);
+            self.failed_jobs = failed;
+            if let Err(error) = started {
                 self.waiting_imports.clear();
                 self.notice_error(&error);
             }
@@ -9920,23 +9932,54 @@ impl Shell {
             .is_ok()
     }
 
-    /// The last job that failed: what it was and why, until it is closed,
-    /// a job of its name starts again, or its project closes.
-    #[must_use]
-    pub fn failed_job(&self) -> Option<(&str, &str)> {
-        self.failed_job
-            .as_ref()
+    /// The jobs that failed, the oldest first: what each was and why, until
+    /// it is closed, the user starts a job of its name again, or its
+    /// project closes or gives way to another. A later job's failure does
+    /// not take an earlier one's place, and neither hides a finished export.
+    pub fn failed_jobs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.failed_jobs
+            .iter()
             .map(|failed| (failed.label.as_str(), failed.reason.as_str()))
     }
 
-    /// The user has read why the last job failed.
-    pub fn forget_failed_job(&mut self) {
-        self.failed_job = None;
+    /// The last job that failed.
+    #[must_use]
+    pub fn failed_job(&self) -> Option<(&str, &str)> {
+        self.failed_jobs().last()
+    }
+
+    /// The user has read why the failed job at `index` of
+    /// [`Self::failed_jobs`] failed.
+    pub fn forget_failed_job(&mut self, index: usize) {
+        if index < self.failed_jobs.len() {
+            self.failed_jobs.remove(index);
+        }
+    }
+
+    /// Keep `failed` for the window to show. Past [`MOST_FAILED`] the
+    /// oldest goes, and an export's last of all: it is the one most often
+    /// left running alone.
+    fn keep_failed(&mut self, failed: FailedJob) {
+        self.failed_jobs.push(failed);
+        if self.failed_jobs.len() > MOST_FAILED {
+            let oldest = self
+                .failed_jobs
+                .iter()
+                .position(|failed| failed.label != EXPORT_JOB)
+                .unwrap_or(0);
+            self.failed_jobs.remove(oldest);
+        }
     }
 
     /// The movie the last export wrote, until the next export starts.
     pub fn exported(&self) -> Option<&Path> {
         self.exported.as_deref()
+    }
+
+    /// Offer `path` as a finished export does, for a test of the window.
+    #[cfg(test)]
+    pub(crate) fn set_exported(&mut self, path: PathBuf) {
+        self.exported = Some(path);
     }
 
     /// Save the picture at the playhead to `path` at the canvas size, as
@@ -10792,12 +10835,17 @@ pub fn reveal(path: &Path) -> Result<(), ShellError> {
         .map_err(|error| ShellError::Io(format!("the folder could not be shown: {error}")))
 }
 
+/// The most failed jobs kept on screen at once.
+const MOST_FAILED: usize = 3;
+
 /// A job that failed, kept for the window to show.
 struct FailedJob {
     label: String,
     reason: String,
     /// It was the app's own and not its project's.
     anywhere: bool,
+    /// The project it was started in.
+    project: Option<PathBuf>,
 }
 
 /// A job in flight, the project it started in, and whether it was asked
@@ -21585,7 +21633,7 @@ mod tests {
         desktop.expire_notice();
         assert_eq!(desktop.notice(), "");
         assert!(desktop.failed_job().is_some());
-        desktop.forget_failed_job();
+        desktop.forget_failed_job(0);
         assert_eq!(desktop.failed_job(), None);
         // Another try forgets the last one's failure; another job does not.
         fail(&mut desktop, "Import", false);
@@ -21616,6 +21664,83 @@ mod tests {
         desktop.cancel_job();
         land(&mut desktop);
         assert_eq!(desktop.failed_job(), None);
+    }
+
+    /// The three ways a result went missing with one place for a failure.
+    #[test]
+    fn a_failure_is_not_lost_to_a_later_job_a_batch_or_another_project() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let other = Temp::new();
+        empty_project(&other.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let fail = |desktop: &mut Shell, label: &str, app: bool| {
+            let landing = |_: &crate::jobs::Progress| -> super::Landing {
+                Box::new(|_: &mut Shell| Err(ShellError::Io("the disk is full".to_owned())))
+            };
+            if app {
+                desktop.start_app_job(label, landing).unwrap();
+            } else {
+                desktop.start_job(label, landing).unwrap();
+            }
+            land(desktop);
+        };
+        let labels = |desktop: &Shell| -> Vec<String> {
+            desktop
+                .failed_jobs()
+                .map(|(label, _)| label.to_owned())
+                .collect()
+        };
+
+        // A job that fails after an export does not take its failure away.
+        fail(&mut desktop, super::EXPORT_JOB, true);
+        fail(&mut desktop, "Remove BG", false);
+        assert_eq!(labels(&desktop), [super::EXPORT_JOB, "Remove BG"]);
+        // An export that then works is offered, and the old failure of
+        // another job stays beside it.
+        desktop
+            .start_app_job(super::EXPORT_JOB, |_| {
+                Box::new(|shell: &mut Shell| {
+                    shell.exported = Some(PathBuf::from("cut.mp4"));
+                    Ok(())
+                })
+            })
+            .unwrap();
+        land(&mut desktop);
+        assert_eq!(labels(&desktop), ["Remove BG"]);
+        assert!(desktop.exported().is_some());
+        desktop.forget_failed_job(0);
+
+        // Two files that cannot be read, dropped at once: the second is
+        // started from the queue, and both failures are kept.
+        let bad = ["first.xyz", "second.xyz"].map(|name| {
+            let path = other.path.join(name);
+            std::fs::write(&path, b"not media").unwrap();
+            path
+        });
+        desktop.drop_files(&bad).unwrap();
+        land(&mut desktop);
+        assert_eq!(labels(&desktop), ["Import", "Import"]);
+        // The user's own next import is another try, and clears them.
+        desktop.drop_files(&bad[..1]).unwrap();
+        land(&mut desktop);
+        assert_eq!(labels(&desktop), ["Import"]);
+
+        // However many fail, a few are kept, and an export's among them.
+        fail(&mut desktop, super::EXPORT_JOB, true);
+        for label in ["Sync", "Still", "Remove BG", "Captions"] {
+            fail(&mut desktop, label, false);
+        }
+        assert_eq!(
+            labels(&desktop),
+            [super::EXPORT_JOB, "Remove BG", "Captions"]
+        );
+
+        // Another project opened straight over this one shows none of this
+        // project's failures, and still the export's.
+        desktop.open_folder(&other.path).unwrap();
+        assert_eq!(labels(&desktop), [super::EXPORT_JOB]);
     }
 
     #[test]

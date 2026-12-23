@@ -56,6 +56,11 @@ const RUN_REACH: i64 = 2_000_000;
 /// whole, and a broken one is not decoded every frame.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
+/// How long after its last picture a [`ThumbDrawer`] is told to rest. What
+/// it draws with takes seconds to make ready, and a library is often looked
+/// through in steps.
+const REST_AFTER: Duration = Duration::from_secs(10);
+
 /// Files the worker keeps open between asks.
 const OPEN_FILES: usize = 4;
 
@@ -98,6 +103,10 @@ pub trait ThumbDrawer: Send + Sync {
     /// The picture for `key`, on the worker thread, or `None` when it cannot
     /// be drawn now.
     fn draw(&self, key: &ThumbKey) -> Option<Thumb>;
+
+    /// Nothing has been drawn for a while: let go of what is only of use to
+    /// the next picture. Called on the worker thread.
+    fn rest(&self) {}
 }
 
 /// The thumbnail store and the thread that fills it.
@@ -161,8 +170,18 @@ impl Thumbnails {
     /// it draws.
     pub fn start_drawing(
         factory: ReaderFactory,
+        cache: Option<Box<dyn ThumbCache>>,
+        drawer: Option<Arc<dyn ThumbDrawer>>,
+        ready: impl Fn() + Send + 'static,
+    ) -> Self {
+        Self::start_resting(factory, cache, drawer, REST_AFTER, ready)
+    }
+
+    fn start_resting(
+        factory: ReaderFactory,
         mut cache: Option<Box<dyn ThumbCache>>,
         drawer: Option<Arc<dyn ThumbDrawer>>,
+        rest_after: Duration,
         ready: impl Fn() + Send + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -180,6 +199,7 @@ impl Thumbnails {
                         &factory,
                         cache.as_deref_mut(),
                         drawer.as_deref(),
+                        rest_after,
                         &ready,
                     );
                 })
@@ -294,9 +314,12 @@ fn work(
     factory: &ReaderFactory,
     mut cache: Option<&mut (dyn ThumbCache + 'static)>,
     drawer: Option<&(dyn ThumbDrawer + 'static)>,
+    rest_after: Duration,
     ready: &dyn Fn(),
 ) {
     let mut open: VecDeque<(PathBuf, Media)> = VecDeque::new();
+    // When the drawer made its last picture, until it is told to rest.
+    let mut drew: Option<Instant> = None;
     loop {
         let key = {
             let mut state = shared.lock();
@@ -314,22 +337,44 @@ fn work(
                     held.decoding = Some(key.clone());
                     break key;
                 }
-                state = shared
-                    .wake
-                    .wait(state)
-                    .unwrap_or_else(PoisonError::into_inner);
+                let Some(left) = drew.map(|at| rest_after.saturating_sub(at.elapsed())) else {
+                    state = shared
+                        .wake
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    continue;
+                };
+                if !left.is_zero() {
+                    state = shared
+                        .wake
+                        .wait_timeout(state, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                    continue;
+                }
+                drop(state);
+                rest(drawer, &mut drew);
+                state = shared.lock();
             }
         };
         // A kept thumbnail is read back without opening the file.
         let kept = cache.as_mut().and_then(|cache| cache.load(&key));
         let made_now = kept.is_none();
-        let drawer = drawer.filter(|drawer| drawer.draws(&key.path));
-        let decoded = made_now && drawer.is_none();
-        let made = match (kept, drawer) {
+        let drawing = drawer.filter(|drawer| drawer.draws(&key.path));
+        let decoded = made_now && drawing.is_none();
+        let made = match (kept, drawing) {
             (Some(thumb), _) => Ok(thumb),
-            (None, Some(drawer)) => drawer.draw(&key).ok_or(EngineError::NotReady),
+            (None, Some(drawer)) => {
+                let made = drawer.draw(&key).ok_or(EngineError::NotReady);
+                drew = Some(Instant::now());
+                made
+            }
             (None, None) => thumb_for(factory, &mut open, &key),
         };
+        // A long run of decodes never waits above.
+        if drew.is_some_and(|at| at.elapsed() >= rest_after) {
+            rest(drawer, &mut drew);
+        }
         if made_now && let (Ok(thumb), Some(cache)) = (&made, cache.as_mut()) {
             cache.keep(&key, thumb);
         }
@@ -362,6 +407,13 @@ fn work(
         }
         drop(state);
         ready();
+    }
+}
+
+fn rest(drawer: Option<&(dyn ThumbDrawer + 'static)>, drew: &mut Option<Instant>) {
+    *drew = None;
+    if let Some(drawer) = drawer {
+        drawer.rest();
     }
 }
 
@@ -850,9 +902,10 @@ mod tests {
         assert!(thumbnails.nearest(&key("/b.mp4", 1_000_000)).is_none());
     }
 
-    /// Draws the files named `.glb`, all but one, and counts.
+    /// Draws the files named `.glb`, all but one, and counts, the times it
+    /// was told to rest too.
     #[derive(Default)]
-    struct Draws(Mutex<Vec<ThumbKey>>);
+    struct Draws(Mutex<Vec<ThumbKey>>, Mutex<usize>);
 
     impl ThumbDrawer for Draws {
         fn draws(&self, path: &Path) -> bool {
@@ -863,6 +916,50 @@ mod tests {
             self.0.lock().unwrap().push(key.clone());
             (key.path != Path::new("/broken.glb")).then(|| gray(70, 240, 160))
         }
+
+        fn rest(&self) {
+            *self.1.lock().unwrap() += 1;
+        }
+    }
+
+    #[test]
+    fn a_drawer_rests_once_after_its_last_picture_also_while_paused() {
+        let drawer = Arc::new(Draws::default());
+        let answered = Arc::new(Mutex::new(0_usize));
+        let count = Arc::clone(&answered);
+        let thumbnails = Thumbnails::start_resting(
+            ReaderFactory::default(),
+            None,
+            Some(drawer.clone()),
+            Duration::from_millis(100),
+            move || *count.lock().unwrap() += 1,
+        );
+        let rests = || *drawer.1.lock().unwrap();
+        let rested = |times: usize| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while rests() < times && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // And no more than that.
+            std::thread::sleep(Duration::from_millis(250));
+            assert_eq!(rests(), times);
+        };
+        // A file that is not drawn gives it nothing to rest from.
+        thumbnails.want([key("/a.mp4", 0)]);
+        settle(&thumbnails, &answered, 1);
+        rested(0);
+        thumbnails.want([key("/car.glb", 0)]);
+        settle(&thumbnails, &answered, 2);
+        rested(1);
+        thumbnails.want([key("/van.glb", 0)]);
+        settle(&thumbnails, &answered, 3);
+        thumbnails.set_paused(true);
+        thumbnails.want([key("/bus.glb", 0)]);
+        rested(2);
+        // It draws again afterwards.
+        thumbnails.set_paused(false);
+        settle(&thumbnails, &answered, 4);
+        assert!(thumbnails.get(&key("/bus.glb", 0)).is_some());
     }
 
     #[test]

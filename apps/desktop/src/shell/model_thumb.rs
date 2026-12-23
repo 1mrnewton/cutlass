@@ -35,7 +35,7 @@ pub(super) struct ModelDrawer {
 }
 
 enum Device {
-    /// Opened by the first model.
+    /// Opened by the next model.
     Unopened,
     Open(Box<Renderer>),
     /// This machine has none.
@@ -81,6 +81,15 @@ impl ThumbDrawer for ModelDrawer {
         drop(model);
         let _ = render(renderer, Vec::new());
         drawn
+    }
+
+    /// An open device takes a hundred megabytes, and a finished picture is
+    /// kept, so most projects need it for a moment only.
+    fn rest(&self) {
+        let mut device = self.device.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*device, Device::Open(_)) {
+            *device = Device::Unopened;
+        }
     }
 }
 
@@ -179,6 +188,7 @@ mod tests {
         assert!(!drawer.draws(Path::new("/a/robot.gltf")));
         for _ in 0..2 {
             assert!(drawer.draw(&key(Path::new("/a/robot.glb"))).is_none());
+            drawer.rest();
         }
         assert_eq!(ASKED.load(Ordering::Relaxed), 1);
     }
@@ -232,6 +242,27 @@ mod tests {
             panic!("the device closed");
         };
         assert_eq!(renderer.model_bytes(), 0);
+        drop(device);
+        drawer.rest();
+        assert!(matches!(*drawer.device.lock().unwrap(), Device::Unopened));
+    }
+
+    #[test]
+    fn a_device_that_was_let_go_is_opened_again_for_the_next_model() {
+        if Renderer::for_test().expect("a GPU is required").is_none() {
+            eprintln!("skipped: no GPU");
+            return;
+        }
+        let temp = Temp::new();
+        let path = temp.path.join("still.glb");
+        std::fs::write(&path, triangle().bytes()).unwrap();
+        let drawer = ModelDrawer::new(|| {
+            Renderer::for_test().map(|renderer| renderer.expect("it opened before"))
+        });
+        let first = drawer.draw(&key(&path)).unwrap();
+        drawer.rest();
+        assert!(matches!(*drawer.device.lock().unwrap(), Device::Unopened));
+        assert!(drawer.draw(&key(&path)).unwrap() == first);
     }
 
     /// Writes the thumbnail of each GLB file in `CUTLASS_MODELS` to

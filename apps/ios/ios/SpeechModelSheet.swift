@@ -17,6 +17,7 @@ struct SpeechModelSheet: View {
                 Section {
                     ForEach(models, id: \.id) { model in
                         Button { pick(model.id, language: "") } label: { row(model) }
+                            .accessibilityAddTraits(model.id == choice.model ? .isSelected : [])
                     }
                 } footer: {
                     Text("Downloaded the first time captions need it.")

@@ -376,7 +376,8 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         kept.extend(pieces.iter().cloned());
         rows.push((row_index, pieces));
     }
-    // An effect bound to a clip that came out renamed stays bound to it.
+    // An effect bound to a clip that came out renamed stays bound to it,
+    // and a clip that shows through one still does.
     for piece in rows.iter_mut().flat_map(|(_, pieces)| pieces.iter_mut()) {
         let bound = piece.bound_clip();
         if let Some((_, new)) = renamed_clips
@@ -384,6 +385,14 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
             .find(|(old, _)| bound.as_ref() == Some(old))
         {
             piece.bind_to(Some(new));
+        }
+        if let Some(matte) = piece.matte.as_mut() {
+            if let Some((_, new)) = renamed_clips.iter().find(|(old, _)| old == &matte.source) {
+                matte.source = new.clone();
+            } else if !kept.iter().any(|other| other.id == matte.source) {
+                // Its source is outside the part the compound showed.
+                piece.matte = None;
+            }
         }
     }
 
@@ -480,6 +489,8 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         draft.tracks.insert(above, track);
         above += 1;
     }
+    // The compound itself may have been a matte's source.
+    drop_lost_mattes(draft);
     Ok(())
 }
 

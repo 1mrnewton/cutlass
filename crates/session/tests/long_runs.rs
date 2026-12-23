@@ -304,3 +304,57 @@ fn a_matte_does_not_reach_across_the_edge_of_a_compound() {
         assert_eq!(clip(inside, grouped).matte, None);
     }
 }
+
+#[test]
+fn a_matte_follows_a_clip_that_comes_out_of_a_compound_renamed() {
+    let mut session = session();
+    apply(
+        &mut session,
+        &[
+            place("over", "a", "film", 0, 1_000_000),
+            place("main", "b", "film", 0, 2_000_000),
+            place("over", "c", "film", 1_000_000, 1_000_000),
+            Request::SetMatte {
+                segment_id: "b".into(),
+                source_id: Some("a".into()),
+                mode: cutlass_model::MatteMode::Alpha,
+                invert: false,
+            },
+            Request::CreateCompound {
+                segment_ids: vec!["a".into(), "b".into(), "c".into()],
+                segment_id: "nest".into(),
+                material_id: "inside".into(),
+            },
+            // Its id is used again while it is inside.
+            place("main", "a", "film", 9_000_000, 1_000_000),
+        ],
+    )
+    .unwrap();
+    let mut cut = session.clone();
+    apply(
+        &mut session,
+        &[Request::Ungroup {
+            segment_id: "nest".into(),
+        }],
+    )
+    .unwrap();
+    let source = |session: &Session| {
+        clip(session.draft(), "b")
+            .matte
+            .as_ref()
+            .map(|matte| matte.source.as_str().to_owned())
+    };
+    assert_eq!(source(&session).as_deref(), Some("nest-a"));
+    // Its source is not in the part the compound still shows.
+    apply(
+        &mut cut,
+        &[
+            trim("nest", TrimEdge::Start, 1_000_000),
+            Request::Ungroup {
+                segment_id: "nest".into(),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(source(&cut), None);
+}

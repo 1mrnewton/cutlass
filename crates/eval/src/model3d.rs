@@ -167,6 +167,35 @@ pub fn model_layer(
     })
 }
 
+/// How much of its card the model of `segment`, whose file is at `path`,
+/// fills at `time` as its animation has it: the low and the high corner of
+/// its box from the card's middle. Across, and toward the viewer, are in
+/// widths of the card, up in heights of it, all before the clip's scale,
+/// spin and flip, as [`model_layer`] stands it. `None` while nobody has the
+/// file read, which this never starts.
+#[must_use]
+pub fn model_fills(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    path: &std::path::Path,
+) -> Option<[[f64; 3]; 2]> {
+    let (width, height) = picture_of(model_video(draft, segment)?)?;
+    let model = crate::model_store::held_model(path)?;
+    let stands = pose_at(draft, segment, time, &model)?.bounds;
+    let rest = &model.bounds;
+    let card = [f64::from(width), f64::from(height)];
+    let unit = crate::media::model_unit(rest, card);
+    let share = |corner: [f32; 3]| {
+        [0, 1, 2].map(|axis| {
+            let middle = (f64::from(rest.min[axis]) + f64::from(rest.max[axis])) / 2.0;
+            // Deep is in widths, as the card has no depth to measure by.
+            (f64::from(corner[axis]) - middle) * unit / card[usize::from(axis == 1)]
+        })
+    };
+    Some([share(stands.min), share(stands.max)])
+}
+
 /// A model clip as a frame draws it.
 pub(crate) struct PlacedModel {
     layer: GpuLayer,

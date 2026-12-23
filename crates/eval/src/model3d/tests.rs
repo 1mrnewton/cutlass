@@ -548,3 +548,111 @@ fn an_animation_changes_how_near_a_model_is_and_not_its_size() {
     assert!((rest.far - moved.far - unit).abs() < 1e-3);
     assert!(moved.depth_row()[2] > rest.depth_row()[2]);
 }
+
+/// Says what a model fills of its card, as an app with the file read does.
+struct Read<'a>(&'a Draft, &'a Path);
+
+impl cutlass_editor::TextSizes for Read<'_> {
+    fn text_size(&self, _: &Segment, _: Micros) -> Option<(f64, f64)> {
+        None
+    }
+
+    fn model_body(&self, segment: &Segment, time: Micros) -> Option<cutlass_editor::ModelBody> {
+        let [low, high] = model_fills(self.0, segment, time, self.1)?;
+        Some(cutlass_editor::ModelBody { low, high })
+    }
+}
+
+/// The box the editor puts round a model is the one round the corners the
+/// renderer draws, however the clip is placed and wherever its animation is.
+#[test]
+fn the_editors_box_is_round_the_model_the_renderer_draws() {
+    let folder = Folder::new();
+    let path = folder.file("a.glb", &slider());
+    let plain = showing(&path, 4);
+    type Edit = fn(&mut Draft);
+    let edits: [Edit; 6] = [
+        |_| {},
+        |draft| draft.tracks[0].segments[0].clip.space.rotation_y = 70.0,
+        |draft| {
+            let clip = &mut draft.tracks[0].segments[0].clip;
+            (clip.transform.x, clip.transform.y) = (0.3, -0.2);
+            (clip.space.z, clip.space.rotation_x) = (-0.8, 25.0);
+            clip.space.rotation_y = 200.0;
+            clip.space.pivot_z = -0.2;
+            clip.flip.horizontal = true;
+        },
+        |draft| {
+            let segment = &mut draft.tracks[0].segments[0];
+            segment.uniform_scale.on = false;
+            (segment.clip.scale.x, segment.clip.scale.y) = (0.5, 0.9);
+            segment.clip.rotation = 35.0;
+            segment.clip.space.rotation_y = -40.0;
+            (segment.clip.pivot.x, segment.clip.pivot.y) = (0.4, -0.3);
+            segment.clip.flip.vertical = true;
+        },
+        |draft| {
+            let clip = &mut draft.tracks[0].segments[0].clip;
+            clip.space.own_lens = 24.0;
+            (clip.transform.x, clip.space.rotation_y) = (0.4, 50.0);
+        },
+        |draft| {
+            draft.materials.cameras.push(MaterialCamera {
+                id: "cam".into(),
+                ..MaterialCamera::default()
+            });
+            let mut camera = Segment::new("eye", "cam", TimeRange::new(0, 9_000_000));
+            camera.clip.space.on = true;
+            (camera.clip.transform.x, camera.clip.space.rotation_y) = (0.4, -12.0);
+            let mut row = Track::main("camera");
+            row.kind = TrackType::Camera;
+            row.segments.push(camera);
+            draft.tracks.insert(0, row);
+        },
+    ];
+    for (at, edit) in edits.into_iter().enumerate() {
+        let mut draft = plain.clone();
+        edit(&mut draft);
+        for time in [1_000_000, 2_500_000] {
+            // Held while the box is asked for, as an open window holds it.
+            let mut clips = OpenClips::new();
+            let frame = drawn_with(&mut clips, &draft, time, 0);
+            let models = models(&frame);
+            let model = models.first().expect("a model");
+            let bounds = model.pose.bounds;
+            let corners = (0..8).map(|corner| {
+                let point = [0, 1, 2].map(|axis| {
+                    let ends = [bounds.min[axis], bounds.max[axis]];
+                    f64::from(ends[corner >> axis & 1])
+                });
+                model.view.project(point).expect("ahead")
+            });
+            let sizes = Read(&draft, &path);
+            let stage =
+                cutlass_editor::stage_box(&draft, &"clip".into(), Micros(time), &sizes).unwrap();
+            let shown = stage.shown_corners().expect("ahead");
+            // Along the box's own top and side.
+            let lean = (shown[1].1 - shown[0].1).atan2(shown[1].0 - shown[0].0);
+            let (sin, cos) = lean.sin_cos();
+            let along = |(x, y): (f64, f64)| [x * cos + y * sin, y * cos - x * sin];
+            let far = f64::INFINITY;
+            let [low, high] = corners.map(along).fold([[far; 2], [-far; 2]], |[l, h], p| {
+                [
+                    [l[0].min(p[0]), l[1].min(p[1])],
+                    [h[0].max(p[0]), h[1].max(p[1])],
+                ]
+            });
+            for (ours, theirs) in [(along(shown[0]), low), (along(shown[2]), high)] {
+                for axis in 0..2 {
+                    let off = (ours[axis] - theirs[axis]).abs();
+                    assert!(off < 1e-3, "edit {at} at {time}: {ours:?} {theirs:?}");
+                }
+            }
+        }
+    }
+    // With nobody holding it, asking does not read the file.
+    let before = reads(&path);
+    let segment = &plain.tracks[0].segments[0];
+    assert!(model_fills(&plain, segment, Micros(1_000_000), &path).is_none());
+    assert_eq!(reads(&path), before);
+}

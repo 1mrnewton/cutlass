@@ -276,6 +276,24 @@ pub fn model_problem(path: &Path) -> Option<String> {
     }
 }
 
+/// Whether the 3D model at `path` is being read now. Never reads the file.
+#[must_use]
+pub fn model_reading(path: &Path) -> bool {
+    matches!(
+        locked(store()).files.get(path),
+        Some((_, Entry::Reading(_)))
+    )
+}
+
+/// The 3D model at `path` while somebody holds it. Never reads the file, so
+/// it can be asked for as often as a window is drawn.
+pub(crate) fn held_model(path: &Path) -> Option<Arc<Model>> {
+    match locked(store()).files.get(path) {
+        Some((_, Entry::Read(model))) => model.upgrade(),
+        _ => None,
+    }
+}
+
 /// The animations in the 3D model file at `path`, for a picker, in the
 /// file's order. It never waits: `None` while the file is being read, which
 /// this starts when nobody has. A file that is missing or was refused has

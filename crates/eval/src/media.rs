@@ -2661,6 +2661,19 @@ impl Card {
 /// along the side it fills the most, before it is turned.
 const MODEL_FILL: f64 = 0.8;
 
+/// How long a unit of a model whose box at rest is `bounds` is on a `card`
+/// this wide and tall at scale 1, in what the card is measured in. A side
+/// with no size asks for nothing.
+pub(crate) fn model_unit(bounds: &cutlass_glb::Bounds, card: [f64; 2]) -> f64 {
+    let size = [0, 1, 2].map(|axis| f64::from(bounds.max[axis]) - f64::from(bounds.min[axis]));
+    [(card[0], size[0].max(size[2])), (card[1], size[1])]
+        .into_iter()
+        .filter(|&(_, side)| side > 0.0)
+        .map(|(card, side)| card * MODEL_FILL / side)
+        .reduce(f64::min)
+        .unwrap_or(1.0)
+}
+
 /// How a camera sees the 3D model of a clip placed by `transform`, from
 /// [`model_transform`]. The middle of `bounds`, the model's box at rest, is
 /// the middle of a card `picture` in shape, and the box fills
@@ -2682,20 +2695,8 @@ pub(crate) fn model_view(
     let card = Card::of(transform, depth, picture, canvas)?;
     let (pw, ph) = (f64::from(picture.0), f64::from(picture.1));
     let (min, max) = (bounds.min.map(f64::from), bounds.max.map(f64::from));
-    let size = [0, 1, 2].map(|axis| max[axis] - min[axis]);
     let middle = [0, 1, 2].map(|axis| (max[axis] + min[axis]) / 2.0);
-    // Pixels of the card at scale 1 to a unit of the model. A side with no
-    // size asks for nothing.
-    let fits = [
-        (card.ku.abs() * pw, size[0].max(size[2])),
-        (card.kv.abs() * ph, size[1]),
-    ];
-    let unit = fits
-        .into_iter()
-        .filter(|&(_, side)| side > 0.0)
-        .map(|(card, side)| card * MODEL_FILL / side)
-        .reduce(f64::min)
-        .unwrap_or(1.0);
+    let unit = model_unit(bounds, [card.ku.abs() * pw, card.kv.abs() * ph]);
 
     // The way the card faces, before a compound turns it.
     let mean = (transform.scale_x * transform.scale_y).sqrt();

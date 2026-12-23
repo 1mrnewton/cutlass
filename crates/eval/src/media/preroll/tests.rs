@@ -32,6 +32,8 @@ const PICTURE: i64 = 100_000;
 const PICTURES: u8 = 100;
 /// A camera whose pictures decode only once [`OPEN_GATE`] is set.
 const GATED: u8 = 7;
+/// A camera whose file is damaged from its third second on.
+const DAMAGED: u8 = 6;
 
 static OPEN_GATE: AtomicBool = AtomicBool::new(false);
 static FOLDERS: AtomicU32 = AtomicU32::new(0);
@@ -148,6 +150,12 @@ impl Decoder for Pictures {
         let (number, picture) = (packet.data[0], packet.data[1]);
         while number == GATED && !OPEN_GATE.load(Ordering::Acquire) {
             std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if number == DAMAGED && picture >= 20 {
+            return Err(CodecError::Malformed {
+                at_bit: 0,
+                what: "damaged",
+            });
         }
         let mut bytes = vec![60 + picture; 4];
         bytes.extend([100 + number * 8, 156 - number * 8]);
@@ -656,6 +664,49 @@ fn a_camera_switched_to_is_missing_until_it_has_a_picture_from_there() {
     let mut clips = OpenClips::new();
     let paint = shoot.paint(&mut clips, &draft, SECOND, 1);
     assert!(!paint.missing);
+    opened();
+}
+
+#[test]
+fn a_camera_switched_to_where_its_file_is_damaged_is_not_waited_for_while_playing() {
+    let shoot = Shoot::new();
+    let mut draft = shoot.multicam(&[0, DAMAGED], &[(0, 9 * SECOND, 0, 0)]);
+    let mut clips = OpenClips::new();
+    shoot.frame(&mut clips, &draft, 3 * SECOND, 1);
+    clips.set_holding(true);
+    draft.tracks[0].segments[0].angle = Some(format!("angle-{DAMAGED}"));
+    // It plays on: every paint is of a later time than the one before.
+    let mut time = 3 * SECOND;
+    let mut paint = |clips: &mut OpenClips| {
+        time += 1_000;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        (time, shoot.paint(clips, &draft, time, 2))
+    };
+    let mut tries = 0;
+    let (time, shown) = loop {
+        let (time, now) = paint(&mut clips);
+        if !now.missing {
+            break (time, now.layers.clone());
+        }
+        tries += 1;
+        assert!(tries < 4_000, "the camera before stays on screen");
+    };
+    // What the export has there: no picture.
+    let mut patient = OpenClips::new();
+    let waited = layers_in(
+        &Snapshot::new(&draft),
+        Micros(time),
+        &mut SoftwareDevice::new(),
+        &shoot.media,
+        &mut patient,
+        2,
+        None,
+    )
+    .expect("layers");
+    assert_eq!(shown, waited);
+    for _ in 0..20 {
+        assert!(!paint(&mut clips).1.missing, "it went back to waiting");
+    }
     opened();
 }
 

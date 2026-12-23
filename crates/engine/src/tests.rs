@@ -947,6 +947,100 @@ fn a_read_that_does_not_wait_tries_a_failed_time_again_after_a_while() {
     }
 }
 
+/// [`OnePicture`], with every packet between 100 and 130 thirtieths refused.
+struct Damaged;
+
+impl Decoder for Damaged {
+    fn codec(&self) -> CodecId {
+        CodecId::Jpeg
+    }
+
+    fn push(&mut self, packet: &Packet) -> Result<Vec<Output>, CodecError> {
+        if (100..130).contains(&packet.pts) {
+            return Err(CodecError::Malformed {
+                at_bit: 0,
+                what: "damaged",
+            });
+        }
+        OnePicture.push(packet)
+    }
+
+    fn drain(&mut self) -> Result<Vec<Output>, CodecError> {
+        Ok(Vec::new())
+    }
+
+    fn reset(&mut self) {}
+}
+
+#[test]
+fn a_clip_that_comes_on_where_its_file_is_damaged_says_so_while_the_time_moves() {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_two_hundred);
+    readers
+        .decoders_mut()
+        .register(CodecId::Jpeg, |_params| Ok(Box::new(Damaged)));
+    let media = readers.open(&fixture("pattern.jpg")).expect("open");
+    let tick = |ticks: i64| ticks_to_micros(ticks, Timescale::new(30)).expect("time");
+    let ahead = ReadAhead::start(media, TimeRange::new(0, 10_000_000), 2).expect("thread");
+    ahead.picture(Micros(tick(20).0 + 10)).expect("first");
+    // It comes on at 101 and plays on: no time is asked for twice.
+    let entry = Micros(tick(101).0 + 10);
+    let mut now = entry;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let step = |now: &mut Micros| {
+        now.0 += 100;
+        assert!(ahead.try_picture(*now).expect("a new time").is_none());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        ahead.since(entry, *now)
+    };
+    loop {
+        match step(&mut now) {
+            Err(error) => {
+                assert_ne!(error, EngineError::NotReady, "the decode's own error");
+                break;
+            }
+            Ok(held) => assert!(held.is_none(), "{held:?}"),
+        }
+        assert!(std::time::Instant::now() < until, "it went on waiting");
+    }
+    // It stands while the damage lasts, and goes when a picture comes.
+    for _ in 0..20 {
+        assert!(step(&mut now).is_err());
+    }
+    let past = Micros(tick(131).0 + 10);
+    ahead.picture(past).expect("past the damage");
+    let held = ahead.since(entry, past).expect("good again");
+    assert_eq!(held.map(|held| held.start), Some(tick(131)));
+}
+
+#[test]
+fn a_clip_that_comes_on_past_its_last_picture_shows_that_one_while_the_time_moves() {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_two_hundred);
+    readers
+        .decoders_mut()
+        .register(CodecId::Jpeg, |_params| Ok(Box::new(SlowPicture)));
+    let media = readers.open(&fixture("pattern.jpg")).expect("open");
+    let tick = |ticks: i64| ticks_to_micros(ticks, Timescale::new(30)).expect("time");
+    let ahead = ReadAhead::start(media, TimeRange::new(0, 20_000_000), 2).expect("thread");
+    ahead.picture(Micros(tick(20).0 + 10)).expect("first");
+    let entry = Micros(tick(300).0);
+    let mut now = entry;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let held = loop {
+        now.0 += 100;
+        let _ = ahead.try_picture(now).expect("decodes");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        if let Some(held) = ahead.since(entry, now).expect("decodes") {
+            break held;
+        }
+        assert!(std::time::Instant::now() < until, "it went on waiting");
+    };
+    // What a caller that waits is given there.
+    let waited = ahead.picture(Micros(now.0 + 100)).expect("the last one");
+    assert_eq!(held.start, waited.start);
+}
+
 /// [`OnePicture`], three milliseconds a picture, so a test sees a decode on
 /// its way.
 struct SlowPicture;

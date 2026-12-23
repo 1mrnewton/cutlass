@@ -162,7 +162,9 @@ impl VideoSource {
     /// The clip comes on at `time`. Until a picture it plays from there is
     /// decoded, a read that does not wait is [`EngineError::NotReady`] and
     /// marks the clip missing, instead of returning a picture the clip
-    /// showed some other time or waiting for one. `None` ends that. A time
+    /// showed some other time or waiting for one. Once its thread has tried
+    /// and found none, a read is what one that waits would be, and nothing
+    /// is missing. `None` ends that. A time
     /// outside the clip, or a clip without a thread, changes nothing.
     pub fn hold_from(&self, time: Option<Micros>) {
         let from = time.filter(|_| self.ahead.is_some());

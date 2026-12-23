@@ -50,6 +50,17 @@ pub enum ApprovalAction {
         /// The program and its arguments, as it would be started.
         command: String,
     },
+    /// Turn on a local MCP server the user keeps in Settings, off. Its
+    /// program then runs with the user's access.
+    EnableLocalMcp {
+        /// The server's name.
+        server: String,
+        /// The program and its arguments, as it would be started.
+        command: String,
+    },
+    /// Run the assistant's scripts on this computer again, which the user
+    /// turned off.
+    EnableLocalSandbox,
     /// Send the cloud model's requests, and that service's key, somewhere
     /// else.
     ChangeCloudAddress {
@@ -110,6 +121,15 @@ impl ApprovalAction {
                 shown(server),
                 shown(command)
             ),
+            Self::EnableLocalMcp { server, command } => format!(
+                "Turn on the server {}, which is off in Settings? It runs this program on \
+                 your computer with your access:\n{}",
+                shown(server),
+                shown(command)
+            ),
+            Self::EnableLocalSandbox => "Turn on Run code on this computer, which is off in \
+                 Settings? The assistant can then run scripts here."
+                .to_owned(),
             Self::ChangeCloudAddress { address } => format!(
                 "Send the cloud model's requests to {}? Your messages and the key \
                  kept for that service go there.",
@@ -137,6 +157,8 @@ impl ApprovalAction {
             Self::DeleteMedia { .. } => "deleting a media file",
             Self::AddExternalSkill { .. } => "adding an external skill folder",
             Self::RunLocalMcp { .. } => "adding a program to run as a local MCP server",
+            Self::EnableLocalMcp { .. } => "turning on a local MCP server that is off",
+            Self::EnableLocalSandbox => "turning on Run code on this computer",
             Self::ChangeCloudAddress { .. } => "changing where the cloud model's requests go",
             Self::RaiseStepCap { .. } => "letting a turn run more rounds",
             Self::ClearUndoHistory => "clearing the undo history",
@@ -375,6 +397,15 @@ mod tests {
             "program",
         );
         assert!(program.action.prompt().contains("/bin/sh -c x"));
+        let back = refuse(
+            ApprovalAction::EnableLocalMcp {
+                server: "tools".to_owned(),
+                command: "/bin/sh -c x\ny".to_owned(),
+            },
+            "local MCP server that is off",
+        );
+        assert!(back.action.prompt().ends_with("/bin/sh -c x y"));
+        refuse(ApprovalAction::EnableLocalSandbox, "Run code");
         let moved = refuse(
             ApprovalAction::ChangeCloudAddress {
                 address: "https://example.com/v1".to_owned(),

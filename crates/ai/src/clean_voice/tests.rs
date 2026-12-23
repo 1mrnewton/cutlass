@@ -341,6 +341,101 @@ fn stopping_keeps_no_sound() {
     }
 }
 
+/// A sweep after an edit is stopped as an export starts its own for the
+/// same sound: the first job hears the stop only after the second has
+/// begun to write.
+#[test]
+fn a_job_stopped_after_the_next_began_the_same_sound_leaves_that_one_its_files() {
+    let (root, draft) = project("twice", noise());
+    let ask = &missing_sounds(&draft, &root.0)[0];
+    let shape = Shape {
+        rate: 44_100,
+        channels: 2,
+        frames: 4,
+    };
+    let folder = root.0.join("Resources/audio_voice");
+    let files = || std::fs::read_dir(&folder).unwrap().count();
+
+    let first = SoundFile::create(&root.0, ask, shape).unwrap();
+    let first_voice = Aside::create(&first.path).unwrap();
+    let mut second = SoundFile::create(&root.0, ask, shape).unwrap();
+    let mut second_voice = Aside::create(&second.path).unwrap();
+    assert_eq!(files(), 4, "each job has its own two files");
+    // The first job is stopped: its files go, the second's stay.
+    drop(first_voice);
+    drop(first);
+    assert_eq!(files(), 2);
+    second_voice.write(&[0.5; 8]).unwrap();
+    second_voice.back_to_start().unwrap();
+    let mut voice = Vec::new();
+    second_voice.read(8, &mut voice).unwrap();
+    assert_eq!(voice, [0.5; 8]);
+    second.write(&voice).unwrap();
+    drop(second_voice);
+    let made = second.finish().unwrap();
+    assert!(ask.made(&root.0));
+    assert_eq!(read_all(&made).0, [0.5; 8]);
+    assert_eq!(files(), 1, "only the sound is left");
+}
+
+/// An app closed in the middle of a job leaves that job's files.
+#[test]
+fn the_files_a_dead_job_left_go_when_the_sound_is_made_again() {
+    let (root, draft) = project("left", noise());
+    let ask = &missing_sounds(&draft, &root.0)[0];
+    let shape = Shape {
+        rate: 44_100,
+        channels: 2,
+        frames: 4,
+    };
+    let running = SoundFile::create(&root.0, ask, shape).unwrap();
+    let name = running
+        .path
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let folder = running.path.parent().unwrap().to_path_buf();
+    // Left by jobs that are gone, the last two as they were first named.
+    let left = ["77-0.part", "77-0.voice", "part", "voice"].map(|end| format!("{name}.{end}"));
+    // Another sound's, whose setting has changed since: nothing asks for
+    // it by that name again.
+    let left = left.map(String::from).into_iter().chain([
+        format!("other-{name}.77-0.part"),
+        format!("other-{name}.voice"),
+    ]);
+    let left: Vec<String> = left.collect();
+    // Not a job's: a sound, a file of some other kind, and one a job has
+    // made and not yet locked.
+    let kept = [
+        format!("other-{name}"),
+        format!("{name}.txt"),
+        format!("{name}.78-0.part"),
+    ];
+    for file in left.iter().chain(&kept) {
+        let made: &[u8] = if file.ends_with("78-0.part") {
+            b""
+        } else {
+            b"old"
+        };
+        std::fs::write(folder.join(file), made).unwrap();
+    }
+    let mut next = SoundFile::create(&root.0, ask, shape).unwrap();
+    for file in &left {
+        assert!(!folder.join(file).exists(), "{file}");
+    }
+    for file in &kept {
+        assert!(folder.join(file).exists(), "{file}");
+    }
+    // The job still running kept its own, and both end well.
+    assert!(running.scratch.path.exists());
+    next.write(&[0.25; 8]).unwrap();
+    next.finish().unwrap();
+    running.finish().unwrap();
+    assert!(ask.made(&root.0));
+}
+
 #[test]
 fn enhance_leaves_only_its_sound_in_the_project() {
     let (root, draft) = project(

@@ -14,12 +14,17 @@
 //! they play the file. It is a WAV of 32-bit floats, written beside its
 //! name and renamed into it whole. The file is read, cleaned and written a
 //! piece at a time, so a long clip takes no more memory than a short one;
-//! Enhance voice keeps the voice in a file beside it meanwhile.
+//! Enhance voice keeps the voice in a file beside it meanwhile. Each job
+//! writes files of its own name there and holds a lock on them, so two
+//! jobs making the same sound, one stopped as the next starts, do not
+//! remove or write each other's, and the files of a job that died are
+//! removed by the next job for a sound in that folder.
 
 use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cutlass_audio::clean::{Clean, Denoiser, Shape, Through, VoiceError, clean_through};
 use cutlass_engine::{Media, ReaderFactory};
@@ -387,7 +392,7 @@ fn run(
     let mut work = Work {
         stretch,
         aside: None,
-        aside_path: sound.path.with_extension("wav.voice"),
+        aside_at: sound.path.clone(),
         sound,
         rest: rest
             .map(|rest| SoundFile::create(root, rest, shape))
@@ -417,7 +422,8 @@ struct Work<'a> {
     source: VecDeque<f32>,
     /// The voice, kept while Enhance voice hears how loud it is.
     aside: Option<Aside>,
-    aside_path: PathBuf,
+    /// The sound the voice is put aside beside.
+    aside_at: PathBuf,
     /// The share of the cleaning that is done.
     cleaned: f32,
     part: &'a Part<'a>,
@@ -468,7 +474,7 @@ impl Through for Work<'_> {
     fn put_aside(&mut self, voice: &[f32]) -> Result<(), JobError> {
         let aside = match &mut self.aside {
             Some(aside) => aside,
-            none => none.insert(Aside::create(&self.aside_path)?),
+            none => none.insert(Aside::create(&self.aside_at)?),
         };
         aside.write(voice)
     }
@@ -490,7 +496,21 @@ impl Through for Work<'_> {
     }
 }
 
-/// A file that is removed when it is dropped, unless it is renamed first.
+/// What the name of a sound being written ends in, after the sound's name
+/// and its job's.
+const PART: &str = "part";
+
+/// The same for the voice Enhance voice puts aside.
+const VOICE: &str = "voice";
+
+/// A file of one job's own, removed when it is dropped unless it is
+/// renamed first.
+///
+/// Its name is the sound's with the process and a count after it, so no
+/// other job, here or in another process, makes, writes or removes a file
+/// of that name: a job stopped while the next one for the same sound has
+/// started removes only its own. The job holds a lock on it until then,
+/// which is how [`sweep`] tells it from one a dead job left.
 struct Scratch {
     path: PathBuf,
     /// Taken before the file is removed: Windows keeps an open one.
@@ -498,18 +518,36 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn create(path: PathBuf) -> Result<Self, JobError> {
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)
-            .map_err(|error| failed(&error))?;
-        Ok(Self {
-            path,
-            file: Some(file),
-        })
+    /// A new file beside `sound` whose name ends in `kind`.
+    fn create(sound: &Path, kind: &str) -> Result<Self, JobError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = sound
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| failed(&"the sound has no name"))?;
+        loop {
+            let count = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path =
+                sound.with_file_name(format!("{name}.{}-{count}.{kind}", std::process::id()));
+            match File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    // Where a file cannot be locked, none is swept.
+                    let _ = file.try_lock();
+                    return Ok(Self {
+                        path,
+                        file: Some(file),
+                    });
+                }
+                // A process of the same number left it: take the next.
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(failed(&error)),
+            }
+        }
     }
 
     fn file(&mut self) -> std::io::Result<&mut File> {
@@ -523,6 +561,39 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         self.file = None;
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Remove the files in `sound`'s folder that jobs no longer running left,
+/// for this sound or any other: an app closed in the middle of a long clip
+/// leaves up to the sound's size twice, and a sound whose setting or clip
+/// has since changed is never asked for by that name again. A job still
+/// running, in any process, holds a lock on its own; one that has made its
+/// file and not yet locked it has written nothing, so an empty file stays.
+fn sweep(sound: &Path) {
+    let Some(entries) = sound.parent().and_then(|folder| folder.read_dir().ok()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let found = entry.file_name();
+        let Some(found) = found.to_str() else {
+            continue;
+        };
+        // `<sound>.wav.part` as it was first named, or
+        // `<sound>.wav.<job>.part`, and the same for a voice.
+        let Some((sound, kind)) = found.rsplit_once('.') else {
+            continue;
+        };
+        if (kind != PART && kind != VOICE) || !format!("{sound}.").contains(".wav.") {
+            continue;
+        }
+        let path = entry.path();
+        let left = File::options().write(true).open(&path).is_ok_and(|file| {
+            file.metadata().is_ok_and(|data| data.len() > 0) && file.try_lock().is_ok()
+        });
+        if left {
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }
 
@@ -543,9 +614,10 @@ struct Aside {
 }
 
 impl Aside {
-    fn create(path: &Path) -> Result<Self, JobError> {
+    /// A file for the voice of the sound at `sound`.
+    fn create(sound: &Path) -> Result<Self, JobError> {
         Ok(Self {
-            scratch: Scratch::create(path.to_path_buf())?,
+            scratch: Scratch::create(sound, VOICE)?,
             samples: 0,
             read: 0,
         })
@@ -594,7 +666,8 @@ impl SoundFile {
     fn create(root: &Path, ask: &VoiceAsk, shape: Shape) -> Result<Self, JobError> {
         let path = sound_file(root, ask.clean.kind(), &ask.key(), &ask.range)
             .map_err(|error| failed(&error))?;
-        let mut scratch = Scratch::create(path.with_extension("wav.part"))?;
+        sweep(&path);
+        let mut scratch = Scratch::create(&path, PART)?;
         wav_head(shape)
             .and_then(|head| scratch.file()?.write_all(&head))
             .map_err(|error| failed(&error))?;

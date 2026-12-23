@@ -196,6 +196,14 @@ impl Thumbnails {
         state.stored.left_out(key) && state.decoding.as_ref() != Some(key)
     }
 
+    /// Whether the last try at `key` failed, so its thumbnail is not coming
+    /// until an ask after [`RETRY_AFTER`] tries it again. A shell that asks
+    /// again while a tile is on its way stops for this one.
+    #[must_use]
+    pub fn failed(&self, key: &ThumbKey) -> bool {
+        self.shared.lock().failed.contains_key(key)
+    }
+
     /// Show the thumbnails of `keys`, every tile in view, most wanted first,
     /// and make those that are missing. The asks replace the earlier ones. A
     /// key already stored or being decoded is not made again; one that
@@ -1093,8 +1101,19 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("the worker answered");
         assert!(thumbs.get(&key).is_none());
-        thumbs.want([key]);
+        // It says so, and that it is not left out for want of room.
+        assert!(thumbs.failed(&key) && !thumbs.left_out(&key));
+        thumbs.want([key.clone()]);
         assert_eq!(thumbs.pending(), 0);
+        assert!(thumbs.failed(&key));
+        // Asked for again after the wait, it is on its way once more.
+        thumbs.set_paused(true);
+        let long_ago = Instant::now()
+            .checked_sub(RETRY_AFTER + Duration::from_secs(1))
+            .expect("clock");
+        thumbs.shared.lock().failed.insert(key.clone(), long_ago);
+        thumbs.want([key.clone()]);
+        assert!(!thumbs.failed(&key));
     }
 
     #[test]

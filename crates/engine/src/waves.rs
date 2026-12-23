@@ -190,6 +190,14 @@ impl Waveforms {
         state.stored.left_out(path) && state.reading.as_deref() != Some(path)
     }
 
+    /// Whether the last read of `path` failed, so no more of its peaks are
+    /// coming until an ask after [`RETRY_AFTER`] tries it again. A shell
+    /// that asks again while a file is on its way stops for this one.
+    #[must_use]
+    pub fn failed(&self, path: &Path) -> bool {
+        self.shared.lock().failed.contains_key(path)
+    }
+
     /// Show the waveforms of `paths`, every file in view, most wanted first,
     /// and read those that are missing. The asks replace the earlier ones. A
     /// file read to its end or being read is not read again; one whose read
@@ -453,15 +461,21 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("the worker answered");
         assert!(waves.get(&path).is_none());
+        // It says so, and that it is not left out for want of room.
+        assert!(waves.failed(&path) && !waves.left_out(&path));
+        assert!(!waves.failed(Path::new("/nowhere/unasked.wav")));
         waves.set_paused(true);
         waves.want([path.clone()]);
         assert!(waves.shared.lock().wanted.is_empty());
+        assert!(waves.failed(&path));
         // Once the wait has passed, the next ask tries the file again.
         let long_ago = Instant::now()
             .checked_sub(RETRY_AFTER + Duration::from_secs(1))
             .expect("clock");
         waves.shared.lock().failed.insert(path.clone(), long_ago);
         waves.want([path.clone()]);
+        // Asked for again, it is on its way once more.
+        assert!(!waves.failed(&path));
         assert_eq!(waves.shared.lock().wanted, [path]);
     }
 

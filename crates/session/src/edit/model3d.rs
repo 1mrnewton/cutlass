@@ -212,6 +212,11 @@ fn asked(request: &Request) -> Option<(&SegmentId, &'static str)> {
         Request::SetChroma {
             segment_id, color, ..
         } => (segment_id, !color.is_empty(), FOOTAGE),
+        Request::SetColorCorrection {
+            segment_id,
+            intensity,
+            ..
+        } => (segment_id, *intensity != 0.0, FOOTAGE),
         Request::Track { target, .. } => (target, true, FOOTAGE),
         Request::LockObject { segment_id, .. } => (segment_id, true, FOOTAGE),
         Request::ExtractAudio { source_id, .. } => (source_id, true, SILENT),

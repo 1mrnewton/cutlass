@@ -171,6 +171,14 @@ fn what_a_model_cannot_take_is_refused_with_the_reason() {
             "footage",
         ),
         (
+            json!({"op":"set_color_correction","segment_id":"a","material_id":"c","measured":{"exposure":0.2},"intensity":0.8}),
+            "footage",
+        ),
+        (
+            json!({"op":"set_color_correction","segment_id":"a","material_id":"c","measured":null,"intensity":0.5}),
+            "footage",
+        ),
+        (
             json!({"op":"set_clean_voice","segment_id":"a","reduce_noise":true}),
             "no sound",
         ),
@@ -203,6 +211,12 @@ fn what_a_model_cannot_take_is_refused_with_the_reason() {
     };
     is_refused(apply(&mut session, mark(SlotTakes::Either)), "slot");
     assert_eq!(session.draft(), &before);
+    // Taking off what it never has is no refusal.
+    apply(
+        &mut session,
+        reads(json!({"op":"set_color_correction","segment_id":"a","material_id":"c","measured":null,"intensity":0.0})),
+    )
+    .unwrap();
     // The same asked of a photo is not a model's business.
     let mut photo = with("photo");
     apply(&mut photo, mark(SlotTakes::Either)).unwrap();

@@ -1,10 +1,12 @@
 //! Sync video and audio: which of the picked clips are lined up by their
 //! sound, and the requests that move them once the sound has been matched.
 //!
-//! One picture clip stays where it is. Every other picked clip with sound
-//! moves so its sound falls on the same sound in that clip. Matching the
-//! sound itself is `cutlass_audio::match_sound`; a screen reads the files and
-//! hands the shifts it found to [`sync_requests`].
+//! One picture clip stays where it is. Every other picked clip moves so its
+//! sound falls on the same sound in that clip, or its timecode on the same
+//! timecode. Finding where that is, is `cutlass_speech::line_up`; a screen
+//! hands the shifts it found to [`sync_requests`], and the clips that are
+//! then in sync to [`mute_camera_requests`] when the camera's own sound is
+//! not wanted beside the recorder's.
 
 use cutlass_model::{Draft, MaterialRef, Micros, Segment, SegmentId, Track, TrackId, TrackType};
 use cutlass_session::Request;
@@ -37,6 +39,41 @@ impl std::fmt::Display for SyncMiss {
 }
 
 impl std::error::Error for SyncMiss {}
+
+impl SyncPlan {
+    /// Whether a sound clip is among the clips, so the videos' own sound
+    /// can be muted for it.
+    #[must_use]
+    pub fn has_recorder(&self, draft: &Draft) -> bool {
+        self.others.iter().any(|id| is_recorder(draft, id))
+    }
+}
+
+/// Whether clip `id` is on a sound lane.
+fn is_recorder(draft: &Draft, id: &SegmentId) -> bool {
+    draft.tracks.iter().any(|track| {
+        track.kind == TrackType::Audio && track.segments.iter().any(|segment| segment.id == *id)
+    })
+}
+
+/// The requests that mute the video clips among `synced`, the clips that
+/// play in sync, so only the recorder is heard. None when there is no
+/// sound clip among them: muting would leave them silent.
+#[must_use]
+pub fn mute_camera_requests(draft: &Draft, synced: &[SegmentId]) -> Vec<Request> {
+    if !synced.iter().any(|id| is_recorder(draft, id)) {
+        return Vec::new();
+    }
+    draft
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackType::Video)
+        .flat_map(|track| &track.segments)
+        .filter(|segment| synced.contains(&segment.id))
+        .filter(|segment| segment.volume != 0.0 || crate::isolate::keys_volume(segment))
+        .flat_map(crate::isolate::silence_requests)
+        .collect()
+}
 
 /// A clip whose sound can be matched: a movie or a sound file, playing
 /// forwards at its own speed. A clip slowed, sped up or reversed plays its
@@ -341,6 +378,37 @@ mod tests {
         );
         assert!(requests.is_empty());
         assert_eq!(left, ids(&["take"]));
+    }
+
+    #[test]
+    fn the_cameras_are_muted_only_beside_a_recorder() {
+        let mut draft = draft();
+        let plan = sync_plan(&draft, &ids(&["take", "second", "video"])).unwrap();
+        assert!(plan.has_recorder(&draft));
+        let plan = sync_plan(&draft, &ids(&["second", "video"])).unwrap();
+        assert!(!plan.has_recorder(&draft));
+        assert!(mute_camera_requests(&draft, &ids(&["second", "video"])).is_empty());
+        assert!(mute_camera_requests(&draft, &ids(&["take"])).is_empty());
+
+        // A volume key would play over the muted volume. Other keys stay.
+        let keys = |property: &str| cutlass_model::CommonKeyframeGroup {
+            property_type: property.to_owned(),
+            ..cutlass_model::CommonKeyframeGroup::default()
+        };
+        draft.tracks[0].segments[0].common_keyframes =
+            vec![keys(cutlass_model::VOLUME_KEY), keys("KFTypeAlpha")];
+        let requests = mute_camera_requests(&draft, &ids(&["take", "video"]));
+        let mut session = Session::open(draft.clone());
+        session.apply(0, &requests).unwrap();
+        let after = session.draft();
+        let video = &after.tracks[0].segments[0];
+        assert_eq!(video.volume, 0.0);
+        assert_eq!(video.common_keyframes, [keys("KFTypeAlpha")]);
+        // The camera that is not in sync and the recorder are still heard.
+        assert_eq!(after.tracks[1], draft.tracks[1]);
+        assert_eq!(after.tracks[2], draft.tracks[2]);
+        // A camera muted already asks for nothing more.
+        assert!(mute_camera_requests(after, &ids(&["take", "video"])).is_empty());
     }
 
     #[test]

@@ -230,11 +230,18 @@ pub fn isolate_requests(
             dependent: segment_id,
         });
     }
+    requests.extend(silence_requests(source));
+    Ok(requests)
+}
+
+/// The requests that turn a clip's own sound off.
+pub(crate) fn silence_requests(source: &Segment) -> Vec<Request> {
+    let mut requests = Vec::new();
     // A volume key plays in place of the stored volume, so the clip would
-    // still be heard under its voice: the keys go, then the volume.
-    if source.common_keyframes.iter().any(is_volume) {
+    // still be heard: the keys go, then the volume.
+    if keys_volume(source) {
         requests.push(Request::SetKeyframes {
-            segment_id: source_id.clone(),
+            segment_id: source.id.clone(),
             keyframes: source
                 .common_keyframes
                 .iter()
@@ -244,15 +251,20 @@ pub fn isolate_requests(
         });
     }
     requests.push(Request::SetVolume {
-        segment_id: source_id.clone(),
+        segment_id: source.id.clone(),
         volume: 0.0,
     });
-    Ok(requests)
+    requests
 }
 
 /// Whether `group` keys a clip's volume, under either name the mix reads.
 fn is_volume(group: &CommonKeyframeGroup) -> bool {
     group.property_type == VOLUME_KEY || group.property_type == "volume"
+}
+
+/// Whether a clip's volume is keyed.
+pub(crate) fn keys_volume(source: &Segment) -> bool {
+    source.common_keyframes.iter().any(is_volume)
 }
 
 /// `source`'s volume keys, each with its value.

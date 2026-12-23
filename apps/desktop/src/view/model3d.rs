@@ -2,8 +2,8 @@
 //! its light, its animation and its shadow, and the line on the preview
 //! that says why one at the playhead does not show.
 //!
-//! A light dial is held in the view while it is dragged and sent once the
-//! pointer lets go, so one drag is one undo step.
+//! A light dial is sent as it turns, so the model is lit as it will be; the
+//! shell joins a held drag into one undo step.
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, Vec2};
 
@@ -182,7 +182,7 @@ fn lit_ball(room: &'static ModelRoom) -> egui::ColorImage {
 }
 
 /// A light's dial with its number, to type or drag too, and a button that
-/// puts it back at 0. The value to send, once nothing is held any more.
+/// puts it back at 0. The value to send, when it changes.
 fn dial_row(
     ui: &mut Ui,
     state: &mut InspectorState,
@@ -193,8 +193,9 @@ fn dial_row(
         DialFace::Round => MAX_MODEL_LIGHT_ANGLE,
         DialFace::Rise => MAX_MODEL_LIGHT_HEIGHT,
     };
-    let (pending, number) = (format!("{name} pending"), format!("{name} in degrees"));
-    let mut value = state.live.get(&pending).copied().unwrap_or(stored);
+    let number = format!("{name} in degrees");
+    let mut value = stored;
+    let mut next = None;
     ui.horizontal(|ui| {
         ui.set_min_height(Dial::SIZE);
         super::inspector::row_label(ui, name);
@@ -202,13 +203,13 @@ fn dial_row(
             .add(Dial::new(&mut value, face).rest(rest).name(name))
             .changed()
         {
-            state.live.insert(pending.clone(), value);
+            next = Some(value);
         }
         ui.add_space(6.0);
         if let Some(typed) = number_box(ui, state, &number, ("°", value), 72.0) {
-            state.live.insert(pending.clone(), typed.clamp(-most, most));
+            next = Some(typed.clamp(-most, most));
         }
-        let moved = value != 0.0;
+        let moved = stored != 0.0;
         let reset = ui
             .add_enabled_ui(moved, |ui| {
                 icon_toggle(
@@ -220,14 +221,11 @@ fn dial_row(
             })
             .inner;
         if reset.clicked() {
-            state.live.insert(pending.clone(), 0.0);
+            next = Some(0.0);
         }
     });
     ui.add_space(ROW_GAP);
-    if ui.input(|input| input.pointer.any_down()) {
-        return None;
-    }
-    state.live.remove(&pending).filter(|next| *next != stored)
+    next.filter(|next| *next != stored)
 }
 
 /// Which of the file's animations plays, and whether it starts over: only

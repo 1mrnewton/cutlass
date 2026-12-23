@@ -215,35 +215,43 @@ fn each_control_is_one_change_that_one_undo_takes_back() {
 }
 
 #[test]
-fn a_dial_is_sent_once_when_the_pointer_lets_go() {
+fn a_dial_lights_the_model_as_it_turns_and_a_whole_drag_is_one_undo_step() {
     let folder = project("dials", &[], false);
     let mut harness = window(open(&folder), "robot", TALL);
-    let sent = |harness: &Window| harness.state().0.can_undo();
-    for name in ["Light angle", "Light height"] {
+    for (name, expected) in [
+        ("Light angle", [48.0, 81.0, 137.0, 153.0]),
+        ("Light height", [-90.0, -83.0, -27.0, -11.0]),
+    ] {
+        let value = |harness: &Window| {
+            let look = look(harness);
+            if name == "Light angle" {
+                assert_eq!(look.light_height, 0.0);
+                look.light_angle
+            } else {
+                assert_eq!(look.light_angle, 0.0);
+                look.light_height
+            }
+        };
         let dial = harness.get_by_label(name).rect();
-        // Round to the viewer's right, or up from where it rests.
+        // Round to the viewer's right, or up from the foot.
         let steps = [(4.0, 20.0), (12.0, 12.0), (20.0, -4.0), (20.0, -10.0)];
         harness.hover_at(dial.center() + steps[0].into());
         harness.run_steps(1);
         harness.drag_at(dial.center() + steps[0].into());
         harness.run_steps(1);
-        for step in steps {
+        for (step, expected) in steps.into_iter().zip(expected) {
             harness.hover_at(dial.center() + step.into());
-            harness.run_steps(1);
-            assert!(!sent(&harness), "{name} was sent while held");
+            harness.run_steps(2);
+            let value = value(&harness);
+            assert!(
+                (value - expected).abs() <= 1.0,
+                "{name} is {value} while held at {step:?}"
+            );
         }
         harness.drop_at(dial.center() + steps[3].into());
         harness.run_steps(3);
+        assert!((value(&harness) - expected[3]).abs() <= 1.0);
         let look = look(&harness);
-        // 20 right and 10 up of the middle, from the studio light's rest.
-        let (value, other) = if name == "Light angle" {
-            (look.light_angle, look.light_height)
-        } else {
-            (look.light_height, look.light_angle)
-        };
-        let expected = if name == "Light angle" { 153.0 } else { -11.0 };
-        assert!((value - expected).abs() <= 1.0, "{name}: {value}");
-        assert_eq!(other, 0.0);
         // Its own button puts it back, as a step of its own.
         click(&mut harness, &format!("Reset {}", name.to_lowercase()));
         assert_eq!(self::look(&harness), ModelLook::default());
@@ -252,6 +260,33 @@ fn a_dial_is_sent_once_when_the_pointer_lets_go() {
         undoes_in_one(&mut harness);
         harness.run_steps(2);
     }
+}
+
+#[test]
+fn a_dials_number_lights_the_model_as_it_is_scrubbed_and_is_one_undo_step() {
+    let folder = project("scrub", &[], false);
+    let mut harness = window(open(&folder), "robot", TALL);
+    // The unit is drawn before the number, and is what is dragged.
+    let number = number_field(&harness, "Light angle in degrees").rect();
+    let unit = number.left_center() - Vec2::new(8.0, 0.0);
+    harness.hover_at(unit);
+    harness.run_steps(1);
+    harness.drag_at(unit);
+    harness.run_steps(1);
+    let mut seen = Vec::new();
+    for by in [10.0, 20.0, 30.0] {
+        harness.hover_at(unit + Vec2::new(by, 0.0));
+        harness.run_steps(2);
+        seen.push(look(&harness).light_angle);
+    }
+    harness.drop_at(unit + Vec2::new(30.0, 0.0));
+    harness.run_steps(3);
+    assert!(
+        seen[0] > 0.0 && seen[0] < seen[1] && seen[1] < seen[2],
+        "{seen:?}"
+    );
+    assert_eq!(look(&harness).light_angle, seen[2]);
+    undoes_in_one(&mut harness);
 }
 
 fn number_field<'a>(harness: &'a Window, name: &'a str) -> egui_kittest::Node<'a> {

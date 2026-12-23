@@ -7,6 +7,12 @@
 //! refuses a unit before its first picture, is swapped for the next one and
 //! handed the units again, so a vendor format falls back to software.
 //!
+//! A decoder can die at any time: the system takes a hardware decoder back
+//! for another app, or the media process crashes. Every call on it fails
+//! from then on, and a flush does not bring it back. A decoder that failed
+//! a call is closed and opened again at the next reset or drain, where the
+//! caller starts again from a keyframe.
+//!
 //! H.264 and HEVC units cross as Annex B: a length-prefixed unit is
 //! rewritten with start codes, and the parameter sets go in `csd-0` and
 //! `csd-1` and again in front of the first unit after open, a reset or a new
@@ -79,8 +85,13 @@ pub struct VideoDecoder {
     send_sets: bool,
     codec: Codec,
     name: String,
+    /// The candidate running, opened again when its codec dies.
+    running: Candidate,
     /// The candidates after the one running.
     rest: Vec<Candidate>,
+    /// The codec failed a call. It takes nothing more, and the next
+    /// restart opens a new one.
+    dead: bool,
     planes: Option<Planes>,
     color: Color,
     clock: Clock<i64>,
@@ -143,7 +154,7 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         height,
         deep,
     };
-    let (codec, name) = next_codec(shape, &mut rest, &sets, &extra)?;
+    let (codec, name, running) = next_codec(shape, &mut rest, &sets, &extra)?;
     Ok(VideoDecoder {
         kind,
         width,
@@ -156,7 +167,9 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         deep,
         codec,
         name,
+        running,
         rest,
+        dead: false,
         planes: None,
         color: Color::default(),
         clock: Clock::new(),
@@ -177,6 +190,13 @@ impl VideoDecoder {
     pub fn hardware(&self) -> bool {
         !is_software(&self.name)
     }
+
+    /// Stop the codec under the decoder, as the system does when it takes a
+    /// decoder back: every call on it fails from here on.
+    #[cfg(test)]
+    pub(super) fn kill(&mut self) {
+        self.codec.stop();
+    }
 }
 
 impl Decoder for VideoDecoder {
@@ -194,6 +214,11 @@ impl Decoder for VideoDecoder {
             return Err(CodecError::Limit {
                 what: "packet bytes",
             });
+        }
+        // A dead codec is not asked again: one that hangs would hold every
+        // unit for the whole input wait.
+        if self.dead {
+            return Err(refused(Status(-1)));
         }
         if let Some(config) = config_of(packet)
             && self.kind.uses_nal()
@@ -228,7 +253,10 @@ impl Decoder for VideoDecoder {
                 out.clear();
                 self.replay_all(&mut out)?;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                self.note(&error);
+                return Err(error);
+            }
         }
         self.send_sets = false;
         self.fed = true;
@@ -253,6 +281,9 @@ impl Decoder for VideoDecoder {
             }
             other => other,
         };
+        if let Err(error) = &result {
+            self.note(error);
+        }
         self.restart();
         result.map(|()| out)
     }
@@ -434,12 +465,51 @@ impl VideoDecoder {
             height: self.height,
             deep: self.deep,
         };
-        let (codec, name) =
+        let (codec, name, running) =
             next_codec(shape, &mut self.rest, &self.sets, &self.extra).map_err(|_| error)?;
         self.codec = codec;
         self.name = name;
+        self.running = running;
         self.planes = None;
         Ok(())
+    }
+
+    /// Remember that the codec itself failed, as `error` says.
+    fn note(&mut self, error: &CodecError) {
+        if matches!(error, CodecError::Malformed { what, .. } if *what == REFUSED || *what == STALLED)
+        {
+            self.dead = true;
+        }
+    }
+
+    /// Close the dead codec and open one again: the candidate that was
+    /// running first, then those after it, so a hardware decoder the system
+    /// will not give back falls to software. False when none opens now, as
+    /// while the media process is still coming back; the next restart tries
+    /// again.
+    fn reopen(&mut self) -> bool {
+        let shape = Shape {
+            kind: self.kind,
+            width: self.width,
+            height: self.height,
+            deep: self.deep,
+        };
+        let mut candidates = Vec::with_capacity(self.rest.len().saturating_add(1));
+        candidates.push(self.running);
+        candidates.extend(self.rest.iter().copied());
+        let Ok((codec, name, running)) =
+            next_codec(shape, &mut candidates, &self.sets, &self.extra)
+        else {
+            return false;
+        };
+        // The candidates passed over stay for the next time: one that will
+        // not open now may open later.
+        self.codec = codec;
+        self.name = name;
+        self.running = running;
+        self.planes = None;
+        self.dead = false;
+        true
     }
 
     /// Queue every unit since open again, on a fresh decoder.
@@ -453,8 +523,14 @@ impl VideoDecoder {
     }
 
     /// Flush so the next push starts a new stream with the parameter sets.
+    /// A codec that died, or that will not flush, is opened again instead.
     fn restart(&mut self) {
-        let _ = self.codec.flush();
+        if !self.dead && self.codec.flush().is_err() {
+            self.dead = true;
+        }
+        if self.dead {
+            self.reopen();
+        }
         self.clock.clear();
         self.send_sets = !self.sets.is_empty();
         self.fed = false;
@@ -484,7 +560,7 @@ fn next_codec(
     rest: &mut Vec<Candidate>,
     sets: &[Vec<u8>],
     extra: &[u8],
-) -> Result<(Codec, String), CodecError> {
+) -> Result<(Codec, String, Candidate), CodecError> {
     let Shape {
         kind,
         width,
@@ -522,7 +598,7 @@ fn next_codec(
         if codec.configure(&format, false).is_err() || codec.start().is_err() {
             continue;
         }
-        return Ok((codec, name));
+        return Ok((codec, name, candidate));
     }
     Err(CodecError::Unsupported {
         what: "mediacodec decoder",
@@ -595,16 +671,22 @@ fn color_of(format: &Format) -> Color {
     color
 }
 
+/// What a failed MediaCodec call is reported as.
+const REFUSED: &str = "mediacodec refused the unit";
+
+/// What a codec that stopped answering is reported as.
+const STALLED: &str = "mediacodec stopped taking units";
+
 fn refused(_status: Status) -> CodecError {
     CodecError::Malformed {
         at_bit: 0,
-        what: "mediacodec refused the unit",
+        what: REFUSED,
     }
 }
 
 fn stalled() -> CodecError {
     CodecError::Malformed {
         at_bit: 0,
-        what: "mediacodec stopped taking units",
+        what: STALLED,
     }
 }

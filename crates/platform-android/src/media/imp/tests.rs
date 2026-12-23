@@ -202,6 +202,52 @@ fn a_drained_decoder_decodes_again_and_a_second_drain_is_empty() {
     assert_same(&after_reset, &first, "after a reset");
 }
 
+/// The system can take a decoder back, and the media process can crash:
+/// every call on the codec fails from then on. The decoder must say so
+/// while it is dead and decode again once the caller starts over, on
+/// Android's software decoder and on the platform's own.
+#[test]
+fn a_decoder_whose_codec_died_decodes_again_after_a_reset_or_a_drain() {
+    let (mut params, packets) = h264_stream(6);
+    params.pixel = PixelFormat::Yuv420p;
+    for hardware in [false, true] {
+        let mut decoder = open_decoder_on(&params, hardware).expect("decoder");
+        let name = decoder.name().to_owned();
+        let first = decode_all(&mut decoder, &packets);
+        assert_eq!(first.len(), 6, "{name}");
+
+        // It dies between two units, after it has given pictures.
+        decoder.push(&packets[0]).expect("push");
+        decoder.kill();
+        assert!(
+            decoder.push(&packets[1]).is_err(),
+            "{name} took a unit dead"
+        );
+        assert!(
+            decoder.push(&packets[2]).is_err(),
+            "{name} took a unit dead"
+        );
+        decoder.reset();
+        let after_reset = decode_all(&mut decoder, &packets);
+        assert_same(&after_reset, &first, "after it died and a reset");
+        assert_eq!(decoder.name(), name, "the same decoder is opened again");
+
+        // It dies before the stream is drained: the drain fails, and the
+        // next stream decodes.
+        decoder.push(&packets[0]).expect("push");
+        decoder.kill();
+        assert!(decoder.drain().is_err(), "{name} drained dead");
+        let after_drain = decode_all(&mut decoder, &packets);
+        assert_same(&after_drain, &first, "after it died and a drain");
+
+        // It dies while nothing is queued: the next reset finds out.
+        decoder.kill();
+        decoder.reset();
+        let after_idle = decode_all(&mut decoder, &packets);
+        assert_same(&after_idle, &first, "after it died idle");
+    }
+}
+
 #[test]
 fn an_rgba_request_gives_rgba_pictures() {
     let (mut params, packets) = h264_stream(3);

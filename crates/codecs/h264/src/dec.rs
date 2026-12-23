@@ -2448,8 +2448,7 @@ fn ghost_order(sps: &Sps, state: &Poc, frame_num: u32) -> Result<(i32, u32), Cod
     let poc = if sps.poc_type == 1 {
         poc_type1(sps, offset, frame_num, true, [0, 0])?
     } else if sps.poc_type == 2 {
-        let abs = i32::try_from(offset.saturating_add(frame_num)).unwrap_or(0);
-        2 * abs
+        poc_type2(offset, frame_num, true)?
     } else {
         0
     };
@@ -4629,8 +4628,7 @@ fn picture_order(
             header.delta_poc,
         )?
     } else if sps.poc_type == 2 {
-        let abs = i32::try_from(offset.saturating_add(header.frame_num)).unwrap_or(0);
-        if header.nal_ref { 2 * abs } else { 2 * abs - 1 }
+        poc_type2(offset, header.frame_num, header.nal_ref)?
     } else if idr {
         header.poc_lsb
     } else {
@@ -4725,6 +4723,16 @@ fn poc_type1(
     let top = expected + i64::from(delta[0]);
     let bottom = top + i64::from(sps.offset_top_bottom) + i64::from(delta[1]);
     i32::try_from(top.min(bottom)).map_err(|_| CodecError::Malformed {
+        at_bit: 0,
+        what: "picture order count",
+    })
+}
+
+/// Clause 8.2.1.3. The count follows decoding order, and is refused once it
+/// no longer fits, as [`poc_type1`]'s is.
+fn poc_type2(frame_num_offset: u32, frame_num: u32, nal_ref: bool) -> Result<i32, CodecError> {
+    let twice = 2 * (i64::from(frame_num_offset) + i64::from(frame_num));
+    i32::try_from(twice - i64::from(!nal_ref)).map_err(|_| CodecError::Malformed {
         at_bit: 0,
         what: "picture order count",
     })
@@ -6020,6 +6028,39 @@ mod tests {
         assert_eq!(order(2, false, [3, -8]), -3);
         let wide = type1_sps(&[2_000_000_000], 0, 0);
         assert!(super::poc_type1(&wide, 0, 2, true, [0, 0]).is_err());
+    }
+
+    /// `frame_num` wrapping often enough took twice the frame count past
+    /// `i32::MAX`, for a picture and for a missing one alike.
+    #[test]
+    fn picture_order_type2_is_refused_once_it_no_longer_fits() {
+        let mut sps = type1_sps(&[], 0, 0);
+        sps.poc_type = 2;
+        sps.log2_max_frame_num = 16;
+        let mut state = super::Poc::new();
+        state.have_ref = true;
+        state.prev_frame_num = 9;
+        let mut order = |offset, frame_num, nal_ref| {
+            state.prev_frame_num_offset = offset;
+            let mut header = p_header(frame_num, 1, Vec::new());
+            header.nal_ref = nal_ref;
+            let picture = super::picture_order(&header, &sps, &mut state, false);
+            let missing = super::ghost_order(&sps, &state, frame_num);
+            (
+                picture.ok().map(|(poc, _)| poc),
+                missing.ok().map(|(poc, _)| poc),
+            )
+        };
+        assert_eq!(order(0, 10, true), (Some(20), Some(20)));
+        assert_eq!(order(0, 10, false), (Some(19), Some(20)));
+        let last = (1u32 << 30) - (1 << 16);
+        assert_eq!(
+            order(last, 65535, true),
+            (Some(i32::MAX - 1), Some(i32::MAX - 1))
+        );
+        // The wrap to 0 adds 2^16: 2^30 frames, one too many when doubled.
+        assert_eq!(order(last, 0, true), (None, None));
+        assert_eq!(order(last, 0, false), (Some(i32::MAX), None));
     }
 
     /// Clause 8.2.1: each field of a frame has its own order count. Type 0

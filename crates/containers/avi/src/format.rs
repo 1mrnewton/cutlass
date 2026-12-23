@@ -137,7 +137,8 @@ pub struct RawLayout {
 }
 
 /// The layout a raw video stream's extradata describes, or `None` when it
-/// is not a `BITMAPINFOHEADER` of a raw layout with a picture size.
+/// is not a `BITMAPINFOHEADER` of a raw layout with a picture size, or one
+/// picture has more bytes than a `u64` counts.
 #[must_use]
 pub fn raw_layout(extradata: &[u8]) -> Option<RawLayout> {
     let format = parse_video(extradata)?;
@@ -154,7 +155,7 @@ pub fn raw_layout(extradata: &[u8]) -> Option<RawLayout> {
     let frame_bytes = match &format.compression {
         _ if rgb => {
             let row_bits = w.checked_mul(u64::from(format.bit_count))?;
-            Some(row_bits.div_ceil(32) * 4 * h)
+            Some((row_bits.div_ceil(32) * 4).checked_mul(h)?)
         }
         b"I420" | b"IYUV" | b"YV12" | b"NV12" | b"NV21" => {
             Some(w * h + 2 * (w.div_ceil(2) * h.div_ceil(2)))
@@ -322,6 +323,15 @@ mod tests {
         out.extend_from_slice(&[0; 20]);
         out.extend_from_slice(extra);
         out
+    }
+
+    #[test]
+    fn a_raw_picture_past_what_a_u64_counts_has_no_layout() {
+        let mut header = bih(&[0; 4], i32::MAX, i32::MAX, &[]);
+        assert!(super::raw_layout(&header).is_some_and(|layout| layout.frame_bytes.is_some()));
+        // `biBitCount`.
+        header[14..16].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert_eq!(super::raw_layout(&header), None);
     }
 
     #[test]

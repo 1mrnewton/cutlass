@@ -72,13 +72,12 @@ pub fn copy_here(source: &Path, path: &Path) -> io::Result<()> {
 
 /// Fill a hidden file beside `path` and give it `path`'s name.
 fn swap(path: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "no file name"))?;
-    let mut aside = OsString::from(".");
-    aside.push(name);
-    aside.push(".saving");
-    let aside = path.with_file_name(aside);
+    if path.file_name().is_none() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "no file name"));
+    }
+    // Two jobs may write one file at once: each has its own name, and a
+    // short one, as `path`'s may be as long as the disk allows.
+    let aside = path.with_file_name(format!(".cutlass-{}.saving", unique()));
     let written = fill(&aside).and_then(|()| fs::rename(&aside, path));
     if written.is_err() {
         let _ = fs::remove_file(&aside);
@@ -132,7 +131,6 @@ pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn replace_with(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let name = path
         .file_name()
@@ -140,11 +138,7 @@ fn replace_with(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     // Two processes may write one settings file: each has its own name.
     let mut aside = OsString::from(".");
     aside.push(name);
-    aside.push(format!(
-        ".{}-{}.saving",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    aside.push(format!(".{}.saving", unique()));
     let aside = path.with_file_name(aside);
     let written = (|| {
         let options = options();
@@ -175,6 +169,13 @@ fn replace_with(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     written?;
     sync_parent(&path);
     Ok(())
+}
+
+/// This process's id and a count: a part of a name no other write has now.
+fn unique() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{next}", std::process::id())
 }
 
 /// Flush the folder `path` is in, so a rename there is on the disk, where
@@ -224,8 +225,8 @@ mod tests {
     use std::path::PathBuf;
 
     #[cfg(unix)]
-    use super::{copy_here, create_new, is_taken, replace_here, replace_private};
-    use super::{create_fresh, folder_inside, replace};
+    use super::{copy_here, create_new, is_taken, replace_private};
+    use super::{create_fresh, folder_inside, replace, replace_here};
 
     fn folder(name: &str) -> PathBuf {
         let folder =
@@ -281,7 +282,6 @@ mod tests {
         for copied in [false, true] {
             let _ = fs::remove_file(&path);
             symlink(&outside, &path).unwrap();
-            symlink(&outside, folder.join(".cut.srt.saving")).unwrap();
             if copied {
                 copy_here(&source, &path).unwrap();
             } else {
@@ -289,8 +289,29 @@ mod tests {
             }
             assert_eq!(fs::read(&outside).unwrap(), b"mine");
             assert_eq!(fs::read(&path).unwrap(), b"new");
-            assert!(!is_taken(&folder.join(".cut.srt.saving")));
+            assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
         }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Two jobs may put one sticker in the project at once, and a name may be
+    /// as long as the disk allows.
+    #[test]
+    fn a_file_replaced_by_many_at_once_is_always_whole() {
+        let folder = folder("many");
+        let path = folder.join(format!("{}.png", "n".repeat(250)));
+        let bytes = vec![7; 1 << 20];
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        replace_here(&path, &bytes).unwrap();
+                        assert_eq!(fs::read(&path).unwrap().len(), bytes.len());
+                    }
+                });
+            }
+        });
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
         fs::remove_dir_all(&folder).unwrap();
     }
 

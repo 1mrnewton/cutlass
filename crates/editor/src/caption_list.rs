@@ -2,10 +2,12 @@
 //! timeline order, the one under the playhead, a search, and the requests
 //! that edit a line, add one after it, and style every caption at once.
 
+use std::collections::HashMap;
+
 use cutlass_captions::{paginate, rematch, words as word_spans};
 use cutlass_model::{
-    Draft, MaterialId, MaterialRef, Micros, SegmentId, TimeRange, Track, TrackFlag, TrackId,
-    WordColumns,
+    Draft, MaterialId, MaterialRef, MaterialText, Micros, SegmentId, TimeRange, Track, TrackFlag,
+    TrackId, WordColumns,
 };
 use cutlass_session::{Request, SubtitleCue, TrimEdge};
 
@@ -70,20 +72,30 @@ pub fn caption_rows(draft: &Draft, segment_id: &SegmentId) -> Vec<CaptionRow> {
     let Some(track) = lane_of(draft, segment_id) else {
         return Vec::new();
     };
+    // The list is made on every frame it shows: looking each caption's text
+    // up in the pool took a thousand captions a million looks.
+    let mut texts: HashMap<&str, &MaterialText> =
+        HashMap::with_capacity(draft.materials.texts.len());
+    for text in draft
+        .materials
+        .texts
+        .iter()
+        .filter(|text| !text.id.is_empty())
+    {
+        texts.entry(text.id.as_str()).or_insert(text);
+    }
     let mut rows: Vec<CaptionRow> = track
         .segments
         .iter()
-        .filter_map(
-            |segment| match draft.materials.get(segment.material_id.as_str()) {
-                Some(MaterialRef::Text(text)) if is_caption(track, text) => Some(CaptionRow {
-                    segment_id: segment.id.clone(),
-                    material_id: text.id.clone(),
-                    target: segment.target.clone(),
-                    text: text.content.clone(),
-                }),
-                _ => None,
-            },
-        )
+        .filter_map(|segment| {
+            let text = *texts.get(segment.material_id.as_str())?;
+            is_caption(track, text).then(|| CaptionRow {
+                segment_id: segment.id.clone(),
+                material_id: text.id.clone(),
+                target: segment.target.clone(),
+                text: text.content.clone(),
+            })
+        })
         .collect();
     if !rows.iter().any(|row| &row.segment_id == segment_id) {
         return Vec::new();

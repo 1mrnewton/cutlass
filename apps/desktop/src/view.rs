@@ -25711,6 +25711,125 @@ mod tests {
         shell
     }
 
+    /// A long talk's caption list draws the rows in view and not the
+    /// hundreds past them, and words typed in one that scrolled away are
+    /// still sent when another is clicked.
+    #[test]
+    fn a_long_caption_list_draws_the_rows_in_view_and_keeps_what_is_typed() {
+        use cutlass_model::{MaterialText, Segment, SegmentId, TimeRange, Track, TrackType};
+        const CAPTIONS: usize = 400;
+        let temp = std::env::temp_dir().join(format!("cutlass-long-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        let mut track = Track::main("captions");
+        track.kind = TrackType::Text;
+        track.flag = cutlass_model::TrackFlag::TextSubtitle;
+        for n in 0..CAPTIONS {
+            let id = format!("c{n}");
+            let mut text = MaterialText::new(id.as_str());
+            text.kind = "subtitle".to_owned();
+            text.content = format!("said {n}");
+            draft.materials.texts.push(text);
+            let at = TimeRange::new(n as i64 * 1_000_000, 900_000);
+            track
+                .segments
+                .push(Segment::new(id.as_str(), id.as_str(), at));
+        }
+        draft.tracks.push(track);
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        shell.select(Some(SegmentId::new("c0")));
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Filters;
+        let ctx = egui::Context::default();
+        // The fields in the inspector, and where each is.
+        let mut frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            let mut fields = std::collections::HashMap::new();
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape
+                    && text.pos.x > 900.0
+                    && clipped.clip_rect.contains(text.pos)
+                    && clipped.clip_rect.max.y < 600.0
+                {
+                    fields.insert(text.galley.text().to_owned(), text.pos);
+                }
+            }
+            fields
+        };
+        let click = |at: Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            [
+                vec![egui::Event::PointerMoved(at), button(true)],
+                vec![button(false)],
+            ]
+        };
+        for _ in 0..3 {
+            frame(&mut shell, &mut view, Vec::new());
+        }
+        let fields = frame(&mut shell, &mut view, Vec::new());
+        let at = fields["said 2"] + Vec2::new(4.0, 6.0);
+        assert!(!fields.contains_key("said 200"));
+        let drawn = view.inspector.caption_words.len();
+        assert!((5..60).contains(&drawn), "{drawn} rows drawn");
+
+        for events in click(at) {
+            frame(&mut shell, &mut view, events);
+        }
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::Text("new ".to_owned())],
+        );
+        let typed = view.inspector.caption_words[&SegmentId::new("c2")].clone();
+        assert!(typed.contains("new "), "{typed}");
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -7200.0),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }],
+        );
+        for _ in 0..60 {
+            frame(&mut shell, &mut view, Vec::new());
+        }
+        let fields = frame(&mut shell, &mut view, Vec::new());
+        assert!(!fields.contains_key(&typed), "it scrolled away");
+        let drawn = view.inspector.caption_words.len();
+        assert!((5..60).contains(&drawn), "{drawn} rows drawn");
+        let other = fields
+            .iter()
+            .filter(|(text, _)| text.starts_with("said "))
+            .map(|(_, at)| *at)
+            .next()
+            .unwrap();
+        for events in click(other + Vec2::new(4.0, 6.0)) {
+            frame(&mut shell, &mut view, events);
+        }
+        frame(&mut shell, &mut view, Vec::new());
+        assert_eq!(shell.caption_rows()[2].text, typed.trim());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     /// Translate on the caption list opens its choice: the model it uses,
     /// a language search, the captions to send, and the button; with no
     /// model set up it says how to set one up instead.

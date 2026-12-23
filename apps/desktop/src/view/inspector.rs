@@ -17,7 +17,7 @@ use crate::shell::{
     Inspection, KeyedSetting, LetterCase, Panel, SILENT_DB, Shell, ShellError, TextLook, volume_db,
 };
 use crate::{icons, tokens, ui};
-use cutlass_model::{AnimType, Micros};
+use cutlass_model::{AnimType, Micros, SegmentId};
 
 use super::ViewState;
 
@@ -49,6 +49,12 @@ pub(super) struct InspectorState {
     pub(super) open: HashSet<String>,
     /// Typed text in a number or word field while it has focus.
     pub(super) fields: HashMap<String, String>,
+    /// The words in the Captions list's fields, by caption, for the rows
+    /// drawn last.
+    pub(super) caption_words: HashMap<SegmentId, String>,
+    /// The Captions list's rows that hold the keyboard or typing not sent
+    /// yet: they are drawn wherever the list is scrolled to.
+    caption_held: Vec<SegmentId>,
     /// A slider or color being dragged; it is sent when the pointer lets go.
     pub(super) live: HashMap<String, f64>,
     /// A color picked in a color row, by row key; sent when the pointer
@@ -556,10 +562,15 @@ fn speech_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, captio
     }
 }
 
+/// The Captions list's rows drawn past each edge of the view, so Tab has a
+/// next row to go to.
+const CAPTION_MARGIN: usize = 2;
+
 /// The Captions tab: every caption on the lane, numbered in timeline order,
 /// the one under the playhead in the accent color. A line is typed over in
 /// place, and its words keep their times; + adds a caption after it, and
-/// the bin takes it off.
+/// the bin takes it off. The rows are all as tall as the first, and one far
+/// out of view is room left in the list, as a long talk has thousands.
 fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let rows = shell.caption_rows();
     let current = cutlass_editor::row_at(&rows, shell.playhead());
@@ -629,50 +640,59 @@ fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let mut edit = None;
     let mut add = None;
     let mut remove = None;
-    for index in shown {
+    let clip = ui.clip_rect();
+    let top = ui.cursor().top();
+    // The first row is drawn wherever the list is: it says how tall one is.
+    let mut tall = 0.0;
+    let held = std::mem::take(&mut state.caption_held);
+    let held: Vec<usize> = shown
+        .iter()
+        .enumerate()
+        .filter(|(_, index)| held.contains(&rows[**index].segment_id))
+        .map(|(at, _)| at)
+        .collect();
+    let mut before = std::mem::take(&mut state.caption_words);
+    let mut skipped = 0_usize;
+    for (at, &index) in shown.iter().enumerate() {
+        let from = top + at as f32 * tall;
+        let margin = CAPTION_MARGIN as f32 * tall;
+        let drawn = at == 0
+            || at + 1 == shown.len()
+            || (from + tall + margin >= clip.top() && from - margin <= clip.bottom())
+            || held.iter().any(|held| held.abs_diff(at) <= 1);
+        if !drawn {
+            skipped += 1;
+            continue;
+        }
+        if skipped > 0 {
+            ui.add_space(skipped as f32 * tall);
+            skipped = 0;
+        }
         let row = &rows[index];
-        let on = current == Some(index);
-        let color = if on { ACCENT } else { tokens::TEXT };
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [28.0, 24.0],
-                egui::Label::new(
-                    RichText::new(format!("{}", index + 1))
-                        .size(12.0)
-                        .color(if on { ACCENT } else { tokens::MUTED }),
-                ),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(ui::Button::icon("delete"))
-                    .on_hover_text("Delete this caption")
-                    .clicked()
-                {
-                    remove = Some(row.segment_id.clone());
-                }
-                if ui
-                    .add(ui::Button::new("+").text_size(12.0))
-                    .on_hover_text("Add a caption after this one")
-                    .clicked()
-                {
-                    add = Some(row.segment_id.clone());
-                }
-                let key = format!("caption line {}", row.segment_id.as_str());
-                let text = state.fields.entry(key).or_default();
-                let response = ui.add(
-                    egui::TextEdit::singleline(text)
-                        .frame(egui::Frame::NONE)
-                        .text_color(color)
-                        .desired_width(f32::INFINITY),
-                );
-                if super::commits(ui, &response) && *text != row.text {
-                    edit = Some((row.segment_id.clone(), text.clone()));
-                } else if !response.has_focus() {
-                    row.text.clone_into(text);
-                }
-            });
+        let mut text = before
+            .remove(&row.segment_id)
+            .unwrap_or_else(|| row.text.clone());
+        // Named by its caption, so the keyboard stays on it when the rows
+        // above come into view or leave it.
+        let id = egui::Id::unique(("caption row", row.segment_id.as_str()));
+        let builder = egui::UiBuilder::new().scope_id(id);
+        let asked = ui.scope_builder(builder, |ui| {
+            caption_row(ui, index, row, current == Some(index), &mut text)
         });
+        let (asked, focused) = asked.inner;
+        match asked {
+            Some(RowAsk::Say) => edit = Some((row.segment_id.clone(), text.clone())),
+            Some(RowAsk::Add) => add = Some(row.segment_id.clone()),
+            Some(RowAsk::Remove) => remove = Some(row.segment_id.clone()),
+            None => {}
+        }
+        if focused || text != row.text {
+            state.caption_held.push(row.segment_id.clone());
+        }
+        state.caption_words.insert(row.segment_id.clone(), text);
+        if at == 0 {
+            tall = ui.cursor().top() - top;
+        }
     }
     ui.separator();
     if let Some((segment_id, text)) = edit {
@@ -682,6 +702,64 @@ fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     } else if let Some(segment_id) = remove {
         send(shell, |shell| shell.remove_caption(&segment_id));
     }
+}
+
+/// What was asked of a row of the Captions list.
+enum RowAsk {
+    /// To say what is typed in it.
+    Say,
+    Add,
+    Remove,
+}
+
+/// Caption `row`, number `index` from 0, with `text` in its field: what was
+/// asked of it, and whether it has the keyboard.
+fn caption_row(
+    ui: &mut Ui,
+    index: usize,
+    row: &cutlass_editor::CaptionRow,
+    on: bool,
+    text: &mut String,
+) -> (Option<RowAsk>, bool) {
+    let mut asked = None;
+    let mut focused = false;
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [28.0, 24.0],
+            egui::Label::new(
+                RichText::new(format!("{}", index + 1))
+                    .size(12.0)
+                    .color(if on { ACCENT } else { tokens::MUTED }),
+            ),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let remove = ui
+                .add(ui::Button::icon("delete"))
+                .on_hover_text("Delete this caption");
+            let add = ui
+                .add(ui::Button::new("+").text_size(12.0))
+                .on_hover_text("Add a caption after this one");
+            let field = ui.add(
+                egui::TextEdit::singleline(text)
+                    .frame(egui::Frame::NONE)
+                    .text_color(if on { ACCENT } else { tokens::TEXT })
+                    .desired_width(f32::INFINITY),
+            );
+            focused = remove.has_focus() || add.has_focus() || field.has_focus();
+            if super::commits(ui, &field) && *text != row.text {
+                asked = Some(RowAsk::Say);
+            } else if !field.has_focus() {
+                row.text.clone_into(text);
+            }
+            if add.clicked() {
+                asked = Some(RowAsk::Add);
+            } else if remove.clicked() {
+                asked = Some(RowAsk::Remove);
+            }
+        });
+    });
+    (asked, focused)
 }
 
 /// What the Captions list's "?" says.

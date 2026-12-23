@@ -387,6 +387,15 @@ fn following(draft: &Draft, owner: &SegmentId, settings: &LinkageSettings) -> Ve
         .collect()
 }
 
+/// Whether clip `id` moves along with another: it follows a linked clip,
+/// or is grouped with one.
+pub(super) fn is_carried(draft: &Draft, id: &SegmentId, settings: &LinkageSettings) -> bool {
+    let linked = settings.enabled
+        && pairs(draft).iter().any(|pair| &pair.dependent == id)
+        && follow_allows(draft, id, settings);
+    linked || segment(draft, id).is_some_and(|clip| !group_mates(draft, clip).is_empty())
+}
+
 fn follow_allows(draft: &Draft, dependent_id: &SegmentId, settings: &LinkageSettings) -> bool {
     track_of(draft, dependent_id).is_some_and(|index| settings.follow.allows(&draft.tracks[index]))
 }

@@ -74,31 +74,180 @@ fn no_trim_or_follow_starts_a_clip_before_the_timeline() {
     let mut session = session();
     apply(
         &mut session,
-        &[
-            place("over", "a", "film", 2_000_000, 3_000_000),
-            place("music", "s", "song", 1_000_000, 4_000_000),
-            Request::Link {
-                owner: "a".into(),
-                dependent: "s".into(),
-            },
-        ],
+        &[place("over", "a", "film", 2_000_000, 3_000_000)],
     )
     .unwrap();
     let before = session.draft().clone();
     // The media has the footage; the timeline has no time for it.
     let trimmed = apply(&mut session, &[trim("a", TrimEdge::Start, -1)]);
-    assert!(trimmed.is_err(), "{trimmed:?}");
-    // The clip fits at zero, and the sound that follows it would not.
-    let moved = apply(
+    assert_eq!(trimmed, Err(EditError::BeforeZero));
+    assert_eq!(session.draft(), &before);
+
+    // The clip fits at zero, and the sound that follows it starts ahead of
+    // it: the sound loses what has no room, and stays in sync.
+    apply(
+        &mut session,
+        &[
+            place("music", "s", "song", 1_000_000, 4_000_000),
+            link("a", "s"),
+        ],
+    )
+    .unwrap();
+    let before = session.draft().clone();
+    apply(
         &mut session,
         &[Request::Move {
             segment_id: "a".into(),
             track_id: "over".into(),
             start: Micros(0),
         }],
+    )
+    .unwrap();
+    let sound = clip(session.draft(), "s");
+    assert_eq!(sound.target, TimeRange::new(0, 3_000_000));
+    assert_eq!(
+        sound.source_range,
+        Some(TimeRange::new(6_000_000, 3_000_000))
     );
-    assert!(moved.is_err(), "{moved:?}");
+    session.undo().unwrap();
     assert_eq!(session.draft(), &before);
+}
+
+fn link(owner: &str, dependent: &str) -> Request {
+    Request::Link {
+        owner: owner.into(),
+        dependent: dependent.into(),
+    }
+}
+
+/// Two clips on the packed main row, and a sound linked to the second that
+/// starts a second ahead of it, with a key 2 s into the sound.
+fn sound_ahead() -> Session {
+    let mut session = session();
+    apply(
+        &mut session,
+        &[
+            Request::SetMagnet { on: true },
+            place("main", "a", "film", 0, 3_000_000),
+            place("main", "b", "film", 3_000_000, 3_000_000),
+            place("music", "s", "song", 2_000_000, 4_000_000),
+            Request::KeyValues {
+                segment_id: "s".into(),
+                offset: Micros(2_000_000),
+                values: vec![("KFTypeVolume".to_owned(), 0.5)],
+            },
+            link("b", "s"),
+        ],
+    )
+    .unwrap();
+    session
+}
+
+#[test]
+fn a_sound_ahead_of_its_picture_does_not_stop_a_delete_a_trim_or_a_reorder() {
+    let remove = Request::Remove {
+        segment_id: "a".into(),
+    };
+    let reorder = Request::Move {
+        segment_id: "b".into(),
+        track_id: "main".into(),
+        start: Micros(0),
+    };
+    for (edit, start) in [
+        (remove, 0),
+        (reorder, 0),
+        (trim("a", TrimEdge::End, 500_000), 500_000),
+    ] {
+        let mut session = sound_ahead();
+        let before = session.draft().clone();
+        apply(&mut session, std::slice::from_ref(&edit)).unwrap();
+        let picture = clip(session.draft(), "b");
+        assert_eq!(picture.target, TimeRange::new(start, 3_000_000), "{edit:?}");
+        // 6 s into the song was under the picture's first frame, and is.
+        let sound = clip(session.draft(), "s");
+        let ahead = start;
+        assert_eq!(
+            sound.target,
+            TimeRange::new(0, 3_000_000 + ahead),
+            "{edit:?}"
+        );
+        assert_eq!(
+            sound.source_range,
+            Some(TimeRange::new(6_000_000 - ahead, 3_000_000 + ahead)),
+            "{edit:?}"
+        );
+        assert_eq!(
+            sound.common_keyframes[0].keyframe_list[0].time_offset,
+            Micros(1_000_000 + ahead),
+            "{edit:?}"
+        );
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+        session.redo().unwrap();
+        assert_eq!(clip(session.draft(), "s").target.start, Micros(0));
+    }
+}
+
+#[test]
+fn a_group_mate_wholly_ahead_stops_at_zero_whole() {
+    let mut session = session();
+    let group = |id: &str| Request::SetGroup {
+        segment_ids: vec![id.into()],
+        group_id: "g".to_owned(),
+    };
+    apply(
+        &mut session,
+        &[
+            Request::SetMagnet { on: true },
+            place("main", "a", "film", 0, 3_000_000),
+            place("main", "b", "film", 3_000_000, 3_000_000),
+            place("music", "s", "song", 1_000_000, 1_000_000),
+            group("b"),
+            group("s"),
+            Request::Remove {
+                segment_id: "a".into(),
+            },
+        ],
+    )
+    .unwrap();
+    let mate = clip(session.draft(), "s");
+    assert_eq!(mate.target, TimeRange::new(0, 1_000_000));
+    assert_eq!(
+        mate.source_range,
+        Some(TimeRange::new(5_000_000, 1_000_000))
+    );
+}
+
+/// An older build left a carried sound before zero, and saved it.
+#[test]
+fn a_clip_already_before_zero_goes_into_a_compound_that_starts_at_zero() {
+    let mut draft = sound_ahead().draft().clone();
+    draft.config.maintrack_adsorb = false;
+    for clip in draft.tracks.iter_mut().flat_map(|row| &mut row.segments) {
+        clip.target.start.0 -= 3_000_000;
+    }
+    draft
+        .tracks
+        .iter_mut()
+        .for_each(|row| row.segments.retain(|clip| clip.id.as_str() != "a"));
+    let mut session = Session::open(draft);
+    assert_eq!(clip(session.draft(), "s").target.start, Micros(-1_000_000));
+    apply(
+        &mut session,
+        &[Request::CreateCompound {
+            segment_ids: vec!["b".into(), "s".into()],
+            segment_id: "nest".into(),
+            material_id: "inside".into(),
+        }],
+    )
+    .unwrap();
+    let nest = clip(session.draft(), "nest");
+    assert_eq!(nest.target, TimeRange::new(0, 3_000_000));
+    // The picture is where it was: 1 s into the compound, which starts there.
+    assert_eq!(
+        nest.source_range,
+        Some(TimeRange::new(1_000_000, 3_000_000))
+    );
 }
 
 #[test]

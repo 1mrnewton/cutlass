@@ -11,6 +11,7 @@ mod clip_sound;
 mod color;
 mod correction;
 mod crop;
+mod early;
 mod effect;
 mod enhance;
 mod extract;
@@ -2014,15 +2015,15 @@ pub fn apply_all(
         magnet::pack(draft, linkage)?;
         note_held_lanes(draft, &mut held);
     }
+    // A clip a project already had there does not stop every other edit.
+    for id in early_clips(draft).difference(&early) {
+        early::start_at_zero(draft, id, linkage)?;
+    }
     // A blend whose two clips no longer meet goes with the edit that
     // parted them.
     transition::drop_parted(draft, &blended);
     drop_emptied_lanes(draft, &held);
     check_lengths(draft)?;
-    // A clip a project already had there does not stop every other edit.
-    if early_clips(draft).iter().any(|id| !early.contains(id)) {
-        return Err(EditError::BeforeZero);
-    }
     sync_duration(draft);
     Ok(())
 }
@@ -2134,7 +2135,8 @@ fn name_record(draft: &Draft, request: &Request) -> Option<Request> {
 }
 
 /// The clips that start before the timeline does. A trim, or a clip that
-/// follows another, may reach there on the way; the finished edit may not.
+/// follows another, may reach there on the way; the finished edit may not,
+/// and [`early::start_at_zero`] settles each one that did.
 fn early_clips(draft: &Draft) -> BTreeSet<SegmentId> {
     draft
         .tracks

@@ -1,6 +1,11 @@
 package com.scytheralpha.cutlass_android
 
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -98,6 +103,25 @@ class PanelReadTest {
         var shown: ClipPlace? = null
         repeat(3) { act { shown = model.place(clip) } }
         assertPlace(400.0, 200.0, shown)
+    }
+
+    @Test
+    fun a_typed_x_keeps_the_y_the_project_has_there() {
+        act { model.seek(0) }
+        lateinit var focus: FocusManager
+        compose.setContent {
+            focus = LocalFocusManager.current
+            BasicPanel(model, clip) {}
+        }
+        compose.onNodeWithContentDescription("X").performClick()
+        compose.onNodeWithContentDescription("X").performTextReplacement("50")
+        act {
+            // The field is left as the playhead lands, before the panel shows the Y there.
+            model.seek(END)
+            focus.clearFocus()
+        }
+        assertPlace(50.0, 200.0, truth(END))
+        assertPlace(0.0, 0.0, truth(0))
     }
 
     private companion object {

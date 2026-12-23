@@ -10,7 +10,8 @@
 //! what one face has as one run, and an Arabic face that came first would
 //! take the spaces and digits too, and turn them round.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use cutlass_font::LineMetrics;
 use cutlass_i18n::{Language, t, within};
@@ -70,6 +71,70 @@ pub fn draws_itself(language: Language) -> bool {
     foreign(language).next().is_none()
 }
 
+/// The faces that were read ahead, and whether they all are by now.
+#[derive(Clone)]
+struct Ahead {
+    table: Weak<FaceTable>,
+    done: Arc<AtomicBool>,
+}
+
+fn ahead() -> egui::Id {
+    egui::Id::unique("faces read ahead")
+}
+
+#[cfg(test)]
+pub(crate) fn are_read_ahead(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp::<Ahead>(ahead()).is_some())
+}
+
+/// Read the faces that the names of all languages are drawn in, on a thread
+/// of their own, once for each `table`. Call it when a list of languages is
+/// about to open: its first frame would wait for tens of megabytes otherwise.
+pub fn read_ahead(table: &Arc<FaceTable>, ctx: &Context) {
+    let known: Option<Ahead> = ctx.data(|data| data.get_temp(ahead()));
+    if known.is_some_and(|known| std::ptr::eq(known.table.as_ptr(), Arc::as_ptr(table))) {
+        return;
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    let started = Ahead {
+        table: Arc::downgrade(table),
+        done: Arc::clone(&done),
+    };
+    ctx.data_mut(|data| data.insert_temp(ahead(), started));
+    let (han, _) = han(cutlass_i18n::current(), crate::language::preferred());
+    let table = Arc::clone(table);
+    let read = move || {
+        for character in cutlass_i18n::languages().iter().copied().flat_map(foreign) {
+            // The list asks whether there is a face, and egui for the face.
+            let _ = (
+                table.window_draws(character),
+                table.window_face(character, han),
+            );
+        }
+        done.store(true, Ordering::Release);
+    };
+    // Without a thread the list reads them itself.
+    if let Err(error) = std::thread::Builder::new()
+        .name("faces-ahead".to_owned())
+        .spawn(read)
+    {
+        cutlass_logger::warn!("the languages' faces are not read ahead: {error}");
+    }
+}
+
+/// How a window in `language` draws Han characters, on a computer whose user
+/// reads the languages `reads`, and which of those said so.
+fn han(language: Language, reads: &[String]) -> (Option<Han>, Option<&String>) {
+    let own = Han::of_language(language.tag());
+    if own.is_some() {
+        return (own, None);
+    }
+    // In a language without Han characters, those in the names of files and
+    // clips are most likely of one the user reads.
+    let tag = reads.iter().find(|tag| Han::of_language(tag).is_some());
+    (tag.and_then(|tag| Han::of_language(tag)), tag)
+}
+
 /// The characters of `language` that the window's own faces lack: those of
 /// its name and of the first words of Settings. A few words stand for the
 /// whole script, so a new language needs nothing written down here.
@@ -111,13 +176,8 @@ impl Installed {
     /// user reads the languages `reads`, the preferred one first.
     fn new(table: &Arc<FaceTable>, language: Language, reads: &[String]) -> Self {
         let mut languages = vec![language];
-        let mut han = Han::of_language(language.tag());
-        // In a language without Han characters, those in the names of files
-        // and clips are most likely of one the user reads.
-        if han.is_none()
-            && let Some(tag) = reads.iter().find(|tag| Han::of_language(tag).is_some())
-        {
-            han = Han::of_language(tag);
+        let (han, read) = han(language, reads);
+        if let Some(tag) = read {
             languages.push(cutlass_i18n::choose("", std::slice::from_ref(tag)));
         }
         let mut first: Vec<SharedFace> = Vec::new();
@@ -322,6 +382,37 @@ mod tests {
         }
         // Water alone is not Japanese.
         assert!(!draws(language("ja"), &windows()));
+    }
+
+    /// A face in a file, as the ones on a computer are.
+    #[test]
+    fn faces_that_were_read_ahead_need_no_file_any_more() {
+        let folder = std::env::temp_dir().join(format!("cutlass-ahead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let letters: &[u8] = include_bytes!("../../../crates/font/fixtures/right-to-left.ttf");
+        std::fs::write(folder.join("Letters.ttf"), letters).unwrap();
+        let table = Arc::new(FaceTable::scan(&[&folder]));
+        let ctx = Context::default();
+        read_ahead(&table, &ctx);
+        let started: Ahead = ctx.data(|data| data.get_temp(ahead())).unwrap();
+        let from = std::time::Instant::now();
+        while !started.done.load(Ordering::Acquire) {
+            assert!(from.elapsed().as_secs() < 60, "they are never read");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(table.face("Letters.ttf").is_some());
+        assert!(draws(language("ar"), &table));
+
+        // The same faces are not read again, and others are.
+        let again = |table: &Arc<FaceTable>| -> bool {
+            read_ahead(table, &ctx);
+            let now: Ahead = ctx.data(|data| data.get_temp(ahead())).unwrap();
+            !Arc::ptr_eq(&now.done, &started.done)
+        };
+        assert!(!again(&table));
+        assert!(again(&windows()));
     }
 
     #[test]

@@ -2734,7 +2734,11 @@ fn assistant_settings(
 ///
 /// A language that no face of `faces` draws says so, and can be picked all
 /// the same: a font may be added for it later.
-fn language_setting(ui: &mut Ui, setting: &mut String, faces: &crate::face::FaceTable) {
+fn language_setting(
+    ui: &mut Ui,
+    setting: &mut String,
+    faces: &std::sync::Arc<crate::face::FaceTable>,
+) {
     use crate::ui_fonts::label;
     let chosen = crate::language::chosen(setting);
     let system = t!(
@@ -2765,6 +2769,9 @@ fn language_setting(ui: &mut Ui, setting: &mut String, faces: &crate::face::Face
                     }
                 }
             });
+        if list.response.hovered() || list.response.has_focus() {
+            crate::ui_fonts::read_ahead(faces, ui.ctx());
+        }
         name_list(ui, &list.response, t!("settings-language"));
     });
 }
@@ -25995,6 +26002,31 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&temp);
         assert!(over.is_empty(), "{over:#?}");
+    }
+
+    /// Its first frame open would wait for the fonts of every script.
+    #[test]
+    fn the_list_of_languages_has_its_fonts_read_when_the_pointer_comes_to_it() {
+        let ctx = egui::Context::default();
+        let faces = std::sync::Arc::new(crate::face::FaceTable::default());
+        let mut setting = String::new();
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 200.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| language_setting(ui, &mut setting, &faces));
+            output.textures_delta.clear();
+            crate::ui_fonts::are_read_ahead(&ctx)
+        };
+        assert!(!frame(Vec::new()));
+        assert!(!frame(vec![egui::Event::PointerMoved(Pos2::new(
+            490.0, 190.0
+        ))]));
+        let places = (0..40).map(|at| Pos2::new(at as f32 * 12.0, 24.0));
+        let mut over = places.map(|at| frame(vec![egui::Event::PointerMoved(at)]));
+        assert!(over.any(|read| read));
     }
 
     /// The rows of the menus that a saved colour, a saved title style and a

@@ -30,7 +30,7 @@ import uniffi.cutlass_ffi_bindings.deleteProject
 
 /**
  * Play takes the phone's sound from the app that has it, and pauses when
- * another takes it (music, a call, an alarm).
+ * another takes it (music, a call, an alarm) or the headphones are pulled out.
  *
  * The other app is a second asker in this process: Android tells the two
  * apart by their listeners, not by their app.
@@ -166,6 +166,17 @@ class PlaySoundTest {
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         assertTrue("play began without the sound", refused)
         assertEquals(PlaySound.REFUSED, model.notice?.text)
+        play()
+    }
+
+    @Test
+    fun play_pauses_when_the_headphones_are_pulled_out() {
+        // Only the system may say so: a test phone's root can stand in for it.
+        assumeTrue("needs a phone with root", "uid=0" in shell("su 0 id"))
+        play()
+        shell("su 0 am broadcast -a ${AudioManager.ACTION_AUDIO_BECOMING_NOISY}")
+        assertTrue("play went on out loud", soon { !model.isPlaying })
+        // And it can be played again, on the speaker.
         play()
     }
 }

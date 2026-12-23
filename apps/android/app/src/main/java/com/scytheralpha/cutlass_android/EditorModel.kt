@@ -304,7 +304,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     private var waiting: Long? = null
     private var playback: Player? = null
 
-    /** Held while play runs; another app taking it pauses play. */
+    /** Held while play runs; another app taking it, or the headphones pulled out, pauses play. */
     private val sound = PlaySound(Places.app, AudioManager.AUDIOFOCUS_GAIN) { pause() }
 
     /** The inline preview's surface and the full screen's, with their size in pixels. Rust shows on the full screen's while it is open. */

@@ -384,8 +384,8 @@ fn video_panel(
         2 => super::speed::speed_tab(shell, ui, state, inspection),
         3 => {
             // A clip in 3D takes loops, which play now; Combo is to come.
-            let spaced = shell.animations().is_some_and(|clip| clip.spaced);
-            let third = if spaced { "Loop" } else { "Combo" };
+            let loops = shell.animations().is_some_and(|clip| clip.has_loop_side());
+            let third = if loops { "Loop" } else { "Combo" };
             animation_tab(shell, ui, state, &["In", "Out", third], VIDEO_MOTIONS);
         }
         5 => super::follow::follow_tab(shell, ui, state),
@@ -2169,8 +2169,7 @@ fn animation_side(
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-        let presets =
-            cutlass_editor::animation_choices(kind, letters, animations.spaced).into_iter();
+        let presets = animations.choices(kind, letters).into_iter();
         let tiles = std::iter::once(("None", None)).chain(
             presets.map(|preset| (preset.name, Some((preset.resource_id, preset.duration)))),
         );
@@ -2201,7 +2200,8 @@ fn animation_side(
     };
     ui.add_space(8.0);
     let seconds = side.duration.0 as f64 / 1e6;
-    let longest = cutlass_editor::animation_choices(kind, letters, animations.spaced)
+    let longest = animations
+        .choices(kind, letters)
         .into_iter()
         .find(|preset| preset.resource_id == side.resource_id)
         .map_or(animations.length, |preset| {

@@ -609,6 +609,36 @@ fn a_model_shows_no_tool_it_has_nothing_for_and_a_film_keeps_them_all() {
     assert!(shell.clip_space().unwrap().on);
 }
 
+/// A loop plays on after 3D is off, so it must still be there to take off.
+#[test]
+fn a_loop_given_in_3d_can_be_taken_off_the_flat_clip() {
+    for (id, name) in [
+        ("cutlass-anim-loop-swing", "Swing"),
+        ("cutlass-anim-loop-turntable", "Turntable"),
+    ] {
+        let folder = project(&format!("loop-{name}"), &[], false);
+        let mut shell = open(&folder);
+        shell.select(Some(SegmentId::new("film")));
+        shell.set_clip_in_3d(true).unwrap();
+        let length = Micros(1_000_000);
+        shell
+            .set_animation(cutlass_model::AnimType::Loop, Some(id.to_owned()), length)
+            .unwrap();
+        shell.set_clip_in_3d(false).unwrap();
+        let mut harness = window(shell, "film", TALL);
+        harness.state_mut().1.inspector.tab = 3;
+        harness.state_mut().1.inspector.page = 2;
+        harness.run_steps(3);
+        let shown = labels(&harness);
+        assert!(has(&shown, "Loop") && has(&shown, name) && !has(&shown, "Combo"));
+        assert!(has(&shown, "Speed"), "{shown:?}");
+        click(&mut harness, "None");
+        assert!(harness.state().0.animations().unwrap().looped.is_none());
+        harness.run_steps(2);
+        assert!(has(&labels(&harness), "Combo"));
+    }
+}
+
 #[test]
 fn a_model_being_read_is_said_to_load() {
     let folder = project("loading", &[], false);

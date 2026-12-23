@@ -29,6 +29,33 @@ pub struct ClipAnimations {
     pub spaced: bool,
 }
 
+impl ClipAnimations {
+    /// Whether the panel has a Loop side for the clip: it takes loops, or it
+    /// has one from when it was in 3D, which plays on a flat picture too and
+    /// must be there to change and take off.
+    #[must_use]
+    pub fn has_loop_side(&self) -> bool {
+        self.title || self.spaced || self.looped.is_some()
+    }
+
+    /// [`animation_choices`] for this clip; a title's letters only with
+    /// `letters`. The loop it has is always among them.
+    #[must_use]
+    pub fn choices(&self, kind: AnimType, letters: bool) -> Vec<&'static AnimationPreset> {
+        if kind != AnimType::Loop || !self.has_loop_side() {
+            return animation_choices(kind, letters, self.spaced);
+        }
+        let has = |preset: &AnimationPreset| {
+            self.looped
+                .as_ref()
+                .is_some_and(|looped| looped.resource_id == preset.resource_id)
+        };
+        let mut offered = animation_choices(kind, letters, true);
+        offered.retain(|preset| self.spaced || !preset.motion.is_for_space() || has(preset));
+        offered
+    }
+}
+
 /// What one side of the Animation panel offers a clip, in order after
 /// None: the presets of `kind`, those that move a title's letters only on
 /// a `title`, those that turn a clip in space only on one that is `spaced`,
@@ -121,6 +148,33 @@ mod tests {
         // Nor does it streak.
         assert!(named(AnimType::Out, true, "Streak Left"));
         assert!(!named(AnimType::Out, false, "Streak Left"));
+    }
+
+    #[test]
+    fn a_flat_clip_with_a_loop_keeps_the_loop_side_until_it_is_off() {
+        let clip = |looped: Option<&str>| ClipAnimations {
+            enter: None,
+            leave: None,
+            looped: looped.map(|id| ClipAnimation {
+                resource_id: id.to_owned(),
+                duration: Micros(1_000_000),
+            }),
+            length: Micros(4_000_000),
+            title: false,
+            spaced: false,
+        };
+        let names = |clip: &ClipAnimations| -> Vec<&str> {
+            let choices = clip.choices(AnimType::Loop, false);
+            choices.iter().map(|preset| preset.name).collect()
+        };
+        let none = clip(None);
+        assert!(!none.has_loop_side() && names(&none).is_empty());
+        let swing = clip(Some("cutlass-anim-loop-swing"));
+        assert!(swing.has_loop_side() && names(&swing).contains(&"Swing"));
+        // One that turns it in space shows only on the clip that has it.
+        assert!(!names(&swing).contains(&"Turntable"));
+        let turntable = clip(Some("cutlass-anim-loop-turntable"));
+        assert!(names(&turntable).contains(&"Turntable"));
     }
 
     #[test]

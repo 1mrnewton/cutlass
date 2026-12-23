@@ -2201,3 +2201,30 @@ fn time_to_bring(count: i64) -> std::time::Duration {
 fn many_captions_are_brought_along_without_copying_their_row_for_each() {
     grows_with_the_count(time_to_bring, 200);
 }
+
+#[test]
+fn a_camera_told_to_be_silent_is_not_heard_and_telling_is_no_step() {
+    let mut bench = filmed();
+    let (revision, steps) = (bench.session.revision(), bench.session.recorded_steps());
+    let could_undo = bench.session.can_undo();
+    bench.given(sound(Some("b"), false));
+    bench.session.undo().unwrap();
+    let revision_now = bench.session.revision();
+    assert_eq!(revision_now, revision + 2);
+    bench.session.note_silent(|video| video.path == "/two.mp4");
+    assert_eq!(bench.session.revision(), revision_now);
+    assert_eq!(bench.session.recorded_steps(), steps);
+    assert_eq!(bench.session.can_undo(), could_undo);
+    // The steps on both sides of it still fit.
+    bench.session.redo().unwrap();
+    bench.session.undo().unwrap();
+    // In the clip, and in the library a clip is made from.
+    let why = MulticamError::Silent {
+        angle: "b".to_owned(),
+    };
+    bench.refuse(sound(Some("b"), false), &why.into());
+    let videos = &bench.draft().materials.videos;
+    let two = videos.iter().find(|video| video.path == "/two.mp4");
+    assert!(two.is_none_or(|video| video.no_sound));
+    bench.apply(sound(Some("a"), false));
+}

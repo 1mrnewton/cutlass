@@ -284,7 +284,9 @@ impl Own {
                 .with_fonts(find_font),
             settings,
             Headless(Rc::clone(&shell)),
-            Probe,
+            Probe {
+                project: Some(path.to_path_buf()),
+            },
             Headless(Rc::clone(&shell)),
             Bundled,
             (
@@ -1054,9 +1056,25 @@ impl Export for Headless {
 }
 
 /// Reads a file's header for its length, size and streams.
-pub(crate) struct Probe;
+#[derive(Default)]
+pub(crate) struct Probe {
+    /// The folder of the open project, which its own files are kept in.
+    pub(crate) project: Option<PathBuf>,
+}
 
 impl Media for Probe {
+    fn has_sound(&mut self, stored: &str) -> Option<bool> {
+        let file = if Path::new(stored).is_absolute() {
+            PathBuf::from(stored)
+        } else {
+            cutlass_engine::media_in_project(self.project.as_deref()?, stored)?
+        };
+        match cutlass_probe::probe(&file).ok()? {
+            cutlass_probe::Probed::Video { has_audio, .. } => Some(has_audio),
+            cutlass_probe::Probed::Audio { .. } => Some(true),
+        }
+    }
+
     fn probe(&mut self, path: &str) -> Result<MediaInfo, String> {
         if path.starts_with('~') {
             return Err(format!(
@@ -1442,24 +1460,47 @@ mod tests {
     }
 
     #[test]
+    fn the_probe_finds_the_sound_of_a_file_the_project_keeps() {
+        use cutlass_agent::Media;
+        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/containers/mpegts/tests/fixtures");
+        let mut probe = super::Probe {
+            project: Some(fixtures.clone()),
+        };
+        assert_eq!(probe.has_sound("h264_aac.ts"), Some(true));
+        let whole = fixtures.join("h264_aac.ts");
+        assert_eq!(probe.has_sound(whole.to_str().unwrap()), Some(true));
+        assert_eq!(probe.has_sound("gone.ts"), None);
+        assert_eq!(probe.has_sound("../fixtures/h264_aac.ts"), None);
+        assert_eq!(super::Probe::default().has_sound("h264_aac.ts"), None);
+    }
+
+    #[test]
     fn the_probe_names_the_import_type_and_a_movies_sound() {
         use cutlass_agent::Media;
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates");
         let movie = root.join("containers/mpegts/tests/fixtures/h264_aac.ts");
-        let info = super::Probe.probe(movie.to_str().unwrap()).unwrap();
+        let info = super::Probe::default()
+            .probe(movie.to_str().unwrap())
+            .unwrap();
         assert_eq!(info.kind, "video");
         assert_eq!(info.streams, ["video", "audio"]);
         let still = root.join("engine/fixtures/pattern.png");
-        let info = super::Probe.probe(still.to_str().unwrap()).unwrap();
+        let info = super::Probe::default()
+            .probe(still.to_str().unwrap())
+            .unwrap();
         assert_eq!(info.kind, "image");
         assert_eq!(info.streams, ["video"]);
         let photo = root.join("engine/fixtures/pattern.jpg");
         assert_eq!(
-            super::Probe.probe(photo.to_str().unwrap()).unwrap().kind,
+            super::Probe::default()
+                .probe(photo.to_str().unwrap())
+                .unwrap()
+                .kind,
             "photo"
         );
-        assert!(super::Probe.probe("/no/such/file.mp4").is_err());
-        let home = super::Probe.probe("~/Movies/a.mp4").unwrap_err();
+        assert!(super::Probe::default().probe("/no/such/file.mp4").is_err());
+        let home = super::Probe::default().probe("~/Movies/a.mp4").unwrap_err();
         assert!(home.contains("full path"), "{home}");
     }
 
@@ -1522,7 +1563,7 @@ mod tests {
             path.ends_with(".wav") && path.contains("Resources"),
             "{made}"
         );
-        let info = super::Probe.probe(path).unwrap();
+        let info = super::Probe::default().probe(path).unwrap();
         assert_eq!(info.kind, "music");
         assert!(
             made.ends_with(&format!("duration_us={}", info.duration_us)),

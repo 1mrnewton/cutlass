@@ -4,6 +4,8 @@
 //! Making one reads the clips' sound as a job, puts them on one clock, and
 //! lands as one undo step. Every other edit here is one request.
 
+use std::collections::HashSet;
+
 use cutlass_editor::{AngleTake, PlacedTake};
 use cutlass_model::{
     Angle, Draft, MaterialDraft, MaterialId, MaterialRef, Micros, Multicam, Segment, SegmentId,
@@ -575,6 +577,7 @@ impl Shell {
         for clip in picked {
             self.refuse_locked(&clip.take.id)?;
         }
+        self.note_silent_cameras(picked);
         let placed = placed(up);
         let made = cutlass_editor::multicam_angles(&plan, &placed).ok_or_else(changed)?;
         let rows: Vec<Option<TrackId>> = ids.iter().map(|id| self.track_of(id).ok()).collect();
@@ -610,6 +613,29 @@ impl Shell {
         }
         self.set_notice(said);
         Ok(())
+    }
+
+    /// Tell the project which of the `picked` movies have no sound track. One
+    /// it took in before it kept that could be chosen as the camera heard.
+    fn note_silent_cameras(&mut self, picked: &[Picked]) {
+        let Some(draft) = self.draft() else {
+            return;
+        };
+        let silent: HashSet<String> = picked
+            .iter()
+            .filter_map(
+                |clip| match draft.materials.get(clip.segment.material_id.as_str())? {
+                    MaterialRef::Video(video) => Some(video),
+                    _ => None,
+                },
+            )
+            .filter(|video| video.kind == "video" && !video.no_sound)
+            .filter(|video| self.video_has_sound(video) == Some(false))
+            .map(|video| video.path.clone())
+            .collect();
+        if let Some(session) = self.session.as_mut().filter(|_| !silent.is_empty()) {
+            session.note_silent(|video| silent.contains(&video.path));
+        }
     }
 
     /// That the footage of `was`, a clip now inside the picked multi-camera

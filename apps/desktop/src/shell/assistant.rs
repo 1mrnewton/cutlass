@@ -578,6 +578,9 @@ impl Shell {
             .with_fonts(super::find_font(self.faces()));
         draft.set_remembered(std::mem::take(&mut self.agent_request_ids));
         let next_export = self.agent_export_next();
+        let probe = Probe {
+            project: self.path.clone(),
+        };
         let window = RefCell::new(&mut *self);
         let exports = Exports {
             next: next_export,
@@ -593,7 +596,7 @@ impl Shell {
                 seek: None,
                 play: None,
             },
-            Probe,
+            probe,
             Hearing { window: &window },
             Bundled,
             (

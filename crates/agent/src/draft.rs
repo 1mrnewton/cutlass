@@ -758,6 +758,13 @@ impl DraftTools {
         &self.session
     }
 
+    /// Keep that the movies stored as `files` have no sound track. The
+    /// revision stays.
+    pub(crate) fn note_silent(&mut self, files: &std::collections::HashSet<String>) {
+        self.session
+            .note_silent(|video| files.contains(&video.path));
+    }
+
     /// The request ids answered so far, for the tools that come next.
     #[must_use]
     pub fn take_remembered(&mut self) -> Remembered {

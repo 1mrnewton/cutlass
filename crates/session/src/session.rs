@@ -1,4 +1,4 @@
-use cutlass_model::{Draft, LinkageSettings};
+use cutlass_model::{Draft, LinkageSettings, MaterialVideo};
 use serde_json::Value;
 
 use crate::edit::{EditError, apply_all};
@@ -63,6 +63,26 @@ impl Session {
     /// Replace the switches. The open draft and its pairs stay as they are.
     pub fn set_linkage(&mut self, linkage: LinkageSettings) {
         self.linkage = linkage;
+    }
+
+    /// Keep that the movies `silent` picks have no sound track, inside
+    /// compound clips too, as a host read from their files. A project that
+    /// took its media in before that was kept says nothing of it. It is what
+    /// the files are, not an edit: the revision stays and there is nothing
+    /// to undo.
+    pub fn note_silent(&mut self, silent: impl Fn(&MaterialVideo) -> bool) {
+        // A saved last step starts from the draft as it is now.
+        self.history.hold_top(&self.draft);
+        let mut drafts = vec![&mut self.draft];
+        while let Some(draft) = drafts.pop() {
+            for video in &mut draft.materials.videos {
+                if !video.no_sound && silent(video) {
+                    video.note_sound(false);
+                }
+            }
+            let inside = draft.materials.drafts.iter_mut();
+            drafts.extend(inside.filter_map(|material| material.draft.as_deref_mut()));
+        }
     }
 
     #[must_use]

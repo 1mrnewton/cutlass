@@ -24,7 +24,7 @@ fn clip(id: &str, material: &str, start: i64, seconds: i64) -> Segment {
 
 /// Camera `a` on the main row for 10 seconds, camera `b` over it for 8,
 /// and the recorder `music-1` for 9.
-fn cameras() -> Draft {
+pub(super) fn cameras() -> Draft {
     let mut draft = Draft::empty("D");
     draft.tracks[0].id = TrackId::new("main");
     for id in ["m-a", "m-b"] {

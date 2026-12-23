@@ -16,6 +16,7 @@ use cutlass_settings::{McpServer, Settings};
 
 use crate::approval::{ApprovalAction, Approver, authorize, authorize_then};
 use crate::draft::{ApplyInput, ApplyMode, DraftQuery, DraftTools};
+use crate::heard::note_silent_cameras;
 use crate::r#loop::{ToolOutcome, ToolSink};
 use crate::mcp::{McpClient, McpError, McpTransport};
 use crate::model::{ToolCall, ToolDefinition};
@@ -129,6 +130,15 @@ pub struct MediaInfo {
 pub trait Media {
     /// Returns duration, size, and streams for `path`.
     fn probe(&mut self, path: &str) -> Result<MediaInfo, String>;
+
+    /// Whether the movie the project stores as `stored` has a sound track.
+    /// `None` when its file cannot be read. A host whose projects keep files
+    /// of their own by a path from the project's folder finds them there.
+    fn has_sound(&mut self, stored: &str) -> Option<bool> {
+        let info = self.probe(stored).ok()?;
+        let has = |kind: &str| info.streams.iter().any(|stream| stream == kind);
+        has("video").then(|| has("audio"))
+    }
 }
 
 /// A transcription job and the draft revision it started on.
@@ -840,6 +850,12 @@ where
             }
             Invocation::DraftApply(mut input) => {
                 check_imports(&mut self.media, &mut input.requests)?;
+                note_silent_cameras(
+                    &mut self.media,
+                    &mut self.draft,
+                    input.expected_revision,
+                    &input.requests,
+                );
                 let focus = self.focus_on_faces(&mut input);
                 self.draft
                     .apply(input)
@@ -3780,6 +3796,7 @@ mod tests {
         }
     }
 
+    mod heard;
     mod sync;
 
     type TestRegistry =

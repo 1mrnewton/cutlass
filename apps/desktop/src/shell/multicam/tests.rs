@@ -1336,3 +1336,21 @@ fn cameras_all_at_volume_0_are_said_to_be_silent_and_can_be_turned_up() {
     desktop.set_multicam_sound(None, false).unwrap();
     assert!(view(&desktop).heard_at_nothing().is_empty());
 }
+
+#[test]
+fn a_new_clip_is_not_heard_from_a_camera_whose_file_has_no_sound() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    crate::shell::proxy::tests::source_movie(&temp.path.join("silent.mp4"));
+    let mut project = opened(&temp, &[]).draft().unwrap().clone();
+    let mut videos = project.materials.videos.iter_mut();
+    let wide = videos.find(|video| video.id.as_str() == "wide").unwrap();
+    wide.path = "silent.mp4".to_owned();
+    Folder::new(project).save(&temp.path).unwrap();
+    let mut desktop = opened(&temp, &["wide", "close"]);
+    desktop.start_multicam().unwrap();
+    land_job(&mut desktop);
+    let view = view(&desktop);
+    assert_eq!(view.sound.as_deref(), Some("angle-2"), "{view:?}");
+    assert!(!view.angles[0].sounds && view.angles[1].sounds);
+}

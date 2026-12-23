@@ -16,6 +16,7 @@ mod chat_file;
 mod delegate;
 mod draft;
 mod forward;
+mod heard;
 mod r#loop;
 pub mod markdown;
 mod mcp;

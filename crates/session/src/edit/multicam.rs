@@ -864,18 +864,47 @@ pub fn cut_angles(
         _ => (None, cuts),
     };
     let ids = new_ids(draft, segment_id, cuts)?;
-    // From the last back, so each cut is measured from the clip's own
-    // start and no rounding adds up along a long list.
-    for (cut, id) in cuts.iter().zip(&ids).rev() {
-        super::split::cut_at(draft, track_index, segment_index, cut.at, id)?;
-        draft.tracks[track_index].segments[segment_index + 1].angle = Some(cut.angle.clone());
-    }
+    cut_all(draft, (track_index, segment_index), cuts, &ids)?;
     if let Some(first) = first {
         draft.tracks[track_index].segments[segment_index].angle = Some(first.angle.clone());
     }
     let mut pieces = vec![(from.0, segment_id.clone())];
     pieces.extend(cuts.iter().zip(ids).map(|(cut, id)| (cut.at.0, id)));
     hand_on(draft, &HashSet::from([segment_id.clone()]), &pieces);
+    Ok(())
+}
+
+/// Cut the clip at `place`, a row and a clip on it, at each of `cuts`. The
+/// pieces after the first have the ids `ids` and show the cuts' angles.
+///
+/// The clip waits at the end of its row while it is cut, with the pieces
+/// done before it. Cut where it is, each piece would push all the later
+/// ones along, millions of moves for a long list.
+fn cut_all(
+    draft: &mut Draft,
+    (track_index, segment_index): (usize, usize),
+    cuts: &[AngleCut],
+    ids: &[SegmentId],
+) -> Result<(), EditError> {
+    let row = &mut draft.tracks[track_index].segments;
+    // The later clips go first, as cutting one may ask what others use.
+    let later = row.len() - segment_index - 1;
+    row[segment_index..].rotate_left(1);
+    // From the last back, so each cut is measured from the clip's own
+    // start and no rounding adds up along a long list.
+    for (cut, id) in cuts.iter().zip(ids).rev() {
+        let last = draft.tracks[track_index].segments.len() - 1;
+        super::split::cut_at(draft, track_index, last, cut.at, id)?;
+        let row = &mut draft.tracks[track_index].segments;
+        row[last + 1].angle = Some(cut.angle.clone());
+        row.swap(last, last + 1);
+    }
+    // Later clips, then the pieces from the last back: turned round, the
+    // pieces come first and in order, and the later clips are turned back.
+    let row = &mut draft.tracks[track_index].segments[segment_index..];
+    row.reverse();
+    let pieces = row.len() - later;
+    row[pieces..].reverse();
     Ok(())
 }
 

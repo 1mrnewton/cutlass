@@ -1647,3 +1647,27 @@ fn the_most_cuts_are_made_and_rewritten() {
     bench.given(cut_list("cam", list(["b", "c"]), true));
     assert_eq!(bench.cuts().len(), MAX_ANGLE_CUTS);
 }
+
+/// How long the quickest of a few tries at `count` cuts takes.
+fn time_to_cut(count: i64) -> std::time::Duration {
+    let list = even(count, &["a", "b"]);
+    let tries = (0..5).map(|_| {
+        let mut draft = filmed().draft().clone();
+        let started = std::time::Instant::now();
+        cut_angles(&mut draft, &"cam".into(), &list, false).unwrap();
+        let took = started.elapsed();
+        let row = &draft.tracks[main_row(&draft)].segments;
+        assert!(row.is_sorted_by_key(|segment| segment.target.start.0));
+        assert_eq!(row.len() as i64, count + 1, "and the clip after them");
+        took
+    });
+    tries.min().unwrap()
+}
+
+#[test]
+fn a_cut_costs_no_more_in_a_long_list_than_in_a_short_one() {
+    // Ten times the cuts is ten times the work. Moving the later pieces
+    // along for each cut made it eighty times.
+    let (short, long) = (time_to_cut(500), time_to_cut(5_000));
+    assert!(long < short * 25, "{short:?} for 500, {long:?} for 5000");
+}

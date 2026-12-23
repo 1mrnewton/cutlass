@@ -1,4 +1,5 @@
 #if DEBUG
+import Darwin
 import Photos
 import SwiftUI
 import UIKit
@@ -46,6 +47,10 @@ import UIKit
 ///   another photo's file taken away there.
 /// - `sticker`: a small PNG file of 144 megapixels is refused as a sticker,
 ///   and one kept by an earlier build is not decoded for its tile.
+///
+/// - `memory`: a memory warning from the system, and the way to the
+///   background, close the clips the preview holds open and let the voice
+///   model go, and what is on screen is drawn again after.
 ///
 /// `export`, `panels`, `access`, `importing`, `broken`, `missing`, `unsaved` and `noaccess` read the accessibility tree, which the system builds only
 /// when asked. In the simulator, before the launch:
@@ -131,6 +136,7 @@ enum ScreenBench {
             case "again": await again(model, hands)
             case "captions": await captions(model)
             case "sticker": await sticker(model)
+            case "memory": await memory(model)
             case "missing": await missing(hands)
             case "unsaved": await unsaved(hands, says: "Photos did not take the movie")
             case "noaccess": await unsaved(hands, says: "Photos access is off")
@@ -164,11 +170,55 @@ enum ScreenBench {
         await nap(0.5)
     }
 
-    private static func photo(_ name: String, hue: CGFloat) -> URL {
+    /// Look through large photos, then have the system ask for memory. The
+    /// voice model is one VoiceBench stands in for: only the app letting go
+    /// of it clears that.
+    private static func memory(_ model: EditorModel) async {
+        for index in 1...8 {
+            model.importFile(at: photo("large \(index)", hue: CGFloat(index) / 9, size: CGSize(width: 4000, height: 3000)))
+        }
+        await nap(6)
+        for (name, ask) in [
+            ("a warning", { NotificationCenter.default.post(
+                name: UIApplication.didReceiveMemoryWarningNotification, object: UIApplication.shared) }),
+            ("the background", { model.inBackground(true) }),
+        ] as [(String, () -> Void)] {
+            for clip in clips(model) {
+                model.seek(clip.startUs + clip.durationUs / 2)
+                await nap(0.6)
+            }
+            VoiceBench.loaded = true
+            await nap(1)
+            let held = footprint()
+            ask()
+            await nap(1.5)
+            let kept = footprint()
+            say("\(name): \(held) MB held, \(kept) MB after")
+            expect(kept + 20 < held, "\(name) gives the open clips back")
+            expect(!VoiceBench.loaded, "\(name) lets the voice model go")
+            model.inBackground(false)
+            await nap(1)
+            let shown = try? await model.answer { try $0.frame(timeUs: 500_000) }
+            expect(shown?.rgba.contains { $0 != 0 } == true, "the picture is drawn again after \(name)")
+        }
+    }
+
+    /// The memory the system counts for the app, in MB.
+    private static func footprint() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let read = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return read == KERN_SUCCESS ? Int(info.phys_footprint >> 20) : 0
+    }
+
+    private static func photo(_ name: String, hue: CGFloat, size: CGSize = CGSize(width: 1280, height: 720)) -> URL {
         let file = URL.temporaryDirectory.appending(path: name + ".png")
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        let size = CGSize(width: 1280, height: 720)
         let data = UIGraphicsImageRenderer(size: size, format: format).pngData { context in
             UIColor(hue: hue, saturation: 0.7, brightness: 0.8, alpha: 1).setFill()
             context.fill(CGRect(origin: .zero, size: size))

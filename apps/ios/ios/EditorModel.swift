@@ -253,7 +253,7 @@ final class EditorModel {
     /// The layer Rust shows on now, and the size it was told.
     private var toldView: PreviewView?
     /// In the background Rust shows on no layer: iOS refuses GPU work then.
-    private var inBackground = false
+    private(set) var isInBackground = false
     /// Sheets showing the still; while any is open each picture is also
     /// read back.
     private var stillHolds = 0
@@ -311,6 +311,7 @@ final class EditorModel {
     /// for `openTemplate`: SwiftUI makes a page, and this model with it,
     /// several times for one showing, and each would read the project.
     init(project: String, asTemplate: Bool = false) {
+        hearMemoryWarnings()
         if asTemplate { template = project } else { open(project, asTemplate: false) }
     }
 
@@ -566,7 +567,7 @@ final class EditorModel {
         stopped()
         // Play does not wait for a late picture; paused, the frame does. In
         // the background it waits for the way back: iOS refuses GPU work.
-        if !inBackground { draw() }
+        if !isInBackground { draw() }
     }
 
     private func stopped() {
@@ -2057,10 +2058,15 @@ final class EditorModel {
             stripRetry = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self else { return }
-                self.stripWindow = nil
-                self.refreshStrip(halfWidth: self.lastHalfWidth)
+                self.readStripAgain()
             }
         }
+    }
+
+    /// Read the strip's window again, though nothing about it changed.
+    func readStripAgain() {
+        stripWindow = nil
+        refreshStrip(halfWidth: lastHalfWidth)
     }
 
     /// The half width the strip last drew at, for a retry.
@@ -2133,11 +2139,14 @@ final class EditorModel {
     }
 
     /// The app went to the background, or came back. Leaving pauses play,
-    /// so nothing goes on unseen or starts by itself on the way back.
+    /// so nothing goes on unseen or starts by itself on the way back, and
+    /// gives back the memory the project does without meanwhile.
     func inBackground(_ background: Bool) {
-        inBackground = background
+        let was = isInBackground
+        isInBackground = background
         if background, isPlaying { pause() }
         tellView()
+        if background { giveMemoryBack() } else if was { readStripAgain() }
     }
 
     /// A sheet showing the still opened; it is read back from now on.
@@ -2155,7 +2164,7 @@ final class EditorModel {
     /// and show the picture there. Neither call waits for the editor.
     private func tellView() {
         guard let editor = opened?.editor else { return }
-        let want = inBackground ? nil : fullView ?? inlineView
+        let want = isInBackground ? nil : fullView ?? inlineView
         guard want != toldView else { return }
         let before = toldView
         toldView = want

@@ -190,6 +190,12 @@ extension EditorModel {
         }
     }
 
+    /// The system wants memory back: let the voice model go, panel open or
+    /// not. Rust keeps one that is speaking.
+    func releaseVoiceModel() {
+        if voiceWork == nil { Self.letVoiceGo() }
+    }
+
     private static func letVoiceGo() {
         #if DEBUG
         VoiceBench.loaded = false

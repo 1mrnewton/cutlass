@@ -149,14 +149,14 @@ extension EditorModel {
         speech = SpeechWork(stage: .loading)
         let listener = makeSpeechListener()
         speechListener = listener
-        UIApplication.shared.isIdleTimerDisabled = true
+        StayAwake.keep("captions", true)
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try editor.transcribe(clipId: clip, progress: listener)
                 try editor.save()
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
+                StayAwake.keep("captions", false)
                 self.speech = nil
                 self.speechListener = nil
                 switch result {

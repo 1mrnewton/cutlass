@@ -120,14 +120,14 @@ extension EditorModel {
         ai = AIWork(tool: "Download", clip: "", stage: "Downloading", fraction: 0)
         let listener = picksListener()
         aiListener = listener
-        UIApplication.shared.isIdleTimerDisabled = true
+        StayAwake.keep("models", true)
         let root = Places.root
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try downloadPickModels(root: root, feature: ask.feature, progress: listener)
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
+                StayAwake.keep("models", false)
                 self.ai = nil
                 self.aiListener = nil
                 switch result {

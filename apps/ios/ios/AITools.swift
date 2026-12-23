@@ -88,7 +88,7 @@ extension EditorModel {
         ai = AIWork(tool: tool, clip: clip, stage: "Starting")
         let listener = makeAIListener()
         aiListener = listener
-        UIApplication.shared.isIdleTimerDisabled = true
+        StayAwake.keep("ai", true)
         let started = ContinuousClock.now
         Task.detached(priority: .userInitiated) {
             let result = Result {
@@ -97,7 +97,7 @@ extension EditorModel {
                 return answer
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
+                StayAwake.keep("ai", false)
                 self.ai = nil
                 self.aiListener = nil
                 self.aiTook = (tool, ContinuousClock.now - started, result.isSuccess)

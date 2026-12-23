@@ -137,13 +137,13 @@ extension EditorModel {
         voiceListener = listener
         let root = Places.root
         let memory = Self.phoneMemory
-        UIApplication.shared.isIdleTimerDisabled = true
+        StayAwake.keep("voices", true)
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try downloadVoiceModel(root: root, memory: memory, progress: listener)
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
+                StayAwake.keep("voices", false)
                 self.voiceWork = nil
                 self.voiceListener = nil
                 switch result {
@@ -182,7 +182,7 @@ extension EditorModel {
         let voice = voicePicked
         let speed = Float(voiceSpeed)
         let memory = Self.phoneMemory
-        UIApplication.shared.isIdleTimerDisabled = true
+        StayAwake.keep("speech", true)
         Task.detached(priority: .userInitiated) {
             let result = Result<VoiceMade, Error> {
                 switch job {
@@ -199,7 +199,7 @@ extension EditorModel {
                 }
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
+                StayAwake.keep("speech", false)
                 self.voiceWork = nil
                 self.voiceListener = nil
                 switch result {

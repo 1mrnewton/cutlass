@@ -207,6 +207,9 @@ final class EditorModel {
     /// so nothing more is sent until it gives it back.
     private var rust: RustQueue? { exporting ? nil : opened }
     private var opened: RustQueue?
+    /// Whether an edit made now reaches the project: not once it is closed
+    /// or while an export has it.
+    var takesEdits: Bool { rust != nil }
     /// Values the panels show, by what was read, and when each was read.
     private(set) var readings: [String: Any] = [:]
     @ObservationIgnored private var readStamps: [String: ReadStamp] = [:]

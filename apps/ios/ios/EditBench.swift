@@ -11,7 +11,9 @@ import SwiftUI
 /// thread of its own asks the main one for its time every millisecond; the
 /// longest answer to each step, less the CPU time the main thread spent in
 /// it, is how long it stood waiting. It prints those, then
-/// `BENCH edits PASS` or `FAIL`, and quits.
+/// `BENCH edits PASS` or `FAIL`, and quits. It also hands over a library
+/// video written into the project while an export has it: the file must go
+/// and the reason be told.
 @MainActor
 enum EditBench {
     nonisolated static let project: String? = {
@@ -62,13 +64,33 @@ enum EditBench {
             closes.append(watch.worst)
             try? deleteProject(root: Places.root, project: copy)
         }
-        let passed = edits.count == 20 && closes.count == 5
+        let left = await leftByExport(model)
+        print("BENCH edits: a video written during an export left \(left)")
+        let passed = edits.count == 20 && closes.count == 5 && left == "nothing, and said so"
             && middle(edits) < most && middle(closes) < most
         print("BENCH edits: main waited ms, each edit then each undo: \(line(edits))")
         print("BENCH edits: main waited ms, each close: \(line(closes))")
         print(passed ? "BENCH edits PASS" : "BENCH edits FAIL")
         print("BENCH DONE")
         exit(passed ? 0 : 1)
+    }
+
+    /// What is left of a library video whose writing ended during an export.
+    private static func leftByExport(_ model: EditorModel) async -> String {
+        guard let path = try? await model.answer({ try $0.libraryDestination(name: "bench.mov") }),
+              FileManager.default.createFile(atPath: path, contents: Data(count: 1000)),
+              model.beginExport() != nil
+        else { return "no answer" }
+        defer {
+            model.endExport()
+            try? FileManager.default.removeItem(atPath: path)
+        }
+        do {
+            try model.placeWritten(path, libraryId: "bench", .main, part: nil)
+            return FileManager.default.fileExists(atPath: path) ? "the file, silently" : "nothing, silently"
+        } catch {
+            return FileManager.default.fileExists(atPath: path) ? "the file" : "nothing, and said so"
+        }
     }
 
     private static func middle(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }

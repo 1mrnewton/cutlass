@@ -236,6 +236,18 @@ extension EditorModel {
         let name = resource.originalFilename
         let path = try await answer { try $0.libraryDestination(name: name) }
         try await LibraryFile.write(resource, to: URL(filePath: path))
+        try placeWritten(path, libraryId: id, placement, part: part)
+    }
+
+    /// Import the library video written at `path`, inside the project, and
+    /// place it. When the project was closed or given to an export while
+    /// the video was written, the file goes and the reason is thrown: no
+    /// clip would ever play it.
+    func placeWritten(_ path: String, libraryId id: String, _ placement: Placement, part: ClipPart?) throws {
+        guard takesEdits else {
+            try? FileManager.default.removeItem(atPath: path)
+            throw ImportFailure("The project is busy")
+        }
         let at = playheadUs
         edit {
             let material = try $0.importInPlace(path: path, libraryId: id)

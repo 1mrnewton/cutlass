@@ -603,6 +603,7 @@ impl Shell {
         if kept {
             return Ok(());
         }
+        self.ensure_heard(&segment_id, angle)?;
         self.apply(Request::SetMulticamSound {
             segment_id,
             angle: Some(angle.to_owned()),

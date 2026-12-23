@@ -2364,6 +2364,11 @@ fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(),
                         video.duration = Micros(info.duration_us);
                         video.has_audio |= info.streams.iter().any(|stream| stream == "audio");
                     }
+                    // A file with no sound has none, whatever was said of it.
+                    let streams = |kind: &str| info.streams.iter().any(|stream| stream == kind);
+                    if streams("video") && !streams("audio") {
+                        video.note_sound(false);
+                    }
                 }
                 cutlass_session::ImportedMedium::Audio(audio) => {
                     if audio.path.trim().is_empty() {
@@ -4730,6 +4735,13 @@ mod tests {
             "{}",
             long.content
         );
+        // One with a length stated, and sound it does not have.
+        let claimed = apply(
+            2,
+            serde_json::json!({"video": {"id": "m-claimed", "path": "/media/real.mp4",
+                "duration": 2_000_000, "has_audio": true}}),
+        );
+        assert!(!claimed.is_error, "{}", claimed.content);
         let videos = &registry.draft.session().draft().materials.videos;
         let bare = videos.iter().find(|video| video.id.as_str() == "m-bare");
         let bare = bare.expect("imported");
@@ -4737,13 +4749,18 @@ mod tests {
         assert_eq!((bare.width, bare.height), (1920, 1080));
         assert_eq!(bare.duration.0, 5_833_333);
         // The test host's files have no sound stream.
-        assert!(!bare.has_audio);
+        assert!(!bare.has_audio && bare.no_sound);
         let own = videos.iter().find(|video| video.id.as_str() == "m-own");
         let own = own.expect("imported");
         assert_eq!(own.kind, "photo");
         assert_eq!((own.width, own.height), (640, 360));
         assert_eq!(own.duration.0, 2_000_000);
+        // A still has no sound to speak of.
+        assert!(!own.no_sound);
         assert!(!videos.iter().any(|video| video.id.as_str() == "m-long"));
+        let claimed = videos.iter().find(|video| video.id.as_str() == "m-claimed");
+        let claimed = claimed.expect("imported");
+        assert!(!claimed.has_audio && claimed.no_sound);
     }
 
     #[test]

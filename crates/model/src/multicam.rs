@@ -172,7 +172,7 @@ where
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Sound {
     None,
-    /// It has a movie, which does not say it has sound.
+    /// It has a movie nobody has read, so it may have sound.
     Perhaps,
     Known,
 }
@@ -184,7 +184,9 @@ fn sound_on(inside: &Draft, row: &Track) -> Sound {
         .map(
             |clip| match inside.materials.get(clip.material_id.as_str()) {
                 Some(MaterialRef::Audio(_)) => Sound::Known,
-                Some(MaterialRef::Video(video)) if video.has_sound_separated => Sound::None,
+                Some(MaterialRef::Video(video)) if video.has_sound_separated || video.no_sound => {
+                    Sound::None
+                }
                 Some(MaterialRef::Video(video)) if video.has_audio => Sound::Known,
                 Some(MaterialRef::Video(video)) if video.kind == "video" => Sound::Perhaps,
                 Some(MaterialRef::Draft(_)) => Sound::Perhaps,

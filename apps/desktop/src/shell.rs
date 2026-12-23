@@ -9902,7 +9902,7 @@ impl Shell {
                 material.duration = Micros(duration);
                 material.width = width;
                 material.height = height;
-                material.has_audio = has_audio;
+                material.note_sound(has_audio);
                 Request::Import {
                     medium: ImportedMedium::Video(Box::new(material)),
                 }

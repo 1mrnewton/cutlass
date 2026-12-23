@@ -556,6 +556,46 @@ fn each_edit_of_the_panel_is_one_step_and_reads_back() {
 }
 
 #[test]
+fn a_camera_whose_file_has_no_sound_cannot_be_heard() {
+    let temp = Temp::new();
+    let desktop = made(&temp);
+    // The second camera's file, in a project that never said it is silent.
+    let silent = temp.path.join("silent.mp4");
+    crate::shell::proxy::tests::source_movie(&silent);
+    let mut project = desktop.draft().unwrap().clone();
+    let inside = project.materials.drafts[0].draft.as_mut().unwrap();
+    let mut videos = inside.materials.videos.iter_mut();
+    let video = videos.find(|video| video.path == "close.wav").unwrap();
+    video.path = "silent.mp4".to_owned();
+    drop(desktop);
+    Folder::new(project).save(&temp.path).unwrap();
+    let mut desktop = shell();
+    desktop.open_folder(&temp.path).unwrap();
+    let cut = desktop.draft().unwrap().tracks.iter();
+    let cut = cut
+        .flat_map(|row| &row.segments)
+        .find(|clip| clip.angle.is_some());
+    let cut = cut.unwrap().id.clone();
+    desktop.select(Some(cut));
+    desktop.seek(Micros(5 * SECOND));
+    refused(&mut desktop, "that angle has no sound", |desktop| {
+        desktop.set_multicam_sound(Some("angle-2"), false)
+    });
+    refused(&mut desktop, "that angle has no sound", |desktop| {
+        desktop.hear_angle("angle-2")
+    });
+    // Read as it is taken in, the project says so itself.
+    let read = cutlass_probe::probe(&silent).unwrap();
+    let Request::Import {
+        medium: cutlass_session::ImportedMedium::Video(taken),
+    } = desktop.medium_request(read, "silent.mp4".to_owned())
+    else {
+        panic!("a movie is a video");
+    };
+    assert!(taken.no_sound);
+}
+
+#[test]
 fn what_cannot_be_done_says_so_plainly() {
     let temp = Temp::new();
     let mut desktop = made(&temp);

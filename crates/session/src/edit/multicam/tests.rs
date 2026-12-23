@@ -521,6 +521,44 @@ fn the_surest_camera_is_heard_when_there_is_no_recorder() {
 }
 
 #[test]
+fn a_camera_whose_file_has_no_sound_cannot_be_the_one_heard() {
+    let silent = |ids: &[usize]| {
+        let mut draft = footage(true);
+        for id in ids {
+            draft.materials.videos[*id].note_sound(false);
+        }
+        Bench::new(draft)
+    };
+    let refusal = MulticamError::Silent {
+        angle: "b".to_owned(),
+    };
+    let mut bench = silent(&[1]);
+    let mut asked = create(all());
+    if let Request::CreateMulticam { sound, .. } = &mut asked {
+        *sound = Some("b".to_owned());
+    }
+    bench.refuse(asked, &refusal.clone().into());
+    bench.apply(create(all()));
+    assert!(!bench.cams().has_sound(bench.inside(), "b"));
+    bench.refuse(sound(Some("b"), false), &refusal.into());
+    // With no sound in any of them, none is chosen.
+    let mut bench = silent(&[0, 1, 3]);
+    bench.apply(create(all()[..3].to_vec()));
+    assert_eq!(bench.cams().sound, None);
+    // The file of another take may have some.
+    let mut bench = silent(&[1]);
+    bench.apply(Request::LinkMedia {
+        material_id: "m-two".into(),
+        path: "/two-again.mp4".to_owned(),
+        width: 1920,
+        height: 1080,
+        duration: Micros(60 * S),
+    });
+    bench.apply(create(all()));
+    bench.apply(sound(Some("b"), false));
+}
+
+#[test]
 fn a_camera_takes_its_extracted_sound_in_with_it() {
     let extracted = || {
         let mut bench = Bench::new(footage(true));

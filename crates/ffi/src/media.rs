@@ -39,7 +39,7 @@ pub(crate) fn imported(id: &str, path: String, probed: Probed) -> ImportedMedium
             material.duration = Micros(duration);
             material.width = width;
             material.height = height;
-            material.has_audio = has_audio;
+            material.note_sound(has_audio);
             ImportedMedium::Video(Box::new(material))
         }
         Probed::Audio { duration } => ImportedMedium::Audio(Box::new(MaterialAudio {
@@ -351,7 +351,7 @@ mod tests {
             else {
                 panic!("a movie imports as video");
             };
-            assert_eq!(material.has_audio, sound);
+            assert_eq!((material.has_audio, material.no_sound), (sound, !sound));
         }
     }
 }

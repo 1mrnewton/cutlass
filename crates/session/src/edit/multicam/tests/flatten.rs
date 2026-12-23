@@ -231,6 +231,21 @@ fn with_follow_each_clip_keeps_its_own_sound() {
 }
 
 #[test]
+fn a_camera_whose_file_has_no_sound_gives_no_sound_clip() {
+    // An older build could keep the sound of one.
+    let mut bench = edited(1.0, |draft| {
+        draft.materials.drafts[0].multicam.as_mut().unwrap().sound = Some("b".to_owned());
+        for video in &mut inner_of(draft).materials.videos {
+            video.note_sound(false);
+        }
+    });
+    bench.apply(flat("cam", "kept"));
+    assert_eq!(bench.row("main").len(), 4);
+    let mut rows = bench.draft().tracks.iter();
+    assert!(!rows.any(|row| row.id.as_str() == "kept"));
+}
+
+#[test]
 fn a_gap_in_an_angle_gets_no_clip() {
     let mut given = Bench::new(footage(false));
     given.given(create(all()));

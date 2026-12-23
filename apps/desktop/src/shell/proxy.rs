@@ -723,7 +723,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
 
     use cutlass_model::{Draft, MaterialVideo, Micros, Segment, TimeRange};
@@ -735,7 +735,7 @@ mod tests {
     use crate::shell::tests::{Temp, shell};
 
     /// A fifth of a second of the engine's pattern picture, 64 by 32.
-    fn source_movie(path: &Path) {
+    pub(crate) fn source_movie(path: &Path) {
         let pattern = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../crates/engine/fixtures/pattern.png");
         let mut draft = cutlass_export::proxy_draft(&pattern, 64, 32, Micros(200_000), 30.0);

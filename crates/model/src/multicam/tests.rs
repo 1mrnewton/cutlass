@@ -110,6 +110,27 @@ fn each_cut_draws_its_angle_and_every_cut_sounds_the_kept_one() {
 }
 
 #[test]
+fn a_movie_read_and_found_silent_has_no_sound_and_one_not_read_may() {
+    let mut material = material();
+    let multicam = material.multicam.clone().unwrap();
+    let inside = material.draft.as_deref_mut().unwrap();
+    assert!(multicam.has_sound(inside, "a1") && !multicam.surely_sounds(inside, "a1"));
+    let stored = serde_json::to_value(&inside.materials.videos[0]).unwrap();
+    assert!(stored.get("cutlass_no_sound").is_none());
+    inside.materials.videos[0].note_sound(false);
+    assert!(!multicam.has_sound(inside, "a1"));
+    let stored = serde_json::to_value(&inside.materials.videos[0]).unwrap();
+    assert_eq!(stored["cutlass_no_sound"], true);
+    let read: MaterialVideo = serde_json::from_value(stored).unwrap();
+    assert!(read.no_sound);
+    // A photo's silence is not worth a word.
+    let mut photo = MaterialVideo::new("photo");
+    photo.kind = "photo".to_owned();
+    photo.note_sound(false);
+    assert!(!photo.no_sound);
+}
+
+#[test]
 fn a_cut_with_no_angle_to_show_shows_the_first_with_a_picture() {
     let mut material = material();
     // Named by none, by a word no angle has, and by an angle of sound only.

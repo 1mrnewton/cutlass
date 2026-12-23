@@ -28,6 +28,15 @@ pub struct MaterialVideo {
     pub duration: Micros,
     #[serde(default)]
     pub has_audio: bool,
+    /// The file was read and has no sound track. `has_audio` off does not
+    /// say so: it is off too where nobody looked. Cutlass's own key; absent
+    /// from the file while it is off.
+    #[serde(
+        default,
+        rename = "cutlass_no_sound",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub no_sound: bool,
     /// The clip's own sound was taken off it, as Extract audio does. The
     /// clip is then silent and shows no wave, whether or not the clip that
     /// sound went to is still on the timeline.
@@ -486,6 +495,13 @@ impl MaterialVideo {
         }
     }
 
+    /// Keep whether the file has a sound track, as read from it. Set the
+    /// kind first: a still has none, and that is not worth a word.
+    pub fn note_sound(&mut self, has: bool) {
+        self.has_audio = has;
+        self.no_sound = !has && !self.is_still();
+    }
+
     /// The material is one still picture: a photo, or an image such as a
     /// PNG or WebP. A still plays as long as its clip does. A GIF moves,
     /// so it is not one.
@@ -505,6 +521,7 @@ impl Default for MaterialVideo {
             height: 0,
             duration: Micros(0),
             has_audio: false,
+            no_sound: false,
             has_sound_separated: false,
             crop_ratio: free_crop(),
             crop_scale: 1.0,

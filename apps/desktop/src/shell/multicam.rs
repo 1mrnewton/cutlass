@@ -717,6 +717,43 @@ impl Shell {
         })
     }
 
+    /// Refuse to hear the angle `angle` of the clip `segment_id` when none
+    /// of its files has a sound track. A project says so of the files it
+    /// took in since it began to; the others are read.
+    pub(super) fn ensure_heard(
+        &self,
+        segment_id: &SegmentId,
+        angle: &str,
+    ) -> Result<(), ShellError> {
+        let row = self.draft().and_then(|draft| {
+            let (clip, _) = locate(draft, segment_id)?;
+            let (_, multicam, inside) = cameras(draft, clip)?;
+            let track = &multicam.angle(angle)?.track;
+            let row = inside.tracks.iter().find(|row| &row.id == track)?;
+            Some((inside, row))
+        });
+        let silent = row.is_some_and(|(inside, row)| {
+            !row.segments.is_empty()
+                && row.segments.iter().all(|clip| {
+                    match inside.materials.get(clip.material_id.as_str()) {
+                        Some(MaterialRef::Video(video)) => {
+                            !video.has_audio && self.video_has_sound(video) == Some(false)
+                        }
+                        _ => false,
+                    }
+                })
+        });
+        if silent {
+            return Err(ShellError::Unavailable(
+                multicam_words(&MulticamError::Silent {
+                    angle: String::new(),
+                })
+                .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     fn picked_multicam(&self) -> Result<MulticamView, ShellError> {
         let view = self
             .multicam()
@@ -805,6 +842,9 @@ impl Shell {
         let view = self.picked_multicam()?;
         if view.follow == follow && angle.is_none_or(|angle| view.sound.as_deref() == Some(angle)) {
             return Ok(());
+        }
+        if let Some(angle) = angle {
+            self.ensure_heard(&view.segment_id, angle)?;
         }
         self.apply(Request::SetMulticamSound {
             segment_id: view.segment_id,

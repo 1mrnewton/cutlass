@@ -807,6 +807,7 @@ fn sounds_out(inside: &Draft, child: &Segment) -> Result<bool, EditError> {
         Some(MaterialRef::Video(video)) => {
             !video.is_still()
                 && !video.has_sound_separated
+                && !video.no_sound
                 && (video.has_audio || video.kind == "video")
                 && !super::extract::sound_path(video, child).0.is_empty()
                 && !super::extract::sound_is_separate(inside, child)

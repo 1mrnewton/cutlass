@@ -280,6 +280,11 @@ pub struct VideoDecoder {
     /// Whether a picture has come out yet. Until one has, a hardware
     /// decoder that refuses a unit is swapped for the software one.
     produced: bool,
+    /// Whether a hardware decoder failed after that and has given no picture
+    /// since. A driver update or a GPU reset takes its device away for good
+    /// (<https://learn.microsoft.com/en-us/windows/uwp/gaming/handling-device-lost-scenarios>),
+    /// so the next reset, which starts on a keyframe, goes to software.
+    failed: bool,
 }
 
 /// Where the picture sits in the transform's output buffers.
@@ -349,6 +354,7 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         picture,
         timescale: 30,
         produced: false,
+        failed: false,
     })
 }
 
@@ -388,6 +394,11 @@ impl VideoDecoder {
     /// Whether DXVA is decoding.
     pub fn hardware(&self) -> bool {
         self.transform.hardware()
+    }
+
+    /// As if the GPU had failed in the middle of the stream.
+    pub fn fail(&mut self) {
+        self.failed = true;
     }
 }
 
@@ -438,7 +449,10 @@ impl Decoder for VideoDecoder {
                 slots = vec![self.picture];
                 self.feed(&sample, &mut slots).map_err(|_| malformed())?
             }
-            Err(_) => return Err(malformed()),
+            Err(_) => {
+                self.failed = self.transform.hardware();
+                return Err(malformed());
+            }
         };
         self.send_sets = false;
         self.pictures(&samples, &slots)
@@ -450,12 +464,17 @@ impl Decoder for VideoDecoder {
         let samples = self
             .transform
             .drain(&mut |mft| next_slot(mft, &mut slots))
-            .map_err(|_| malformed())?;
-        self.pictures(&samples, &slots)
+            .map_err(|_| malformed());
+        self.failed |= samples.is_err() && self.transform.hardware();
+        self.pictures(&samples?, &slots)
     }
 
     fn reset(&mut self) {
         if com::enter().is_err() {
+            return;
+        }
+        // Without a software decoder the one there is tried again.
+        if std::mem::take(&mut self.failed) && self.fall_back().is_ok() {
             return;
         }
         self.transform.flush();
@@ -470,7 +489,8 @@ impl VideoDecoder {
             .feed(sample, &mut |mft| next_slot(mft, slots))
     }
 
-    /// Swap a hardware decoder that refused its first unit for software.
+    /// Swap a hardware decoder that refused its first unit, or failed later,
+    /// for software.
     fn fall_back(&mut self) -> Result<(), CodecError> {
         let mut picture = PictureSlot {
             width: self.width,
@@ -518,7 +538,10 @@ impl VideoDecoder {
             let slot = slots.get(taken.changes).ok_or_else(malformed)?;
             out.push(Output::Picture(self.picture(&taken.sample, *slot)?));
         }
-        self.produced |= !out.is_empty();
+        if !out.is_empty() {
+            self.produced = true;
+            self.failed = false;
+        }
         Ok(out)
     }
 

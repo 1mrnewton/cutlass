@@ -773,6 +773,43 @@ fn a_seek_back_shows_the_old_picture_until_the_asked_one_is_ready() {
     assert!(shown.iter().all(|start| *start == tick(150)), "{shown:?}");
 }
 
+#[test]
+fn pictures_kept_for_stepping_back_are_let_go_once_the_steps_stop() {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_sparse_keyframes);
+    readers
+        .decoders_mut()
+        .register(CodecId::Jpeg, |_params| Ok(Box::new(OnePicture)));
+    let media = readers.open(&fixture("pattern.jpg")).expect("open");
+    let at = |ticks: i64| {
+        let start = ticks_to_micros(ticks, Timescale::new(30)).expect("time");
+        Micros(start.0 + 10)
+    };
+    let ahead = ReadAhead::start(media, TimeRange::new(0, 10_000_000), 2).expect("thread");
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{what}: {}", ahead.held());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    ahead.picture(at(150)).expect("first");
+    let before = ahead.picture(at(149)).expect("a step back");
+    // Small pictures: the whole file before the asked time fits.
+    until("the pictures behind are filled in", &|| ahead.held() > 140);
+    // The asked time stands still: the picture on screen, the two behind it
+    // and the two ahead are left.
+    until("the pictures behind are let go", &|| ahead.held() <= 5);
+    let again = ahead.picture(at(149)).expect("still there");
+    assert_eq!(again.start, before.start);
+    // The next step back finds its picture, and fills in behind it again.
+    let back = ahead.picture(at(120)).expect("further back");
+    assert!(back.start.0 <= at(120).0 && at(120).0 < back.end.0);
+    until("the pictures behind are filled in again", &|| {
+        ahead.held() > 110
+    });
+}
+
 /// While set, [`Failing`] refuses every packet.
 static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 

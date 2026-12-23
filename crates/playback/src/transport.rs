@@ -694,6 +694,32 @@ mod tests {
         assert!(transport.output().queued().is_empty());
     }
 
+    /// An open project fed the device silence for as long as it was open.
+    #[cfg(target_os = "ios")]
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn an_iphones_device_runs_only_while_something_plays() {
+        let taken = |transport: &Transport| {
+            let sink = transport.output().sink().expect("sink");
+            sink.append(&[0_u8; 48_000]);
+            let before = transport.output().clock().expect("clock").played;
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            transport.output().clock().expect("clock").played - before
+        };
+        let session = color_session(2_000_000, 2_000_000);
+        let readers = ReaderFactory::default();
+        let mut transport = Transport::new();
+        transport.open(AudioHost::current());
+        assert_eq!(taken(&transport), 0, "opened, nothing played yet");
+        for _ in 0..2 {
+            transport.start(program(&session, &readers), Micros(0), Micros(2_000_000));
+            assert!(transport.is_streaming());
+            assert!(taken(&transport) > 0, "playing");
+            transport.silence();
+            assert_eq!(taken(&transport), 0, "paused");
+        }
+    }
+
     #[test]
     #[ignore = "needs an audio output device"]
     fn a_device_stream_moves_the_playhead_with_the_heard_audio() {

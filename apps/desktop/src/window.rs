@@ -202,8 +202,17 @@ impl eframe::App for DesktopWindow {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.language
+        let language = self
+            .language
             .follow(&self.shell.settings().language, ui.ctx());
+        #[cfg(target_os = "macos")]
+        if language.is_some()
+            && let Some(bar) = self.menu_bar.as_mut()
+        {
+            bar.rename();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = language;
         let now = ui.input(|input| input.time);
         advance_if_playing(&mut self.shell, &mut self.last_time, now);
         // Documents Finder opened with the app: a project folder opens and

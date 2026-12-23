@@ -5,6 +5,7 @@
 //! A menu draws above every panel. A press outside it, Escape, or a scroll
 //! closes it.
 
+use cutlass_i18n::t;
 use cutlass_model::TrackType;
 use egui::{Align2, Context, CornerRadius, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Vec2};
 
@@ -17,10 +18,30 @@ pub enum Entry<'a> {
     Item(Item<'a>),
 }
 
+/// What a row is called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Label<'a> {
+    /// A message of `cutlass-i18n`: every row the app itself names.
+    Id(&'static str),
+    /// The words themselves: a name made at run time, such as an effect's.
+    Text(&'a str),
+}
+
+impl<'a> Label<'a> {
+    /// The words to show, in the window's language.
+    #[must_use]
+    pub fn text(self) -> &'a str {
+        match self {
+            Self::Id(id) => cutlass_i18n::text(id),
+            Self::Text(words) => words,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Item<'a> {
     pub id: &'a str,
-    pub label: &'a str,
+    pub label: Label<'a>,
     /// Empty for none.
     pub shortcut: &'static str,
     /// False marks a row this build cannot do yet.
@@ -28,7 +49,7 @@ pub struct Item<'a> {
     pub children: &'a [Entry<'a>],
 }
 
-const fn done(id: &'static str, label: &'static str, shortcut: &'static str) -> Entry<'static> {
+const fn done(id: &'static str, label: Label<'static>, shortcut: &'static str) -> Entry<'static> {
     Entry::Item(Item {
         id,
         label,
@@ -38,7 +59,7 @@ const fn done(id: &'static str, label: &'static str, shortcut: &'static str) -> 
     })
 }
 
-const fn todo(id: &'static str, label: &'static str, shortcut: &'static str) -> Entry<'static> {
+const fn todo(id: &'static str, label: Label<'static>, shortcut: &'static str) -> Entry<'static> {
     Entry::Item(Item {
         id,
         label,
@@ -51,7 +72,7 @@ const fn todo(id: &'static str, label: &'static str, shortcut: &'static str) -> 
 /// A row that opens a submenu. It is built when every child is.
 const fn sub(
     id: &'static str,
-    label: &'static str,
+    label: Label<'static>,
     children: &'static [Entry<'static>],
 ) -> Entry<'static> {
     let mut built = true;
@@ -79,7 +100,7 @@ const fn sub(
 pub const fn named<'a>(id: &'a str, label: &'a str) -> Entry<'a> {
     Entry::Item(Item {
         id,
-        label,
+        label: Label::Text(label),
         shortcut: "",
         built: true,
         children: &[],
@@ -104,44 +125,56 @@ pub fn with_children<'a>(
 
 const SEP: Entry<'static> = Entry::Separator;
 
-const COPY: Entry<'static> = done("copy", "Copy", "⌘C");
-const CUT: Entry<'static> = done("cut", "Cut", "⌘X");
-const COPY_ATTRIBUTES: Entry<'static> = done("copy-attributes", "Copy attributes", "⇧⌘C");
-const PASTE_ATTRIBUTES: Entry<'static> = done("paste-attributes", "Paste attributes", "⇧⌘V");
-const DELETE: Entry<'static> = done("delete", "Delete", "⌫");
-const DEACTIVATE: Entry<'static> = done("deactivate", "Deactivate clip", "V");
-const REPLACE_SOUND: Entry<'static> = done("replace", "Replace", "");
-const SYNC: Entry<'static> = done("sync", "Sync video and audio", "");
-const COMPOUND: Entry<'static> = done("compound", "Create compound clip (subproject)", "⌥G");
-const MULTICAM: Entry<'static> = todo("multicam", "Create multi-camera clip", "");
-const SAVE_PRESET: Entry<'static> = done("save-preset", "Save preset", "");
-const GROUP: Entry<'static> = done("group", "Group", "⌘G");
-const LINK_MEDIA: Entry<'static> = done("link-media", "Link to media", "");
-const UNGROUP: Entry<'static> = done("ungroup", "Ungroup", "⇧⌘G");
+const COPY: Entry<'static> = done("copy", Label::Id("action-copy"), "⌘C");
+const CUT: Entry<'static> = done("cut", Label::Id("action-cut"), "⌘X");
+const COPY_ATTRIBUTES: Entry<'static> = done(
+    "copy-attributes",
+    Label::Id("action-copy-attributes"),
+    "⇧⌘C",
+);
+const PASTE_ATTRIBUTES: Entry<'static> = done(
+    "paste-attributes",
+    Label::Id("action-paste-attributes"),
+    "⇧⌘V",
+);
+const DELETE: Entry<'static> = done("delete", Label::Id("action-delete"), "⌫");
+const DEACTIVATE: Entry<'static> = done("deactivate", Label::Id("menu-deactivate"), "V");
+const REPLACE_SOUND: Entry<'static> = done("replace", Label::Id("menu-replace"), "");
+const SYNC: Entry<'static> = done("sync", Label::Id("menu-sync"), "");
+const COMPOUND: Entry<'static> = done("compound", Label::Id("menu-compound"), "⌥G");
+const MULTICAM: Entry<'static> = todo("multicam", Label::Id("menu-multicam"), "");
+const SAVE_PRESET: Entry<'static> = done("save-preset", Label::Id("menu-save-preset"), "");
+const GROUP: Entry<'static> = done("group", Label::Id("action-group"), "⌘G");
+const LINK_MEDIA: Entry<'static> = done("link-media", Label::Id("menu-link-media"), "");
+const UNGROUP: Entry<'static> = done("ungroup", Label::Id("action-ungroup"), "⇧⌘G");
 const VARIABLE_SPEED: Entry<'static> =
-    done("variable-speed", "Show variable speed animation", "⌥K");
+    done("variable-speed", Label::Id("action-speed-curves"), "⌥K");
 
 const RANGE: Entry<'static> = sub(
     "range",
-    "Range",
+    Label::Id("menu-range"),
     &[
-        done("range-in", "Set in", ""),
-        done("range-out", "Set out", ""),
+        done("range-in", Label::Id("menu-range-in"), ""),
+        done("range-out", Label::Id("menu-range-out"), ""),
     ],
 );
 
 /// The reference editor's stems, none of which this build separates yet.
 const SEPARATE_AUDIO: Entry<'static> = sub(
     "separate-audio",
-    "Separate audio",
+    Label::Id("menu-separate-audio"),
     &[
-        todo("separate-vocals", "Vocals", ""),
-        todo("separate-instruments", "Instruments", ""),
-        todo("separate-drums", "Drums", ""),
-        todo("separate-guitar", "Guitar", ""),
-        todo("separate-bass", "Bass", ""),
-        todo("separate-strings", "Strings", ""),
-        todo("separate-others", "Others", ""),
+        todo("separate-vocals", Label::Id("menu-stem-vocals"), ""),
+        todo(
+            "separate-instruments",
+            Label::Id("menu-stem-instruments"),
+            "",
+        ),
+        todo("separate-drums", Label::Id("menu-stem-drums"), ""),
+        todo("separate-guitar", Label::Id("menu-stem-guitar"), ""),
+        todo("separate-bass", Label::Id("menu-stem-bass"), ""),
+        todo("separate-strings", Label::Id("menu-stem-strings"), ""),
+        todo("separate-others", Label::Id("menu-stem-others"), ""),
     ],
 );
 
@@ -149,12 +182,12 @@ const SEPARATE_AUDIO: Entry<'static> = sub(
 /// layer on in the project settings.
 const ARRANGE: Entry<'static> = sub(
     "arrange",
-    "Arrange",
+    Label::Id("menu-arrange"),
     &[
-        done("arrange-forward", "Bring forward", ""),
-        done("arrange-backward", "Send backward", ""),
-        done("arrange-front", "Bring to front", ""),
-        done("arrange-back", "Send to back", ""),
+        done("arrange-forward", Label::Id("menu-bring-forward"), ""),
+        done("arrange-backward", Label::Id("menu-send-backward"), ""),
+        done("arrange-front", Label::Id("menu-bring-to-front"), ""),
+        done("arrange-back", Label::Id("menu-send-to-back"), ""),
     ],
 );
 
@@ -174,17 +207,17 @@ macro_rules! video_menu {
             SEP,
             sub(
                 "edit",
-                "Edit",
+                Label::Id("menu-clip-edit"),
                 &[
-                    done("edit-freeze", "Freeze", ""),
-                    done("edit-reverse", "Reverse", ""),
-                    done("edit-mirror", "Mirror", ""),
-                    done("edit-rotate", "Rotate", ""),
-                    done("edit-crop", "Crop", ""),
+                    done("edit-freeze", Label::Id("menu-freeze"), ""),
+                    done("edit-reverse", Label::Id("menu-reverse"), ""),
+                    done("edit-mirror", Label::Id("menu-mirror"), ""),
+                    done("edit-rotate", Label::Id("menu-rotate"), ""),
+                    done("edit-crop", Label::Id("menu-crop"), ""),
                 ],
             ),
-            done("split-scenes", "Split scenes", ""),
-            done("transcript", "Transcript", ""),
+            done("split-scenes", Label::Id("menu-split-scenes"), ""),
+            done("transcript", Label::Id("menu-transcript"), ""),
             $($sound,)*
             SYNC,
             SEP,
@@ -195,24 +228,24 @@ macro_rules! video_menu {
             GROUP,
             UNGROUP,
             SEP,
-            done("export", "Export selected clips", ""),
+            done("export", Label::Id("menu-export-clips"), ""),
             DEACTIVATE,
-            todo("trim", "Trim clip", ""),
-            done("replace", "Replace clip", ""),
-            todo("restore-lut", "Restore LUT", ""),
+            todo("trim", Label::Id("menu-trim-clip"), ""),
+            done("replace", Label::Id("menu-replace-clip"), ""),
+            todo("restore-lut", Label::Id("menu-restore-lut"), ""),
             LINK_MEDIA,
-            done("open-file", "Open file location", ""),
+            done("open-file", Label::Id("menu-open-file"), ""),
             ARRANGE,
             SEP,
-            done("edit-effects", "Edit effects", ""),
+            done("edit-effects", Label::Id("menu-edit-effects"), ""),
             VARIABLE_SPEED,
             RANGE,
             sub(
                 "render",
-                "Render",
+                Label::Id("menu-render"),
                 &[
-                    done("render-preview", "Preview", ""),
-                    done("render-full", "Full", ""),
+                    done("render-preview", Label::Id("menu-render-preview"), ""),
+                    done("render-full", Label::Id("menu-render-full"), ""),
                 ],
             ),
         ]
@@ -221,14 +254,14 @@ macro_rules! video_menu {
 
 /// The menu of a video clip that has its own sound.
 const VIDEO: &[Entry<'static>] = video_menu!(
-    sound: [SEPARATE_AUDIO, done("extract-audio", "Extract audio", "⇧⌘S")],
+    sound: [SEPARATE_AUDIO, done("extract-audio", Label::Id("action-extract-audio"), "⇧⌘S")],
     compound: []
 );
 
 /// The menu of a video clip whose sound was extracted: there is none to
 /// separate, and the extract row gives the sound back.
 const VIDEO_SILENT: &[Entry<'static>] = video_menu!(
-    sound: [done("recover-audio", "Recover audio", "⇧⌘S")],
+    sound: [done("recover-audio", Label::Id("menu-recover-audio"), "⇧⌘S")],
     compound: []
 );
 
@@ -236,21 +269,21 @@ const VIDEO_SILENT: &[Entry<'static>] = video_menu!(
 /// a template: the video rows, and after Create compound clip its own Edit
 /// more and Pre-process rows and this build's Open compound clip.
 const VIDEO_COMPOUND: &[Entry<'static>] = video_menu!(
-    sound: [SEPARATE_AUDIO, done("extract-audio", "Extract audio", "⇧⌘S")],
+    sound: [SEPARATE_AUDIO, done("extract-audio", Label::Id("action-extract-audio"), "⇧⌘S")],
     compound: [
-        done("open-compound", "Open compound clip", ""),
-        todo("edit-more", "Edit more", ""),
-        done("preprocess-compound", "Pre-process compound clip (subproject)", ""),
+        done("open-compound", Label::Id("menu-open-compound-clip"), ""),
+        todo("edit-more", Label::Id("menu-edit-more"), ""),
+        done("preprocess-compound", Label::Id("menu-preprocess-compound"), ""),
     ]
 );
 
 /// A compound clip whose sound was extracted.
 const VIDEO_COMPOUND_SILENT: &[Entry<'static>] = video_menu!(
-    sound: [done("recover-audio", "Recover audio", "⇧⌘S")],
+    sound: [done("recover-audio", Label::Id("menu-recover-audio"), "⇧⌘S")],
     compound: [
-        done("open-compound", "Open compound clip", ""),
-        todo("edit-more", "Edit more", ""),
-        done("preprocess-compound", "Pre-process compound clip (subproject)", ""),
+        done("open-compound", Label::Id("menu-open-compound-clip"), ""),
+        todo("edit-more", Label::Id("menu-edit-more"), ""),
+        done("preprocess-compound", Label::Id("menu-preprocess-compound"), ""),
     ]
 );
 
@@ -264,13 +297,13 @@ const AUDIO: &[Entry<'static>] = &[
     PASTE_ATTRIBUTES,
     DELETE,
     SEP,
-    done("volume", "Volume", ""),
-    done("speed", "Speed", ""),
-    done("fade", "Fade", ""),
-    done("beat", "Beat", ""),
-    done("auto-beats", "Auto beats", ""),
+    done("volume", Label::Id("menu-volume"), ""),
+    done("speed", Label::Id("menu-speed"), ""),
+    done("fade", Label::Id("menu-fade"), ""),
+    done("beat", Label::Id("menu-beat"), ""),
+    done("auto-beats", Label::Id("menu-auto-beats"), ""),
     SEP,
-    done("transcript", "Transcript", ""),
+    done("transcript", Label::Id("menu-transcript"), ""),
     SEPARATE_AUDIO,
     SYNC,
     SEP,
@@ -283,7 +316,7 @@ const AUDIO: &[Entry<'static>] = &[
     DEACTIVATE,
     REPLACE_SOUND,
     LINK_MEDIA,
-    done("open-file", "Open file location", ""),
+    done("open-file", Label::Id("menu-open-file"), ""),
     SEP,
     RANGE,
 ];
@@ -321,8 +354,8 @@ macro_rules! lane_menu {
 
 const TEXT: &[Entry<'static>] = lane_menu!(
     own: [
-        done("edit-text", "Edit text", ""),
-        done("style", "Style", ""),
+        done("edit-text", Label::Id("menu-edit-text"), ""),
+        done("style", Label::Id("menu-style"), ""),
         ARRANGE,
     ],
     turn: []
@@ -330,26 +363,26 @@ const TEXT: &[Entry<'static>] = lane_menu!(
 
 const STICKER: &[Entry<'static>] = lane_menu!(
     own: [ARRANGE],
-    turn: [done("flip", "Mirror", "")]
+    turn: [done("flip", Label::Id("menu-mirror"), "")]
 );
 
 const EFFECT: &[Entry<'static>] = lane_menu!(
-    own: [done("edit-effect", "Edit effect", "")],
+    own: [done("edit-effect", Label::Id("menu-edit-effect"), "")],
     turn: []
 );
 
 const FILTER: &[Entry<'static>] = lane_menu!(
-    own: [done("edit-filter", "Edit filter", "")],
+    own: [done("edit-filter", Label::Id("menu-edit-filter"), "")],
     turn: []
 );
 
 const ADJUST: &[Entry<'static>] = lane_menu!(
-    own: [done("edit-adjust", "Edit adjustment", "")],
+    own: [done("edit-adjust", Label::Id("menu-edit-adjust"), "")],
     turn: []
 );
 
 const COMPOSITION: &[Entry<'static>] = lane_menu!(
-    own: [done("render-preview", "Render", "")],
+    own: [done("render-preview", Label::Id("menu-render"), "")],
     turn: []
 );
 
@@ -379,7 +412,7 @@ macro_rules! multi_menu {
             UNGROUP,
             SEP,
             DEACTIVATE,
-            done("export", "Export selected clips", ""),
+            done("export", Label::Id("menu-export-clips"), ""),
             LINK_MEDIA,
             SEP,
             VARIABLE_SPEED,
@@ -388,7 +421,7 @@ macro_rules! multi_menu {
     };
 }
 
-const EDIT_MORE: Entry<'static> = todo("edit-more", "Edit more", "");
+const EDIT_MORE: Entry<'static> = todo("edit-more", Label::Id("menu-edit-more"), "");
 
 /// The plainest of the multi-select menus: clips with no sound among them.
 pub const MULTI: &[Entry<'static>] = multi_menu!(sound: [], compound: []);
@@ -442,57 +475,57 @@ pub fn clip_entries(kind: &TrackType) -> &'static [Entry<'static>] {
 }
 
 /// The menu for a gap between clips on a row.
-pub const GAP_ROW: &[Entry<'static>] = &[done("close-gap", "Close gap", "")];
+pub const GAP_ROW: &[Entry<'static>] = &[done("close-gap", Label::Id("menu-close-gap"), "")];
 
 /// The menu for a track's head. The prototype has none; these rows add,
 /// name and delete tracks.
 pub const TRACK_HEAD: &[Entry<'static>] = &[
-    done("add-video", "Add video track", ""),
-    done("add-audio", "Add audio track", ""),
-    done("add-text", "Add text track", ""),
+    done("add-video", Label::Id("menu-add-video-track"), ""),
+    done("add-audio", Label::Id("menu-add-audio-track"), ""),
+    done("add-text", Label::Id("menu-add-text-track"), ""),
     SEP,
-    done("rename-track", "Rename track", ""),
-    done("solo-track", "Solo track", ""),
-    done("delete-track", "Delete track", ""),
+    done("rename-track", Label::Id("menu-rename-track"), ""),
+    done("solo-track", Label::Id("menu-solo-track"), ""),
+    done("delete-track", Label::Id("menu-delete-track"), ""),
 ];
 
 /// The menu for the picked file cards in the library. The rows in
 /// [`LIBRARY_CARD_OFF`] are there but greyed, as in the prototype.
 pub const LIBRARY_CARD: &[Entry<'static>] = &[
-    done("open-file", "Open file location", ""),
-    done("delete", "Delete", ""),
-    done("new-folder-with", "New folder with selected item", ""),
-    done("link-media", "Link to media", ""),
-    done("make-proxy", "Make proxy", ""),
-    todo("split-scenes", "Split scenes", ""),
-    done("export", "Export selected clips", ""),
+    done("open-file", Label::Id("menu-open-file"), ""),
+    done("delete", Label::Id("action-delete"), ""),
+    done("new-folder-with", Label::Id("menu-new-folder-with"), ""),
+    done("link-media", Label::Id("menu-link-media"), ""),
+    done("make-proxy", Label::Id("menu-make-proxy"), ""),
+    todo("split-scenes", Label::Id("menu-split-scenes"), ""),
+    done("export", Label::Id("menu-export-clips"), ""),
 ];
 
 /// [`LIBRARY_CARD`] when every picked movie has a proxy or is getting
 /// one: the proxy row cancels it.
 pub const LIBRARY_CARD_PROXIED: &[Entry<'static>] = &[
-    done("open-file", "Open file location", ""),
-    done("delete", "Delete", ""),
-    done("new-folder-with", "New folder with selected item", ""),
-    done("link-media", "Link to media", ""),
-    done("cancel-proxy", "Cancel proxy", ""),
-    todo("split-scenes", "Split scenes", ""),
-    done("export", "Export selected clips", ""),
+    done("open-file", Label::Id("menu-open-file"), ""),
+    done("delete", Label::Id("action-delete"), ""),
+    done("new-folder-with", Label::Id("menu-new-folder-with"), ""),
+    done("link-media", Label::Id("menu-link-media"), ""),
+    done("cancel-proxy", Label::Id("menu-cancel-proxy"), ""),
+    todo("split-scenes", Label::Id("menu-split-scenes"), ""),
+    done("export", Label::Id("menu-export-clips"), ""),
 ];
 
 /// The menu for a folder in the library. The rows in
 /// [`LIBRARY_FOLDER_OFF`] are there but greyed, as in the prototype.
 pub const LIBRARY_FOLDER: &[Entry<'static>] = &[
-    done("delete", "Delete", ""),
-    done("open-file", "Open file location", ""),
-    done("new-folder-with", "New folder with selected item", ""),
-    done("rename", "Rename", ""),
-    done("link-media", "Link to media", ""),
-    done("export", "Export selected clips", ""),
+    done("delete", Label::Id("action-delete"), ""),
+    done("open-file", Label::Id("menu-open-file"), ""),
+    done("new-folder-with", Label::Id("menu-new-folder-with"), ""),
+    done("rename", Label::Id("menu-rename"), ""),
+    done("link-media", Label::Id("menu-link-media"), ""),
+    done("export", Label::Id("menu-export-clips"), ""),
 ];
 
 /// The menu over your own sticker on the sticker shelf.
-pub const OWN_STICKER: &[Entry<'static>] = &[done("delete", "Delete", "")];
+pub const OWN_STICKER: &[Entry<'static>] = &[done("delete", Label::Id("action-delete"), "")];
 
 /// The card menu's rows the prototype greys.
 pub const LIBRARY_CARD_OFF: &[&str] = &["link-media"];
@@ -502,13 +535,13 @@ pub const LIBRARY_FOLDER_OFF: &[&str] = &["open-file", "new-folder-with", "link-
 
 /// The menu for the empty space between library cards.
 pub const LIBRARY_EMPTY: &[Entry<'static>] = &[
-    done("new-folder", "New folder", ""),
+    done("new-folder", Label::Id("menu-new-folder"), ""),
     sub(
         "sort",
-        "Sort",
+        Label::Id("menu-sort"),
         &[
-            done("sort-name", "Name", ""),
-            done("sort-duration", "Duration", ""),
+            done("sort-name", Label::Id("menu-sort-name"), ""),
+            done("sort-duration", Label::Id("menu-sort-duration"), ""),
         ],
     ),
 ];
@@ -525,7 +558,6 @@ const RADIUS: u8 = tokens::MENU_RADIUS;
 const ROW_RADIUS: u8 = 8;
 const LABEL_SIZE: f32 = 13.0;
 const KEY_SIZE: f32 = 12.0;
-const BADGE: &str = "Later";
 const BADGE_SIZE: f32 = 10.0;
 const BADGE_HEIGHT: f32 = 16.0;
 const CHEVRON: f32 = 14.0;
@@ -622,6 +654,7 @@ pub fn show<'a>(
         )
     });
     let builder = egui::ViewportBuilder::default()
+        // i18n: not shown: the menu's window has no title bar.
         .with_title("Cutlass menu")
         .with_decorations(false)
         .with_transparent(true)
@@ -1061,7 +1094,7 @@ fn size(ctx: &Context, entries: &[Entry<'_>]) -> Vec2 {
             Entry::Separator => height += SEPARATOR,
             Entry::Item(item) => {
                 height += ROW;
-                let mut row = 2.0 * ROW_PAD + text_width(ctx, item.label, LABEL_SIZE);
+                let mut row = 2.0 * ROW_PAD + text_width(ctx, item.label.text(), LABEL_SIZE);
                 if !item.built {
                     row += 8.0 + badge_width(ctx);
                 }
@@ -1101,7 +1134,7 @@ pub fn paint_later_badge(ctx: &Context, painter: &egui::Painter, center: Pos2) -
     painter.text(
         badge.center(),
         Align2::CENTER_CENTER,
-        BADGE,
+        t!("menu-later"),
         FontId::proportional(BADGE_SIZE),
         egui::Color32::WHITE,
     );
@@ -1109,7 +1142,7 @@ pub fn paint_later_badge(ctx: &Context, painter: &egui::Painter, center: Pos2) -
 }
 
 fn badge_width(ctx: &Context) -> f32 {
-    text_width(ctx, BADGE, BADGE_SIZE) + 12.0
+    text_width(ctx, t!("menu-later"), BADGE_SIZE) + 12.0
 }
 
 /// Paint one menu panel on its own layer above the window, its rows moved
@@ -1186,7 +1219,7 @@ fn paint_menu<'a>(
         let label = painter.text(
             Pos2::new(bounds.left() + ROW_PAD, bounds.center().y),
             Align2::LEFT_CENTER,
-            item.label,
+            item.label.text(),
             FontId::proportional(LABEL_SIZE),
             ink,
         );
@@ -1225,6 +1258,9 @@ fn paint_menu<'a>(
     }
     items
 }
+
+#[cfg(test)]
+mod words;
 
 #[cfg(test)]
 mod tests {
@@ -1298,7 +1334,7 @@ mod tests {
         // The reference editor's names for the rows this build renamed.
         let label = |id: &str| {
             VIDEO.iter().find_map(|entry| match entry {
-                Entry::Item(item) if item.id == id => Some(item.label),
+                Entry::Item(item) if item.id == id => Some(item.label.text()),
                 _ => None,
             })
         };
@@ -1313,7 +1349,7 @@ mod tests {
             .unwrap()
             .iter()
             .filter_map(|entry| match entry {
-                Entry::Item(item) => Some(item.label),
+                Entry::Item(item) => Some(item.label.text()),
                 Entry::Separator => None,
             })
             .collect();
@@ -1384,7 +1420,7 @@ mod tests {
                 .children
                 .iter()
                 .filter_map(|entry| match entry {
-                    Entry::Item(item) => Some((item.id, item.label)),
+                    Entry::Item(item) => Some((item.id, item.label.text())),
                     Entry::Separator => None,
                 })
                 .collect();
@@ -1406,7 +1442,7 @@ mod tests {
     fn labels(menu: &[Entry<'static>]) -> Vec<&'static str> {
         menu.iter()
             .filter_map(|entry| match entry {
-                Entry::Item(item) => Some(item.label),
+                Entry::Item(item) => Some(item.label.text()),
                 Entry::Separator => None,
             })
             .collect()
@@ -1527,9 +1563,9 @@ mod tests {
                 };
                 assert_eq!(
                     !item.built,
-                    later.contains(&item.label),
+                    later.contains(&item.label.text()),
                     "{} in {:?}",
-                    item.label,
+                    item.label.text(),
                     labels(menu)
                 );
             }
@@ -1703,15 +1739,15 @@ mod tests {
                 (Entry::Separator, Entry::Separator) => {}
                 (Entry::Item(made), Entry::Item(was)) => {
                     assert_eq!(
-                        (made.id, made.label, made.built),
-                        (was.id, was.label, was.built)
+                        (made.id, made.label.text(), made.built),
+                        (was.id, was.label.text(), was.built)
                     );
                     if made.id == "edit-effects" {
                         let rows: Vec<(&str, &str, bool)> = made
                             .children
                             .iter()
                             .filter_map(|entry| match entry {
-                                Entry::Item(item) => Some((item.id, item.label, item.built)),
+                                Entry::Item(item) => Some((item.id, item.label.text(), item.built)),
                                 Entry::Separator => None,
                             })
                             .collect();

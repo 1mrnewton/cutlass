@@ -53,7 +53,6 @@ Change the project settings
 Channels
 Chat completions
 Check for updates
-Check for updates…
 Claude
 Clear
 Clear
@@ -62,7 +61,6 @@ Clear undo history
 Click the first point to close, Enter to finish, Esc to stop
 Click to put a point down, drag to curve it
 Click, then press the new keys
-Clip
 Close
 Close
 Cloud model (sends messages off this computer)
@@ -102,8 +100,6 @@ Drop a project folder to open it
 Drop frame
 Drop frame
 Drop to import
-Edit
-Edit
 Effect
 Effect: {}
 Effects
@@ -113,13 +109,10 @@ Enhance voice (later)
 Export
 Export
 Export is always full quality.
-Export log…
 Export still frame
 Exported the template to {}
 Exported {name}
 FLAC
-File
-File
 File
 Filter
 Filters
@@ -152,8 +145,6 @@ General
 HEVC
 Half size: smooth playback
 Hardware codecs
-Help
-Help
 Hide
 Hide safe-area guides
 Hide the title families
@@ -165,9 +156,7 @@ Import
 Import a photo, video or sound into this project
 Import a picture or animation to keep it here for every project.
 Import captions
-Import captions…
 Import stickers
-Import…
 In to out
 Inspector
 Keep a PNG, GIF, WebP or Lottie file here for every project
@@ -181,7 +170,6 @@ Leave full screen
 Library
 Library file
 Library files
-Licenses
 Licenses
 Limiter
 Linkage
@@ -270,7 +258,6 @@ Only clips larger than this get a smaller copy for the viewer. Export reads the 
 Open a project first
 Open a project first
 Open a project, then import a file.
-Open…
 Opus
 Original
 Overlay
@@ -283,7 +270,6 @@ Person finder for body effects
 Picture clips stack by the order Arrange gives them, not by their tracks.
 Play
 Play sound while the playhead is dragged
-Playback
 Playback
 Playhead
 Press keys…
@@ -298,7 +284,6 @@ Project
 Project
 Project settings
 Projects
-Projects
 Proxies
 Proxy
 Proxy
@@ -309,7 +294,6 @@ Ratio
 Ratio
 Recent, elsewhere
 Recommended
-Redo
 Redo
 Reduce noise (later)
 Remember across conversations
@@ -336,7 +320,6 @@ Running code online needs a Cutlass account, which is not available yet. Scripts
 SRT
 Sample rate
 Save
-Save
 Save to
 Saved
 Saved the log to {}
@@ -360,7 +343,6 @@ Select tool
 Selected clips
 Service
 Settings
-Settings…
 Shapes
 Short side
 Shortcuts
@@ -420,7 +402,6 @@ Turned on
 Turns
 URL
 Undo
-Undo
 Undo and Redo forget every step, the ones saved with the project too, and what was deleted from it leaves its folder. This cannot be undone.
 Undo history cleared
 Unlock
@@ -466,8 +447,6 @@ voice model license
 {} by {}, licensed under the {}.
 {} by {}, licensed under the {}.
 {} by {}, licensed {}.
-{} is not built yet
-{} is not built yet
 {} kbps
 {} license
 {} license

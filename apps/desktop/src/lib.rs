@@ -14,7 +14,7 @@ pub mod jobs;
 pub mod language;
 pub mod mcp;
 pub mod mcp_servers;
-mod menu;
+pub mod menu;
 pub mod menubar;
 mod readers;
 pub mod sandbox;

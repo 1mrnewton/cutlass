@@ -800,10 +800,10 @@ fn projects_home(
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(menu), |ui| {
         ui.horizontal_centered(|ui| {
-            ui.menu_button(RichText::new("File").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-file")).color(tokens::FAINT), |ui| {
                 file_menu(shell, ui, view, parent);
             });
-            ui.menu_button(RichText::new("Help").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-help")).color(tokens::FAINT), |ui| {
                 help_menu(shell, ui, view, parent);
             });
         });
@@ -1450,22 +1450,28 @@ fn menus(
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(menu), |ui| {
         ui.horizontal_centered(|ui| {
-            if ui.add(ui::Button::ghost("Projects")).clicked() {
+            if ui.add(ui::Button::ghost(t!("menu-projects"))).clicked() {
                 return_to_projects(shell, view);
             }
-            ui.menu_button(RichText::new("File").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-file")).color(tokens::FAINT), |ui| {
                 file_menu(shell, ui, view, parent);
             });
-            ui.menu_button(RichText::new("Edit").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-edit")).color(tokens::FAINT), |ui| {
                 edit_menu(shell, ui);
-                menu_items(shell, ui, view, parent, "Edit", &["undo", "redo"]);
+                menu_items(shell, ui, view, parent, "edit", &["undo", "redo"]);
             });
-            for title in ["Clip", "Playback"] {
-                ui.menu_button(RichText::new(title).color(tokens::FAINT), |ui| {
-                    menu_items(shell, ui, view, parent, title, &[]);
-                });
+            for menu in ["clip", "playback"]
+                .into_iter()
+                .filter_map(crate::menubar::menu)
+            {
+                ui.menu_button(
+                    RichText::new(menu.title.text()).color(tokens::FAINT),
+                    |ui| {
+                        menu_items(shell, ui, view, parent, menu.id, &[]);
+                    },
+                );
             }
-            ui.menu_button(RichText::new("Help").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-help")).color(tokens::FAINT), |ui| {
                 help_menu(shell, ui, view, parent);
             });
         });
@@ -1473,28 +1479,35 @@ fn menus(
 }
 
 fn file_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option<&eframe::Frame>) {
-    if ui.button("Open…").clicked() {
+    if ui.button(t!("menu-open")).clicked() {
         ui.close();
         view.dialogs.open_project(parent);
     }
-    if menu_row(ui, "Settings…", shell.settings().keys_for("settings"), true).clicked() {
+    if menu_row(
+        ui,
+        t!("menu-settings"),
+        shell.settings().keys_for("settings"),
+        true,
+    )
+    .clicked()
+    {
         ui.close();
         view.settings_open = true;
     }
     if shell.draft().is_none() {
         return;
     }
-    if ui.button("Save").clicked() {
+    if ui.button(t!("menu-save")).clicked() {
         ui.close();
         if let Err(error) = shell.save() {
             shell.notice_error(&error);
         }
     }
-    if ui.button("Import…").clicked() {
+    if ui.button(t!("menu-import")).clicked() {
         ui.close();
         view.dialogs.import(parent);
     }
-    if ui.button("Import captions…").clicked() {
+    if ui.button(t!("menu-import-captions")).clicked() {
         ui.close();
         view.dialogs.captions(parent);
     }
@@ -1544,20 +1557,17 @@ fn menu_row(ui: &mut Ui, label: &str, chord: &str, enabled: bool) -> egui::Respo
     response
 }
 
-/// The items of the menu bar's `title` menu, but those in `skip`, each
+/// The items of the menu bar's menu `id`, but those in `skip`, each
 /// running its command. A separator stays between groups.
 fn menu_items(
     shell: &mut Shell,
     ui: &mut Ui,
     view: &mut ViewState,
     parent: Option<&eframe::Frame>,
-    title: &str,
+    id: &str,
     skip: &[&str],
 ) {
-    let Some(menu) = crate::menubar::MENUS
-        .iter()
-        .find(|menu| menu.title == title)
-    else {
+    let Some(menu) = crate::menubar::menu(id) else {
         return;
     };
     let mut chosen = None;
@@ -1568,7 +1578,7 @@ fn menu_items(
             Some(item) => {
                 drawn = true;
                 let chord = shell.settings().keys_for(item.id).to_owned();
-                if menu_row(ui, item.label, &chord, true).clicked() {
+                if menu_row(ui, item.label.text(), &chord, true).clicked() {
                     ui.close();
                     chosen = Some(item.id);
                 }
@@ -1707,15 +1717,15 @@ pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe:
 }
 
 fn help_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option<&eframe::Frame>) {
-    if ui.button("Check for updates…").clicked() {
+    if ui.button(t!("menu-check-for-updates")).clicked() {
         ui.close();
         shell.check_for_updates();
     }
-    if ui.button("Licenses").clicked() {
+    if ui.button(t!("menu-licenses")).clicked() {
         ui.close();
         view.licenses = Some(cutlass_licenses::notices());
     }
-    if ui.button("Export log…").clicked() {
+    if ui.button(t!("menu-export-log")).clicked() {
         ui.close();
         view.dialogs.save_log(parent);
     }
@@ -2853,13 +2863,13 @@ fn edit_menu(shell: &mut Shell, ui: &mut Ui) {
     let (undo, redo) = (shell.can_undo(), shell.can_redo());
     let keys = |action| shell.settings().keys_for(action).to_owned();
     let (undo_keys, redo_keys) = (keys("undo"), keys("redo"));
-    if menu_row(ui, "Undo", &undo_keys, undo).clicked() {
+    if menu_row(ui, t!("action-undo"), &undo_keys, undo).clicked() {
         ui.close();
         if let Err(error) = shell.undo() {
             shell.notice_error(&error);
         }
     }
-    if menu_row(ui, "Redo", &redo_keys, redo).clicked() {
+    if menu_row(ui, t!("action-redo"), &redo_keys, redo).clicked() {
         ui.close();
         if let Err(error) = shell.redo() {
             shell.notice_error(&error);
@@ -3908,7 +3918,7 @@ fn library_action(
             })
         }
         _ => {
-            shell.set_notice(format!("{} is not built yet", item.label));
+            shell.set_notice(t!("menu-not-built", name = item.label.text()));
             Ok(())
         }
     };
@@ -8426,7 +8436,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         shell.close_clip_menu();
         let result = match item.id {
             _ if !item.built => {
-                shell.set_notice(format!("{} is not built yet", item.label));
+                shell.set_notice(t!("menu-not-built", name = item.label.text()));
                 Ok(())
             }
             "copy" => shell.copy_selected(),

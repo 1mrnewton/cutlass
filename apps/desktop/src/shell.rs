@@ -698,6 +698,17 @@ pub const MAX_BITRATE: u32 = 400_000_000;
 pub const RECOVERED_NOTICE: &str =
     "Cutlass did not close last time; this is the project as it was last saved";
 
+/// The damaged files a project's opening found.
+fn damaged_files(report: &[cutlass_store::RepairNote]) -> Vec<String> {
+    report
+        .iter()
+        .filter_map(|note| match note {
+            cutlass_store::RepairNote::DamagedFile { file } => Some(file.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// How much of the timeline a movie holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExportSpan {
@@ -955,6 +966,8 @@ pub struct Shell {
     /// They are not undo steps, so they count apart from the session.
     library_edits: u64,
     library_saved: u64,
+    /// The open project's files that were damaged when it opened.
+    damaged_files: Vec<String>,
     hold: Option<Hold>,
     /// The loopback socket other hosts reach the held project on.
     socket: Option<cutlass_agent::ProjectSocket>,
@@ -1207,6 +1220,7 @@ impl Shell {
             folder: None,
             library_edits: 0,
             library_saved: 0,
+            damaged_files: Vec::new(),
             hold: None,
             socket: None,
             wake: None,
@@ -2138,6 +2152,11 @@ impl Shell {
             self.set_notice(RECOVERED_NOTICE.to_owned());
         }
         if let Some(note) = self.missing_fonts_note() {
+            cutlass_logger::warn!("{}: {note}", path.display());
+            self.set_notice(note);
+        }
+        self.damaged_files = damaged_files(&opened.report);
+        if let Some(note) = self.damaged_note() {
             cutlass_logger::warn!("{}: {note}", path.display());
             self.set_notice(note);
         }
@@ -7301,6 +7320,19 @@ impl Shell {
     /// Take up the fonts added since the faces were last read.
     pub(crate) fn follow_faces(&mut self) {
         self.face = self.faces.now();
+    }
+
+    /// The files of the open project that were damaged when it opened, in
+    /// words; `None` when all were whole.
+    #[must_use]
+    pub fn damaged_note(&self) -> Option<String> {
+        (!self.damaged_files.is_empty()).then(|| {
+            format!(
+                "Part of this project was damaged ({}). It opened from its last good copy. \
+                 Check it before you go on.",
+                self.damaged_files.join(", ")
+            )
+        })
     }
 
     /// The fonts the open project's text is set in that are not here, in
@@ -21019,6 +21051,22 @@ mod tests {
             assert_eq!(desktop.notice(), "Exported hevc.mp4");
             assert_eq!(&std::fs::read(&hevc).unwrap()[4..8], b"ftyp");
         }
+    }
+
+    #[test]
+    fn a_project_with_a_damaged_file_opens_and_says_so() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        assert_eq!(desktop.damaged_note(), None);
+        desktop.close_project().unwrap();
+        std::fs::write(temp.path.join("draft_info.json"), "{\"id\":").unwrap();
+        desktop.open_folder(&temp.path).unwrap();
+        assert_eq!(desktop.draft().unwrap().tracks[0].segments.len(), 2);
+        let note = desktop.damaged_note().unwrap();
+        assert!(note.contains("draft_info.json"), "{note}");
+        assert_eq!(desktop.notice(), note);
     }
 
     /// A 16:9 canvas is 853 wide at 480 and a 9:16 one 853 high. The file is

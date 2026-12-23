@@ -745,12 +745,19 @@ impl Host {
                  window. Read it with draft_query."
             ),
             _ => {
-                let missing = match &self.place {
-                    Place::Own(own) => own.shell.borrow().missing_fonts_note(),
-                    _ => None,
+                let notes = match &self.place {
+                    Place::Own(own) => {
+                        let shell = own.shell.borrow();
+                        [shell.damaged_note(), shell.missing_fonts_note()]
+                    }
+                    _ => [None, None],
                 };
-                let missing = missing.map(|note| format!(" {note}")).unwrap_or_default();
-                format!("opened \"{name}\" ({id}). Read it with draft_query.{missing}")
+                let notes: String = notes
+                    .into_iter()
+                    .flatten()
+                    .map(|note| format!(" {note}"))
+                    .collect();
+                format!("opened \"{name}\" ({id}). Read it with draft_query.{notes}")
             }
         })
     }

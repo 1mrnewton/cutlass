@@ -1031,6 +1031,7 @@ dependencies = [
  "cutlass-flac-container",
  "cutlass-fonts",
  "cutlass-gif",
+ "cutlass-glb",
  "cutlass-h264",
  "cutlass-heic",
  "cutlass-hevc",
@@ -1491,6 +1492,7 @@ dependencies = [
  "cutlass-container",
  "cutlass-flac",
  "cutlass-flac-container",
+ "cutlass-glb",
  "cutlass-isobmff",
  "cutlass-jpeg",
  "cutlass-matroska",
@@ -1500,6 +1502,7 @@ dependencies = [
  "cutlass-ogg",
  "cutlass-riff",
  "cutlass-still",
+ "serde_json",
 ]
 
 [[package]]

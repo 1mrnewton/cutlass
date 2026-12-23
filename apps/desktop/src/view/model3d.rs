@@ -99,4 +99,118 @@ mod tests {
         assert_eq!(said[0], 0);
         assert!(said[1] > 100, "{said:?}");
     }
+
+    /// The window with a red cube picked in the import dialog and placed,
+    /// its thumbnail drawn on what `open` opens.
+    fn imported(name: &str, open: crate::shell::OpenRenderer) -> image::RgbaImage {
+        let temp = std::env::temp_dir().join(format!("cutlass-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let project = temp.join("project");
+        cutlass_store::Folder::new(Draft::empty("draft"))
+            .save(&project)
+            .unwrap();
+        let red = serde_json::json!({"pbrMetallicRoughness": {
+            "baseColorFactor": [0.8, 0.02, 0.02, 1.0], "metallicFactor": 0.0}});
+        let file = temp.join("robot.glb");
+        std::fs::write(&file, cutlass_glb::testing::cube(red).bytes()).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&project).unwrap();
+        let (sender, done) = std::sync::mpsc::channel();
+        shell.start_thumbnails_drawing(None, open, move || {
+            let _ = sender.send(());
+        });
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Filters;
+        view.dialogs
+            .finish_for_test(crate::dialogs::Picker::Import, Some(file));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while harness
+            .state()
+            .0
+            .draft()
+            .unwrap()
+            .materials
+            .videos
+            .is_empty()
+        {
+            assert!(std::time::Instant::now() < until, "nothing was imported");
+            harness.run_steps(1);
+        }
+        assert!(harness.state().1.library_shelf == Shelf::Media);
+        let id = {
+            let draft = harness.state().0.draft().unwrap();
+            draft.materials.videos[0].id.as_str().to_owned()
+        };
+        harness.state_mut().0.add_media(&[id]).unwrap();
+        harness.run_steps(2);
+        done.recv_timeout(std::time::Duration::from_secs(120))
+            .unwrap();
+        harness.run_steps(4);
+        let picture = super::super::tests::window_image(&mut harness);
+        if let Some(folder) = std::env::var_os("CUTLASS_RENDER_DIR") {
+            let path = std::path::PathBuf::from(folder).join(format!("{name}.png"));
+            picture.save(path).unwrap();
+        }
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+        picture
+    }
+
+    #[test]
+    fn a_model_from_the_import_dialog_shows_on_its_card_and_its_clip() {
+        if cutlass_render::Renderer::for_test()
+            .expect("a GPU is required")
+            .is_none()
+        {
+            eprintln!("skipped: no GPU");
+            return;
+        }
+        // The preview has no device here, so every red pixel is a thumbnail:
+        // the card's is in the upper half and the clip's in the lower.
+        let red = |picture: &image::RgbaImage| {
+            let mut halves = [0, 0];
+            for (_, y, pixel) in picture.enumerate_pixels() {
+                let [r, g, b, _] = pixel.0;
+                if r > 90 && g < r / 3 && b < r / 3 {
+                    halves[usize::from(y > 400)] += 1;
+                }
+            }
+            halves
+        };
+        let [card, clip] = red(&imported("model-card", cutlass_render::Renderer::headless));
+        assert!(card > 500 && clip > 500, "{card} {clip}");
+        let plain = imported("model-card-no-gpu", crate::shell::absent);
+        let [card, clip] = red(&plain);
+        assert!(card < 100 && clip < 100, "{card} {clip}");
+    }
+
+    #[test]
+    fn a_model_with_no_picture_has_a_plain_tile_with_a_cube_on_it() {
+        use super::super::{BinCard, CardLook, paint_card_face};
+        let shapes = |look: CardLook| {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let card = BinCard {
+                    id: "robot".to_owned(),
+                    name: "robot.glb".to_owned(),
+                    meta: String::new(),
+                    on_timeline: false,
+                    look: look.clone(),
+                };
+                let tile = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(120.0, 80.0));
+                paint_card_face(ui.painter(), tile, &card);
+            });
+            output.textures_delta.clear();
+            output.shapes.len()
+        };
+        assert!(shapes(CardLook::Model) > shapes(CardLook::Picture(None)));
+    }
 }

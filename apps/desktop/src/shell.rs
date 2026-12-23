@@ -65,8 +65,11 @@ mod inspector;
 mod listen;
 mod masks;
 mod model3d;
+mod model_import;
+mod model_thumb;
 mod offscreen;
 
+use model_import::bring_in;
 #[cfg(test)]
 pub(crate) use offscreen::tests::{
     absent, movie_middle_and_corner, still_middle_and_corner, vignette_draft,
@@ -1317,10 +1320,26 @@ impl Shell {
         folder: Option<PathBuf>,
         ready: impl Fn() + Send + 'static,
     ) {
+        self.start_thumbnails_drawing(folder, cutlass_render::Renderer::headless, ready);
+    }
+
+    /// [`Self::start_thumbnails_in`], drawing 3D models on the device `open`
+    /// opens when the first of them is asked for.
+    pub(crate) fn start_thumbnails_drawing(
+        &mut self,
+        folder: Option<PathBuf>,
+        open: OpenRenderer,
+        ready: impl Fn() + Send + 'static,
+    ) {
         let cache = folder.map(|folder| -> Box<dyn cutlass_engine::ThumbCache> {
             Box::new(cutlass_playback::FilmCache::new(folder))
         });
-        self.thumbnails = Some(Thumbnails::start_with(self.readers.clone(), cache, ready));
+        self.thumbnails = Some(Thumbnails::start_drawing(
+            self.readers.clone(),
+            cache,
+            Some(Arc::new(model_thumb::ModelDrawer::new(open))),
+            ready,
+        ));
     }
 
     /// The filmstrip of clip `id`, drawn `clip_width` by `height` pixels:
@@ -1405,19 +1424,19 @@ impl Shell {
     }
 
     /// The library poster of material `id`: a thumbnail of its first frame,
-    /// with the key it is stored under. Asked for when the frame ends while
-    /// missing. Sound has no poster.
+    /// with the key it is stored under, or a 3D model as its clip starts.
+    /// Asked for when the frame ends while missing. Sound has no poster.
     pub fn poster(&mut self, id: &str) -> Option<(ThumbKey, Option<Arc<Thumb>>)> {
         let thumbnails = self.thumbnails.as_ref()?;
         let draft = self.session.as_ref().map(Session::draft)?;
         let Some(MaterialRef::Video(video)) = draft.materials.get(id) else {
             return None;
         };
-        // A 3D model's file has no frame to read.
-        if video.is_model() {
+        let path = self.media_file(Some(&video.path))?;
+        // A 3D model's file has no frame to read, only a picture drawn of it.
+        if video.is_model() && !thumbnails.draws(&path) {
             return None;
         }
-        let path = self.media_file(Some(&video.path))?;
         let key = ThumbKey {
             path,
             time: Micros(0),
@@ -2551,17 +2570,12 @@ impl Shell {
 
     fn import_file_in(&mut self, path: &Path) -> Result<(), ShellError> {
         cutlass_logger::info!("import {}", path.display());
-        let probed = probe::probe(path).map_err(|error| ShellError::Probe(error.to_string()))?;
         let project = self.path.clone().ok_or(ShellError::NoProject)?;
         let link = self.settings.import.link;
-        let (stored, copied) = place_in_project(&project, path, None, link)?;
-        let imported = self.import_medium(probed, stored);
-        if imported.is_err()
-            && let Some(copied) = copied
-        {
-            let _ = std::fs::remove_file(copied);
-        }
-        imported
+        let (probed, stored, mut copy) = bring_in(&project, path, None, link)?;
+        self.import_medium(probed, stored)?;
+        copy.keep();
+        Ok(())
     }
 
     /// The selected clip's file is no longer where the project stored it,
@@ -2600,15 +2614,7 @@ impl Shell {
             .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
         let link = self.settings.import.link;
         self.start_job("Link", move |progress| {
-            progress.stage(&format!("Reading {name}"));
-            let placed = probe::probe(&source)
-                .map_err(|error| ShellError::Probe(error.to_string()))
-                .and_then(|probed| {
-                    progress.stage(&format!("Copying {name}"));
-                    let (stored, copied) =
-                        place_in_project(&project, &source, Some(progress), link)?;
-                    Ok((probed, stored, CopyGuard(copied)))
-                });
+            let placed = bring_in(&project, &source, Some(progress), link);
             Box::new(move |shell: &mut Shell| {
                 let (probed, stored, mut copy) = placed?;
                 let requests = link_requests(shell.session_draft()?, &missing, &probed, &stored);
@@ -2656,15 +2662,7 @@ impl Shell {
             .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
         let link = self.settings.import.link;
         self.start_job("Replace", move |progress| {
-            progress.stage(&format!("Reading {name}"));
-            let placed = probe::probe(&source)
-                .map_err(|error| ShellError::Probe(error.to_string()))
-                .and_then(|probed| {
-                    progress.stage(&format!("Copying {name}"));
-                    let (stored, copied) =
-                        place_in_project(&project, &source, Some(progress), link)?;
-                    Ok((probed, stored, CopyGuard(copied)))
-                });
+            let placed = bring_in(&project, &source, Some(progress), link);
             Box::new(move |shell: &mut Shell| {
                 let (probed, stored, mut copy) = placed?;
                 let import = shell.medium_request(probed, stored);
@@ -2705,15 +2703,7 @@ impl Shell {
             .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
         let link = self.settings.import.link;
         self.start_job("Import", move |progress| {
-            progress.stage(&format!("Reading {name}"));
-            let placed = probe::probe(&source)
-                .map_err(|error| ShellError::Probe(error.to_string()))
-                .and_then(|probed| {
-                    progress.stage(&format!("Copying {name}"));
-                    let (stored, copied) =
-                        place_in_project(&project, &source, Some(progress), link)?;
-                    Ok((probed, stored, CopyGuard(copied)))
-                });
+            let placed = bring_in(&project, &source, Some(progress), link);
             Box::new(move |shell: &mut Shell| {
                 let (probed, stored, mut copy) = placed.inspect_err(|error| {
                     cutlass_logger::error!("import {name}: {error}");
@@ -9786,6 +9776,23 @@ impl Shell {
                     medium: ImportedMedium::Video(Box::new(material)),
                 }
             }
+            Probed::Model {
+                width,
+                height,
+                duration,
+                ..
+            } => {
+                let material_id = self.fresh("mat");
+                let mut material = MaterialVideo::new(material_id.as_str());
+                material.kind = MaterialVideo::MODEL.to_owned();
+                material.path = stored;
+                material.duration = Micros(duration);
+                material.width = width;
+                material.height = height;
+                Request::Import {
+                    medium: ImportedMedium::Video(Box::new(material)),
+                }
+            }
             Probed::Audio { duration } => {
                 let material_id = self.fresh("mat");
                 let material = MaterialAudio {
@@ -10493,7 +10500,8 @@ struct RunningJob {
 
 /// The requests that point every material stored at `missing` at the file
 /// stored at `stored`, which probed as `probed`. A movie takes a movie, a
-/// still a still, and a sound a sound; a material of another kind is left.
+/// still a still, a 3D model a model, and a sound a sound; a material of
+/// another kind is left.
 fn link_requests(draft: &Draft, missing: &str, probed: &Probed, stored: &str) -> Vec<Request> {
     let mut requests = Vec::new();
     match probed {
@@ -10507,7 +10515,28 @@ fn link_requests(draft: &Draft, missing: &str, probed: &Probed, stored: &str) ->
             // A photo, an image and a GIF are stills; only a movie is not.
             let movie = *meta == MetaType::Video;
             for video in &draft.materials.videos {
-                if video.path == missing && (video.kind == MetaType::Video.as_str()) == movie {
+                if video.path == missing
+                    && !video.is_model()
+                    && (video.kind == MetaType::Video.as_str()) == movie
+                {
+                    requests.push(Request::LinkMedia {
+                        material_id: video.id.clone(),
+                        path: stored.to_owned(),
+                        width: *width,
+                        height: *height,
+                        duration: Micros(*duration),
+                    });
+                }
+            }
+        }
+        Probed::Model {
+            width,
+            height,
+            duration,
+            ..
+        } => {
+            for video in &draft.materials.videos {
+                if video.path == missing && video.is_model() {
                     requests.push(Request::LinkMedia {
                         material_id: video.id.clone(),
                         path: stored.to_owned(),
@@ -11035,12 +11064,10 @@ fn place_in_project(
     if link {
         return Ok((source_path.to_string_lossy().into_owned(), None));
     }
-    let resources = project.join("Resources");
-    std::fs::create_dir_all(&resources).map_err(|error| ShellError::Io(error.to_string()))?;
     let name = source
         .file_name()
         .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
-    let destination = unique_file(&resources, name)?;
+    let (stored, destination) = resource_file(&project, name)?;
     match progress {
         Some(progress) => copy_reporting(source, &destination, progress)?,
         None => {
@@ -11048,11 +11075,21 @@ fn place_in_project(
                 .map_err(|error| ShellError::Io(error.to_string()))?;
         }
     }
+    Ok((stored, Some(destination)))
+}
+
+/// Where a file called `name` can be put among `project`'s resources, under
+/// that name or one beside it that is free: as the project stores it, and
+/// in full. Nothing is written there.
+fn resource_file(project: &Path, name: &std::ffi::OsStr) -> Result<(String, PathBuf), ShellError> {
+    let resources = project.join("Resources");
+    std::fs::create_dir_all(&resources).map_err(|error| ShellError::Io(error.to_string()))?;
+    let destination = unique_file(&resources, name)?;
     let stored = destination
         .file_name()
         .map(|file| format!("Resources/{}", file.to_string_lossy()))
         .ok_or_else(|| ShellError::Io("the copy has no name".to_owned()))?;
-    Ok((stored, Some(destination)))
+    Ok((stored, destination))
 }
 
 fn portable(path: &Path) -> String {

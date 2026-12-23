@@ -1070,6 +1070,18 @@ impl Media for Probe {
                     streams,
                 })
             }
+            cutlass_probe::Probed::Model {
+                width,
+                height,
+                duration,
+                ..
+            } => Ok(MediaInfo {
+                kind: cutlass_model::MaterialVideo::MODEL.to_owned(),
+                duration_us: duration,
+                width,
+                height,
+                streams: Vec::new(),
+            }),
             cutlass_probe::Probed::Audio { duration } => Ok(MediaInfo {
                 kind: cutlass_model::MetaType::Music.as_str().to_owned(),
                 duration_us: duration,
@@ -2778,5 +2790,19 @@ mod tests {
                 .width
         };
         assert!(size(3_500_000) < size(1_000_000) * 0.9);
+    }
+
+    #[test]
+    fn a_probed_model_is_named_one_and_has_no_streams() {
+        use cutlass_agent::Media;
+        let path = std::env::temp_dir().join(format!("cutlass-probe-{}.glb", std::process::id()));
+        std::fs::write(&path, cutlass_glb::testing::triangle().bytes()).unwrap();
+        let info = super::Probe.probe(&path.to_string_lossy());
+        std::fs::remove_file(&path).unwrap();
+        let info = info.unwrap();
+        assert_eq!(info.kind, "model");
+        assert_eq!((info.width, info.height), (1000, 1000));
+        assert_eq!(info.duration_us, 3_000_000);
+        assert!(info.streams.is_empty());
     }
 }

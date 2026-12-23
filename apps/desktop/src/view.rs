@@ -2966,7 +2966,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                         .with_icon("plus")
                         .min_size(Vec2::new(0.0, 34.0))
                         .full_width()
-                        .tip("Import a photo, video or sound into this project"),
+                        .tip("Import a photo, video, sound or 3D model (GLB or glTF) into this project"),
                 )
                 .on_disabled_hover_text("Open a project first");
             if import.clicked() {
@@ -4506,7 +4506,7 @@ fn fill_looks(shell: &mut Shell, ctx: &egui::Context, cards: &mut [BinCard]) {
                     };
                     card.look = CardLook::Picture(Some((texture, [width, height])));
                 }
-                CardLook::Picture(_) => {
+                CardLook::Picture(_) | CardLook::Model => {
                     if let Some((key, Some(thumb))) = shell.poster(&card.id) {
                         let texture = film_texture(ctx, textures, key, &thumb);
                         card.look = CardLook::Picture(Some((texture, [thumb.width, thumb.height])));
@@ -4586,6 +4586,15 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
                 tokens::MUTED,
             );
         }
+        CardLook::Model => {
+            painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
+            let _ = icons::paint(
+                painter,
+                Rect::from_center_size(rect.center(), Vec2::splat(40.0)),
+                MODEL_ICON,
+                tokens::MUTED,
+            );
+        }
         CardLook::Picture(None) => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
         }
@@ -4655,6 +4664,9 @@ struct BinCard {
     look: CardLook,
 }
 
+/// The mark of a 3D model: the cube.
+const MODEL_ICON: &str = "ad";
+
 /// What fills a library card's picture.
 #[derive(Clone, Debug, PartialEq)]
 enum CardLook {
@@ -4662,6 +4674,9 @@ enum CardLook {
     Swatch,
     /// A file's first frame, and its size in pixels, once read.
     Picture(Option<(egui::TextureId, [u32; 2])>),
+    /// A 3D model, until its picture is drawn, or for good where nothing can
+    /// draw one.
+    Model,
     /// A sound file's levels, one per point across the card, once read.
     Sound(std::sync::Arc<[f32]>),
     /// A library folder.
@@ -4746,7 +4761,16 @@ fn bin_cards(
     match shelf {
         Shelf::Media => {
             for file in files(cutlass_editor::LibraryShelf::Media) {
-                cards.push(file_card(file, CardLook::Picture(None)));
+                let model = matches!(
+                    draft.materials.get(&file.id),
+                    Some(cutlass_model::MaterialRef::Video(video)) if video.is_model()
+                );
+                let look = if model {
+                    CardLook::Model
+                } else {
+                    CardLook::Picture(None)
+                };
+                cards.push(file_card(file, look));
             }
         }
         Shelf::Audio => {

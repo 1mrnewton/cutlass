@@ -56,6 +56,14 @@ fn speech_cache() -> PathBuf {
     Shell::home().cache().join("Speech")
 }
 
+/// How long the speech file at `path` plays, in microseconds.
+fn spoken_length(path: &Path) -> Result<i64, ShellError> {
+    match probe::probe(path).map_err(|error| ShellError::Probe(error.to_string()))? {
+        Probed::Audio { duration } | Probed::Video { duration, .. } => Ok(duration),
+        Probed::Model { .. } => Err(ShellError::Probe("the speech is not sound".to_owned())),
+    }
+}
+
 /// Make `lines` into WAV files in `cache`, said by `voice` at `speed`,
 /// loading the model into `speaker` first when it is not. A line made
 /// before is used again. The files, in the order of `lines`.
@@ -215,8 +223,7 @@ impl Shell {
             let mut placed = Vec::with_capacity(files.len());
             let mut copies = Vec::with_capacity(files.len());
             for file in files {
-                let (Probed::Audio { duration } | Probed::Video { duration, .. }) =
-                    probe::probe(file).map_err(|error| ShellError::Probe(error.to_string()))?;
+                let duration = spoken_length(file)?;
                 let (stored, copied) = place_in_project(&project, file, None, false)?;
                 copies.push(CopyGuard(copied));
                 placed.push(SpokenFile {
@@ -319,11 +326,7 @@ impl Shell {
             let made = make_speech(&speaker, &[line], voice, speed, &cache, progress)
                 .and_then(|files| {
                     let file = files.first().ok_or(ShellError::NoProject)?;
-                    let duration = match probe::probe(file)
-                        .map_err(|error| ShellError::Probe(error.to_string()))?
-                    {
-                        Probed::Audio { duration } | Probed::Video { duration, .. } => duration,
-                    };
+                    let duration = spoken_length(file)?;
                     let (stored, _) = place_in_project(&project, file, None, false)?;
                     // The import tool takes a full path.
                     let full = project.join(stored);

@@ -51,6 +51,7 @@ cutlass-aiff = { path = "../../crates/containers/aiff", version = "0.9.1" }
 cutlass-still = { path = "../../crates/containers/still", version = "0.9.1" }
 cutlass-mp3-container = { path = "../../crates/containers/mp3", version = "0.9.1" }
 cutlass-adts = { path = "../../crates/containers/adts", version = "0.9.1" }
+cutlass-glb = { path = "../../crates/glb", version = "0.9.1" }
 cutlass-probe = { path = "../../crates/probe", version = "0.9.1" }
 cutlass-ogg = { path = "../../crates/containers/ogg", version = "0.9.1" }
 cutlass-flac-container = { path = "../../crates/containers/flac", version = "0.9.1" }

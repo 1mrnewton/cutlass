@@ -213,7 +213,10 @@ fn entry_row(ui: &mut Ui, index: usize, entry: &Entry) -> Option<bool> {
                 .id_salt(("assistant-step", index))
                 .default_open(false)
                 .icon(move |ui, _openness, response| {
-                    ui.painter().extend(step_mark(state, response.rect, colour));
+                    let rect = response.rect;
+                    crate::direction::upright(ui.painter(), rect, |painter| {
+                        painter.extend(step_mark(state, rect, colour));
+                    });
                 })
                 .show(ui, |ui| {
                     if !input.is_empty() {
@@ -241,7 +244,7 @@ fn entry_row(ui: &mut Ui, index: usize, entry: &Entry) -> Option<bool> {
 /// Words of the conversation. They can be selected and copied, though the
 /// rest of the window's labels cannot.
 fn words(ui: &mut Ui, text: RichText) {
-    ui.add(Label::new(text).selectable(true));
+    crate::direction::island_here(ui, |ui| ui.add(Label::new(text).selectable(true)));
 }
 
 fn command_box(shell: &Shell, ui: &mut Ui, assistant: &mut Assistant) {

@@ -50,8 +50,25 @@ pub fn outlines(name: &str) -> Result<Vec<Vec<(f32, f32)>>, IconError> {
     Ok(outlines)
 }
 
+/// The icons that say which way to go or what came before. They point the
+/// other way in a window that runs right to left; any other icon, a play
+/// triangle or a letter, looks the same in every language.
+const DIRECTED: [&str; 5] = ["chevron", "chevronLeft", "arrowRight", "undo", "redo"];
+
 /// Paint the icon into `rect`. Each mark keeps its own stroke width in the 24 viewBox, scaled to the rect.
 pub fn paint(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    name: &str,
+    color: egui::Color32,
+) -> Result<(), IconError> {
+    if DIRECTED.contains(&name) {
+        return stroke(painter, rect, name, color);
+    }
+    crate::direction::upright(painter, rect, |painter| stroke(painter, rect, name, color))
+}
+
+fn stroke(
     painter: &egui::Painter,
     rect: egui::Rect,
     name: &str,

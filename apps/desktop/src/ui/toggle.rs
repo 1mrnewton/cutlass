@@ -9,7 +9,7 @@ use egui::{
     pos2, vec2,
 };
 
-use crate::tokens;
+use crate::{direction, tokens};
 
 /// A check box, with its label clickable too.
 ///
@@ -48,6 +48,14 @@ impl<'a> Check<'a> {
         self.wrap = true;
         self
     }
+}
+
+/// A tick through `points` about `center`, the same way round in every
+/// language.
+pub fn tick(painter: &egui::Painter, center: egui::Pos2, points: [(f32, f32); 3], ink: Stroke) {
+    let points: Vec<egui::Pos2> = points.iter().map(|&(x, y)| center + vec2(x, y)).collect();
+    let around = egui::Rect::from_center_size(center, Vec2::ZERO);
+    direction::upright(painter, around, |painter| painter.line(points, ink));
 }
 
 /// A check box's fill, edge and mark colors.
@@ -125,15 +133,8 @@ impl Widget for Check<'_> {
                 StrokeKind::Inside,
             );
             if *self.on {
-                let c = square.center();
-                painter.line(
-                    vec![
-                        c + vec2(-4.0, 0.0),
-                        c + vec2(-1.0, 3.0),
-                        c + vec2(4.5, -3.0),
-                    ],
-                    Stroke::new(1.8, mark),
-                );
+                let points = [(-4.0, 0.0), (-1.0, 3.0), (4.5, -3.0)];
+                tick(painter, square.center(), points, Stroke::new(1.8, mark));
             }
             if let Some(galley) = galley {
                 let ink = if enabled { tokens::TEXT } else { tokens::FAINT };

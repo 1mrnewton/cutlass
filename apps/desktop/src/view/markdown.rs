@@ -257,7 +257,7 @@ fn words(ui: &mut Ui, spans: &[Span], size: f32, color: Color32, least: f32, wra
     if !links.is_empty() {
         label = label.sense(Sense::click());
     }
-    let response = ui.add(label);
+    let response = crate::direction::island_here(ui, |ui| ui.add(label));
     let Some(pointer) = response.hover_pos() else {
         return;
     };
@@ -316,14 +316,10 @@ fn code_block(ui: &mut Ui, language: &str, text: &str) {
                 });
             });
             let code = Faces::of(ui.ctx()).code;
-            ui.add(
-                Label::new(
-                    egui::RichText::new(text)
-                        .font(FontId::new(CODE, code))
-                        .color(tokens::TEXT),
-                )
-                .selectable(true),
-            );
+            let code = egui::RichText::new(text)
+                .font(FontId::new(CODE, code))
+                .color(tokens::TEXT);
+            crate::direction::island_row(ui, |ui| ui.add(Label::new(code).selectable(true)));
         });
 }
 
@@ -405,8 +401,10 @@ fn task_box(ui: &Ui, rect: egui::Rect, ticked: bool) {
         let left = square.left_center() + vec2(2.5, 0.0);
         let bottom = square.center_bottom() - vec2(1.0, 3.0);
         let right = square.right_top() + vec2(-2.5, 3.0);
-        painter.line_segment([left, bottom], ink);
-        painter.line_segment([bottom, right], ink);
+        crate::direction::upright(painter, square, |painter| {
+            painter.line_segment([left, bottom], ink);
+            painter.line_segment([bottom, right], ink);
+        });
     } else {
         painter.rect_stroke(
             square,

@@ -20,4 +20,4 @@ pub use names::{names_of, names_width, row_name};
 pub use scroll::Scroll;
 pub use slider::Slider;
 pub use surface::Surface;
-pub use toggle::{Check, Switch, switch_row};
+pub use toggle::{Check, Switch, switch_row, tick};

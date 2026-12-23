@@ -1896,7 +1896,8 @@ pub(super) fn keyed_row<R>(
                 ui.vertical(row).inner
             })
             .inner;
-        if let Some(pressed) = key_buttons(ui, keys, playhead) {
+        let pressed = crate::direction::island_here(ui, |ui| key_buttons(ui, keys, playhead));
+        if let Some(pressed) = pressed {
             *step = Some(pressed);
         }
         inner
@@ -2091,7 +2092,9 @@ fn graph_row(ui: &mut Ui, keys: &cutlass_editor::ClipKeys) -> Option<Option<Stri
                     )
                 })
                 .collect();
-            painter.add(egui::Shape::line(line, Stroke::new(1.5, tokens::TEXT)));
+            crate::direction::upright(painter, inner, |painter| {
+                painter.line(line, Stroke::new(1.5, tokens::TEXT));
+            });
             let tip = name.as_deref().unwrap_or("None");
             if response.on_hover_text(tip).clicked() && !on {
                 picked = Some(name);
@@ -4038,7 +4041,7 @@ fn style_tiles(
                 Color32::from_rgb(0x30, 0x30, 0x30)
             };
             ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
-            paint(ui.painter(), rect, index);
+            crate::direction::upright(ui.painter(), rect, |painter| paint(painter, rect, index));
             if on {
                 ui.painter().rect_stroke(
                     rect.shrink(0.75),

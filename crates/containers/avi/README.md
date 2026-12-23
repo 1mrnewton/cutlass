@@ -44,7 +44,7 @@ Timestamps stay in each stream's own clock: the timescale is `dwRate / g` and on
 
 Errors, not panics:
 
-- A size that runs past its parent or the file, or a stream count, super index, chunk count, header or extradata over the limits below: `OpenError::HostileSize` or another open error. A broken index is not an open error while a scan can rebuild it.
+- A size that runs past its parent or the file, or a stream count, super index, chunk count, header or extradata over the limits below: `OpenError::HostileSize` or another open error. A broken index is not an open error while a scan can rebuild it; one whose chunks add up to over twice the bytes of `movi` counts as broken, since it names the same bytes again and again.
 - A chunk whose header does not match the index, or a packet over the packet limit: that read returns an error and the next read goes on with the following chunk.
 - A truncated file reads up to the cut.
 - In the muxer: audio other than PCM, A-law, mu-law, MP3, MPEG-1 Layer II, AAC, AC-3, E-AC-3 and FLAC; raw video whose frame size does not match its header; a PCM packet that is not whole sample frames or not contiguous; VBR audio frames of differing length or over 65,535 bytes; a stream with no packet when the header has to be written; a stream that starts more than an hour in; and track durations that do not equal the packets written. Each is `MuxError::Rejected` or `MuxError::DurationMismatch`.

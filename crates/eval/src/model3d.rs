@@ -74,6 +74,33 @@ fn pose_at(draft: &Draft, segment: &Segment, time: Micros, model: &Model) -> Opt
     Some(model.pose(seconds, play, look.repeats))
 }
 
+/// One of the animations a model's file has, as a picker lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelMotion {
+    /// What [`ModelAnimation::Number`] calls it.
+    pub index: u32,
+    /// The file's own name for it, or "Animation 2" for a second one with
+    /// none. Two of a file's may be called the same.
+    pub name: String,
+    /// How long one round of it is.
+    pub seconds: f64,
+}
+
+impl ModelMotion {
+    /// Every animation of `model`, in the file's order.
+    pub(crate) fn all(model: &Model) -> Arc<[Self]> {
+        let named = |(index, animation): (u32, &cutlass_glb::Animation)| Self {
+            index,
+            name: match animation.name.trim() {
+                "" => format!("Animation {}", u64::from(index) + 1),
+                name => name.to_owned(),
+            },
+            seconds: f64::from(animation.seconds),
+        };
+        (0..).zip(&model.animations).map(named).collect()
+    }
+}
+
 /// The light a clip's `look` asks for.
 fn light_of(look: &ModelLook) -> ModelRig {
     ModelRig::turned(
@@ -166,8 +193,9 @@ pub(crate) fn placed_model(
     let model = clips.model(&video.path)?;
     let pose = pose_at(draft, segment, time, &model)?;
     let picture = picture_of(video).unwrap_or(canvas);
+    // Where the animation has taken it, which may be far from its rest.
     let middle = [0, 1, 2]
-        .map(|axis| (f64::from(model.bounds.min[axis]) + f64::from(model.bounds.max[axis])) / 2.0);
+        .map(|axis| (f64::from(pose.bounds.min[axis]) + f64::from(pose.bounds.max[axis])) / 2.0);
     let layer = model_layer(draft, segment, time, canvas, picture, model, pose)?;
     let GpuSource::Model(frame) = &layer.source else {
         return None;

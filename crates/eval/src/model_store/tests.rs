@@ -2,11 +2,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cutlass_glb::testing::{cube, triangle};
+use cutlass_glb::testing::{Glb, cube, triangle};
 use cutlass_model::{Draft, MaterialVideo, Micros};
 use serde_json::json;
 
-use super::{Models, PLACES, Place, READERS, locked, model_problem, store};
+use super::{
+    Models, PLACES, Place, READERS, locked, model_motions, model_problem, read_model_motions, store,
+};
+use crate::ModelMotion;
 
 /// A folder of a test's own.
 pub(crate) struct Folder(pub(crate) PathBuf);
@@ -171,4 +174,84 @@ fn what_plays_soon_is_read_ahead_of_time_and_no_more() {
     assert_eq!((reads(&soon), reads(&later)), (1, 0));
     assert!(!models.take_waiting(), "nobody saw it missing");
     assert!(*locked(&PLACES.taken) <= READERS);
+}
+
+/// A triangle with an animation of each length, called as it says.
+fn moving(list: &[(&str, f32)]) -> Glb {
+    let mut glb = triangle();
+    for (name, seconds) in list {
+        let times = glb.floats(&[[0.0], [*seconds]]);
+        let places = glb.floats(&[[0.0; 3], [1.0; 3]]);
+        glb.push(
+            "animations",
+            json!({
+                "name": name,
+                "samplers": [{"input": times, "output": places}],
+                "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+            }),
+        );
+    }
+    glb
+}
+
+#[test]
+fn a_models_animations_are_listed_by_number_name_and_length() {
+    let folder = Folder::new();
+    let glb = moving(&[("Walk", 1.5), ("", 2.0), ("  ", 0.5), (" Walk", 4.0)]);
+    let path = folder.file("fox.glb", &glb.bytes());
+    let motions = read_model_motions(&path).unwrap();
+    let motion = |index, name: &str, seconds| ModelMotion {
+        index,
+        name: name.to_owned(),
+        seconds,
+    };
+    assert_eq!(
+        motions[..],
+        [
+            motion(0, "Walk", 1.5),
+            motion(1, "Animation 2", 2.0),
+            motion(2, "Animation 3", 0.5),
+            motion(3, "Walk", 4.0),
+        ]
+    );
+    // Nobody holds the model now, and it is not read again for the list.
+    assert_eq!(model_motions(&path).unwrap(), motions);
+    assert_eq!(read_model_motions(&path).unwrap(), motions);
+    assert_eq!(reads(&path), 1);
+    // Another file in its place has its own.
+    folder.file("fox.glb", &triangle().bytes());
+    assert!(read_model_motions(&path).unwrap().is_empty());
+    assert_eq!(reads(&path), 2);
+}
+
+#[test]
+fn a_picker_is_never_kept_waiting_for_a_models_animations() {
+    let folder = Folder::new();
+    let path = folder.file("slow.glb", &moving(&[("Run", 1.0)]).bytes());
+    let held = busy();
+    for _ in 0..3 {
+        assert_eq!(model_motions(&path), None);
+    }
+    drop(held);
+    let motions = loop {
+        match model_motions(&path) {
+            Some(motions) => break motions,
+            None => std::thread::yield_now(),
+        }
+    };
+    assert_eq!(motions[0].name, "Run");
+    assert_eq!(reads(&path), 1);
+
+    let broken = folder.file("broken.glb", b"no");
+    assert_eq!(
+        read_model_motions(&broken).unwrap_err(),
+        "this is not a GLB file"
+    );
+    assert!(model_motions(&broken).unwrap().is_empty());
+    let gone = folder.0.join("gone.glb");
+    assert_eq!(
+        read_model_motions(&gone).unwrap_err(),
+        "the file is missing"
+    );
+    assert!(model_motions(&gone).unwrap().is_empty());
 }

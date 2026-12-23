@@ -19,12 +19,15 @@ use cutlass_glb::Model;
 use cutlass_glb::limits::Limits;
 use cutlass_model::{Draft, Micros, TimeRange};
 
+use crate::model3d::ModelMotion;
+
 /// The most files read at once off the caller's thread. A model takes many
 /// times its file while it is read.
 const READERS: usize = 2;
 
 /// Why a file could not be tried at all, or a reader stopped short.
 const UNREADABLE: &str = "the file could not be read";
+const MISSING: &str = "the file is missing";
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -98,9 +101,26 @@ enum Entry {
 #[derive(Default)]
 struct Store {
     files: HashMap<PathBuf, (Stamp, Entry)>,
+    /// The animations of the files read lately, kept when the model itself
+    /// is gone so that a picker need not have it read again.
+    motions: HashMap<PathBuf, (Stamp, Arc<[ModelMotion]>)>,
     /// How often each file was read, for tests.
     #[cfg(test)]
     reads: HashMap<PathBuf, usize>,
+}
+
+/// The most files whose animations are remembered.
+const MOTIONS: usize = 256;
+
+impl Store {
+    fn remember(&mut self, path: &Path, stamp: Stamp, model: &Model) {
+        if self.motions.len() >= MOTIONS && !self.motions.contains_key(path) {
+            // Read again when next asked for, which few of them will be.
+            self.motions.clear();
+        }
+        let motions = ModelMotion::all(model);
+        self.motions.insert(path.to_path_buf(), (stamp, motions));
+    }
 }
 
 fn store() -> &'static Mutex<Store> {
@@ -169,8 +189,11 @@ fn work(path: &Path, stamp: Stamp, job: Arc<Job>) {
             Entry::Failed(reason.clone())
         }
     };
-    answering.0.finish(made);
     let mut store = locked(store());
+    if let Ok(model) = &made {
+        store.remember(path, stamp, model);
+    }
+    answering.0.finish(made);
     // Unless the file changed meanwhile and is being read again.
     if let Some(entry) = store.files.get_mut(path)
         && entry.0 == stamp
@@ -245,12 +268,55 @@ enum Asked {
 #[must_use]
 pub fn model_problem(path: &Path) -> Option<String> {
     let Some(stamp) = Stamp::of(path) else {
-        return Some("the file is missing".to_owned());
+        return Some(MISSING.to_owned());
     };
     match locked(store()).files.get(path) {
         Some((known, Entry::Failed(reason))) if *known == stamp => Some(reason.clone()),
         _ => None,
     }
+}
+
+/// The animations in the 3D model file at `path`, for a picker, in the
+/// file's order. It never waits: `None` while the file is being read, which
+/// this starts when nobody has. A file that is missing or was refused has
+/// none, and [`model_problem`] says why.
+#[must_use]
+pub fn model_motions(path: &Path) -> Option<Arc<[ModelMotion]>> {
+    let Some(stamp) = Stamp::of(path) else {
+        return Some(Arc::default());
+    };
+    if let Some(known) = known_motions(path, stamp) {
+        return Some(known);
+    }
+    match ask(path, stamp, false) {
+        Asked::Made(Ok(model)) => Some(ModelMotion::all(&model)),
+        Asked::Made(Err(_)) => Some(Arc::default()),
+        Asked::Reading(_) => None,
+    }
+}
+
+/// [`model_motions`] for a caller that can wait for the file to be read.
+///
+/// # Errors
+///
+/// The file is missing or is no model this app reads, in words for the
+/// person who added it.
+pub fn read_model_motions(path: &Path) -> Result<Arc<[ModelMotion]>, String> {
+    let stamp = Stamp::of(path).ok_or(MISSING)?;
+    if let Some(known) = known_motions(path, stamp) {
+        return Ok(known);
+    }
+    let made = match ask(path, stamp, true) {
+        Asked::Made(made) => made,
+        Asked::Reading(job) => job.wait(),
+    };
+    made.map(|model| ModelMotion::all(&model))
+}
+
+fn known_motions(path: &Path, stamp: Stamp) -> Option<Arc<[ModelMotion]>> {
+    let store = locked(store());
+    let (known, motions) = store.motions.get(path)?;
+    (*known == stamp).then(|| Arc::clone(motions))
 }
 
 /// What one open draft has of a file.

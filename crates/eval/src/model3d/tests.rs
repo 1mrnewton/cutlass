@@ -500,3 +500,51 @@ fn no_tool_reads_a_model_as_footage() {
     let point = crate::freeze_point(&draft, &id, Micros(1_500_000)).unwrap();
     assert!((point.freeze.timestamp.0 - 1_500_000).abs() <= 1);
 }
+
+/// The model stays as large and stands where it was as its animation moves
+/// it, and is as near as that takes it.
+#[test]
+fn an_animation_changes_how_near_a_model_is_and_not_its_size() {
+    let folder = Folder::new();
+    let mut glb = triangle();
+    let times = glb.floats(&[[0.0], [1.0]]);
+    let nearer = glb.floats(&[[0.0; 3], [0.0, 0.0, 1.0]]);
+    let larger = glb.floats(&[[1.0; 3], [3.0; 3]]);
+    glb.push(
+        "animations",
+        json!({
+            "samplers": [
+                {"input": times, "output": nearer},
+                {"input": times, "output": larger},
+            ],
+            "channels": [
+                {"sampler": 0, "target": {"node": 0, "path": "translation"}},
+                {"sampler": 1, "target": {"node": 0, "path": "scale"}},
+            ],
+        }),
+    );
+    let path = folder.file("a.glb", &glb.bytes());
+    let mut draft = showing(&path, 2);
+    draft.tracks[0].segments[0].model = Some(ModelLook {
+        repeats: false,
+        ..ModelLook::default()
+    });
+    let mut clips = OpenClips::new();
+    clips.set_patient(true);
+    let placed = |time: i64| {
+        let segment = &draft.tracks[0].segments[0];
+        placed_model(&draft, segment, Micros(time), (320, 180), &clips).expect("a model")
+    };
+    let (rest, moved) = (placed(1_000_000), placed(2_000_000));
+    let view = |placed: &PlacedModel| {
+        let GpuSource::Model(frame) = &placed.layer.source else {
+            panic!("a model");
+        };
+        frame.view
+    };
+    assert_eq!(view(&rest), view(&moved), "the fit is the one at rest");
+    // A unit nearer: 0.8 of the canvas's height is the triangle's one unit.
+    let unit = 0.8 * 180.0;
+    assert!((rest.far - moved.far - unit).abs() < 1e-3);
+    assert!(moved.depth_row()[2] > rest.depth_row()[2]);
+}

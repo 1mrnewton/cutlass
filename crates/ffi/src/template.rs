@@ -348,7 +348,8 @@ impl PhoneHost {
             follow.still,
             follow.freeze.timestamp.0 / 1000
         );
-        let (stored, written) = media::write_in(self.root(), &name, &image.png, &self.awaited)?;
+        let (stored, written) =
+            media::write_in(self.root(), &name, &image.png, &self.taken_names())?;
         let size = |side: u32| i32::try_from(side).unwrap_or(i32::MAX);
         Ok((
             cutlass_editor::FreezeImage {
@@ -380,7 +381,7 @@ impl PhoneHost {
         }
         taken.extend(more.iter().map(|id| id.as_str().to_owned()));
         let id = media::fresh(&taken, "mat");
-        let (stored, copy) = media::copy_in(self.root(), source, &self.awaited)?;
+        let (stored, copy) = media::copy_in(self.root(), source, &self.taken_names())?;
         copied.push(copy);
         Ok(match media::imported(&id, stored, probed) {
             ImportedMedium::Video(material) => Read::Picture(material),

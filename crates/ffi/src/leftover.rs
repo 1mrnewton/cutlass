@@ -7,11 +7,20 @@
 //! their materials out of the draft, and [`remove_unnamed`] removes, once
 //! that is saved, the files nothing in the project folder names.
 //!
+//! Only a material a phone brought in goes: one marked
+//! [`crate::media::PHONE_COPY`], or copied from the phone's photo library.
+//! The desktop also copies what it imports into `Resources`, and lists it
+//! in its library whether a clip plays it or not; nothing in the draft
+//! tells that from a deleted clip's media but the phone's mark, so media
+//! without it stays, a phone's from before the mark was written too.
+//!
 //! A file is only removed when it sits directly in `Resources` and every
 //! JSON file of the project was read and does not name it: a draft at any
 //! depth, another timeline, its undo history, the library, a backup. The
 //! folders inside `Resources` hold what was made from the footage and are
-//! left alone.
+//! left alone. The names of the files removed are not given to new media
+//! while the project stays open: the strip's pictures and waveforms are
+//! kept by path until then, and would show the removed file's.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -34,10 +43,11 @@ fn io(path: &Path, error: impl std::fmt::Display) -> FfiError {
     }
 }
 
-/// `draft` without the video and sound materials kept in the project's
-/// `Resources` that nothing in it names, in the compound clips inside it
-/// too. One the desktop's `library` shows as placed in it stays, as it can
-/// be used from there.
+/// `draft` without the video and sound materials a phone copied into the
+/// project's `Resources` that nothing in it names, in the compound clips
+/// inside it too. One the desktop's `library` shows as placed in a folder
+/// stays, as it can be used from there, and so does every one a phone did
+/// not bring in, which the desktop lists.
 pub(crate) fn without_unplayed(
     draft: &Draft,
     library: Option<&VirtualStore>,
@@ -85,11 +95,13 @@ fn prune(draft: &mut Draft, listed: &HashSet<String>, depth: usize) -> Result<()
     let materials = &mut draft.materials;
     materials.videos.retain(|video| {
         !in_resources(&video.path)
+            || !(phone_copy(&video.rest) || !video.library_id.is_empty())
             || listed.contains(video.id.as_str())
             || is_named(video.id.as_str(), serde_json::to_value(video), &named)
     });
     materials.audios.retain(|audio| {
         !in_resources(&audio.path)
+            || !phone_copy(&audio.rest)
             || listed.contains(audio.id.as_str())
             || is_named(audio.id.as_str(), serde_json::to_value(audio), &named)
     });
@@ -99,6 +111,11 @@ fn prune(draft: &mut Draft, listed: &HashSet<String>, depth: usize) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Whether a material with these further keys is a phone's copy.
+fn phone_copy(rest: &serde_json::Map<String, Value>) -> bool {
+    rest.get(crate::media::PHONE_COPY) == Some(&Value::Bool(true))
 }
 
 fn in_resources(path: &str) -> bool {
@@ -142,17 +159,17 @@ fn slashed(path: &str) -> String {
 
 /// Remove the files directly in `Resources` of the saved project at `root`
 /// that none of its JSON files names, but the `awaited` ones, which the
-/// phone is still writing. Answers how many went and their bytes. When a
-/// JSON file cannot be read nothing is removed.
+/// phone is still writing. Answers the files that went and their bytes.
+/// When a JSON file cannot be read nothing is removed.
 pub(crate) fn remove_unnamed(
     root: &Path,
     awaited: &HashSet<PathBuf>,
-) -> Result<(usize, u64), FfiError> {
+) -> Result<(Vec<PathBuf>, u64), FfiError> {
     let resources = root.join(RESOURCES);
     // A link is not followed out of the project.
     match fs::symlink_metadata(&resources) {
         Ok(meta) if meta.is_dir() => {}
-        _ => return Ok((0, 0)),
+        _ => return Ok((Vec::new(), 0)),
     }
     let mut texts = Vec::new();
     named_in(root, root, &mut texts, 0)?;
@@ -162,7 +179,7 @@ pub(crate) fn remove_unnamed(
         .iter()
         .filter_map(|text| root.join(text).canonicalize().ok())
         .collect();
-    let mut gone = (0_usize, 0_u64);
+    let mut gone = (Vec::new(), 0_u64);
     for entry in fs::read_dir(&resources).map_err(|error| io(&resources, error))? {
         let entry = entry.map_err(|error| io(&resources, error))?;
         let path = entry.path();
@@ -183,7 +200,7 @@ pub(crate) fn remove_unnamed(
         }
         match fs::remove_file(&path) {
             Ok(()) => {
-                gone.0 += 1;
+                gone.0.push(path);
                 gone.1 = gone.1.saturating_add(meta.len());
             }
             Err(error) => cutlass_logger::warn!("a deleted clip's file stays: {error}"),
@@ -403,6 +420,154 @@ mod tests {
         assert!(!cfg!(unix) || kept.contains("link.mov"));
         assert!(host.root().join("Resources/video_matte/a.mp4").is_file());
         assert!(Path::new(&root).join("elsewhere.mov").is_file());
+    }
+
+    #[test]
+    fn media_a_phone_did_not_bring_in_stays_though_nothing_plays_it() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let clip = add(&mut host, &temp, "desktop.png");
+        let from_photos = temp.path.join("photos.png");
+        fs::copy(fixture("pattern.png"), &from_photos).unwrap();
+        host.import_probed_from(&from_photos, still(2_000_000), "lib-b")
+            .unwrap();
+        add(&mut host, &temp, "played.png");
+        host.remove(&clip).unwrap();
+        host.save().unwrap();
+        drop(host);
+        // As the desktop writes what it imports: copied into Resources, in
+        // its library with no folder, on no clip, and with no phone's mark.
+        // The second is as a phone wrote it before the mark, from Photos.
+        let root = roots.project().canonicalize().unwrap();
+        let mut folder = cutlass_store::open(&root).unwrap().folder;
+        for video in &mut folder.draft.materials.videos {
+            assert_eq!(
+                video.rest.remove(crate::media::PHONE_COPY),
+                Some(serde_json::Value::Bool(true)),
+                "a phone's import is not marked"
+            );
+        }
+        let main = folder.project.main_timeline_id.clone();
+        if let Some(timeline) = folder.timelines.get_mut(&main) {
+            *timeline = folder.draft.clone();
+        }
+        folder.save(&root).unwrap();
+
+        let mut host = roots.open();
+        assert_eq!(host.draft().materials.videos.len(), 3);
+        host.clear_undo_history().unwrap();
+        assert_eq!(files(&host), set(&["desktop.png", "played.png"]));
+        let left: Vec<&str> = host
+            .draft()
+            .materials
+            .videos
+            .iter()
+            .map(|video| video.path.as_str())
+            .collect();
+        assert_eq!(left, ["Resources/desktop.png", "Resources/played.png"]);
+    }
+
+    /// A second of sound as `tone` writes it, at a hundredth of its level.
+    fn quiet_tone(path: &Path) {
+        crate::tests::tone(path, 1);
+        let mut bytes = fs::read(path).unwrap();
+        for sample in bytes[44..].as_chunks_mut::<2>().0 {
+            *sample = (i16::from_le_bytes(*sample) / 100).to_le_bytes();
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// The levels of `clip`'s waveform, once its file is read.
+    fn levels(host: &mut PhoneHost, clip: &SegmentId) -> Vec<f32> {
+        let (end, size) = (cutlass_session::Micros(60_000_000), 100.0 / 1e6);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let waves = host.waves(cutlass_session::Micros(0), end, size);
+            let wave = waves.into_iter().find(|wave| &wave.id == clip);
+            match wave {
+                Some(wave) if wave.ready => return wave.levels,
+                _ if std::time::Instant::now() > deadline => panic!("no waveform"),
+                _ => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+    }
+
+    /// The names of the first picture tile of each clip, once drawn.
+    fn tile_keys(host: &mut PhoneHost) -> Vec<String> {
+        let (end, size) = (cutlass_session::Micros(60_000_000), 0.000_05);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let films = host.film(cutlass_session::Micros(0), end, size, 40.0);
+            if films.iter().all(|film| film.tiles[0].ready) {
+                return films
+                    .into_iter()
+                    .map(|film| film.tiles[0].key.clone())
+                    .collect();
+            }
+            assert!(std::time::Instant::now() < deadline, "no tiles");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn new_media_with_a_cleared_files_name_shows_its_own_waveform_and_pictures() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        // Two files of one name, as every video edited in Photos has: a
+        // loud sound and a photo, both drawn on the strip, then deleted.
+        let loud = temp.path.join("take.wav");
+        crate::tests::tone(&loud, 1);
+        let sound = host.import(&loud).unwrap();
+        let sound = host.append(&sound).unwrap();
+        let photo = add(&mut host, &temp, "shot.png");
+        let loud_levels = levels(&mut host, &sound);
+        assert!(loud_levels.iter().all(|level| *level > 0.5));
+        let old_tiles = tile_keys(&mut host);
+        host.remove(&sound).unwrap();
+        host.remove(&photo).unwrap();
+        host.clear_undo_history().unwrap();
+        assert_eq!(files(&host), set(&[]));
+
+        // Other files of those names come in while the project is open.
+        fs::create_dir_all(temp.path.join("later")).unwrap();
+        let quiet = temp.path.join("later/take.wav");
+        quiet_tone(&quiet);
+        let again = host.import(&quiet).unwrap();
+        let again = host.append(&again).unwrap();
+        let other = temp.path.join("later/shot.png");
+        fs::copy(fixture("pattern.png"), &other).unwrap();
+        let other = host.import_probed(&other, still(2_000_000)).unwrap();
+        host.append(&other).unwrap();
+        // Each is drawn from its own file, not from what the strip kept.
+        let quiet_levels = levels(&mut host, &again);
+        assert!(
+            quiet_levels.iter().all(|level| *level < 0.1),
+            "the deleted file's waveform is drawn: {quiet_levels:?}"
+        );
+        let new_tiles = tile_keys(&mut host);
+        assert!(
+            new_tiles.iter().all(|key| !old_tiles.contains(key)),
+            "a deleted file's picture is drawn: {new_tiles:?}"
+        );
+        // Neither took a name the strip still keeps pictures or sound by.
+        assert_eq!(files(&host), set(&["shot 2.png", "take 2.wav"]));
+        // A file the phone writes itself is kept off those names too.
+        let place = host.library_destination("take.wav").unwrap();
+        assert!(
+            place.ends_with("Resources/take 3.wav"),
+            "{}",
+            place.display()
+        );
+
+        // Closed and opened again nothing is kept by path, and the names
+        // are free.
+        host.save().unwrap();
+        drop(host);
+        let mut host = roots.open();
+        let place = host.library_destination("take.wav").unwrap();
+        assert!(place.ends_with("Resources/take.wav"), "{}", place.display());
     }
 
     #[test]

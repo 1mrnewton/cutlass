@@ -23,8 +23,23 @@ fn duration(probed: &Probed) -> i64 {
     }
 }
 
-/// The import request for `probed`, stored at `path` inside the project.
+/// The key a phone writes, as `true`, on each material whose file it
+/// copied into the project. A phone keeps no library of what was brought
+/// in, so once nothing plays such a material nothing there reaches it, and
+/// Clear undo history takes it out with its file (see [`crate::leftover`]).
+/// The desktop writes no such key: what it brings in is listed in its
+/// library whether a clip plays it or not, and stays. Cutlass's own key,
+/// kept by the store like any key it does not know.
+pub(crate) const PHONE_COPY: &str = "phone_copy";
+
+/// The import request for `probed`, stored at `path` inside the project,
+/// marked as a phone's copy ([`PHONE_COPY`]).
 pub(crate) fn imported(id: &str, path: String, probed: Probed) -> ImportedMedium {
+    let phone_copy = || {
+        let mut rest = serde_json::Map::new();
+        rest.insert(PHONE_COPY.to_owned(), serde_json::Value::Bool(true));
+        rest
+    };
     match probed {
         Probed::Video {
             meta,
@@ -40,6 +55,7 @@ pub(crate) fn imported(id: &str, path: String, probed: Probed) -> ImportedMedium
             material.width = width;
             material.height = height;
             material.has_audio = has_audio;
+            material.rest = phone_copy();
             ImportedMedium::Video(Box::new(material))
         }
         Probed::Audio { duration } => ImportedMedium::Audio(Box::new(MaterialAudio {
@@ -47,6 +63,7 @@ pub(crate) fn imported(id: &str, path: String, probed: Probed) -> ImportedMedium
             kind: MetaType::Music.as_str().to_owned(),
             path,
             duration: Micros(duration),
+            rest: phone_copy(),
             ..MaterialAudio::default()
         })),
     }

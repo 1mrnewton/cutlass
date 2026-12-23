@@ -315,6 +315,11 @@ pub struct PhoneHost {
     /// Paths in `Resources` the phone was given to write to and has not
     /// imported yet: Clear undo history leaves them.
     awaited: std::collections::HashSet<PathBuf>,
+    /// Paths in `Resources` whose files Clear undo history removed while
+    /// this project was open. The strip keeps a file's pictures and
+    /// waveform by its path until the project closes, so no new media is
+    /// given one of these names before then.
+    retired: std::collections::HashSet<PathBuf>,
     /// When each photo library item asked about was last changed there, by
     /// its library id: see [`Self::library_file`].
     library_dates: std::collections::HashMap<String, i64>,
@@ -389,6 +394,7 @@ impl PhoneHost {
             play_gain: cutlass_export::PlayGain::default(),
             voices_held: std::collections::HashSet::new(),
             awaited: std::collections::HashSet::new(),
+            retired: std::collections::HashSet::new(),
             library_dates: std::collections::HashMap::new(),
         })
     }
@@ -604,7 +610,7 @@ impl PhoneHost {
     /// is given the same path meanwhile: two videos picked one after the
     /// other often share a name.
     pub fn library_destination(&mut self, name: &str) -> Result<PathBuf, FfiError> {
-        let (_, path) = media::reserve_in(self.root(), name, &self.awaited)?;
+        let (_, path) = media::reserve_in(self.root(), name, &self.taken_names())?;
         self.awaited.insert(path.clone());
         Ok(path)
     }
@@ -627,6 +633,13 @@ impl PhoneHost {
             let _ = std::fs::remove_file(file);
         }
         result
+    }
+
+    /// The paths in `Resources` no new file may take though none is
+    /// there: those the phone is still writing to, and those of files
+    /// removed while the project is open.
+    pub(crate) fn taken_names(&self) -> std::collections::HashSet<PathBuf> {
+        self.awaited.union(&self.retired).cloned().collect()
     }
 
     fn import_placed(
@@ -659,7 +672,7 @@ impl PhoneHost {
     ) -> Result<String, FfiError> {
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source, &self.awaited)?;
+        let (stored, copy) = media::copy_in(self.root(), source, &self.taken_names())?;
         let request = Request::Import {
             medium: self.library_medium(media::imported(&id, stored, probed), library_id),
         };
@@ -707,7 +720,7 @@ impl PhoneHost {
             });
         }
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source, &self.awaited)?;
+        let (stored, copy) = media::copy_in(self.root(), source, &self.taken_names())?;
         let requests = [
             Request::Import {
                 medium: self.library_medium(media::imported(&id, stored, probed), library_id),
@@ -752,7 +765,7 @@ impl PhoneHost {
             });
         }
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source, &self.awaited)?;
+        let (stored, copy) = media::copy_in(self.root(), source, &self.taken_names())?;
         let mut medium = media::imported(&id, stored, Probed::Audio { duration });
         if let cutlass_session::ImportedMedium::Audio(audio) = &mut medium {
             cutlass_model::MetaType::ExtractMusic
@@ -2201,7 +2214,8 @@ impl PhoneHost {
             segment_id.as_str(),
             point.freeze.timestamp.0 / 1000
         );
-        let (stored, written) = media::write_in(self.root(), &name, &image.png, &self.awaited)?;
+        let (stored, written) =
+            media::write_in(self.root(), &name, &image.png, &self.taken_names())?;
         let size = |side: u32| i32::try_from(side).unwrap_or(i32::MAX);
         let mut ids = cutlass_editor::FreshIds::new(self.draft(), 0);
         let mut fresh = |prefix: &str| ids.make(prefix);

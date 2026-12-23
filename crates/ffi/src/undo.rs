@@ -24,7 +24,13 @@ impl PhoneHost {
         // Saved and cleared: files that stay behind are no failure of that.
         match crate::leftover::remove_unnamed(self.root(), &self.awaited) {
             Ok((files, bytes)) => {
-                cutlass_logger::info!("{files} files of deleted media removed, {bytes} bytes");
+                cutlass_logger::info!(
+                    "{} files of deleted media removed, {bytes} bytes",
+                    files.len()
+                );
+                // The strip keeps pictures and waveforms by path while the
+                // project is open: a name that went is not given out again.
+                self.retired.extend(files);
             }
             Err(error) => cutlass_logger::warn!("the files of deleted media stay: {error}"),
         }

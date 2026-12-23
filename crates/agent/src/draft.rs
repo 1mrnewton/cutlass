@@ -1709,7 +1709,7 @@ fn name_failed_request(session: &Session, expected: u64, requests: &[Request]) -
 }
 
 /// The fields a request names an existing clip by.
-const CLIP_FIELDS: [&str; 12] = [
+const CLIP_FIELDS: [&str; 13] = [
     "segment_id",
     "segment_ids",
     "source_id",
@@ -1721,18 +1721,37 @@ const CLIP_FIELDS: [&str; 12] = [
     "followers",
     "from",
     "to",
+    "left_id",
     "right_id",
 ];
 
-/// The clip ids `request` names that no clip on `draft` has, in the order
-/// it names them.
+/// The one of [`CLIP_FIELDS`] in which `request` names the clip it makes,
+/// which no clip has yet, and not one it asks for.
+fn made_field(request: &Request) -> Option<&'static str> {
+    match request {
+        Request::AddCaption { .. }
+        | Request::ExtractAudio { .. }
+        | Request::CreateCompound { .. }
+        | Request::CreateMulticam { .. } => Some("segment_id"),
+        Request::Split { .. } | Request::SwitchAngle { .. } => Some("right_id"),
+        _ => None,
+    }
+}
+
+/// The clip ids `request` asks for that no clip on `draft` has, in the
+/// order it names them.
 fn missing_clips(draft: &Draft, request: &Request) -> Vec<SegmentId> {
     let Ok(Value::Object(fields)) = serde_json::to_value(request) else {
         return Vec::new();
     };
+    let made = made_field(request);
     let mut named: Vec<&str> = Vec::new();
+    if let Request::CreateMulticam { angles, .. } = request {
+        let clips = angles.iter().flat_map(|angle| &angle.clips);
+        named.extend(clips.map(|clip| clip.segment_id.as_str()));
+    }
     for (key, value) in &fields {
-        if !CLIP_FIELDS.contains(&key.as_str()) {
+        if !CLIP_FIELDS.contains(&key.as_str()) || made == Some(key.as_str()) {
             continue;
         }
         match value {
@@ -2891,6 +2910,69 @@ mod tests {
             .unwrap_err();
         assert!(!error.to_string().contains("(\""), "{error}");
     }
+
+    /// A request that makes a clip names it too, and no clip has that id
+    /// yet: only the clips it asks for are missing.
+    #[test]
+    fn a_refusal_for_a_missing_clip_does_not_name_the_clip_to_be_made() {
+        let (mut tools, track) = open_tools();
+        let cases = [
+            (
+                serde_json::json!({"op": "create_multicam", "segment_id": "new",
+                "material_id": "new-m", "angles": [
+                    {"id": "angle-1", "clips": [{"segment_id": "a", "start": 0}]},
+                    {"id": "angle-2", "clips": [{"segment_id": "gone", "start": 0}]},
+                    {"id": "angle-3", "clips": [{"segment_id": "lost", "start": 0}]}]}),
+                "(\"gone\", \"lost\")",
+            ),
+            (
+                serde_json::json!({"op": "create_compound", "segment_ids": ["a", "gone"],
+                "segment_id": "new", "material_id": "new-m"}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "extract_audio", "source_id": "gone",
+                "track_id": "sound", "segment_id": "new", "material_id": "new-m"}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "add_caption", "source_id": "gone",
+                "track_id": "words", "segment_id": "new", "material_id": "new-m",
+                "words": {"text": ["Hi"], "start_time": [0], "end_time": [500]}}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "split", "segment_id": "gone",
+                "at": 500_000, "right_id": "new"}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "switch_angle", "segment_id": "gone",
+                "at": 500_000, "angle": "angle-2", "right_id": "new"}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "join_cuts", "left_id": "gone", "right_id": "a"}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "roll_cut", "left_id": "gone", "right_id": "a",
+                "at": 500_000}),
+                "(\"gone\")",
+            ),
+        ];
+        for (asked, named) in cases {
+            let request: Request = serde_json::from_value(asked.clone()).expect("request");
+            let requests = vec![place(&track, "a", 0, 1_000_000), request];
+            let error = tools
+                .apply(apply_input(None, 0, requests, ApplyMode::Commit))
+                .unwrap_err()
+                .to_string();
+            let wanted = format!("no clip has that id {named}. ");
+            assert!(error.contains(&wanted), "{asked}: {error}");
+        }
+    }
+
     #[test]
     fn dry_run_returns_the_revision_it_would_write() {
         let (mut tools, track) = open_tools();

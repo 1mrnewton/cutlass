@@ -222,6 +222,20 @@ fn reset_starts_again_on_a_keyframe_with_the_config() {
 }
 
 #[test]
+fn a_decoder_whose_gpu_failed_goes_on_in_software_after_a_reset() {
+    let mut encoder = open_encoder(&video_params(64, 48)).expect("encode open");
+    let packets = encode(encoder.as_mut(), 64, 48, 3);
+    let mut params = video_params(64, 48);
+    params.extra = config(&packets);
+    let mut decoder = open_decoder_on(&params, true).expect("decode open");
+    assert_eq!(decode_all(&mut decoder, &packets).len(), 3);
+    decoder.fail();
+    decoder.reset();
+    assert!(!decoder.hardware());
+    assert_eq!(decode_all(&mut decoder, &packets).len(), 3);
+}
+
+#[test]
 fn a_platform_frame_is_declined() {
     let mut encoder = open_encoder(&video_params(64, 48)).expect("encode open");
     let frame =

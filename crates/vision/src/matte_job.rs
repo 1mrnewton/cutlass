@@ -581,9 +581,15 @@ fn write_mattes(
     }
     let (width, height) = matte_size(first.width, first.height);
     if ask.still {
-        let file = write_still(ask, key, project, &first, (width, height))?;
-        progress(1);
-        return Ok(file);
+        // Asked before the picture has its name: a shell may wait here for
+        // as long as it likes, or never come back, and one that says the
+        // matte is no good must find nothing to take away. A phone sent to
+        // the background in the middle of the frame is closed while it
+        // waits, and a matte left under its name would be found for good.
+        if !progress(1) {
+            return Err(EnhanceJobError::Stopped);
+        }
+        return write_still(ask, key, project, &first, (width, height));
     }
     let (start, times) = matte_times(stretch, &ask.range)?;
     let movie = PictureMovie {

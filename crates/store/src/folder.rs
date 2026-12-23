@@ -988,6 +988,168 @@ mod tests {
         assert_eq!(value["tracks"][0]["segments"][0]["clip"]["future_clip"], 2);
     }
 
+    /// Two cameras and a recorder as this build writes them, with keys and
+    /// words of a later one.
+    fn cameras() -> Draft {
+        use cutlass_model::{Angle, MaterialAudio, MaterialDraft, Multicam};
+        let mut inside = Draft::empty("inside");
+        inside.tracks.clear();
+        let mut angles = Vec::new();
+        for (name, sync) in [
+            ("one", Angle::BY_SOUND),
+            ("two", "later-word"),
+            ("tape", ""),
+        ] {
+            inside.materials.audios.push(MaterialAudio {
+                id: format!("{name}-file").into(),
+                ..MaterialAudio::default()
+            });
+            let mut row = Track::main(name);
+            row.segments.push(Segment::new(
+                format!("{name}-clip"),
+                format!("{name}-file"),
+                TimeRange::new(0, 9),
+            ));
+            inside.tracks.push(row);
+            angles.push(Angle {
+                id: format!("a-{name}"),
+                name: format!("Camera {name}"),
+                track: name.into(),
+                sync: sync.to_owned(),
+                confidence: (name == "one").then_some(0.875),
+                drift_ppm: (name == "one").then_some(-12.5),
+                rest: serde_json::from_value(serde_json::json!({"later": [1, name]})).unwrap(),
+            });
+        }
+        let multicam = Multicam {
+            angles,
+            sound: Some("a-tape".to_owned()),
+            follow: true,
+            rest: serde_json::from_value(serde_json::json!({"later": {"on": true}})).unwrap(),
+        };
+        multicam.mute_unheard(&mut inside);
+        let mut material = MaterialDraft::compound("cams".into(), "Interview", inside);
+        material.multicam = Some(multicam);
+        let mut draft = Draft::empty("D");
+        draft.materials.drafts.push(material);
+        for (index, shows) in [Some("a-one"), Some("a-two"), None].into_iter().enumerate() {
+            let start = i64::try_from(index).unwrap() * 3;
+            let mut cut = Segment::new(format!("cut-{index}"), "cams", TimeRange::new(start, 3));
+            cut.source_range = Some(TimeRange::new(start, 3));
+            cut.angle = shows.map(str::to_owned);
+            draft.tracks[0].segments.push(cut);
+        }
+        draft
+    }
+
+    #[test]
+    fn angles_come_back_whole_from_the_folder() {
+        let temp = Temp::new();
+        let root = temp.path.join("project");
+        let draft = cameras();
+        Folder::new(draft.clone()).save(&root).unwrap();
+        let first = fs::read(root.join("draft_info.json")).unwrap();
+        let opened = open(&root).unwrap();
+        assert!(opened.report.is_empty());
+        let read = &opened.folder.draft;
+        assert_eq!(
+            read.materials.drafts[0].multicam,
+            draft.materials.drafts[0].multicam
+        );
+        assert_eq!(read.tracks[0].segments, draft.tracks[0].segments);
+        let marks = |draft: &Draft| -> Vec<bool> {
+            let inside = draft.materials.drafts[0].draft.as_deref().unwrap();
+            inside
+                .tracks
+                .iter()
+                .map(|row| row.attribute.is_muted())
+                .collect()
+        };
+        assert_eq!(marks(read), [true, true, false]);
+        opened.folder.save(&root).unwrap();
+        assert_eq!(fs::read(root.join("draft_info.json")).unwrap(), first);
+        let written: Value = serde_json::from_slice(&first).unwrap();
+        let cuts = &written["tracks"][0]["segments"];
+        assert_eq!(cuts[1]["cutlass_angle"], "a-two");
+        assert!(cuts[2].get("cutlass_angle").is_none());
+    }
+
+    /// A build that does not know the two keys holds them as unknown ones.
+    /// Under other names they are unknown to this build too, so it stands
+    /// in for that one.
+    #[test]
+    fn a_build_that_knows_no_angles_keeps_them_and_hears_one_sound() {
+        let rename = |text: String, from: &str, to: &str| {
+            text.replace(&format!("{from}_multicam\""), &format!("{to}_multicam\""))
+                .replace(&format!("{from}_angle\""), &format!("{to}_angle\""))
+        };
+        let temp = Temp::new();
+        let root = temp.path.join("project");
+        let draft = cameras();
+        let ours = serde_json::to_string(&draft).unwrap();
+        let theirs: Draft =
+            serde_json::from_str(&rename(ours.clone(), "cutlass", "unnamed")).unwrap();
+        let material = &theirs.materials.drafts[0];
+        assert_eq!(material.multicam, None);
+        assert!(material.rest.contains_key("unnamed_multicam"));
+        assert_eq!(theirs.tracks[0].segments[0].angle, None);
+        // As a plain compound every row with no mute mark sounds.
+        let inside = material.draft.as_deref().unwrap();
+        let heard: Vec<&str> = inside
+            .tracks
+            .iter()
+            .filter(|row| !row.attribute.is_muted())
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(heard, ["tape"]);
+        // Edited and saved there, then opened here.
+        let mut folder = Folder::new(theirs);
+        folder.draft.tracks[0].segments[2].volume = 0.5;
+        folder.save(&root).unwrap();
+        let saved = open(&root).unwrap().folder.draft;
+        let back: Draft = serde_json::from_str(&rename(
+            serde_json::to_string(&saved).unwrap(),
+            "unnamed",
+            "cutlass",
+        ))
+        .unwrap();
+        assert_eq!(
+            back.materials.drafts[0].multicam,
+            draft.materials.drafts[0].multicam
+        );
+        assert_eq!(back.tracks[0].segments[1].angle.as_deref(), Some("a-two"));
+    }
+
+    #[test]
+    fn bad_angle_values_do_not_stop_a_project_opening() {
+        let temp = Temp::new();
+        let root = temp.path.join("project");
+        Folder::new(cameras()).save(&root).unwrap();
+        let path = open(&root).unwrap().folder.project.main_timeline_id;
+        let main = root.join("Timelines").join(path).join("draft_info.json");
+        let good: Value = serde_json::from_slice(&fs::read(&main).unwrap()).unwrap();
+        for bad in [
+            serde_json::json!(null),
+            serde_json::json!("words"),
+            serde_json::json!([1, 2]),
+            serde_json::json!({"angles": 4, "sound": [], "follow": "yes"}),
+            serde_json::json!({"angles": [3, null]}),
+            serde_json::json!({"angles": [{"id": 1, "track": {}, "confidence": "high"}]}),
+        ] {
+            let mut value = good.clone();
+            value["materials"]["drafts"][0]["cutlass_multicam"] = bad.clone();
+            value["tracks"][0]["segments"][0]["cutlass_angle"] = serde_json::json!({"a": 1});
+            let bytes = serde_json::to_vec(&value).unwrap();
+            fs::write(&main, &bytes).unwrap();
+            fs::write(root.join("draft_info.json"), &bytes).unwrap();
+            let opened = open(&root).unwrap_or_else(|error| panic!("{bad}: {error}"));
+            let draft = &opened.folder.draft;
+            let cut = &draft.tracks[0].segments[0];
+            assert_eq!(cut.angle, None);
+            assert!(draft.materials.drafts[0].played(cut).is_some(), "{bad}");
+        }
+    }
+
     #[test]
     fn open_is_parse_then_upgrade_then_a_report() {
         let temp = Temp::new();

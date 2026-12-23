@@ -4042,7 +4042,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() and 0xFFFF) != 50612) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_striptouch_begin() and 0xFFFF) != 29638) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_striptouch_begin() and 0xFFFF) != 45871) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_striptouch_cancel() and 0xFFFF) != 4338) {
@@ -4078,7 +4078,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_striptouch_set_view() and 0xFFFF) != 62267) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_striptouch_tick() and 0xFFFF) != 49038) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_striptouch_tick() and 0xFFFF) != 57201) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_choose() and 0xFFFF) != 45017) {
@@ -14013,9 +14013,10 @@ public interface StripTouchInterface {
     
     /**
      * A finger took hold of `clip_id` with the playhead at `playhead_us`.
-     * Nil, and nothing is held, when the clip has gone, is locked, or is on
-     * main and would be moved. Otherwise ask `Editor.drag_snap` for its
-     * snapping, off the main thread, and pass that to `give_snap`.
+     * Nil, and nothing is held, when the clip has gone, is locked, is on
+     * main and would be moved, or is off it and would be reordered.
+     * Otherwise, but for a reorder, ask `Editor.drag_snap` for its snapping,
+     * off the main thread, and pass that to `give_snap`.
      */
     fun `begin`(`clipId`: kotlin.String, `grab`: StripGrab, `playheadUs`: kotlin.Long): HeldStart?
     
@@ -14097,8 +14098,9 @@ public interface StripTouchInterface {
     fun `setView`(`width`: kotlin.Double, `shown`: kotlin.Double, `pixelSize`: kotlin.Double): kotlin.Double
     
     /**
-     * `seconds` have gone by since the last frame of sliding time. Seek to
-     * `seek_us`, then ask `look` with the playhead that leaves.
+     * `seconds` have gone by since the last frame of sliding. Seek to
+     * `seek_us`, if any, then ask `look` with the playhead that leaves,
+     * after the last tick too.
      */
     fun `tick`(`seconds`: kotlin.Double, `playheadUs`: kotlin.Long): StripTick
     
@@ -14224,9 +14226,10 @@ open class StripTouch: Disposable, AutoCloseable, StripTouchInterface
     
     /**
      * A finger took hold of `clip_id` with the playhead at `playhead_us`.
-     * Nil, and nothing is held, when the clip has gone, is locked, or is on
-     * main and would be moved. Otherwise ask `Editor.drag_snap` for its
-     * snapping, off the main thread, and pass that to `give_snap`.
+     * Nil, and nothing is held, when the clip has gone, is locked, is on
+     * main and would be moved, or is off it and would be reordered.
+     * Otherwise, but for a reorder, ask `Editor.drag_snap` for its snapping,
+     * off the main thread, and pass that to `give_snap`.
      */override fun `begin`(`clipId`: kotlin.String, `grab`: StripGrab, `playheadUs`: kotlin.Long): HeldStart? {
             return FfiConverterOptionalTypeHeldStart.lift(
     callWithHandle {
@@ -14462,8 +14465,9 @@ open class StripTouch: Disposable, AutoCloseable, StripTouchInterface
 
     
     /**
-     * `seconds` have gone by since the last frame of sliding time. Seek to
-     * `seek_us`, then ask `look` with the playhead that leaves.
+     * `seconds` have gone by since the last frame of sliding. Seek to
+     * `seek_us`, if any, then ask `look` with the playhead that leaves,
+     * after the last tick too.
      */override fun `tick`(`seconds`: kotlin.Double, `playheadUs`: kotlin.Long): StripTick {
             return FfiConverterTypeStripTick.lift(
     callWithHandle {
@@ -18021,7 +18025,8 @@ data class HeldLook (
     var `lineUs`: kotlin.Long?
     , 
     /**
-     * Time is sliding under the finger: call `tick` each frame.
+     * Time, or the row of squares, is sliding under the finger: call `tick`
+     * each frame.
      */
     var `ticking`: kotlin.Boolean
     , 
@@ -18071,7 +18076,7 @@ public object FfiConverterTypeHeldLook: FfiConverterRustBuffer<HeldLook> {
  */
 data class HeldStart (
     /**
-     * What to ask `Editor.drag_snap` with.
+     * What to ask `Editor.drag_snap` with, but for a reorder.
      */
     var `snapUs`: kotlin.Long
     , 
@@ -20984,7 +20989,8 @@ public object FfiConverterTypeStripRows: FfiConverterRustBuffer<StripRows> {
  */
 data class StripTick (
     /**
-     * Where to seek. A seek stops at the ends of the timeline.
+     * Where to seek. A seek stops at the ends of the timeline. Nil when it
+     * is the squares that slide.
      */
     var `seekUs`: kotlin.Long?
     , 
@@ -22866,6 +22872,19 @@ sealed class Dropped {
         companion object
     }
     
+    /**
+     * For `Editor.reorder`.
+     */
+    data class Reorder(
+        val `clipId`: kotlin.String, 
+        val `place`: kotlin.UInt) : Dropped()
+        
+    {
+        
+
+        companion object
+    }
+    
 
     
 
@@ -22894,6 +22913,10 @@ public object FfiConverterTypeDropped : FfiConverterRustBuffer<Dropped>{
                 FfiConverterBoolean.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterLong.read(buf),
+                )
+            4 -> Dropped.Reorder(
+                FfiConverterString.read(buf),
+                FfiConverterUInt.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
@@ -22926,6 +22949,14 @@ public object FfiConverterTypeDropped : FfiConverterRustBuffer<Dropped>{
                 + FfiConverterLong.allocationSize(value.`snapUs`)
             )
         }
+        is Dropped.Reorder -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`clipId`)
+                + FfiConverterUInt.allocationSize(value.`place`)
+            )
+        }
     }
 
     override fun write(value: Dropped, buf: ByteBuffer) {
@@ -22948,6 +22979,12 @@ public object FfiConverterTypeDropped : FfiConverterRustBuffer<Dropped>{
                 FfiConverterBoolean.write(value.`startEdge`, buf)
                 FfiConverterLong.write(value.`timeUs`, buf)
                 FfiConverterLong.write(value.`snapUs`, buf)
+                Unit
+            }
+            is Dropped.Reorder -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`clipId`, buf)
+                FfiConverterUInt.write(value.`place`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -23238,7 +23275,8 @@ public object FfiConverterTypeFillSide: FfiConverterRustBuffer<FillSide> {
 
 
 /**
- * Where the held clip shows, in points, or dp, from where it rests.
+ * Where the held clip shows, in points, or dp: from where it rests, or for
+ * a reorder from the strip's left side.
  */
 sealed class HeldPlace {
     
@@ -23288,6 +23326,33 @@ sealed class HeldPlace {
         companion object
     }
     
+    /**
+     * Main is folded into squares, one for each clip. The place at `n` has
+     * its left edge at `first + n * step`.
+     */
+    data class Reorder(
+        /**
+         * The middle of the held square.
+         */
+        val `middle`: kotlin.Double, 
+        val `first`: kotlin.Double, 
+        /**
+         * The place left open for it. The other clips take the rest in
+         * their order.
+         */
+        val `place`: kotlin.UInt, 
+        /**
+         * The side of a square.
+         */
+        val `square`: kotlin.Double, 
+        val `step`: kotlin.Double) : HeldPlace()
+        
+    {
+        
+
+        companion object
+    }
+    
 
     
 
@@ -23317,6 +23382,13 @@ public object FfiConverterTypeHeldPlace : FfiConverterRustBuffer<HeldPlace>{
                 FfiConverterDouble.read(buf),
                 FfiConverterLong.read(buf),
                 )
+            3 -> HeldPlace.Reorder(
+                FfiConverterDouble.read(buf),
+                FfiConverterDouble.read(buf),
+                FfiConverterUInt.read(buf),
+                FfiConverterDouble.read(buf),
+                FfiConverterDouble.read(buf),
+                )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
     }
@@ -23343,6 +23415,17 @@ public object FfiConverterTypeHeldPlace : FfiConverterRustBuffer<HeldPlace>{
                 + FfiConverterLong.allocationSize(value.`edgeUs`)
             )
         }
+        is HeldPlace.Reorder -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterDouble.allocationSize(value.`middle`)
+                + FfiConverterDouble.allocationSize(value.`first`)
+                + FfiConverterUInt.allocationSize(value.`place`)
+                + FfiConverterDouble.allocationSize(value.`square`)
+                + FfiConverterDouble.allocationSize(value.`step`)
+            )
+        }
     }
 
     override fun write(value: HeldPlace, buf: ByteBuffer) {
@@ -23362,6 +23445,15 @@ public object FfiConverterTypeHeldPlace : FfiConverterRustBuffer<HeldPlace>{
                 FfiConverterDouble.write(value.`push`, buf)
                 FfiConverterDouble.write(value.`lead`, buf)
                 FfiConverterLong.write(value.`edgeUs`, buf)
+                Unit
+            }
+            is HeldPlace.Reorder -> {
+                buf.putInt(3)
+                FfiConverterDouble.write(value.`middle`, buf)
+                FfiConverterDouble.write(value.`first`, buf)
+                FfiConverterUInt.write(value.`place`, buf)
+                FfiConverterDouble.write(value.`square`, buf)
+                FfiConverterDouble.write(value.`step`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -24486,7 +24578,11 @@ enum class StripGrab {
      */
     MOVE,
     TRIM_START,
-    TRIM_END;
+    TRIM_END,
+    /**
+     * A clip on main, to change its place. It asks for no snapping.
+     */
+    REORDER;
 
     
 

@@ -1399,8 +1399,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         edit { it.setAnimation(clip, enter, id, durationUs) }
     }
 
-    /** Put a main clip at `place` in the main row's order. */
-    fun reorder(clip: String, place: Int) = edit { it.reorder(clip, place.coerceAtLeast(0).toUInt()) }
+    /** Put a main clip at `place` in the main row's order. `landed` runs as the rows are read back, refused or not. */
+    fun reorder(clip: String, place: Int, landed: () -> Unit = {}) =
+        edit(read = landed) { it.reorder(clip, place.coerceAtLeast(0).toUInt()) }
 
     fun undo() = edit { it.undo() }
 

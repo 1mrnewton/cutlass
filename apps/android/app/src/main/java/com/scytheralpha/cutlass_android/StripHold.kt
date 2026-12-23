@@ -71,6 +71,7 @@ internal fun EditorModel.dropHeld(travel: Offset) {
         is Dropped.Nothing -> endHold()
         is Dropped.Move -> moveClip(dropped.clipId, dropped.spot, dropped.startUs, dropped.snapUs, landed)
         is Dropped.Trim -> trim(dropped.clipId, dropped.startEdge, dropped.timeUs, dropped.snapUs, landed)
+        is Dropped.Reorder -> reorder(dropped.clipId, dropped.place.toInt(), landed)
     }
 }
 

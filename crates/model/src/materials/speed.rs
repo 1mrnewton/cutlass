@@ -114,10 +114,19 @@ pub fn curve_target_duration(
     if source.0 <= 0 {
         return Err(ConstantSpeedError::NonPositiveDuration);
     }
+    factor_target_duration(source, curve_speed_factor(points)?)
+}
+
+/// [`curve_target_duration`] for a curve whose [`curve_speed_factor`] is
+/// already known, for a reader with many clips on one curve.
+pub fn factor_target_duration(source: Micros, factor: f64) -> Result<Micros, ConstantSpeedError> {
+    if source.0 <= 0 {
+        return Err(ConstantSpeedError::NonPositiveDuration);
+    }
     if source.0 > (1_i64 << 53) {
         return Err(ConstantSpeedError::Unrepresentable);
     }
-    let target = (source.0 as f64) * curve_speed_factor(points)?;
+    let target = (source.0 as f64) * factor;
     let target = target.round();
     if !(target.is_finite() && target > 0.0 && target < i64::MAX as f64) {
         return Err(ConstantSpeedError::Unrepresentable);

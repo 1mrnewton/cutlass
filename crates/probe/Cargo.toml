@@ -26,7 +26,7 @@ cutlass-glb = { path = "../glb", version = "0.9.1" }
 cutlass-jpeg = { path = "../codecs/jpeg", version = "0.9.1" }
 
 [dev-dependencies]
-cutlass-glb = { path = "../glb", features = ["test-support"] }
+cutlass-glb = { path = "../glb", version = "0.9.1", features = ["test-support"] }
 cutlass-flac = { path = "../codecs/flac", version = "0.9.1" }
 serde_json = "1.0.154"
 

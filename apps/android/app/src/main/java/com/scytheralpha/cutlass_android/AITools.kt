@@ -193,10 +193,16 @@ fun EditorModel.sweepVoices() {
     val editor = offMain ?: return
     val model = this
     if (ai != null || aiAsk != null || model in aiSweepAsking) return
-    if (!aiModelReady(Places.root, AiModelKind.VOICE)) return
+    val root = Places.root
     aiSweepAsking.add(model)
     aiScope.launch {
-        val due = withContext(Dispatchers.Default) { runCatching { editor.voiceSweepDue(false) }.getOrDefault(0u) }
+        // The look for the model is off the main thread too: Rust waits for
+        // the save being written before it reads the Cutlass folder, and
+        // this runs after every edit, each of which has just saved.
+        val due = withContext(Dispatchers.Default) {
+            if (!aiModelReady(root, AiModelKind.VOICE)) return@withContext 0u
+            runCatching { editor.voiceSweepDue(false) }.getOrDefault(0u)
+        }
         aiSweepAsking.remove(model)
         if (due == 0u || closed || ai != null || aiAsk != null || exporting) return@launch
         val stop = AtomicBoolean(false)

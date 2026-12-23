@@ -4,6 +4,7 @@ use cutlass_model::{
 };
 use cutlass_session::{Request, TrimEdge};
 
+use crate::act::frame_margin;
 use crate::hit::{BadScale, Pointer, TimelineScale, hit_test, lane_at, time_at};
 use crate::lane::{Lane, lanes_for};
 use crate::snap::{DraftSnap, Snapping, snap};
@@ -204,9 +205,9 @@ impl TrimPlan {
 /// Turn an edge drag into one trim.
 ///
 /// Snap may replace the pointer time. The edge then stays inside the source
-/// already on the segment, and it stops where the next clip on the lane
-/// begins. A curve speed is left for the session to map. This does not write
-/// the draft.
+/// already on the segment, it stops where the next clip on the lane begins,
+/// and it leaves the clip at least one frame ([`frame_margin`]). A curve
+/// speed is left for the session to map. This does not write the draft.
 pub fn trim_gesture(draft: &Draft, gesture: &TrimGesture) -> Result<TrimPlan, GestureError> {
     let snapping = DraftSnap {
         draft,
@@ -247,6 +248,9 @@ fn clamp_trim(
 ) -> Micros {
     let start = segment.target.start.0;
     let end = segment.target.end().0;
+    // A trim leaves what a cut may leave. A clip already shorter than that
+    // keeps its length, so holding its edge does not lengthen it.
+    let least = frame_margin(draft).0.min(segment.target.duration.0).max(1);
     let mut time = time.0;
     let window = media_window(draft, segment);
     if let Some((earliest, latest)) = window {
@@ -268,13 +272,13 @@ fn clamp_trim(
             if !packed || window.is_none() {
                 time = time.max(0);
             }
-            time = time.min(end.saturating_sub(1));
+            time = time.min(end.saturating_sub(least));
         }
         TrimEdge::End => {
             if !packed && let Some(limit) = next_start(track, segment) {
                 time = time.min(limit);
             }
-            time = time.max(start.saturating_add(1));
+            time = time.max(start.saturating_add(least));
         }
     }
     Micros(time)
@@ -1188,19 +1192,70 @@ mod tests {
         assert_eq!(plan.time, Micros(0));
     }
 
-    #[test]
-    fn dragging_past_the_other_edge_keeps_one_microsecond() {
+    /// Each edge of "a" dragged far past the other: the start edge's plan,
+    /// then the end edge's.
+    fn past_the_other_edge(draft: &Draft) -> (TrimPlan, TrimPlan) {
+        (
+            trim_gesture(draft, &trim_at("a", TrimEdge::Start, 5_000_000.0, 0)).unwrap(),
+            trim_gesture(draft, &trim_at("a", TrimEdge::End, 0.0, 0)).unwrap(),
+        )
+    }
+
+    fn clip_of(duration: i64) -> Draft {
         let mut draft = Draft::empty("D");
-        draft.materials.videos.push(MaterialVideo::new("media"));
         draft.tracks[0].segments.push(Segment::new(
             "a",
             "color",
-            TimeRange::new(1_000_000, 1_000_000),
+            TimeRange::new(1_000_000, duration),
         ));
-        let plan = trim_gesture(&draft, &trim_at("a", TrimEdge::Start, 5_000_000.0, 0)).unwrap();
-        assert_eq!(plan.time, Micros(1_999_999));
-        let plan = trim_gesture(&draft, &trim_at("a", TrimEdge::End, 0.0, 0)).unwrap();
-        assert_eq!(plan.time, Micros(1_000_001));
+        draft
+    }
+
+    #[test]
+    fn dragging_past_the_other_edge_keeps_one_frame() {
+        for (fps, frame) in [(30.0, 33_334), (60.0, 16_667), (24.0, 41_667)] {
+            for packed in [true, false] {
+                let mut draft = clip_of(600_000);
+                draft.fps = fps;
+                draft.config.maintrack_adsorb = packed;
+                assert_eq!(frame_margin(&draft), Micros(frame), "{fps}");
+                let (start, end) = past_the_other_edge(&draft);
+                assert_eq!(start.time, Micros(1_600_000 - frame), "{fps} {packed}");
+                assert_eq!(end.time, Micros(1_000_000 + frame), "{fps} {packed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_snap_closer_than_a_frame_to_the_other_edge_gives_way_to_the_frame() {
+        let mut draft = clip_of(600_000);
+        draft.config.maintrack_adsorb = false;
+        let mut start = trim_at("a", TrimEdge::Start, 1_595_000.0, 20_000);
+        start.playhead = Micros(1_590_000);
+        let plan = trim_gesture(&draft, &start).unwrap();
+        assert_eq!((plan.time, plan.snapped), (Micros(1_566_666), false));
+    }
+
+    #[test]
+    fn a_clip_already_shorter_than_a_frame_grows_but_never_shrinks() {
+        for length in [1, 10_000] {
+            let mut draft = clip_of(length);
+            draft.config.maintrack_adsorb = false;
+            let (start, end) = past_the_other_edge(&draft);
+            assert_eq!(start.time, Micros(1_000_000), "{length}");
+            assert_eq!(end.time, Micros(1_000_000 + length), "{length}");
+            let wider = trim_gesture(&draft, &trim_at("a", TrimEdge::End, 1_500_000.0, 0)).unwrap();
+            assert_eq!(wider.time, Micros(1_500_000), "{length}");
+        }
+    }
+
+    #[test]
+    fn a_draft_with_no_frame_rate_keeps_one_microsecond() {
+        let mut draft = clip_of(600_000);
+        draft.fps = 0.0;
+        let (start, end) = past_the_other_edge(&draft);
+        assert_eq!(start.time, Micros(1_599_999));
+        assert_eq!(end.time, Micros(1_000_001));
     }
 
     #[test]

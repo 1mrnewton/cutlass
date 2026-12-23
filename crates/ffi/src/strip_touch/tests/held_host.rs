@@ -327,6 +327,51 @@ fn a_trimmed_edge_lands_where_the_last_look_had_it() {
     assert!(lines > 20 && held_back > 50, "{lines} {held_back}");
 }
 
+/// A grip pulled past the other one used to save a clip of a microsecond,
+/// which shows nothing on the strip or in the film.
+#[test]
+fn a_grip_dragged_past_the_other_leaves_a_clip_of_one_frame() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let film = film(&mut host);
+    let frame = cutlass_editor::frame_margin(host.draft()).0;
+    assert!(frame > 1);
+    let playhead = Micros(30 * SECOND);
+    for id in [&film.main[1], &film.overlays[2], &film.texts[1]] {
+        for (grab, dx) in [(Grab::TrimStart, 900.0), (Grab::TrimEnd, -900.0)] {
+            let before = host.draft().clone();
+            let mut strip = StripTouch::new();
+            strip.set_view(390.0, 400.0, ZOOM);
+            strip.set_lanes(host.lanes(), None);
+            let begun = strip.begin(id, grab, playhead).unwrap();
+            let snap = host.drag_snap(id, grab.edge(), begun.snap).unwrap();
+            strip.give_snap(begun.look.drag, Arc::new(snap), playhead);
+            strip.drag(dx, 0.0, 200.0, playhead).unwrap();
+            let Dropped::Trim {
+                start_edge,
+                time,
+                snap,
+                ..
+            } = strip.drop_held(dx, 0.0, playhead)
+            else {
+                panic!("{id:?} {grab:?} is a trim")
+            };
+            let drag = Drag {
+                row: 0,
+                time,
+                snap,
+                playhead,
+            };
+            host.trim(id, start_edge, drag).unwrap();
+            let (start, end) = span_of(host.draft(), id);
+            assert_eq!(end - start, frame, "{id:?} {grab:?}");
+            host.undo().unwrap();
+            assert_eq!(host.draft().tracks, before.tracks, "{id:?} {grab:?}");
+        }
+    }
+}
+
 /// Both ends of every main clip have media past them: 0.4 seconds before
 /// and 0.6 after.
 #[test]

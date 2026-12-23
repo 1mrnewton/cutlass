@@ -282,7 +282,7 @@ fn move_drag(segment_id: &SegmentId, drag: Drag) -> MoveGesture {
 /// `drag.time`, and where the edge lands.
 ///
 /// The edge may snap, stays inside the clip's media, and stops at its
-/// neighbor on the row. Each clip keeps at least one microsecond.
+/// neighbor on the row. A trim leaves the clip at least one frame.
 pub(crate) fn trim_request(
     draft: &Draft,
     segment_id: &SegmentId,

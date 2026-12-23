@@ -20,6 +20,10 @@ pub enum Panel {
     Overlay {
         still: bool,
     },
+    /// A 3D model. `main` is one on the main track.
+    Model {
+        main: bool,
+    },
     Audio,
     Text,
     /// A text clip with recognized words, or one on a caption or lyric row.
@@ -44,6 +48,7 @@ impl Panel {
             Self::Main { still: true } => "Photo",
             Self::Overlay { still: false } => "Overlay video",
             Self::Overlay { still: true } => "Overlay photo",
+            Self::Model { .. } => "3D model",
             Self::Audio => "Audio",
             Self::Text => "Text",
             Self::Caption => "Caption",
@@ -144,6 +149,9 @@ pub fn panel_of(draft: &Draft, track: &Track, segment: &Segment) -> Panel {
         }
     };
     match draft.materials.get(segment.material_id.as_str()) {
+        Some(MaterialRef::Video(video)) if video.is_model() => Panel::Model {
+            main: track.is_main(),
+        },
         Some(MaterialRef::Video(video)) => picture(!video.has_frames()),
         // A compound clip is a video wherever it sits: one an older build
         // left on a sticker row still opens the video panel.

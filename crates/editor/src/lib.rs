@@ -185,7 +185,9 @@ pub use saved_look::{
     LookShelf, SavedBox, SavedGlow, SavedLook, look_glow_request, look_line_width, look_requests,
     read_looks, saved_look, write_looks,
 };
-pub use scene_map::{MAP_CAMERA_REACH, MapCamera, MapCard, MapItem, MapView, SceneMap, scene_map};
+pub use scene_map::{
+    MAP_CAMERA_REACH, MapBody, MapCamera, MapCard, MapItem, MapView, SceneMap, scene_map,
+};
 pub use shape_shelf::{DRAW_CARD, PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape_of_card};
 pub use skin_edit::{
     SkinRefusal, SkinSlider, skin_key_toggle, skin_request, skin_reset, skin_sliders,
@@ -199,7 +201,7 @@ pub use speed_graph::{
 };
 pub use stable_level::stable_level;
 pub use stage::{
-    MAX_SCALE, MIN_SCALE, NoText, Pose, SCALE_REACH, SNAP_REACH, StageAlign, StageBox,
+    MAX_SCALE, MIN_SCALE, ModelBody, NoText, Pose, SCALE_REACH, SNAP_REACH, StageAlign, StageBox,
     StageGesture, StageGuides, StageStep, TURN_REACH, TextSizes, canvas_size, clip_pose,
     keyed_pose, pose_requests, stage_align, stage_box, stage_gesture, stage_pick,
 };

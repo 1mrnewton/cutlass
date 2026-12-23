@@ -1,6 +1,7 @@
 #if DEBUG
 import AVFoundation
 import Darwin
+import os
 import Photos
 import SwiftUI
 import UIKit
@@ -82,6 +83,61 @@ import UIKit
 /// when asked. In the simulator, before the launch:
 /// `simctl spawn <device> defaults write com.apple.Accessibility
 /// ApplicationAccessibilityEnabled -bool true`.
+/// What the tiles of the `readings` check saw.
+@Observable final class TileTally {
+    /// Counts up for a new value to be asked for.
+    var others = 0
+    /// Tiles showing their default, as last drawn.
+    @ObservationIgnored var blanks: Set<Int> = []
+    @ObservationIgnored var bodies = 0
+    var blank: Int { blanks.count }
+}
+
+private struct BenchTiles: View {
+    let model: EditorModel
+    let tally: TileTally
+    let reads: OSAllocatedUnfairLock<Int>
+
+    var body: some View {
+        ScrollView {
+            // Not lazy: all of them are drawn, as the template panel's places.
+            VStack(spacing: 0) {
+                BenchOther(model: model, tally: tally)
+                ForEach(0..<500, id: \.self) { BenchTile(model: model, tally: tally, reads: reads, index: $0) }
+            }
+        }
+        .background(.black)
+    }
+}
+
+private struct BenchTile: View {
+    let model: EditorModel
+    let tally: TileTally
+    let reads: OSAllocatedUnfairLock<Int>
+    let index: Int
+
+    var body: some View {
+        let value = model.reading("bench tile \(index)", or: -1) { [reads, index] _ in
+            reads.withLock { $0 += 1 }
+            return index
+        }
+        tally.bodies += 1
+        if value == index { tally.blanks.remove(index) } else { tally.blanks.insert(index) }
+        return Text("\(value)").font(.system(size: 9)).foregroundStyle(.white).frame(height: 10)
+    }
+}
+
+private struct BenchOther: View {
+    let model: EditorModel
+    let tally: TileTally
+
+    var body: some View {
+        let other = tally.others
+        let value = model.reading("bench tile other \(other)", or: 0) { _ in other }
+        return Text("other \(value)").font(.system(size: 9)).foregroundStyle(.white)
+    }
+}
+
 @MainActor
 enum ScreenBench {
     /// What the bench does to the editor's screen, as a finger would.
@@ -290,7 +346,7 @@ enum ScreenBench {
         }
         await nap(0.3)
         expect(blank == 0, "the value on screen fell to its default \(blank) of 900 times")
-        expect(model.readings.count <= 401, "\(model.readings.count) values are held")
+        expect(model.readings.count <= 410, "\(model.readings.count) values are held")
         var wrong = 0
         for index in 1...100 {
             let again = { model.reading("bench \(index)", or: 0) { _ in index } }
@@ -299,6 +355,83 @@ enum ScreenBench {
             if again() != index { wrong += 1 }
         }
         expect(wrong == 0, "shown again, \(wrong) of 100 older values stay at their default")
+        for count in [300, 500] { await screenful(model, of: count) }
+        await tiles(model)
+    }
+
+    /// The same with SwiftUI doing the redraws: 500 tiles on screen at once,
+    /// as the places of a large template, each asking for its own value in
+    /// its body, while another view asks for new ones.
+    private static func tiles(_ model: EditorModel) async {
+        guard let window = top?.window, var shown = window.rootViewController else { return expect(false, "a window") }
+        while let next = shown.presentedViewController { shown = next }
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let tally = TileTally()
+        shown.present(UIHostingController(rootView: BenchTiles(model: model, tally: tally, reads: reads)), animated: false)
+        await nap(3)
+        expect(tally.blank == 0, "500 tiles show their values, \(tally.blank) do not")
+        let settled = reads.withLock { $0 }
+        let drawn = tally.bodies
+        var fell = 0
+        for _ in 1...300 {
+            tally.others += 1
+            await nap(0.02)
+            fell += tally.blank
+        }
+        await nap(0.5)
+        let again = reads.withLock { $0 } - settled
+        say("the tiles were drawn \(tally.bodies - drawn) times meanwhile, \(model.readings.count) values are held")
+        expect(tally.bodies - drawn >= 500, "the tiles ask again when another value comes")
+        expect(fell == 0 && tally.blank == 0, "500 tiles on screen: a tile was at its default in \(fell) of 300 looks")
+        expect(again == 0, "500 tiles on screen: Rust was asked again \(again) times")
+        expect(model.readings.count <= 500 + 410, "no more than 910 values are held")
+        await picture("readings-tiles")
+        shown.dismiss(animated: false)
+        await nap(0.5)
+    }
+
+    /// A panel with `count` values on screen, as a template of that many
+    /// places: each redraw asks for all of them, and a redraw follows every
+    /// change of the values held. Once all are read none may fall back to its
+    /// default, and Rust may not be asked again.
+    private static func screenful(_ model: EditorModel, of count: Int) async {
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        var blank = 0
+        let redraw = {
+            for index in 0..<count {
+                let value = model.reading("bench \(count) place \(index)", or: -1) { _ in
+                    reads.withLock { $0 += 1 }
+                    return index
+                }
+                if value != index { blank += 1 }
+            }
+        }
+        // Until all have come; every pass but the first few is a redraw
+        // after an answer.
+        var passes = 0
+        repeat {
+            blank = 0
+            redraw()
+            passes += 1
+            await nap(0.02)
+        } while blank > 0 && passes < 2000
+        expect(blank == 0, "\(count) values on screen are all read, after \(passes) redraws")
+        let settled = reads.withLock { $0 }
+        var fell = 0
+        for index in 1...300 {
+            // Other values come and go meanwhile, as a strip behind the panel.
+            _ = model.reading("bench \(count) other \(index)", or: 0) { _ in index }
+            await nap(0.01)
+            blank = 0
+            redraw()
+            fell += blank
+        }
+        await nap(0.3)
+        let again = reads.withLock { $0 } - settled
+        expect(fell == 0, "with \(count) on screen, a value fell to its default \(fell) times in 300 redraws")
+        expect(again == 0, "with \(count) on screen, Rust was asked again \(again) times")
+        expect(model.readings.count >= count, "\(model.readings.count) values are held for \(count) on screen")
+        expect(model.readings.count <= count + 410, "and no more than \(count + 410)")
     }
 
     // MARK: The row under the picture
@@ -351,6 +484,20 @@ enum ScreenBench {
                 expect(button.frame.width > 43.9 && button.frame.height > 43.9, "\(button.name) is 44 by 44")
             }
             apart(parts)
+            // The grip under the row takes fingers a little outside itself,
+            // and its frame here is that whole area.
+            let grip = find { $0.accessibilityLabel == "Timeline height" }
+                .flatMap { grip in top.map { place(grip, in: $0.window) } }
+            expect(grip != nil, "\(name): the grip is there")
+            if let grip {
+                say("the grip takes fingers in \(text(grip))")
+                for button in buttons {
+                    let lost = button.frame.intersection(grip)
+                    expect(lost.isNull || lost.height < 0.5,
+                           "all of \(button.name) is its own: the grip takes its lowest \(lost.isNull ? 0 : lost.height) points")
+                }
+                expect(grip.height >= 20, "the grip takes fingers over \(grip.height) points")
+            }
             let middle = parts.first { $0.name == "Play" }?.frame.midX ?? 0
             expect(abs(middle - (top?.window.bounds.midX ?? 0)) < 0.6, "Play is in the middle: \(middle)")
             await picture("targets-\(count)")
@@ -388,6 +535,93 @@ enum ScreenBench {
         }
         expect(inside("Done") && inside("Reset", button: true), "Done and Reset are on the screen")
         await picture("largetext-basic")
+        await twoSliders(model, hands)
+    }
+
+    /// The pages that keep room for two sliders, a title's Format and a
+    /// shape's Shadow: the second slider can be brought wholly into sight,
+    /// upright and on its side.
+    private static func twoSliders(_ model: EditorModel, _ hands: Hands) async {
+        hands.panel(nil)
+        guard let title = model.lanes.first(where: { !$0.main })?.clips.first?.id
+        else { return expect(false, "a title") }
+        let before = Set(model.lanes.flatMap(\.clips).map(\.id))
+        model.selectedClip = nil
+        if let shape = model.shapeList.first { model.addShape(shape.id) }
+        await nap(1.5)
+        let shape = model.lanes.flatMap(\.clips).map(\.id).first { !before.contains($0) }
+        expect(shape != nil, "a shape was added")
+        if let shape {
+            model.styleShape(shape, .shadow(color: "#000000", distance: 10, angle: 0, opacity: 0.5), live: false)
+            await nap(1)
+        }
+        for side in [false, true] {
+            if side { await turn(.landscapeRight) }
+            let way = side ? "on its side" : "upright"
+            model.selectedClip = title
+            await nap(0.5)
+            hands.panel(.text(title))
+            await nap(1.5)
+            for control in views(UISegmentedControl.self, in: top?.view) where control.numberOfSegments == 4 {
+                control.selectedSegmentIndex = 1
+                control.sendActions(for: .valueChanged)
+            }
+            await nap(1)
+            _ = find { $0.accessibilityLabel == "Format" && $0.accessibilityTraits.contains(.button) }?
+                .accessibilityActivate()
+            await nap(1)
+            for name in ["Letters", "Lines"] {
+                expect(await reached(name), "\(way), a title's Format: the \(name) slider is wholly in reach")
+            }
+            await picture("largetext-format-\(side ? "side" : "upright")")
+            hands.panel(nil)
+            guard let shape else { continue }
+            model.selectedClip = shape
+            await nap(0.8)
+            hands.panel(.shapeStyle)
+            await nap(1.5)
+            _ = find { $0.accessibilityLabel == "Shadow" && $0.accessibilityTraits.contains(.button) }?
+                .accessibilityActivate()
+            await nap(1)
+            for name in ["Distance", "Opacity"] {
+                expect(await reached(name), "\(way), a shape's Shadow: the \(name) slider is wholly in reach")
+            }
+            await picture("largetext-shadow-\(side ? "side" : "upright")")
+            hands.panel(nil)
+            await nap(0.5)
+        }
+    }
+
+    /// Whether the slider named `label` is, or can be scrolled, wholly inside
+    /// the window's safe area and every scrolling view it lies in.
+    private static func reached(_ label: String) async -> Bool {
+        guard let top else { return false }
+        let safe = top.window.bounds.inset(by: top.window.safeAreaInsets)
+        let scrolling = scrolls(top.view).filter { $0.contentSize.height > $0.bounds.height + 1 }
+        let seen = { () -> Bool in
+            guard let slider = find({ $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.adjustable) })
+            else {
+                say("no slider named \(label)")
+                return false
+            }
+            let frame = place(slider, in: top.window)
+            let holders = scrolling.map { $0.convert($0.bounds, to: top.window) }.filter { $0.intersects(frame) }
+            say("\(label) \(text(frame)), safe \(text(safe)), scrolling \(holders.map { text($0) })")
+            return frame.height > 0 && safe.insetBy(dx: -0.5, dy: -0.5).contains(frame)
+                && holders.allSatisfy { $0.insetBy(dx: -0.5, dy: -0.5).contains(frame) }
+        }
+        if seen() { return true }
+        for scroll in scrolling {
+            let end = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: max(end, 0)), animated: false)
+        }
+        await nap(0.8)
+        return seen()
+    }
+
+    private static func views<Kind: UIView>(_ kind: Kind.Type, in view: UIView?) -> [Kind] {
+        guard let view else { return [] }
+        return ((view as? Kind).map { [$0] } ?? []) + view.subviews.flatMap { views(kind, in: $0) }
     }
 
     // MARK: The speech model

@@ -1,0 +1,93 @@
+# The word this language uses for each editing term. What a term means is in
+# locales/en/glossary.txt.
+
+# The project
+
+project = 專案
+media = 媒體
+library = 素材庫
+timeline = 時間軸
+clip = 片段
+track = 軌道
+main track = 主軌道
+playhead = 播放磁頭
+preview = 預覽
+canvas = 畫布
+cover = 封面
+template = 範本
+compound clip = 複合片段
+export = 輸出
+import = 輸入
+
+# Editing on the timeline
+
+split = 分割
+trim = 修剪
+crop = 裁切
+ripple delete = 漣漪刪除
+slip = 滑移
+freeze frame = 凍結影格
+marker = 標記
+mark in = 入點
+mark out = 出點
+snap = 貼齊
+magnet = 磁鐵
+linkage = 連動
+group = 群組
+ungroup = 解散群組
+undo = 還原
+redo = 重做
+
+# The picture
+
+keyframe = 關鍵影格
+transition = 轉場
+effect = 特效
+filter = 濾鏡
+adjustment = 調整
+overlay = 疊加
+opacity = 不透明度
+blend mode = 混合模式
+mask = 遮罩
+matte = 蒙版
+chroma key = 色度鍵
+cutout = 去背
+stabilize = 防手震
+tracking = 追蹤
+motion blur = 動態模糊
+aspect ratio = 畫面比例
+reframe = 重新構圖
+frame = 影格
+frame rate = 影格率
+speed curve = 速度曲線
+reverse = 倒轉播放
+LUT = LUT
+stroke = 外框
+letterbox = 黑邊
+still = 靜止影像
+
+# Words on the picture
+
+title = 標題
+caption = 字幕
+sticker = 貼圖
+text style = 文字樣式
+
+# Sound
+
+volume = 音量
+fade = 淡入淡出
+mute = 靜音
+solo = 獨奏
+beat = 節拍
+voiceover = 旁白
+loudness = 響度
+limiter = 限幅器
+
+# Files and speed
+
+proxy = 代理檔
+render = 算繪
+bitrate = 位元率
+codec = 編解碼器
+resolution = 解析度

@@ -541,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn the_still_a_template_fill_drew_goes_with_the_next_fill() {
+    fn the_still_a_template_fill_drew_goes_once_its_clip_is_taken_out() {
         let temp = Temp::new();
         let roots = Roots::new(&temp);
         let mut host = roots.create();
@@ -555,6 +555,18 @@ mod tests {
             .unwrap();
         host.save().unwrap();
         drop(host);
+        // As a computer or an older phone made the template: no mark on
+        // what it holds.
+        let root = roots.project().canonicalize().unwrap();
+        let mut folder = cutlass_store::open(&root).unwrap().folder;
+        for video in &mut folder.draft.materials.videos {
+            video.rest.remove(crate::media::PHONE_COPY);
+        }
+        let main = folder.project.main_timeline_id.clone();
+        if let Some(timeline) = folder.timelines.get_mut(&main) {
+            *timeline = folder.draft.clone();
+        }
+        folder.save(&root).unwrap();
         let template = crate::save_as_template(
             &temp.path.join("project"),
             &temp.path.join("templates"),
@@ -572,28 +584,51 @@ mod tests {
         .unwrap();
         let clip = SegmentId::new("template-clip-1");
         let sample = files(&host);
-        let first = temp.path.join("first.jpg");
-        let second = temp.path.join("second.jpg");
-        fs::copy(fixture("pattern.jpg"), &first).unwrap();
-        fs::copy(fixture("pattern.jpg"), &second).unwrap();
-        let reasons = host.fill_template_places(&clip, &[(0, first)]).unwrap();
+        let photo = temp.path.join("mine.jpg");
+        fs::copy(fixture("pattern.jpg"), &photo).unwrap();
+        let reasons = host.fill_template_places(&clip, &[(0, photo)]).unwrap();
         assert!(reasons.is_empty(), "{reasons:?}");
-        let once: BTreeSet<String> = files(&host).difference(&sample).cloned().collect();
+        let filled: BTreeSet<String> = files(&host).difference(&sample).cloned().collect();
         assert_eq!(
-            once.len(),
+            filled.len(),
             2,
-            "the photo and the still drawn from it: {once:?}"
+            "the photo and the still drawn from it: {filled:?}"
         );
-        assert!(once.contains("first.jpg"));
-        let reasons = host.fill_template_places(&clip, &[(0, second)]).unwrap();
-        assert!(reasons.is_empty(), "{reasons:?}");
+        let drawn = filled
+            .iter()
+            .find(|name| name.starts_with("freeze-"))
+            .unwrap()
+            .clone();
+        // The still's clip inside the template is taken out.
+        let (_, inside) = cutlass_model::template_clip(host.draft(), &clip).unwrap();
+        let still = inside
+            .materials
+            .videos
+            .iter()
+            .find(|video| video.path.ends_with(&drawn))
+            .unwrap();
+        assert_eq!(
+            still.rest.get(crate::media::PHONE_COPY),
+            Some(&serde_json::Value::Bool(true)),
+            "the drawn still is not marked as this phone's"
+        );
+        let held = inside
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.material_id == still.id)
+            .unwrap()
+            .id
+            .clone();
+        host.inside_edit(
+            &clip,
+            &[cutlass_session::Request::Remove { segment_id: held }],
+        )
+        .unwrap();
         host.clear_undo_history().unwrap();
         let now = files(&host);
-        for file in &once {
-            assert!(!now.contains(file), "{file} is played by nothing");
-        }
-        let twice: Vec<&String> = now.difference(&sample).collect();
-        assert_eq!(twice.len(), 2, "the second fill's two stay: {twice:?}");
+        assert!(!now.contains(&drawn), "{drawn} is played by nothing");
+        assert!(now.contains("mine.jpg"), "the place still plays its photo");
     }
 
     /// A second of sound as `tone` writes it, at a hundredth of its level.

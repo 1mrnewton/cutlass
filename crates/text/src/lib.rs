@@ -29,6 +29,7 @@ mod style;
 mod unicode;
 
 pub use atlas::{Atlas, AtlasRoute, GlyphImage, paint_bytes, route};
+pub use bidi::{has_right_to_left, is_mirrored, line_order, line_orders};
 pub use cache::TextCache;
 pub use faces::{FaceSource, MAX_FALLBACK_FACES, NoFaces, StyledFace};
 pub use layout::{

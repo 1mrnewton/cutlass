@@ -5,9 +5,12 @@
 //! even runs left to right, odd right to left. A line is then put in the
 //! order it is seen with [`line_levels`] and [`visual_order`]. The direction
 //! of a paragraph is that of its first strong character, and left to right
-//! when it has none.
+//! when it has none. [`line_order`] is the whole of it for text shaped
+//! elsewhere, such as the desktop window's own words.
 
-use crate::unicode::{Bracket, bidi, closing, props};
+use std::ops::Range;
+
+use crate::unicode::{Bracket, bidi, closing, mirror, props};
 
 /// The deepest embedding the algorithm allows.
 const MAX_DEPTH: u8 = 125;
@@ -65,12 +68,18 @@ fn first_strong(classes: &[u8]) -> Option<u8> {
 /// The levels of `text`, which is one paragraph: it holds no character
 /// that ends a line.
 pub(crate) fn resolve(text: &str) -> Levels {
+    resolve_from(text, None)
+}
+
+/// [`resolve`] in a paragraph that runs the way `base` says, 0 left to
+/// right and 1 right to left, or as its first strong character does.
+fn resolve_from(text: &str, base: Option<u8>) -> Levels {
     let characters: Vec<char> = text.chars().collect();
     let classes: Vec<u8> = characters
         .iter()
         .map(|character| props(*character).bidi())
         .collect();
-    let base = first_strong(&classes).unwrap_or(0);
+    let base = base.or_else(|| first_strong(&classes)).unwrap_or(0) & 1;
     // Text with nothing that runs right to left is all at level 0.
     let plain = base == 0
         && classes.iter().all(|class| {
@@ -112,6 +121,56 @@ pub(crate) fn resolve(text: &str) -> Levels {
         levels,
         classes,
     }
+}
+
+/// Whether `text` has a letter that runs right to left, so that its words
+/// may be seen in another order than they are stored in.
+#[must_use]
+pub fn has_right_to_left(text: &str) -> bool {
+    // Every such character, and nothing in Latin, Greek or Cyrillic but its
+    // punctuation, starts with a byte this high.
+    text.bytes().any(|byte| byte >= 0xD6)
+        && text
+            .chars()
+            .any(|character| matches!(props(character).bidi(), bidi::R | bidi::AL))
+}
+
+/// Whether `character` is turned round where text runs right to left, as a
+/// bracket is.
+#[must_use]
+pub fn is_mirrored(character: char) -> bool {
+    mirror(character).is_some()
+}
+
+/// The characters of `text`, one line, in the order they are seen from left
+/// to right: the index of each, counted in characters, and its level. An odd
+/// level runs right to left.
+///
+/// `base` is the way the line runs, 0 left to right and 1 right to left;
+/// `None` takes it from the first strong character.
+#[must_use]
+pub fn line_order(text: &str, base: Option<u8>) -> Vec<(usize, u8)> {
+    let line = 0..text.chars().count();
+    line_orders(text, base, &[line]).pop().unwrap_or_default()
+}
+
+/// [`line_order`] for each of the `lines` one paragraph was broken into,
+/// given as ranges of its characters. What stands on one line can decide
+/// the direction of what is on the next, so lines are not to be asked for
+/// one by one. A range past the end is cut to the text.
+#[must_use]
+pub fn line_orders(text: &str, base: Option<u8>, lines: &[Range<usize>]) -> Vec<Vec<(usize, u8)>> {
+    let resolved = resolve_from(text, base);
+    lines
+        .iter()
+        .map(|line| {
+            let levels = resolved.line_levels(line.start, line.end);
+            visual_order(&levels)
+                .into_iter()
+                .filter_map(|place| Some((line.start + place, *levels.get(place)?)))
+                .collect()
+        })
+        .collect()
 }
 
 /// One entry of the directional status stack.
@@ -602,7 +661,7 @@ pub(crate) fn visual_order(levels: &[u8]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve, visual_order};
+    use super::{has_right_to_left, is_mirrored, line_order, line_orders, resolve, visual_order};
 
     /// The levels of `text` as one line, a digit each.
     fn levels(text: &str) -> String {
@@ -729,6 +788,81 @@ mod tests {
         assert_eq!(visual_order(&[2, 2]), [0, 1]);
     }
 
+    /// What [`line_order`] gives, as the characters it names.
+    fn ordered(text: &str, base: Option<u8>) -> String {
+        let characters: Vec<char> = text.chars().collect();
+        line_order(text, base)
+            .into_iter()
+            .map(|(index, _)| characters[index])
+            .collect()
+    }
+
+    #[test]
+    fn a_line_is_ordered_the_way_its_paragraph_runs() {
+        assert!(line_order("", None).is_empty());
+        assert_eq!(line_order("ab", None), [(0, 0), (1, 0)]);
+        assert_eq!(line_order(&format!("{A}{B}"), None), [(1, 1), (0, 1)]);
+        // An English line with a Hebrew name in it, and the same words in a
+        // window that runs right to left.
+        let name = format!("ab {A}{B} cd");
+        assert_eq!(ordered(&name, None), format!("ab {B}{A} cd"));
+        assert_eq!(ordered(&name, Some(0)), format!("ab {B}{A} cd"));
+        assert_eq!(ordered(&name, Some(1)), format!("cd {B}{A} ab"));
+        // The base only matters where nothing strong decides.
+        assert_eq!(ordered("12 34", Some(0)), "12 34");
+        assert_eq!(ordered("12 34", Some(1)), "34 12");
+        assert_eq!(ordered("ab!", Some(1)), "!ab");
+        // Any other number is read by its last bit, as a level is.
+        assert_eq!(ordered("ab!", Some(3)), "!ab");
+    }
+
+    #[test]
+    fn a_line_is_ordered_by_what_stood_on_the_line_before() {
+        // The digits follow an Arabic letter, on another line, so the sign
+        // between them stays theirs and their order is a number's.
+        let text = "\u{627}\u{628} 1-2";
+        let whole = line_orders(text, None, &[0..3, 3..6]);
+        assert_eq!(whole[0], [(2, 1), (1, 1), (0, 1)]);
+        assert_eq!(whole[1], [(5, 2), (4, 1), (3, 2)]);
+        // On its own the second line runs left to right.
+        assert_eq!(line_order("1-2", None), [(0, 0), (1, 0), (2, 0)]);
+        // Ranges that are empty, turned round or past the end give what is
+        // there.
+        let turned = std::ops::Range { start: 4, end: 2 };
+        let cut = line_orders(text, None, &[4..4, 5..99, 80..99, turned]);
+        assert_eq!(cut, [vec![], vec![(5, 2)], vec![], vec![]]);
+    }
+
+    #[test]
+    fn only_letters_that_run_right_to_left_ask_for_an_order() {
+        for text in [
+            "",
+            "Save…",
+            "Überblendung",
+            "Экспорт",
+            "設定",
+            "सेटिंग",
+            "🎬 clip",
+            "\u{661}\u{662}",
+        ] {
+            assert!(!has_right_to_left(text), "{text}");
+        }
+        for text in [
+            "حفظ",
+            "clip לקטה.mp4",
+            "\u{FB2A}",
+            "\u{FEFB}",
+            "\u{1E900}",
+            "\u{200F}",
+        ] {
+            assert!(has_right_to_left(text), "{text}");
+        }
+        for character in "()[]{}<>«»‹›≤".chars() {
+            assert!(is_mirrored(character), "{character}");
+        }
+        assert!(!is_mirrored('a') && !is_mirrored('"') && !is_mirrored('/'));
+    }
+
     /// Compare with another implementation's levels, one case a line: code
     /// points in hex, a semicolon, then a level for each, with `x` where
     /// it does not say, and `e` or `o` where it only says even or odd (a
@@ -752,6 +886,13 @@ mod tests {
                 .collect();
             let resolved = resolve(&text);
             let line = resolved.line_levels(0, resolved.levels.len());
+            // The public order is those levels, put in the order seen.
+            let order: Vec<(usize, u8)> = visual_order(&line)
+                .into_iter()
+                .map(|index| (index, line[index]))
+                .collect();
+            assert_eq!(line_order(&text, None), order, "{points}");
+            assert_eq!(line_order(&text, Some(resolved.base)), order, "{points}");
             let expected: Vec<&str> = expected.split_whitespace().collect();
             let ours: Vec<String> = line
                 .iter()

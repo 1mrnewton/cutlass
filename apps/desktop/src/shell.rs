@@ -9448,7 +9448,7 @@ impl Shell {
                     .map(|_| ()),
                 };
                 if let Some(staged) = &staged {
-                    written = written.and_then(|()| place_or_keep(staged, output.path()));
+                    written = place_finished(written, staged, output.path());
                 }
                 if let Err(error) = &written {
                     cutlass_logger::error!("export {}: {error}", output.path().display());
@@ -10273,6 +10273,21 @@ fn place_new(staged: &Path, path: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(taken()),
         Err(_) if path.exists() => Err(taken()),
         Err(_) => std::fs::rename(staged, path),
+    }
+}
+
+/// Put what `written` says of the export at `staged` in place at `path`. An
+/// export that finished and only could not have its staged name goes to
+/// `path` from where it was kept.
+fn place_finished(
+    written: Result<(), cutlass_export::ExportError>,
+    staged: &Path,
+    path: &Path,
+) -> Result<(), cutlass_export::ExportError> {
+    match written {
+        Ok(()) => place_or_keep(staged, path),
+        Err(cutlass_export::ExportError::Kept { path: kept, .. }) => place_or_keep(&kept, path),
+        Err(error) => Err(error),
     }
 }
 
@@ -14504,6 +14519,22 @@ mod tests {
         assert_eq!(std::fs::read(&kept).unwrap(), b"newer");
         assert_eq!(std::fs::read(&place).unwrap(), b"someone else's");
         assert!(!staged.exists());
+        // One kept because its staged name was held still gets its place.
+        std::fs::remove_file(&place).unwrap();
+        let aside = temp.path.join(".placing.cut 2.mp4");
+        std::fs::write(&aside, b"newest").unwrap();
+        let held = cutlass_export::ExportError::Kept {
+            path: aside.clone(),
+            why: "held".to_owned(),
+        };
+        super::place_finished(Err(held), &staged, &place).unwrap();
+        assert_eq!(std::fs::read(&place).unwrap(), b"newest");
+        assert!(!aside.exists());
+        // One that was stopped puts nothing there.
+        std::fs::remove_file(&place).unwrap();
+        let stopped = Err(cutlass_export::ExportError::Cancelled);
+        assert!(super::place_finished(stopped, &staged, &place).is_err());
+        assert!(!place.exists());
     }
 
     #[test]

@@ -60,6 +60,10 @@ const AROUND: usize = RATE as usize / 20;
 /// How far each probe may then lie from the place they share: 2 ms, and
 /// 1 ms once they have been lined up on it.
 const SHARED: [usize; 2] = [RATE as usize / 500, RATE as usize / 1_000];
+/// How wrong a place is likely to be, in samples: 0.5 ms at first, and
+/// 0.1 ms once all probes are lined up together.
+const ROUGH: f64 = 0.000_5 * RATE as f64;
+const CLOSE: f64 = 0.000_1 * RATE as f64;
 /// The most two clocks may differ. Recorders differ by less than 100.
 const MOST_DRIFT: f64 = 500.0e-6;
 
@@ -251,12 +255,12 @@ pub fn match_sound(
     let sloped = search.near(&probes, line, SHARED[0])?;
     let level = search.near(&probes, flat, SHARED[0])?;
     let line = if height_of(&level.0) > height_of(&sloped.0) {
-        fit(&level.0, flat)
+        fit(&level.0, flat, CLOSE)
     } else {
-        fit(&sloped.0, line)
+        fit(&sloped.0, line, CLOSE)
     };
     let (found, expected) = search.near(&probes, line, SHARED[1])?;
-    let line = fit(&found, line);
+    let line = fit(&found, line, CLOSE);
     let sum = height_of(&found);
     if found.len() < need || sum < LEAST_SUM {
         return Err(NoMatch::Unmatched);
@@ -679,7 +683,7 @@ impl Vote {
             .collect();
         let next: f32 = Self::best_line(&elsewhere).map_or(0.0, |(_, on)| height_of(&on));
         Some(Self {
-            line: fit(&on, line),
+            line: fit(&on, line, ROUGH),
             probes: on.len(),
             sum,
             margin: if next > 0.0 { sum / next } else { f32::MAX },
@@ -723,9 +727,9 @@ impl Vote {
 
 /// The straight line closest to `places`, higher ones counting more. Places
 /// close together in time say little about a slope, so it is held near zero
-/// as much as 0.5 ms of error in a place allows against the 100 ppm two
-/// clocks may well differ by.
-fn fit(places: &[Place], before: Line) -> Line {
+/// as much as `error` in a place allows against the 100 ppm two clocks may
+/// well differ by.
+fn fit(places: &[Place], before: Line, error: f64) -> Line {
     let total: f64 = places.iter().map(|place| f64::from(place.height)).sum();
     if total <= 0.0 {
         return before;
@@ -745,7 +749,7 @@ fn fit(places: &[Place], before: Line) -> Line {
         spread += weight * (place.at - at).powi(2);
         tilt += weight * (place.at - at) * (place.lag - lag);
     }
-    let hold = (0.0005 * f64::from(RATE) / 100.0e-6).powi(2);
+    let hold = (error / 100.0e-6).powi(2);
     Line {
         lag,
         at,

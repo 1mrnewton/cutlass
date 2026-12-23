@@ -1043,8 +1043,9 @@ final class EditorModel {
         edit {
             try $0.append(materialId: try $0.import(path: path))
         } then: {
-            access.end()
             self.selectedClip = $0
+        } read: {
+            access.end()
         }
     }
 
@@ -1067,7 +1068,7 @@ final class EditorModel {
             } else {
                 try $0.replaceFile(clipId: clip, path: path)
             }
-        } then: {
+        } read: {
             access.end()
         }
     }
@@ -1108,7 +1109,6 @@ final class EditorModel {
         ask({ editor in
             paths.map { path in Result { _ = try editor.importOwnSticker(path: path) } }
         }) { [weak self] kept in
-            for access in accesses { access.end() }
             guard let self else { return }
             var added = 0
             for result in (try? kept.get()) ?? [] {
@@ -1120,6 +1120,8 @@ final class EditorModel {
             if added > 0 { say(added == 1 ? "Added 1 sticker to Yours" : "Added \(added) stickers to Yours") }
             ownStickers(then: then)
         }
+        // With no project to ask, the answer above never comes.
+        afterSent { for access in accesses { access.end() } }
     }
 
     /// Forget one of your own stickers; `then` hears the ones left.

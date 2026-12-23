@@ -36,6 +36,7 @@ mod markdown;
 mod mask;
 mod motion_blur;
 mod multicam;
+mod notice;
 mod reframe;
 mod relight;
 mod remove_bg;
@@ -49,6 +50,9 @@ mod template;
 mod track_matte;
 
 pub(crate) use markdown::install_fonts;
+use notice::paint_notice;
+#[cfg(test)]
+use notice::{notice_alpha, notice_layer};
 
 /// An imported file's card in the Media and Audio bins: a wide picture, as
 /// the files mostly are.
@@ -7671,65 +7675,6 @@ const TOOLS_RIGHT: &[Option<(&str, &str)>] = &[
     Some(("zoomIn", "Zoom in")),
 ];
 
-/// The notice as a toast that fades in, holds, then fades out and goes.
-fn paint_notice(shell: &mut Shell, ui: &Ui, center_x: f32, top: f32) {
-    shell.expire_notice();
-    if shell.notice().is_empty() {
-        return;
-    }
-    let age = shell.notice_age();
-    let alpha = notice_alpha(age);
-    let left = crate::shell::NOTICE_SHOWN.saturating_sub(age);
-    if alpha < 1.0 {
-        ui.ctx().request_repaint();
-    } else {
-        ui.ctx()
-            .request_repaint_after(left.saturating_sub(crate::shell::NOTICE_FADE));
-    }
-    let ink = Color32::from_rgb(0x14, 0x14, 0x14).gamma_multiply(alpha);
-    let galley = ui.ctx().fonts_mut(|fonts| {
-        fonts.layout_no_wrap(shell.notice().to_owned(), FontId::proportional(12.0), ink)
-    });
-    let size = galley.size() + Vec2::new(24.0, 12.0);
-    let rect = Rect::from_min_size(Pos2::new(center_x - size.x / 2.0, top), size);
-    let painter = notice_painter(ui.ctx());
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(99),
-        Color32::WHITE.gamma_multiply(alpha),
-    );
-    painter.galley(
-        rect.left_center() + Vec2::new(12.0, -galley.size().y / 2.0),
-        galley,
-        ink,
-    );
-}
-
-/// The toast's own layer, above every panel, ruler, menu and drag: the
-/// tooltip order, moved to the top of it each frame, with the whole window as
-/// its clip so nothing painted later covers it.
-fn notice_painter(ctx: &egui::Context) -> egui::Painter {
-    let layer = notice_layer();
-    ctx.move_to_top(layer);
-    ctx.layer_painter(layer).with_clip_rect(ctx.content_rect())
-}
-
-fn notice_layer() -> egui::LayerId {
-    egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("notice-toast"))
-}
-
-/// How opaque a notice is `age` after it was set: a quick fade in, a hold,
-/// and [`crate::shell::NOTICE_FADE`] out at the end.
-fn notice_alpha(age: std::time::Duration) -> f32 {
-    const FADE_IN: f32 = 0.04;
-    let age = age.as_secs_f32();
-    let shown = crate::shell::NOTICE_SHOWN.as_secs_f32();
-    let fade = crate::shell::NOTICE_FADE.as_secs_f32();
-    let rising = if age < FADE_IN { age / FADE_IN } else { 1.0 };
-    let falling = ((shown - age) / fade).clamp(0.0, 1.0);
-    rising.min(falling)
-}
-
 /// Where this frame's key diamonds keep their hit rects.
 fn key_hits_id() -> egui::Id {
     egui::Id::unique("clip-key-hits")
@@ -15326,7 +15271,10 @@ mod tests {
 
     #[test]
     fn a_notice_fades_in_holds_and_fades_out() {
-        let at = |ms| notice_alpha(std::time::Duration::from_millis(ms));
+        let at = |ms| {
+            let age = std::time::Duration::from_millis(ms);
+            notice_alpha(age, crate::shell::NOTICE_SHOWN)
+        };
         assert_eq!(at(0), 0.0);
         assert_eq!(at(100), 1.0);
         assert_eq!(at(1_900), 1.0);

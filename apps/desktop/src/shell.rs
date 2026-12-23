@@ -135,10 +135,17 @@ pub const SHORT_SIDES: [i32; 6] = [480, 720, 1080, 1440, 2160, 4320];
 
 pub use cutlass_editor::{TransitionOffer, transition_offers};
 
-/// How long a notice shows, its fade in and out included.
+/// How long a notice of a few words shows, its fade in and out included.
+/// One with more to read shows longer: see [`Shell::notice_shown`].
 pub const NOTICE_SHOWN: Duration = Duration::from_millis(2_160);
 
-/// How long a notice takes to fade out at the end of [`NOTICE_SHOWN`].
+/// How many words [`NOTICE_SHOWN`] is enough for, how much longer each one
+/// past them keeps a notice, and the longest any notice shows.
+const NOTICE_WORDS: usize = 7;
+const NOTICE_WORD: Duration = Duration::from_millis(300);
+const NOTICE_LONGEST: Duration = Duration::from_secs(30);
+
+/// How long a notice takes to fade out at its end.
 pub const NOTICE_FADE: Duration = Duration::from_millis(160);
 
 /// The shortest time between two automatic writes of the project.
@@ -1039,7 +1046,7 @@ pub struct Shell {
     /// undo step. Set only around one place call.
     gap_lane: Option<Request>,
     notice: String,
-    /// When the notice was set; it fades out [`NOTICE_SHOWN`] later.
+    /// When the notice was set; it goes [`Shell::notice_shown`] later.
     notice_since: Instant,
     /// The preview canvas shows black under the picture, or nothing.
     preview_black: bool,
@@ -9091,8 +9098,8 @@ impl Shell {
 
     /// Drop the notice once it has faded out.
     pub fn expire_notice(&mut self) {
-        if self.notice_age() >= NOTICE_SHOWN {
-            self.notice.clear();
+        if self.notice_age() >= self.notice_shown() {
+            self.dismiss_notice();
         }
     }
 
@@ -9122,6 +9129,17 @@ impl Shell {
 
     /// The loudness and peaks of the whole cut's mix in the default format
     /// (48 kHz stereo), read before the file clips it at full scale: as it
+    /// How long the notice shows, its fade in and out included: long
+    /// enough to read it.
+    #[must_use]
+    pub fn notice_shown(&self) -> Duration {
+        let words = self.notice.split_whitespace().count();
+        let more = u32::try_from(words.saturating_sub(NOTICE_WORDS)).unwrap_or(u32::MAX);
+        NOTICE_SHOWN
+            .saturating_add(NOTICE_WORD.saturating_mul(more))
+            .min(NOTICE_LONGEST)
+    }
+
     /// sums, and as an export mastered with `ceiling` and `loudness` (see
     /// [`SoundFormat`]) carries it, with the gain its target took. Nothing
     /// is written.
@@ -9129,6 +9147,11 @@ impl Shell {
         &mut self,
         ceiling: Option<f32>,
         loudness: Option<f32>,
+    /// Drop the notice now.
+    pub fn dismiss_notice(&mut self) {
+        self.notice.clear();
+    }
+
     ) -> Result<(cutlass_export::Levels, cutlass_export::SoundMeasure), ShellError> {
         let raw = self.measure_mix_as(SoundFormat {
             ceiling: None,

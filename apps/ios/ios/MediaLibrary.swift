@@ -289,14 +289,16 @@ extension EditorModel {
 enum LibraryFile {
     static func load(_ asset: PHAsset) async throws -> URL {
         let resource = try resource(of: asset)
-        let file = try scratchFolder().appending(path: resource.originalFilename)
-        try await write(resource, to: file)
-        if asset.mediaType == .video { return file }
+        return try await inScratch { folder in
+            let file = folder.appending(path: resource.originalFilename)
+            try await write(resource, to: file)
+            if asset.mediaType == .video { return file }
 
-        let type = UTType(resource.uniformTypeIdentifier)
-        if type?.conforms(to: .jpeg) == true || type?.conforms(to: .png) == true { return file }
-        // Decoding and coding a photo takes a tenth of a second or more.
-        return try await Task.detached(priority: .userInitiated) { try jpeg(from: file) }.value
+            let type = UTType(resource.uniformTypeIdentifier)
+            if type?.conforms(to: .jpeg) == true || type?.conforms(to: .png) == true { return file }
+            // Decoding and coding a photo takes a tenth of a second or more.
+            return try await Task.detached(priority: .userInitiated) { try jpeg(from: file) }.value
+        }
     }
 
     /// The file that stands for `asset` as it looks now: the edited version

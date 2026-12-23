@@ -524,7 +524,7 @@ struct ExportSheet: View {
 
     /// Where exports wait to be saved or shared.
     private static var folder: URL {
-        FileManager.default.temporaryDirectory.appending(path: "Exports", directoryHint: .isDirectory)
+        Scratch.folder.appending(path: "Exports", directoryHint: .isDirectory)
     }
 
     /// A file in [`folder`] named after the project.

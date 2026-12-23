@@ -397,6 +397,14 @@ jobs:
               exit 1
             fi
           done
+          # R8 shortens the names in the app's own code. The mapping turns a
+          # crash report back into them: Play takes it from the AAB, and for
+          # the APK it goes with the release. Of use only to its own build.
+          if ! unzip -l "$RUNNER_TEMP/Cutlass.aab" | grep -q "obfuscation/proguard.map"; then
+            echo "the AAB has no R8 mapping" >&2
+            exit 1
+          fi
+          gzip -9c apps/android/app/build/outputs/mapping/release/mapping.txt > dist/Cutlass-android-mapping.txt.gz
       - name: Say how Android is published
         run: |
           if [ "${{ steps.signing.outputs.sign }}" = yes ]; then
@@ -408,7 +416,9 @@ jobs:
         if: steps.signing.outputs.sign == 'yes'
         with:
           name: release-android
-          path: dist/Cutlass.apk
+          path: |
+            dist/Cutlass.apk
+            dist/Cutlass-android-mapping.txt.gz
           if-no-files-found: error
       # Not a release file: Play takes the AAB from its own upload.
       - uses: actions/upload-artifact@v4

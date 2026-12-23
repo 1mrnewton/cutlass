@@ -589,7 +589,7 @@ fn a_menu_over_the_timeline_opens_to_the_left_and_takes_its_own_clicks() {
     let clip = text(&harness, "second").center();
     click_with(&mut harness, clip, PointerButton::Secondary);
     picture(&mut harness, "menu-ar");
-    let row = text(&harness, &t!("action-delete"));
+    let row = text(&harness, t!("action-delete"));
     assert!(
         row.right() < clip.x + 4.0,
         "{row:?} is not left of {clip:?}"
@@ -601,7 +601,7 @@ fn a_menu_over_the_timeline_opens_to_the_left_and_takes_its_own_clicks() {
         _ => None,
     });
     if let Some(parent) = parent
-        && let Some(at) = all_of(&harness, &parent.label.text()).last().copied()
+        && let Some(at) = all_of(&harness, parent.label.text()).last().copied()
     {
         step(&mut harness, Event::PointerMoved(at.center()));
         harness.run_steps(4);
@@ -610,7 +610,7 @@ fn a_menu_over_the_timeline_opens_to_the_left_and_takes_its_own_clicks() {
             menu::Entry::Item(item) => Some(item.label.text()),
             _ => None,
         });
-        let child = text(&harness, &child.expect("a row"));
+        let child = text(&harness, child.expect("a row"));
         assert!(child.right() < at.right(), "{child:?} beside {at:?}");
     }
     assert_eq!(state(&harness).0, before.0, "the ruler was not touched");
@@ -623,7 +623,7 @@ fn a_menu_over_the_timeline_opens_to_the_left_and_takes_its_own_clicks() {
         .collect();
     assert_eq!(left, ["first"]);
     assert!(
-        all_of(&harness, &t!("action-delete")).is_empty(),
+        all_of(&harness, t!("action-delete")).is_empty(),
         "it is shut"
     );
 
@@ -631,12 +631,9 @@ fn a_menu_over_the_timeline_opens_to_the_left_and_takes_its_own_clicks() {
     for away in [pos2(1000.0, 300.0), pos2(1200.0, 700.0)] {
         let clip = text(&harness, "first").center();
         click_with(&mut harness, clip, PointerButton::Secondary);
-        assert!(!all_of(&harness, &t!("action-delete")).is_empty());
+        assert!(!all_of(&harness, t!("action-delete")).is_empty());
         click(&mut harness, away);
-        assert!(
-            all_of(&harness, &t!("action-delete")).is_empty(),
-            "{away:?}"
-        );
+        assert!(all_of(&harness, t!("action-delete")).is_empty(), "{away:?}");
     }
 }
 
@@ -772,4 +769,45 @@ fn a_card_carried_to_the_timeline_lands_under_the_pointer() {
         let clips: usize = draft.tracks.iter().map(|track| track.segments.len()).sum();
         assert_eq!(clips, 5, "it was not dropped");
     });
+}
+
+fn press(harness: &mut Harness<'_, Window>, words: &str) {
+    let at = text(harness, words).center();
+    click(harness, at);
+}
+
+/// The other pages of the window, for the eye: with no pictures wanted this
+/// only sees that each opens where it is drawn.
+#[test]
+fn the_other_pages_open_where_they_are_drawn() {
+    let _turn = Turn::new();
+    let mut harness = window("ar");
+    harness.set_size(vec2(1500.0, 1300.0));
+    harness.run_steps(4);
+    let at = text(&harness, "missing.mp4").center() + vec2(60.0, 20.0);
+    click(&mut harness, at);
+    assert_eq!(harness.state().shell.selection(), [SegmentId::new("over")]);
+    for (tab, page, name) in [
+        ("Speed", Some("Curve"), "speed"),
+        ("Adjust", Some("Curves"), "curves"),
+        ("Adjust", Some("Color wheel"), "wheels"),
+        ("Animation", None, "animation"),
+        ("Audio", None, "audio"),
+    ] {
+        press(&mut harness, tab);
+        if let Some(page) = page {
+            press(&mut harness, page);
+        }
+        picture(&mut harness, &format!("inspector-{name}-ar"));
+    }
+    for shelf in ["Text", "Shapes", "Stickers"] {
+        press(&mut harness, shelf);
+        picture(&mut harness, &format!("shelf-{shelf}-ar"));
+    }
+    press(&mut harness, "Cover");
+    picture(&mut harness, "cover-ar");
+    harness.key_press(Key::Escape);
+    harness.run_steps(4);
+    press(&mut harness, "Export");
+    picture(&mut harness, "export-ar");
 }

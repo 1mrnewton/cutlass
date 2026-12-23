@@ -46,6 +46,7 @@ mod other_names;
 mod pen;
 mod project_choices;
 mod reorder;
+mod replaced;
 mod ripple;
 mod row_group;
 mod ruler;
@@ -175,6 +176,7 @@ pub use project_choices::{
     project_requests, project_settings, rate_fps, rate_label,
 };
 pub use reorder::{place_of, reorder_start};
+pub use replaced::replaced_media_requests;
 pub use ripple::{close_gap, gap_at, ripple_delete};
 pub use row_group::{
     GroupedRow, KindLine, RowGroup, StackClip, focus_after_select, grouped_rows, kind_lines,

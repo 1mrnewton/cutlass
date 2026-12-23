@@ -1,4 +1,5 @@
-//! What a phone pays for each finger move of a drag on a large project.
+//! What a phone pays for each finger move of a drag on a large project, and
+//! for its rows after an edit.
 //!
 //! The printed times are for a release build:
 //! `cargo test --release -p cutlass-ffi --test strip_touch_timing -- --ignored --nocapture`
@@ -9,7 +10,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use cutlass_editor::{MoveGesture, Pointer, TimelineScale, plan_move, plan_move_between};
-use cutlass_ffi::{Drag, DragSnap, SnapLook, Spot};
+use cutlass_ffi::{Drag, DragSnap, RowGroup, SnapLook, Spot, StripTouch, phone_lanes};
 use cutlass_model::{
     Draft, MaterialAudio, MaterialId, MaterialSpeed, MaterialText, MaterialVideo, Micros,
     RawMaterial, Segment, SegmentId, TimeRange, Track, TrackFlag, TrackType,
@@ -134,6 +135,24 @@ fn move_and_land(snap: &DragSnap, step: usize, spot: Spot) {
     black_box(snap.landing(drag, spot).unwrap());
 }
 
+/// `draft` with every overlay clip on one of `rows` rows, so they are drawn
+/// on one line.
+fn with_overlays_on(mut draft: Draft, rows: usize) -> Draft {
+    let overlay = draft.tracks.remove(1);
+    let mut lanes: Vec<Track> = (0..rows)
+        .map(|row| Track {
+            id: format!("overlay-{row}").into(),
+            segments: Vec::new(),
+            ..overlay.clone()
+        })
+        .collect();
+    for (index, clip) in overlay.segments.into_iter().enumerate() {
+        lanes[index % rows].segments.push(clip);
+    }
+    draft.tracks.splice(1..1, lanes);
+    draft
+}
+
 /// The median and the fastest of `rounds` calls.
 fn timed(rounds: usize, mut call: impl FnMut(usize)) -> (Duration, Duration) {
     let mut times: Vec<Duration> = (0..rounds)
@@ -170,6 +189,78 @@ fn a_finger_move_does_not_search_the_whole_project_again() {
                 "{edge:?} {spot:?}: {fastest:?}"
             );
         }
+    }
+}
+
+/// The strip answers on the main thread, so its rows and its drops have to
+/// fit well inside a frame. Loose, for a debug build on a busy machine.
+#[test]
+fn the_rows_and_drops_of_a_large_project_are_quick() {
+    let lanes = phone_lanes(&with_overlays_on(large(0), 20));
+    let mut strip = StripTouch::new();
+    let (_, rows) = timed(9, |_| {
+        black_box(strip.set_lanes(lanes.clone(), None));
+    });
+    assert!(rows < Duration::from_millis(100), "{rows:?}");
+    let (_, drop) = timed(9, |step| {
+        black_box(strip.drop_spot(&held(), 1, step as f64));
+    });
+    assert!(drop < Duration::from_millis(10), "{drop:?}");
+}
+
+#[test]
+#[ignore = "prints times; run it in release"]
+fn the_time_the_rows_take_on_a_large_project() {
+    for (what, draft) in [
+        ("4 rows", large(1)),
+        ("23 rows", with_overlays_on(large(1), 20)),
+    ] {
+        let lanes = phone_lanes(&draft);
+        let mut strip = StripTouch::new();
+        line(
+            what,
+            "copying the lanes",
+            timed(201, |_| {
+                black_box(lanes.clone());
+            }),
+        );
+        line(
+            what,
+            "set_lanes and the copy",
+            timed(201, |_| {
+                black_box(strip.set_lanes(lanes.clone(), None));
+            }),
+        );
+        line(
+            what,
+            "set_focus",
+            timed(201, |step| {
+                let focus = (step % 2 == 0).then_some(RowGroup::Overlays);
+                black_box(strip.set_focus(focus));
+            }),
+        );
+        strip.set_focus(Some(RowGroup::Overlays));
+        line(
+            what,
+            "drop_spot",
+            timed(201, |step| {
+                black_box(strip.drop_spot(&held(), 1, step as f64));
+            }),
+        );
+        line(
+            what,
+            "gap_y",
+            timed(201, |step| {
+                black_box(strip.gap_y(&held(), step % 4));
+            }),
+        );
+        line(
+            what,
+            "scroll_to",
+            timed(201, |step| {
+                black_box(strip.scroll_to(-(step as f64)));
+            }),
+        );
     }
 }
 

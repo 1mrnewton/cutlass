@@ -862,13 +862,23 @@ impl VideoEncoder {
             side: Vec::new(),
         };
         if keyframe && !self.attached {
-            if sets.is_empty() {
-                sets = self.header.clone();
-            }
-            if let Ok(config) = self.kind.write_config(&sets) {
-                packet.side.push(SideData::Config(config));
-                self.attached = true;
-            }
+            // An encoder may name them in its output type only once it has
+            // encoded something, without a stream change. Without them the
+            // file has no decoder settings and plays nowhere, so it is not
+            // written.
+            let config = self
+                .kind
+                .write_config(&sets)
+                .or_else(|_| self.kind.write_config(&self.header))
+                .or_else(|_| {
+                    let current =
+                        com::output_current_type(self.transform.mft()).map_err(|_| refused())?;
+                    self.kind
+                        .write_config(&sequence_header(self.kind, &current))
+                })
+                .map_err(|_| refused())?;
+            packet.side.push(SideData::Config(config));
+            self.attached = true;
         }
         Ok(Some(packet))
     }

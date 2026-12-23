@@ -25745,7 +25745,7 @@ mod tests {
         view.library_shelf = Shelf::Filters;
         let ctx = egui::Context::default();
         // The fields in the inspector, and where each is.
-        let mut frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),

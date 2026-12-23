@@ -433,3 +433,35 @@ fn assert_sides(draft: &Draft) {
         assert_eq!(*row.1 == TrackType::Audio, index > main, "{rows:?}");
     }
 }
+
+#[test]
+fn a_clip_a_compound_cuts_at_its_start_keeps_its_keys_on_their_moments() {
+    let mut session = session();
+    apply(
+        &mut session,
+        &[
+            place("over", "a", "film", 0, 4_000_000),
+            Request::KeyValues {
+                segment_id: "a".into(),
+                offset: Micros(3_000_000),
+                values: vec![("KFTypeAlpha".to_owned(), 0.5)],
+            },
+            Request::CreateCompound {
+                segment_ids: vec!["a".into()],
+                segment_id: "nest".into(),
+                material_id: "inside".into(),
+            },
+            trim("nest", TrimEdge::Start, 1_000_000),
+            Request::Ungroup {
+                segment_id: "nest".into(),
+            },
+        ],
+    )
+    .unwrap();
+    let clip = clip(session.draft(), "a");
+    assert_eq!(clip.target, TimeRange::new(1_000_000, 3_000_000));
+    assert_eq!(
+        clip.common_keyframes[0].keyframe_list[0].time_offset,
+        Micros(2_000_000)
+    );
+}

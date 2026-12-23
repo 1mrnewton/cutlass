@@ -320,6 +320,8 @@ fn cut_to(
             source.duration = Micros(scaled(right - left));
         }
     }
+    // A key stays on the moment it was set on, as in a trim.
+    cutlass_model::shift_keys(&mut piece, start - left);
     piece.target = TimeRange::new(left + shift, right - left);
     Ok(Some(piece))
 }

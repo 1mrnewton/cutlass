@@ -195,6 +195,23 @@ fn short_recordings_are_lined_up_and_too_short_ones_are_refused() {
     assert_eq!(go(&nothing, &nothing), Err(NoMatch::TooShort));
 }
 
+#[test]
+fn short_takes_that_share_only_an_end_are_lined_up() {
+    // Two cameras running for 35 to 45 s, of which 12 to 20 are the same.
+    for (seed, shared) in [(11, 20.0), (12, 20.0), (13, 15.0), (14, 12.0)] {
+        let whole = room(seed, 90);
+        let one = hear(&with_noise(&seconds(&whole, 0.0, 35.0), 0.05, 3));
+        let two = hear(&with_noise(&seconds(&whole, 35.0 - shared, 45.0), 0.05, 4));
+        let want = f64::from(35.0 - shared);
+        let found = lands(go(&one, &two), want);
+        assert!((found.overlap as f32 / 1.0e6 - shared).abs() < 0.1);
+        lands(go(&two, &one), -want);
+        // Nothing shared is still no match, however often it is looked for.
+        let other = hear(&room(seed + 40, 35));
+        assert_eq!(go(&two, &other), Err(NoMatch::Unmatched));
+    }
+}
+
 /// `sound` in a room that rings for half a second, heard from a place of its
 /// own: the straight sound, then the walls. The straight sound is `direct` times as loud as they are.
 fn ringing(sound: &[f32], seed: u64, direct: f32) -> Vec<f32> {

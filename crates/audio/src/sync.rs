@@ -31,10 +31,13 @@ const PROBES: usize = 16;
 /// only looked for where these say they are.
 const FIRST: usize = 4;
 /// A probe's length: eight seconds, or a quarter of a short recording.
+/// Half and then a quarter of that when a short recording does not match.
 const PROBE: usize = 8 * RATE as usize;
 /// The shortest recording that is matched: two seconds.
 const SHORTEST: usize = 2 * RATE as usize;
 const SHORTEST_PROBE: usize = RATE as usize;
+/// The shortest a second look cuts its probes: two seconds.
+const LEAST_AGAIN: usize = 2 * RATE as usize;
 /// The steps a stretch's loudest place is looked for in: a quarter second.
 const STEP: usize = RATE as usize / 4;
 /// A probe quieter than this has no sound in it. It is under the noise of a
@@ -206,7 +209,33 @@ pub fn match_sound(
     } else {
         (reference, other)
     };
-    let probes = probes(short);
+    let mut length = (short.length / 4).clamp(SHORTEST_PROBE, PROBE);
+    let mut found = match_probes(long, short, swapped, probes(short, length), cancelled);
+    // Under two minutes there are fewer than sixteen probes, as they do not
+    // share sound, and when only an end of the recording is shared too few
+    // of them lie in it. More, shorter ones have to agree just as well.
+    while found == Err(NoMatch::Unmatched)
+        && short.length / length < PROBES
+        && length / 2 >= LEAST_AGAIN
+    {
+        length /= 2;
+        let again = match_probes(long, short, swapped, probes(short, length), cancelled);
+        if !matches!(again, Err(NoMatch::NoSound | NoMatch::TooShort)) {
+            found = again;
+        }
+    }
+    found
+}
+
+/// [`match_sound`] with the probes cut from the shorter recording. `swapped`
+/// is whether that is the reference.
+fn match_probes(
+    long: &Recording,
+    short: &Recording,
+    swapped: bool,
+    probes: Vec<Probe>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<SoundMatch, NoMatch> {
     if probes.is_empty() || !long.has_sound() {
         return Err(NoMatch::NoSound);
     }
@@ -299,10 +328,9 @@ fn level(samples: &[f32]) -> f32 {
     (sum / samples.len().max(1) as f32).sqrt()
 }
 
-/// The loudest place of each equal stretch of a recording. A stretch with no
-/// sound gives none.
-fn probes(recording: &Recording) -> Vec<Probe> {
-    let length = (recording.length / 4).clamp(SHORTEST_PROBE, PROBE);
+/// The loudest place, `length` long, of each equal stretch of a recording. A
+/// stretch with no sound gives none.
+fn probes(recording: &Recording, length: usize) -> Vec<Probe> {
     let count = (recording.length / length).min(PROBES);
     // Steps, not samples, are added up, so a long sound wins over a click.
     let levels: Vec<f32> = recording.samples.chunks(STEP).map(level).collect();

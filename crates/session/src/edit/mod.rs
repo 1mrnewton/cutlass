@@ -3,6 +3,7 @@ mod animation;
 mod beat;
 mod blend;
 mod camera;
+mod carry;
 pub use camera::SPREAD_BLUR;
 mod canvas;
 mod chroma;
@@ -2018,11 +2019,11 @@ pub fn apply_all(
     let early = early_clips(draft);
     let nested = nest::depth(draft);
     for request in requests {
-        let before = linkage::segments_of(draft);
+        let before = carry::Before::of(draft);
         let named = name_record(draft, request);
         apply_request(draft, named.as_ref().unwrap_or(request))?;
-        linkage::after_request(draft, &before, linkage)?;
-        magnet::pack(draft, linkage)?;
+        let waiting = linkage::after_request(draft, &before, linkage)?;
+        magnet::pack(draft, &before, &waiting, linkage)?;
         note_held_lanes(draft, &mut held);
     }
     // A clip a project already had there does not stop every other edit.

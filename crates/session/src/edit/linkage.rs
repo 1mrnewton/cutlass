@@ -5,8 +5,9 @@ use cutlass_model::{
     TimeRange,
 };
 
-use super::locate;
-use super::{EditError, ensure_unlocked};
+use super::carry::{self, Before, Waiting};
+use super::magnet::packs;
+use super::{EditError, ensure_unlocked, locate};
 
 /// Record a pair. The request names the owner. A dependent has one owner.
 pub fn link(draft: &mut Draft, owner: &SegmentId, dependent: &SegmentId) -> Result<(), EditError> {
@@ -63,8 +64,9 @@ pub fn remove(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError
 }
 
 /// Every segment of a draft by id: what [`after_request`] compares the
-/// edited draft against. The segments are all linkage reads, so the rest of
-/// the draft (its materials, most of its size) is not copied per request.
+/// edited draft against, in [`Before`]. The segments are all linkage reads,
+/// so the rest of the draft (its materials, most of its size) is not copied
+/// per request.
 pub type Segments = BTreeMap<SegmentId, Segment>;
 
 /// The segments of `draft`, kept before a request runs.
@@ -74,13 +76,15 @@ pub fn segments_of(draft: &Draft) -> Segments {
 }
 
 /// Apply follow, cut, and group movement for the edit that just landed.
-/// `before` is [`segments_of`] the draft before that edit.
+/// `before` is the draft before that edit. What rides on the main row waits
+/// when the magnet is about to pack it: [`super::magnet::pack`] moves it with
+/// the answer, once the main clips are where they stay.
 pub fn after_request(
     draft: &mut Draft,
-    before: &Segments,
+    before: &Before,
     settings: &LinkageSettings,
-) -> Result<(), EditError> {
-    let before_segments = before;
+) -> Result<Waiting, EditError> {
+    let before_segments = &before.segments;
     let after_segments = index(draft);
     let mut removed = Vec::new();
     let mut edits = Vec::new();
@@ -97,13 +101,30 @@ pub fn after_request(
     for id in &removed {
         on_removed(draft, id, settings)?;
     }
-    for (old, new) in &edits {
+    let mut waiting = Waiting::default();
+    let row = draft.tracks.iter().find(|track| track.is_main());
+    let mut packed: BTreeSet<SegmentId> = BTreeSet::new();
+    if let Some(row) = row.filter(|row| packs(draft.config.maintrack_adsorb, row)) {
+        packed.extend(before.main.iter().cloned());
+        packed.extend(row.segments.iter().map(|segment| segment.id.clone()));
+    }
+    for (old, new) in edits {
         if segment(draft, &old.id).is_none() {
             continue;
         }
-        on_edit(draft, before, old, new, settings)?;
+        if let Some((cut, right_owner)) = split_pieces(before_segments, draft, &old, &new) {
+            on_split(draft, &old.id, cut, &right_owner, settings)?;
+        } else if packed.contains(&old.id) {
+            let delta = start_delta(&old, &new)?;
+            if delta != 0 && new.target.duration == old.target.duration {
+                carry::bring_main_mates(draft, before, &old, delta, settings)?;
+            }
+            waiting.edits.push((old, new));
+        } else {
+            on_edit(draft, &old, &new, settings, &mut waiting.moved)?;
+        }
     }
-    Ok(())
+    Ok(waiting)
 }
 
 fn on_removed(
@@ -127,71 +148,22 @@ fn on_removed(
 
 fn on_edit(
     draft: &mut Draft,
-    before: &Segments,
     old: &Segment,
     new: &Segment,
     settings: &LinkageSettings,
+    moved: &mut BTreeSet<SegmentId>,
 ) -> Result<(), EditError> {
-    if let Some((cut, right_owner)) = split_pieces(before, draft, old, new) {
-        return on_split(draft, &old.id, cut, &right_owner, settings);
+    let start_delta = start_delta(old, new)?;
+    if start_delta != 0 {
+        moved.insert(old.id.clone());
     }
-    let start_delta = new
-        .target
-        .start
-        .0
-        .checked_sub(old.target.start.0)
-        .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
     let duration_changed = new.target.duration != old.target.duration;
     if start_delta != 0 && !duration_changed {
-        on_move(draft, old, start_delta, settings)?;
+        on_move(draft, old, start_delta, settings, moved)?;
     } else if start_delta != 0 {
-        on_start_trim(draft, old, new, start_delta, settings)?;
+        on_start_trim(draft, old, new, start_delta, settings, moved)?;
     } else if duration_changed {
         on_duration(draft, old, new, settings)?;
-    }
-    Ok(())
-}
-
-/// Shift followers and group mates by the extra distance each packed main
-/// clip moved, so they stay with it: a grouped clip the magnet takes back
-/// takes its group back too. `shifts` holds each main clip, its group and
-/// how far it moved.
-///
-/// The main clips are already at their packed starts. Followers move only
-/// while linkage is on; a group moves either way, and once, though it may
-/// have two clips on the main lane.
-pub(super) fn follow_pack_shifts(
-    draft: &mut Draft,
-    shifts: &[(SegmentId, String, i64)],
-    settings: &LinkageSettings,
-) -> Result<(), EditError> {
-    let mut groups: BTreeSet<&str> = BTreeSet::new();
-    let mut moves: BTreeMap<SegmentId, i64> = BTreeMap::new();
-    let mut followed: BTreeMap<SegmentId, i64> = BTreeMap::new();
-    for (owner, group, delta) in shifts.iter().filter(|(_, _, delta)| *delta != 0) {
-        if !group.is_empty()
-            && groups.insert(group)
-            && let Some(packed) = segment(draft, owner)
-        {
-            moves.extend(
-                group_mates(draft, packed)
-                    .into_iter()
-                    .map(|id| (id, *delta)),
-            );
-        }
-        for id in following(draft, owner, settings) {
-            followed.entry(id).or_insert(*delta);
-        }
-    }
-    // A clip that follows one main clip and is grouped with another moves
-    // once, with the one it follows.
-    moves.extend(followed);
-    moves.retain(|id, _| !track_of(draft, id).is_some_and(|index| draft.tracks[index].is_main()));
-    shift_starts(draft, &moves)?;
-    for (owner, _, delta) in shifts {
-        if *delta != 0 {
-            reap(draft, owner, settings)?;
-        }
     }
     Ok(())
 }
@@ -201,6 +173,7 @@ fn on_move(
     old: &Segment,
     delta: i64,
     settings: &LinkageSettings,
+    moved: &mut BTreeSet<SegmentId>,
 ) -> Result<(), EditError> {
     let mut ids = group_mates(draft, old);
     if settings.enabled {
@@ -210,6 +183,7 @@ fn on_move(
             }
         }
     }
+    moved.extend(ids.iter().cloned());
     shift_starts(draft, &ids.into_iter().map(|id| (id, delta)).collect())?;
     reap(draft, &old.id, settings)
 }
@@ -220,17 +194,19 @@ fn on_start_trim(
     new: &Segment,
     offset: i64,
     settings: &LinkageSettings,
+    moved: &mut BTreeSet<SegmentId>,
 ) -> Result<(), EditError> {
     let dependents = following(draft, &old.id, settings);
+    moved.extend(dependents.iter().cloned());
     let in_sync = trimmed_sounds(draft, old, new, &dependents);
     let shifts = dependents.iter().map(|id| (id.clone(), offset)).collect();
     // Room is made before it is taken.
     if new.target.duration < old.target.duration {
-        scale_durations(draft, old, new, &in_sync)?;
+        scale_durations(draft, old, new, &in_sync, true)?;
         shift_starts(draft, &shifts)?;
     } else {
         shift_starts(draft, &shifts)?;
-        scale_durations(draft, old, new, &in_sync)?;
+        scale_durations(draft, old, new, &in_sync, true)?;
     }
     play_parts(draft, in_sync)?;
     reap(draft, &old.id, settings)
@@ -244,7 +220,7 @@ fn on_duration(
 ) -> Result<(), EditError> {
     let dependents = following(draft, &old.id, settings);
     let in_sync = trimmed_sounds(draft, old, new, &dependents);
-    scale_durations(draft, old, new, &in_sync)?;
+    scale_durations(draft, old, new, &in_sync, true)?;
     play_parts(draft, in_sync)?;
     reap(draft, &old.id, settings)
 }
@@ -252,7 +228,7 @@ fn on_duration(
 /// A follower, with what [`trimmed_sound`] finds for it.
 type Follower = (SegmentId, Option<(TimeRange, i64)>);
 
-fn trimmed_sounds(
+pub(super) fn trimmed_sounds(
     draft: &Draft,
     old: &Segment,
     new: &Segment,
@@ -264,7 +240,7 @@ fn trimmed_sounds(
         .collect()
 }
 
-fn play_parts(draft: &mut Draft, followers: Vec<Follower>) -> Result<(), EditError> {
+pub(super) fn play_parts(draft: &mut Draft, followers: Vec<Follower>) -> Result<(), EditError> {
     for (id, part) in followers {
         play_part(draft, &id, part)?;
     }
@@ -274,12 +250,14 @@ fn play_parts(draft: &mut Draft, followers: Vec<Follower>) -> Result<(), EditErr
 /// Scale each follower's length as the clip it follows went from `old` to
 /// `new`. One that grows stops at the next clip on its row, as captions laid
 /// back to back each grow into the next; a sound in sync with its picture
-/// keeps the picture's length or is refused.
-fn scale_durations(
+/// keeps the picture's length or is refused. With `held` off none is held
+/// against its row yet, as the caller does that when every clip is in place.
+pub(super) fn scale_durations(
     draft: &mut Draft,
     old: &Segment,
     new: &Segment,
     followers: &[Follower],
+    held: bool,
 ) -> Result<(), EditError> {
     for (id, in_sync) in followers {
         let (track_index, segment_index) = locate(draft, id)?;
@@ -299,9 +277,15 @@ fn scale_durations(
                 .unwrap_or(i64::MAX);
             length = length.min(room.max(target.duration.0));
         }
-        set_duration(draft, id, length)?;
+        set_duration(draft, id, length, held)?;
     }
     Ok(())
+}
+
+/// How far the start of a clip went from `old` to `new`.
+fn start_delta(old: &Segment, new: &Segment) -> Result<i64, EditError> {
+    let delta = new.target.start.0.checked_sub(old.target.start.0);
+    delta.ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))
 }
 
 /// The part of its file the sound clip `sound_id` plays once the picture it
@@ -428,7 +412,11 @@ fn on_split(
     Ok(())
 }
 
-fn following(draft: &Draft, owner: &SegmentId, settings: &LinkageSettings) -> Vec<SegmentId> {
+pub(super) fn following(
+    draft: &Draft,
+    owner: &SegmentId,
+    settings: &LinkageSettings,
+) -> Vec<SegmentId> {
     if !settings.enabled {
         return Vec::new();
     }
@@ -509,10 +497,20 @@ fn reap(
     let dependents = following(draft, owner_id, settings);
     for dependent_id in dependents {
         if owner_excludes(draft, owner_id, &dependent_id)? {
-            remove_segment(draft, &dependent_id)?;
-            drop_pair(draft, owner_id, &dependent_id);
+            reap_one(draft, owner_id, &dependent_id)?;
         }
     }
+    Ok(())
+}
+
+/// Remove a clip that no longer sits over the clip it follows.
+pub(super) fn reap_one(
+    draft: &mut Draft,
+    owner_id: &SegmentId,
+    dependent_id: &SegmentId,
+) -> Result<(), EditError> {
+    remove_segment(draft, dependent_id)?;
+    drop_pair(draft, owner_id, dependent_id);
     Ok(())
 }
 
@@ -530,7 +528,10 @@ fn owner_excludes(
     entirely_outside(&dependent.target, &owner.target)
 }
 
-fn entirely_outside(dependent: &TimeRange, owner: &TimeRange) -> Result<bool, EditError> {
+pub(super) fn entirely_outside(
+    dependent: &TimeRange,
+    owner: &TimeRange,
+) -> Result<bool, EditError> {
     let dependent_end = dependent
         .start
         .0
@@ -602,7 +603,12 @@ fn shift_starts(draft: &mut Draft, shifts: &BTreeMap<SegmentId, i64>) -> Result<
     Ok(())
 }
 
-fn set_duration(draft: &mut Draft, segment_id: &SegmentId, duration: i64) -> Result<(), EditError> {
+fn set_duration(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    duration: i64,
+    held: bool,
+) -> Result<(), EditError> {
     if duration <= 0 {
         return Err(EditError::Range(
             cutlass_model::RangeError::NonPositiveDuration,
@@ -612,7 +618,9 @@ fn set_duration(draft: &mut Draft, segment_id: &SegmentId, duration: i64) -> Res
     ensure_unlocked(draft.tracks[track_index].attribute)?;
     let mut next = draft.tracks[track_index].segments[segment_index].clone();
     next.target.duration = Micros(duration);
-    ensure_clear(draft, track_index, &next, segment_id)?;
+    if held {
+        ensure_clear(draft, track_index, &next, segment_id)?;
+    }
     draft.tracks[track_index].segments[segment_index] = next;
     Ok(())
 }
@@ -710,7 +718,7 @@ fn track_of(draft: &Draft, segment_id: &SegmentId) -> Option<usize> {
     })
 }
 
-fn pairs(draft: &Draft) -> Vec<LinkPair> {
+pub(super) fn pairs(draft: &Draft) -> Vec<LinkPair> {
     draft
         .relationships
         .iter()

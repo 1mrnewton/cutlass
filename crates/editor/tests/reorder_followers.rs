@@ -1,0 +1,551 @@
+//! A main clip dropped at another place in the order, with clips riding on
+//! the main row, by the request the phones send.
+
+#![cfg(test)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cutlass_editor::{place_of, reorder_start};
+use cutlass_model::{
+    Draft, MaterialAudio, MaterialId, MaterialText, MaterialVideo, Micros, Segment, SegmentId,
+    TimeRange, Track, TrackFlag, TrackType,
+};
+use cutlass_session::{EditError, Request, Session};
+
+const SECOND: i64 = 1_000_000;
+const STILL: i64 = 3 * SECOND;
+
+/// An empty project, the magnet on, with rows for titles and overlays over
+/// main and one for sound under it.
+fn empty() -> Draft {
+    let mut draft = Draft::empty("D");
+    let row = |id: &str, kind: TrackType, flag| {
+        let mut row = Track::main(id);
+        row.kind = kind;
+        row.flag = flag;
+        row
+    };
+    let mut main = draft.tracks.remove(0);
+    main.id = "main".into();
+    draft.config.maintrack_adsorb = true;
+    draft.tracks = vec![
+        row("text", TrackType::Text, TrackFlag::None),
+        row("over", TrackType::Video, TrackFlag::SubVideo),
+        main,
+        row("sound", TrackType::Audio, TrackFlag::None),
+    ];
+    draft.materials.videos.push(MaterialVideo::new("film"));
+    draft.materials.texts.push(MaterialText {
+        id: MaterialId::new("words"),
+        ..MaterialText::default()
+    });
+    draft.materials.audios.push(MaterialAudio {
+        id: MaterialId::new("song"),
+        duration: Micros(100 * SECOND),
+        ..MaterialAudio::default()
+    });
+    draft
+}
+
+fn put(draft: &mut Draft, row: &str, id: String, start: i64, length: i64) {
+    let row = draft
+        .tracks
+        .iter_mut()
+        .find(|track| track.id.as_str() == row)
+        .unwrap();
+    let media = match row.kind {
+        TrackType::Text => "words",
+        TrackType::Audio => "song",
+        _ => "film",
+    };
+    let mut clip = Segment::new(id, media, TimeRange::new(start, length));
+    clip.source_range = Some(TimeRange::new(0, length));
+    row.segments.push(clip);
+}
+
+fn link(owner: &str, dependent: &str) -> Request {
+    Request::Link {
+        owner: owner.into(),
+        dependent: dependent.into(),
+    }
+}
+
+/// What rides on the main clips.
+#[derive(Clone, Copy, Debug)]
+enum Riders {
+    /// The project of the report: photos of three seconds on main, and
+    /// overlays of two and a half every four seconds on three rows. Only an
+    /// overlay that sat on one main clip when it was added follows it.
+    Big,
+    /// Two overlays back to back on every main clip, which reach its ends.
+    BackToBack,
+    /// Overlays that start on their clip and run on over the next.
+    Overhang,
+    /// A sound linked to every main clip, as long as it.
+    Sound,
+    /// A title grouped with every main clip.
+    Grouped,
+    /// Captions end to end, three to a clip.
+    Captions,
+}
+
+const ALL: [Riders; 6] = [
+    Riders::Big,
+    Riders::BackToBack,
+    Riders::Overhang,
+    Riders::Sound,
+    Riders::Grouped,
+    Riders::Captions,
+];
+
+/// `count` clips on main with `riders` on them.
+fn project(count: i64, riders: Riders) -> Session {
+    let mut draft = empty();
+    let mut requests = Vec::new();
+    for n in 0..count {
+        put(&mut draft, "main", format!("m{n}"), n * STILL, STILL);
+    }
+    let owner = |start: i64| format!("m{}", start / STILL);
+    let mut ride = |draft: &mut Draft, row: &str, id: String, start: i64, length: i64| {
+        put(draft, row, id.clone(), start, length);
+        requests.push(link(&owner(start), &id));
+    };
+    match riders {
+        Riders::Big => {
+            let over = draft.tracks[1].clone();
+            for row in 0..3 {
+                let name = format!("over{row}");
+                draft.tracks.insert(
+                    1,
+                    Track {
+                        id: name.as_str().into(),
+                        ..over.clone()
+                    },
+                );
+                let mut n = 0;
+                while n * 4 * SECOND + row * 300_000 < count * STILL {
+                    let start = n * 4 * SECOND + row * 300_000;
+                    let id = format!("o{row}-{n}");
+                    if start / STILL == (start + STILL - 1) / STILL {
+                        ride(&mut draft, &name, id, start, 2_500_000);
+                    } else {
+                        put(&mut draft, &name, id, start, 2_500_000);
+                    }
+                    n += 1;
+                }
+            }
+        }
+        Riders::BackToBack => {
+            for n in 0..count {
+                for half in 0..2 {
+                    let start = n * STILL + half * STILL / 2;
+                    ride(&mut draft, "over", format!("o{n}-{half}"), start, STILL / 2);
+                }
+            }
+        }
+        Riders::Overhang => {
+            for n in 0..count {
+                ride(
+                    &mut draft,
+                    "over",
+                    format!("o{n}"),
+                    n * STILL + 2 * SECOND,
+                    STILL,
+                );
+            }
+        }
+        Riders::Sound => {
+            for n in 0..count {
+                ride(&mut draft, "sound", format!("s{n}"), n * STILL, STILL);
+            }
+        }
+        Riders::Grouped => {
+            for n in 0..count {
+                put(
+                    &mut draft,
+                    "text",
+                    format!("t{n}"),
+                    n * STILL + SECOND,
+                    STILL,
+                );
+                for track in &mut draft.tracks {
+                    for clip in &mut track.segments {
+                        if clip.id.as_str() == format!("m{n}")
+                            || clip.id.as_str() == format!("t{n}")
+                        {
+                            clip.group_id = format!("g{n}");
+                        }
+                    }
+                }
+            }
+        }
+        Riders::Captions => {
+            for n in 0..count * 3 {
+                ride(&mut draft, "text", format!("c{n}"), n * SECOND, SECOND);
+            }
+        }
+    }
+    // The pairs are written, not asked for one by one, as a thousand
+    // requests take a while.
+    let mut session = Session::open(draft.clone());
+    if let Some(first) = requests.first() {
+        session.apply(0, std::slice::from_ref(first)).unwrap();
+        let mut draft = session.draft().clone();
+        draft.relationships[0].id_to_id = requests
+            .iter()
+            .filter_map(|request| match request {
+                Request::Link { owner, dependent } => Some(cutlass_model::LinkPair {
+                    owner: owner.clone(),
+                    dependent: dependent.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        session = Session::open(draft);
+    }
+    session
+}
+
+/// Drop `id` at `place` of the main row's order, as the phones do.
+fn reorder(session: &mut Session, id: &str, place: usize) -> Result<(), EditError> {
+    let main = session.draft().main_track().unwrap();
+    let start = reorder_start(main, &id.into(), place).unwrap();
+    let request = Request::Move {
+        segment_id: id.into(),
+        track_id: main.id.clone(),
+        start,
+    };
+    session.apply(session.revision(), &[request]).map(|_| ())
+}
+
+fn clips(draft: &Draft) -> BTreeMap<SegmentId, Segment> {
+    draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .map(|clip| (clip.id.clone(), clip.clone()))
+        .collect()
+}
+
+/// What a reorder must keep: every clip and its length, no overlap, each
+/// rider where it was on its clip, each other clip where it was in time.
+fn check(before: &Draft, after: &Draft) {
+    let (was, now) = (clips(before), clips(after));
+    assert_eq!(
+        was.keys().collect::<Vec<_>>(),
+        now.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(before.relationships, after.relationships);
+    let main: BTreeSet<&SegmentId> = (before.main_track().unwrap().segments.iter())
+        .map(|clip| &clip.id)
+        .collect();
+    let mut on: BTreeMap<&SegmentId, &SegmentId> = BTreeMap::new();
+    for pair in before
+        .relationships
+        .iter()
+        .flat_map(|links| &links.id_to_id)
+    {
+        on.insert(&pair.dependent, &pair.owner);
+    }
+    let mut groups: BTreeMap<&str, &SegmentId> = BTreeMap::new();
+    for id in &main {
+        if !was[*id].group_id.is_empty() {
+            groups.entry(&was[*id].group_id).or_insert(id);
+        }
+    }
+    for (id, old) in &was {
+        let new = &now[id];
+        assert_eq!(old.target.duration, new.target.duration, "{id}");
+        if main.contains(id) {
+            continue;
+        }
+        let owner = on.get(id).or_else(|| groups.get(old.group_id.as_str()));
+        let carried = owner.map_or(0, |owner| {
+            now[*owner].target.start.0 - was[*owner].target.start.0
+        });
+        assert_eq!(new.target.start.0 - old.target.start.0, carried, "{id}");
+    }
+    let mut end = 0;
+    for clip in &after.main_track().unwrap().segments {
+        assert_eq!(clip.target.start.0, end, "main is packed");
+        end = clip.target.end().0;
+    }
+    for track in &after.tracks {
+        assert!(!track.segments_overlap().unwrap(), "{}", track.id);
+        assert!(track.segments.is_sorted_by_key(|clip| clip.target.start.0));
+    }
+}
+
+/// Clips `a`, `b` and `c` of three seconds on main, `clips` on other rows and
+/// `links` from a main clip to one of them.
+fn three(clips: &[(&str, &str, i64, i64)], links: &[(&str, &str)]) -> Session {
+    let mut draft = empty();
+    for (n, id) in ["a", "b", "c"].into_iter().enumerate() {
+        let start = i64::try_from(n).unwrap() * STILL;
+        put(&mut draft, "main", id.to_owned(), start, STILL);
+    }
+    for (row, id, start, length) in clips {
+        put(&mut draft, row, (*id).to_owned(), *start, *length);
+    }
+    let mut session = Session::open(draft);
+    let links: Vec<Request> = links.iter().map(|(on, id)| link(on, id)).collect();
+    if !links.is_empty() {
+        session.apply(0, &links).unwrap();
+    }
+    session
+}
+
+/// Each row's clips and starts, top row first.
+fn rows(session: &Session) -> Vec<(String, Vec<(String, i64)>)> {
+    let row = |track: &Track| {
+        let clips = track.segments.iter();
+        clips
+            .map(|clip| (clip.id.to_string(), clip.target.start.0))
+            .collect()
+    };
+    let tracks = session.draft().tracks.iter();
+    tracks
+        .filter(|track| !track.segments.is_empty())
+        .map(|track| (track.id.to_string(), row(track)))
+        .collect()
+}
+
+fn shown(row: &str, clips: &[(&str, i64)]) -> (String, Vec<(String, i64)>) {
+    let clips = clips.iter().map(|(id, start)| ((*id).to_owned(), *start));
+    (row.to_owned(), clips.collect())
+}
+
+#[test]
+fn a_rider_may_pass_over_another_on_the_way_to_its_place() {
+    // Until `c` closes up, `a1` would lie where `c1` is.
+    let mut session = three(
+        &[("over", "a1", 0, SECOND), ("over", "c1", 2 * STILL, SECOND)],
+        &[("a", "a1"), ("c", "c1")],
+    );
+    let before = session.draft().clone();
+    reorder(&mut session, "a", 1).unwrap();
+    check(&before, session.draft());
+    assert_eq!(
+        rows(&session),
+        [
+            shown("over", &[("a1", STILL), ("c1", 2 * STILL)]),
+            shown("main", &[("b", 0), ("a", STILL), ("c", 2 * STILL)]),
+        ]
+    );
+}
+
+#[test]
+fn a_rider_that_comes_to_lie_over_a_free_clip_goes_to_a_row_with_room() {
+    // `free` follows nothing, so it stays while `b1` moves up with `b`.
+    let clips = [
+        ("over", "free", 2_500_000, 2_500_000),
+        ("over", "b1", 5 * SECOND, SECOND),
+    ];
+    let mut session = three(&clips, &[("b", "b1")]);
+    let before = session.draft().clone();
+    reorder(&mut session, "a", 2).unwrap();
+    check(&before, session.draft());
+    let moved = [
+        shown("over+row2", &[("b1", 2 * SECOND)]),
+        shown("over", &[("free", 2_500_000)]),
+        shown("main", &[("b", 0), ("c", STILL), ("a", 2 * STILL)]),
+    ];
+    assert_eq!(rows(&session), moved);
+    session.undo().unwrap();
+    assert_eq!(session.draft(), &before);
+    session.redo().unwrap();
+    assert_eq!(rows(&session), moved);
+
+    // A row like it, right over it and free then, is used and none opened;
+    // one with a clip there is not passed.
+    for (length, row) in [(SECOND, "over2"), (STILL, "over+row2")] {
+        let mut draft = before.clone();
+        let at = draft
+            .tracks
+            .iter()
+            .position(|row| row.id.as_str() == "over");
+        let mut over = draft.tracks[at.unwrap()].clone();
+        over.id = "over2".into();
+        over.segments.clear();
+        draft.tracks.insert(at.unwrap(), over);
+        put(&mut draft, "over2", "z".to_owned(), 0, length);
+        let mut session = Session::open(draft.clone());
+        reorder(&mut session, "a", 2).unwrap();
+        check(&draft, session.draft());
+        let on = session.draft().tracks.iter().find(|track| {
+            let mut clips = track.segments.iter();
+            clips.any(|clip| clip.id.as_str() == "b1")
+        });
+        assert_eq!(on.unwrap().id.as_str(), row);
+    }
+}
+
+#[test]
+fn riders_that_touch_go_to_a_new_row_together() {
+    let mut session = three(
+        &[
+            ("text", "free", 2 * SECOND, SECOND),
+            ("text", "b1", 4 * SECOND, SECOND),
+            ("text", "b2", 5 * SECOND, SECOND),
+            ("text", "c1", 6 * SECOND, SECOND),
+            ("text", "c2", 8 * SECOND, SECOND),
+        ],
+        &[("b", "b1"), ("b", "b2"), ("c", "c1"), ("c", "c2")],
+    );
+    let before = session.draft().clone();
+    reorder(&mut session, "a", 2).unwrap();
+    check(&before, session.draft());
+    assert_eq!(
+        rows(&session)[..2],
+        [
+            shown(
+                "text+row2",
+                &[("b1", SECOND), ("b2", 2 * SECOND), ("c1", 3 * SECOND)]
+            ),
+            shown("text", &[("free", 2 * SECOND), ("c2", 5 * SECOND)]),
+        ]
+    );
+}
+
+#[test]
+fn grouped_main_clips_side_by_side_change_places_together() {
+    let group = |ids: &[&str]| Request::SetGroup {
+        segment_ids: ids.iter().map(|id| (*id).into()).collect(),
+        group_id: "g".into(),
+    };
+    let mut session = three(
+        &[
+            ("text", "a1", SECOND, SECOND),
+            ("over", "b1", 4 * SECOND, SECOND),
+        ],
+        &[("b", "b1")],
+    );
+    session
+        .apply(session.revision(), &[group(&["a", "b", "a1"])])
+        .unwrap();
+    let before = session.draft().clone();
+    let main = shown("main", &[("c", 0), ("a", STILL), ("b", 2 * STILL)]);
+    reorder(&mut session, "a", 2).unwrap();
+    check(&before, session.draft());
+    assert_eq!(rows(&session)[2], main);
+    // Back again by the second of them.
+    reorder(&mut session, "b", 0).unwrap();
+    assert_eq!(rows(&session), rows(&Session::open(before)));
+}
+
+#[test]
+fn a_delete_moves_what_rides_on_the_clips_that_close_the_gap() {
+    let clips = [
+        ("over", "free", 2_500_000, 2_500_000),
+        ("over", "b1", 5 * SECOND, SECOND),
+    ];
+    let mut session = three(&clips, &[("b", "b1")]);
+    let delete = Request::Remove {
+        segment_id: "a".into(),
+    };
+    session.apply(session.revision(), &[delete]).unwrap();
+    assert_eq!(
+        rows(&session),
+        [
+            shown("over+row2", &[("b1", 2 * SECOND)]),
+            shown("over", &[("free", 2_500_000)]),
+            shown("main", &[("b", 0), ("c", STILL)]),
+        ]
+    );
+}
+
+#[test]
+fn a_rider_on_a_locked_row_still_refuses_the_drop() {
+    let mut session = three(&[("over", "b1", 4 * SECOND, SECOND)], &[("b", "b1")]);
+    let lock = Request::SetTrackAttribute {
+        track_id: "over".into(),
+        bit: cutlass_model::TrackAttribute::LOCK,
+        on: true,
+    };
+    session.apply(session.revision(), &[lock]).unwrap();
+    let before = session.draft().clone();
+    assert_eq!(reorder(&mut session, "a", 2), Err(EditError::LockedTrack));
+    assert_eq!(session.draft(), &before);
+}
+
+/// Every shape at one size: the first, a middle and the last clip, each to
+/// the start, second, the middle, near the end and the end.
+fn every_drop(count: i64) {
+    let mut failed = Vec::new();
+    let end = usize::try_from(count).unwrap() - 1;
+    for riders in ALL {
+        let opened = project(count, riders);
+        let draft = opened.draft().clone();
+        for from in [0, end / 2, end] {
+            for place in [0, 1, end / 3, end / 2, end - 1, end] {
+                let mut session = Session::open(draft.clone());
+                let id = format!("m{from}");
+                if let Err(error) = reorder(&mut session, &id, place) {
+                    failed.push(format!("{riders:?} {id} to {place}: {error}"));
+                    continue;
+                }
+                check(&draft, session.draft());
+                let opened = session.draft().tracks.len() - draft.tracks.len();
+                assert!(
+                    opened <= 3,
+                    "{riders:?} {id} to {place}: {opened} rows opened"
+                );
+                let main = session.draft().main_track().unwrap();
+                assert_eq!(place_of(main, &id.as_str().into()), Some(place));
+                if session.revision() > 0 {
+                    let after = session.draft().clone();
+                    session.undo().unwrap();
+                    assert_eq!(session.draft(), &draft, "{riders:?} {id} to {place}");
+                    session.redo().unwrap();
+                    assert_eq!(session.draft(), &after);
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{}:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+#[test]
+fn any_of_twenty_main_clips_drops_at_any_place() {
+    every_drop(20);
+}
+
+#[test]
+fn any_of_a_hundred_main_clips_drops_at_any_place() {
+    every_drop(100);
+}
+
+#[test]
+#[ignore = "a minute in a debug build"]
+fn any_of_a_thousand_main_clips_drops_at_any_place() {
+    every_drop(1_000);
+}
+
+/// `cargo test --release -p cutlass-editor --test reorder_followers -- --ignored --nocapture time`
+#[test]
+#[ignore = "prints times, for a release build"]
+#[allow(clippy::print_stderr)]
+fn time_of_a_reorder_among_a_thousand() {
+    for riders in ALL {
+        let draft = project(1_000, riders).draft().clone();
+        let mut times = Vec::new();
+        let mut refused = 0;
+        for place in [999, 500, 998, 999, 250] {
+            let mut session = Session::open(draft.clone());
+            let began = std::time::Instant::now();
+            refused += u32::from(reorder(&mut session, "m0", place).is_err());
+            times.push(began.elapsed());
+        }
+        times.sort();
+        eprintln!(
+            "{riders:?}: median {:?}, most {:?}, {refused} refused",
+            times[2], times[4]
+        );
+    }
+}

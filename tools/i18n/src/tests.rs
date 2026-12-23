@@ -427,7 +427,11 @@ fn apply_says_the_line_and_the_fault_of_each_refusal() {
         ),
         (
             arabic_with(long, "بصيغة **MP4**… (E)"),
-            "12: menu-export must keep ⌘ as it is: the English has it once, this not at all",
+            "12: menu-export must keep ⌘E as it is: the English has it once, this not at all",
+        ),
+        (
+            arabic_with(long, "بصيغة **MP4**… (⌘G)"),
+            "12: menu-export must keep ⌘E as it is: the English has it once, this not at all",
         ),
         (
             arabic_with(long, "بصيغة **MP4** (⌘E)"),
@@ -742,6 +746,26 @@ fn tidy_takes_out_the_glossary_terms_english_no_longer_has() {
     let (result, _) = folder.run(&["tidy"]);
     assert!(result.unwrap_err().contains("glossary.txt:1: clip A piece"));
     assert_eq!(folder.everything(), before);
+}
+
+#[test]
+fn a_changed_shortcut_or_file_ending_is_refused() {
+    let folder = Temporary::new();
+    folder.put(
+        "en/menu.ftl",
+        "# Tooltip.\nmenu-keys = Press ⌘S for a .mp4 or .cube file\n",
+    );
+    for (keys, ending, other, kept) in [
+        ("⌘G", ".mp4", ".cube", "⌘S as it is"),
+        ("⌘", ".mp4", ".cube", "⌘S as it is"),
+        ("⌘S", ".avi", ".cube", "the file format mp4 as it is"),
+        ("⌘S", ".mp4", ".look", "the file format .cube as it is"),
+    ] {
+        let sheet = format!("menu-keys = اضغط {keys} لملف {ending} أو {other}\n");
+        let lines = folder.refused(&sheet);
+        assert!(lines[0].contains(kept), "{sheet}: {lines:?}");
+    }
+    folder.fill("menu-keys = اضغط ⌘S لملف .mp4 أو .cube\n");
 }
 
 #[test]

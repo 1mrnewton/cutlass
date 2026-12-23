@@ -1,0 +1,93 @@
+# The word this language uses for each editing term. What a term means is in
+# locales/en/glossary.txt.
+
+# The project
+
+project = Projekt
+media = Medien
+library = Bibliothek
+timeline = Timeline
+clip = Clip
+track = Spur
+main track = Hauptspur
+playhead = Abspielkopf
+preview = Vorschau
+canvas = Leinwand
+cover = Titelbild
+template = Vorlage
+compound clip = Compound-Clip
+export = exportieren
+import = importieren
+
+# Editing on the timeline
+
+split = teilen
+trim = trimmen
+crop = zuschneiden
+ripple delete = Löschen und Lücke schließen
+slip = Inhalt verschieben
+freeze frame = Standbild
+marker = Marker
+mark in = In-Punkt
+mark out = Out-Punkt
+snap = einrasten
+magnet = Magnet
+linkage = Verknüpfung
+group = gruppieren
+ungroup = Gruppierung aufheben
+undo = rückgängig machen
+redo = wiederholen
+
+# The picture
+
+keyframe = Keyframe
+transition = Übergang
+effect = Effekt
+filter = Filter
+adjustment = Anpassung
+overlay = Overlay
+opacity = Deckkraft
+blend mode = Mischmodus
+mask = Maske
+matte = Matte
+chroma key = Chroma-Key
+cutout = Freisteller
+stabilize = stabilisieren
+tracking = Tracking
+motion blur = Bewegungsunschärfe
+aspect ratio = Seitenverhältnis
+reframe = Bildausschnitt anpassen
+frame = Frame
+frame rate = Bildrate
+speed curve = Geschwindigkeitskurve
+reverse = rückwärts abspielen
+LUT = LUT
+stroke = Kontur
+letterbox = Letterbox
+still = Einzelbild
+
+# Words on the picture
+
+title = Titel
+caption = Untertitel
+sticker = Sticker
+text style = Textstil
+
+# Sound
+
+volume = Lautstärke
+fade = Blende
+mute = stummschalten
+solo = Solo
+beat = Beat
+voiceover = Voiceover
+loudness = Lautheit
+limiter = Limiter
+
+# Files and speed
+
+proxy = Proxy
+render = rendern
+bitrate = Bitrate
+codec = Codec
+resolution = Auflösung

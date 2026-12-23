@@ -857,8 +857,6 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_fling_step(
     ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_func_focus_after_select(
-    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_graph_curves(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_list_projects(
@@ -908,10 +906,6 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_tile_side(
-    ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines(
-    ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_tool_bar(
     ): Int
@@ -2454,8 +2448,6 @@ internal object UniffiLib {
     ): Double
     external fun uniffi_cutlass_ffi_bindings_fn_func_fling_step(`velocity`: Double,`elapsed`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_func_focus_after_select(`lanes`: RustBuffer.ByValue,`previous`: RustBuffer.ByValue,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_graph_curves(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_list_projects(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2506,10 +2498,6 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_tile_side(uniffi_out_err: UniffiRustCallStatus, 
     ): Int
-    external fun uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(`lanes`: RustBuffer.ByValue,`focus`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_func_timeline_rows(`lanes`: RustBuffer.ByValue,`focus`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_tool_bar(`bar`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_transition_categories(uniffi_out_err: UniffiRustCallStatus, 
@@ -2855,9 +2843,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_fling_step() and 0xFFFF) != 37021) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_focus_after_select() and 0xFFFF) != 38696) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_graph_curves() and 0xFFFF) != 9398) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2931,12 +2916,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_tile_side() and 0xFFFF) != 59523) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines() and 0xFFFF) != 48026) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows() and 0xFFFF) != 35858) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() and 0xFFFF) != 18374) {
@@ -20555,6 +20534,50 @@ public object FfiConverterTypeStickerSetCard: FfiConverterRustBuffer<StickerSetC
 
 
 /**
+ * An "+ Add" row, shown under the others while no lane holds its kind.
+ */
+data class StripAdd (
+    /**
+     * Its top before any scroll. It scrolls with the rows.
+     */
+    var `top`: kotlin.Double
+    , 
+    var `height`: kotlin.Double
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeStripAdd: FfiConverterRustBuffer<StripAdd> {
+    override fun read(buf: ByteBuffer): StripAdd {
+        return StripAdd(
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: StripAdd) = (
+            FfiConverterDouble.allocationSize(value.`top`) +
+            FfiConverterDouble.allocationSize(value.`height`)
+    )
+
+    override fun write(value: StripAdd, buf: ByteBuffer) {
+            FfiConverterDouble.write(value.`top`, buf)
+            FfiConverterDouble.write(value.`height`, buf)
+    }
+}
+
+
+
+/**
  * A row the strip draws: one lane, or every lane of a group on one line.
  * Heights are points, or dp, down from the top of main.
  */
@@ -20658,14 +20681,14 @@ data class StripRows (
     var `lines`: List<TimelineLine>
     , 
     /**
-     * Whether an "+ Add audio" row shows under the others.
+     * The "+ Add audio" row, when it shows.
      */
-    var `addAudio`: kotlin.Boolean
+    var `addAudio`: StripAdd?
     , 
     /**
-     * Whether an "+ Add text" row shows, under the one for audio.
+     * The "+ Add text" row, when it shows, under the one for audio.
      */
-    var `addText`: kotlin.Boolean
+    var `addText`: StripAdd?
     , 
     /**
      * The whole height, "+ Add" rows and the gap under the last included.
@@ -20694,8 +20717,8 @@ public object FfiConverterTypeStripRows: FfiConverterRustBuffer<StripRows> {
         return StripRows(
             FfiConverterSequenceTypeStripRow.read(buf),
             FfiConverterSequenceTypeTimelineLine.read(buf),
-            FfiConverterBoolean.read(buf),
-            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeStripAdd.read(buf),
+            FfiConverterOptionalTypeStripAdd.read(buf),
             FfiConverterDouble.read(buf),
             FfiConverterDouble.read(buf),
         )
@@ -20704,8 +20727,8 @@ public object FfiConverterTypeStripRows: FfiConverterRustBuffer<StripRows> {
     override fun allocationSize(value: StripRows) = (
             FfiConverterSequenceTypeStripRow.allocationSize(value.`rows`) +
             FfiConverterSequenceTypeTimelineLine.allocationSize(value.`lines`) +
-            FfiConverterBoolean.allocationSize(value.`addAudio`) +
-            FfiConverterBoolean.allocationSize(value.`addText`) +
+            FfiConverterOptionalTypeStripAdd.allocationSize(value.`addAudio`) +
+            FfiConverterOptionalTypeStripAdd.allocationSize(value.`addText`) +
             FfiConverterDouble.allocationSize(value.`height`) +
             FfiConverterDouble.allocationSize(value.`scroll`)
     )
@@ -20713,8 +20736,8 @@ public object FfiConverterTypeStripRows: FfiConverterRustBuffer<StripRows> {
     override fun write(value: StripRows, buf: ByteBuffer) {
             FfiConverterSequenceTypeStripRow.write(value.`rows`, buf)
             FfiConverterSequenceTypeTimelineLine.write(value.`lines`, buf)
-            FfiConverterBoolean.write(value.`addAudio`, buf)
-            FfiConverterBoolean.write(value.`addText`, buf)
+            FfiConverterOptionalTypeStripAdd.write(value.`addAudio`, buf)
+            FfiConverterOptionalTypeStripAdd.write(value.`addText`, buf)
             FfiConverterDouble.write(value.`height`, buf)
             FfiConverterDouble.write(value.`scroll`, buf)
     }
@@ -21760,80 +21783,6 @@ public object FfiConverterTypeTimelineLine: FfiConverterRustBuffer<TimelineLine>
             FfiConverterTypeRowGroup.write(value.`group`, buf)
             FfiConverterBoolean.write(value.`above`, buf)
             FfiConverterSequenceTypeLineSpan.write(value.`spans`, buf)
-    }
-}
-
-
-
-/**
- * A row the timeline draws: one lane, or every lane of a group on one
- * line.
- */
-data class TimelineRow (
-    /**
-     * The lanes it draws, by their index in the lane list, top first.
-     */
-    var `lanes`: List<kotlin.UInt>
-    , 
-    /**
-     * The group it stands for; nil for main and a row no group takes.
-     */
-    var `group`: RowGroup?
-    , 
-    /**
-     * More than one lane on one line: a clip on it moves in time only.
-     */
-    var `summary`: kotlin.Boolean
-    , 
-    /**
-     * On a summary row, its clips' ids in the order to draw them, bottom
-     * first; empty on a row of one lane, which draws its clips in place.
-     */
-    var `order`: List<kotlin.String>
-    , 
-    /**
-     * On a summary row, the clips drawn over another of the same start
-     * and end: each shows the edge of a card behind it.
-     */
-    var `stacked`: List<kotlin.String>
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeTimelineRow: FfiConverterRustBuffer<TimelineRow> {
-    override fun read(buf: ByteBuffer): TimelineRow {
-        return TimelineRow(
-            FfiConverterSequenceUInt.read(buf),
-            FfiConverterOptionalTypeRowGroup.read(buf),
-            FfiConverterBoolean.read(buf),
-            FfiConverterSequenceString.read(buf),
-            FfiConverterSequenceString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: TimelineRow) = (
-            FfiConverterSequenceUInt.allocationSize(value.`lanes`) +
-            FfiConverterOptionalTypeRowGroup.allocationSize(value.`group`) +
-            FfiConverterBoolean.allocationSize(value.`summary`) +
-            FfiConverterSequenceString.allocationSize(value.`order`) +
-            FfiConverterSequenceString.allocationSize(value.`stacked`)
-    )
-
-    override fun write(value: TimelineRow, buf: ByteBuffer) {
-            FfiConverterSequenceUInt.write(value.`lanes`, buf)
-            FfiConverterOptionalTypeRowGroup.write(value.`group`, buf)
-            FfiConverterBoolean.write(value.`summary`, buf)
-            FfiConverterSequenceString.write(value.`order`, buf)
-            FfiConverterSequenceString.write(value.`stacked`, buf)
     }
 }
 
@@ -25713,6 +25662,38 @@ public object FfiConverterOptionalTypeStage: FfiConverterRustBuffer<Stage?> {
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeStripAdd: FfiConverterRustBuffer<StripAdd?> {
+    override fun read(buf: ByteBuffer): StripAdd? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeStripAdd.read(buf)
+    }
+
+    override fun allocationSize(value: StripAdd?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeStripAdd.allocationSize(value)
+        }
+    }
+
+    override fun write(value: StripAdd?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeStripAdd.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeTemplateResult: FfiConverterRustBuffer<TemplateResult?> {
     override fun read(buf: ByteBuffer): TemplateResult? {
         if (buf.get().toInt() == 0) {
@@ -27857,34 +27838,6 @@ public object FfiConverterSequenceTypeTimelineLine: FfiConverterRustBuffer<List<
 /**
  * @suppress
  */
-public object FfiConverterSequenceTypeTimelineRow: FfiConverterRustBuffer<List<TimelineRow>> {
-    override fun read(buf: ByteBuffer): List<TimelineRow> {
-        val len = buf.getInt()
-        return List<TimelineRow>(len) {
-            FfiConverterTypeTimelineRow.read(buf)
-        }
-    }
-
-    override fun allocationSize(value: List<TimelineRow>): ULong {
-        val sizeForLength = 4UL
-        val sizeForItems = value.map { FfiConverterTypeTimelineRow.allocationSize(it) }.sum()
-        return sizeForLength + sizeForItems
-    }
-
-    override fun write(value: List<TimelineRow>, buf: ByteBuffer) {
-        buf.putInt(value.size)
-        value.iterator().forEach {
-            FfiConverterTypeTimelineRow.write(it, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
 public object FfiConverterSequenceTypeToolItem: FfiConverterRustBuffer<List<ToolItem>> {
     override fun read(buf: ByteBuffer): List<ToolItem> {
         val len = buf.getInt()
@@ -28380,24 +28333,6 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
-         * The focus once `clip_id` is selected, after `previous`: nil with no
-         * clip, kept for a main clip, and the clip's own group otherwise. A clip
-         * no lane holds counts as none.
-         */ fun `focusAfterSelect`(`lanes`: List<Lane>, `previous`: RowGroup?, `clipId`: kotlin.String?): RowGroup? {
-            return FfiConverterOptionalTypeRowGroup.lift(
-    uniffiRustCall() { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_focus_after_select(
-    
-        
-        FfiConverterSequenceTypeLane.lower(`lanes`),
-        FfiConverterOptionalTypeRowGroup.lower(`previous`),
-        FfiConverterOptionalString.lower(`clipId`),_status)
-}
-    )
-    }
-    
-
-        /**
          * The Graphs panel's curves, in its order after None.
          */ fun `graphCurves`(): List<GraphCurve> {
             return FfiConverterSequenceTypeGraphCurve.lift(
@@ -28763,40 +28698,6 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_tile_side(
     
         _status)
-}
-    )
-    }
-    
-
-        /**
-         * The kinds drawn as lines by main for `lanes` with `focus` in focus:
-         * every kind with a lane but the one in focus, none without a focus. The
-         * lines above main come first, top first, then audio's below it.
-         */ fun `timelineLines`(`lanes`: List<Lane>, `focus`: RowGroup?): List<TimelineLine> {
-            return FfiConverterSequenceTypeTimelineLine.lift(
-    uniffiRustCall() { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(
-    
-        
-        FfiConverterSequenceTypeLane.lower(`lanes`),
-        FfiConverterOptionalTypeRowGroup.lower(`focus`),_status)
-}
-    )
-    }
-    
-
-        /**
-         * The rows to draw for `lanes`, top first, with `focus` in focus: main
-         * and one row per group with none, main and the group's own rows with
-         * one. A focus no lane holds draws as none.
-         */ fun `timelineRows`(`lanes`: List<Lane>, `focus`: RowGroup?): List<TimelineRow> {
-            return FfiConverterSequenceTypeTimelineRow.lift(
-    uniffiRustCall() { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_timeline_rows(
-    
-        
-        FfiConverterSequenceTypeLane.lower(`lanes`),
-        FfiConverterOptionalTypeRowGroup.lower(`focus`),_status)
 }
     )
     }

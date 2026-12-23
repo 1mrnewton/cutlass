@@ -9,6 +9,7 @@ import android.util.Log
 import android.view.Choreographer
 import android.view.Surface
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -29,13 +30,11 @@ import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.AnimationPreset
 import uniffi.cutlass_ffi_bindings.Background
 import uniffi.cutlass_ffi_bindings.DragSnap
+import uniffi.cutlass_ffi_bindings.DropSpot
 import uniffi.cutlass_ffi_bindings.AdjustSlider
 import uniffi.cutlass_ffi_bindings.CanvasRatio
 import uniffi.cutlass_ffi_bindings.Clip
 import uniffi.cutlass_ffi_bindings.RowGroup
-import uniffi.cutlass_ffi_bindings.focusAfterSelect
-import uniffi.cutlass_ffi_bindings.timelineLines
-import uniffi.cutlass_ffi_bindings.timelineRows
 import uniffi.cutlass_ffi_bindings.ClipMask
 import uniffi.cutlass_ffi_bindings.ClipAnimations
 import uniffi.cutlass_ffi_bindings.ClipFilter
@@ -57,6 +56,9 @@ import uniffi.cutlass_ffi_bindings.Snapshot
 import uniffi.cutlass_ffi_bindings.SpeechProgress
 import uniffi.cutlass_ffi_bindings.SpeechStage
 import uniffi.cutlass_ffi_bindings.Stage
+import uniffi.cutlass_ffi_bindings.StripAdd
+import uniffi.cutlass_ffi_bindings.StripRows
+import uniffi.cutlass_ffi_bindings.StripTouch
 import uniffi.cutlass_ffi_bindings.TextInfo
 import uniffi.cutlass_ffi_bindings.TextPattern
 import uniffi.cutlass_ffi_bindings.TextStyle
@@ -105,16 +107,22 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /**
      * The group of rows the timeline shows: null shows main and one row for each kind; a group
-     * shows main and that kind's own rows. It follows the selection ([focusAfterSelect]).
+     * shows main and that kind's own rows. It follows the selection ([StripTouch.focusAfter]).
      */
     var rowFocus: RowGroup?
         get() = focusValue
         set(value) {
             if (value != focusValue) {
                 focusValue = value
-                regroup()
+                lay(strip.setFocus(value))
             }
         }
+
+    /**
+     * The strip's rules, kept in Rust: its rows, how far they scroll and what a held clip is over.
+     * It answers at once, on the main thread.
+     */
+    val strip = StripTouch()
 
     /** The rows the timeline draws, top first, as Rust groups [lanes]. */
     var rows by mutableStateOf(emptyList<ShownRow>())
@@ -122,6 +130,20 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** The kinds not open while one is, each a thin line by main. */
     var lines by mutableStateOf(emptyList<TimelineLine>())
+        private set
+
+    /** The "+ Add audio" and "+ Add text" rows, while they show. */
+    var addAudioRow by mutableStateOf<StripAdd?>(null)
+        private set
+    var addTextRow by mutableStateOf<StripAdd?>(null)
+        private set
+
+    /** The rows' whole height in dp, "+ Add" rows included. */
+    var allRowsHeight by mutableFloatStateOf(0f)
+        private set
+
+    /** How far the rows after main are scrolled up, in dp: 0 or less. */
+    var scrollY by mutableFloatStateOf(0f)
         private set
 
     /** While a clip is held to move, the rows stay as they are; the focus catches up on release. */
@@ -803,17 +825,17 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * its own when its kind may sit there. It may snap within `snapUs` and packs in on a magnetic row.
      * `landed` runs as the rows are read back, refused or not.
      */
-    fun moveClip(clip: String, row: Int, between: Boolean, startUs: Long, snapUs: Long, landed: () -> Unit = {}) {
+    fun moveClip(clip: String, to: DropSpot, startUs: Long, snapUs: Long, landed: () -> Unit = {}) {
         val at = playheadUs
         edit(read = landed) {
-            it.moveClip(clip, row.coerceAtLeast(0).toUInt(), between, startUs.coerceAtLeast(0), snapUs, at)
+            it.moveClip(clip, to.row, to.between, startUs.coerceAtLeast(0), snapUs, at)
         }
     }
 
     /** Where `clip` would land if let go there, as [moveClip] reads it: null when it would miss the rows or Rust refused. */
-    fun moveLanding(clip: String, row: Int, between: Boolean, startUs: Long, snapUs: Long, then: (MoveLanding?) -> Unit) {
+    fun moveLanding(clip: String, to: DropSpot, startUs: Long, snapUs: Long, then: (MoveLanding?) -> Unit) {
         val at = playheadUs
-        ask({ it.moveLanding(clip, row.coerceAtLeast(0).toUInt(), between, startUs.coerceAtLeast(0), snapUs, at) }) {
+        ask({ it.moveLanding(clip, to.row, to.between, startUs.coerceAtLeast(0), snapUs, at) }) {
             then(it.getOrNull())
         }
     }
@@ -1536,84 +1558,39 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** The focus the selection leaves, as Rust decides it. */
     private fun followSelection() {
         if (holdingRows) return
-        val next = focusAfterSelect(lanes, rowFocus, selectedClip)
+        val next = strip.focusAfter(selectedClip)
         if (next != rowFocus) rowFocus = next
     }
 
-    /** Group [lanes] into the rows to draw for the focus. */
-    private fun regroup() {
-        val lanes = lanes
-        val grouped = timelineRows(lanes, rowFocus).mapNotNull { row ->
-            val indices = row.lanes.map { it.toInt() }.filter { it in lanes.indices }
-            val first = indices.firstOrNull() ?: return@mapNotNull null
-            val lane = if (row.summary) {
-                val members = indices.map { lanes[it] }
-                lanes[first].copy(
-                    main = false,
-                    group = row.group,
-                    locked = members.all { it.locked },
-                    muted = members.all { it.muted },
-                    off = members.all { it.off },
-                    // Rust's order, bottom first, so a later clip draws over.
-                    clips = members.flatMap { it.clips }.associateBy { it.id }.let { byId ->
-                        row.order.mapNotNull { byId[it] }
-                    },
-                )
-            } else {
-                lanes[first]
-            }
-            ShownRow(lane, indices, row.group, row.summary, row.stacked.toSet())
+    /** Show the rows as Rust laid them out for [lanes] and the focus. */
+    private fun lay(laid: StripRows) {
+        val shown = laid.rows.mapNotNull { row ->
+            val indices = row.lanes.map { it.toInt() }
+            val lane = row.merged ?: indices.firstOrNull()?.let { lanes.getOrNull(it) } ?: return@mapNotNull null
+            ShownRow(
+                lane, indices, row.group, row.summary, row.stacked.toSet(),
+                top = row.top.toFloat(), height = row.height.toFloat(),
+            )
         }
-        if (grouped != rows) rows = grouped
-        val lined = timelineLines(lanes, rowFocus)
-        if (lined != lines) lines = lined
+        if (shown != rows) rows = shown
+        if (laid.lines != lines) lines = laid.lines
+        addAudioRow = laid.addAudio
+        addTextRow = laid.addText
+        allRowsHeight = laid.height.toFloat()
+        scrollY = laid.scroll.toFloat()
     }
 
     /**
-     * The lane a clip dropped on drawn row [shown] goes to: that row's own lane, the clip's own
-     * lane when it was taken from a row of several, or one past the last lane below the rows.
+     * Tell Rust the strip's width and the height its rows show in, in dp, at the zoom now; the
+     * scroll is kept in the limits they set.
      */
-    fun laneRow(shown: Int, start: Int, clip: String): Int {
-        val found = lanes.indexOfFirst { lane -> lane.clips.any { it.id == clip } }
-        val own = if (found < 0) lanes.size else found
-        if (start in rows.indices && rows[start].summary) return own
-        val lane = rows.getOrNull(shown)?.lanes?.firstOrNull() ?: return lanes.size
-        // Main is pinned: a clip let go over it stays on its own row.
-        if (lanes.getOrNull(lane)?.main == true && lanes.getOrNull(own)?.main != true) return own
-        return lane
+    fun measureStrip(width: Float, shown: Float) {
+        scrollY = strip.setView(width.toDouble(), shown.toDouble(), pixelSize).toFloat()
     }
 
-    /**
-     * What Rust is told for a clip dropped on drawn row [row], or, with [between], the gap above it: a lane as
-     * [laneRow] reads it, or a gap between lanes (the lanes above it).
-     *
-     * Rows are drawn main first and then by kind, while lanes keep the desktop's order, so a gap is read by the
-     * held clip's kind: under a row of its kind it is after that row's last lane, else above a row of its kind it
-     * is before that row's first lane. A gap by no row of its kind is a drop on the row above it. A clip taken
-     * from a row of several moves in time only.
-     */
-    fun laneSpot(row: Int, between: Boolean, start: Int, clip: String): Pair<Int, Boolean> {
-        if (!between) return laneRow(row, start, clip) to false
-        if (start in rows.indices && rows[start].summary) return laneRow(start, start, clip) to false
-        val own = lanes.indexOfFirst { lane -> lane.clips.any { it.id == clip } }
-        if (own < 0) return laneRow(row, start, clip) to false
-        val kind = lanes[own].group
-        fun ofKind(drawn: Int) = drawn in rows.indices && !rows[drawn].lane.main && rows[drawn].group == kind
-        if (ofKind(row - 1)) rows[row - 1].lanes.maxOrNull()?.let { return it + 1 to true }
-        if (ofKind(row)) rows[row].lanes.minOrNull()?.let { return it to true }
-        return laneRow((row - 1).coerceAtLeast(0), start, clip) to false
-    }
-
-    /**
-     * The drawn gap, as [laneSpot] reads gaps, where a new lane at [lane] (the lanes above it) for a clip of [kind]
-     * shows: under the drawn row of that kind whose last lane is just above it, else above the drawn row that holds
-     * it, else under the rows.
-     */
-    fun drawnGap(lane: Int, kind: RowGroup?): Int {
-        val above = rows.indexOfFirst { !it.lane.main && it.group == kind && it.lanes.maxOrNull() == lane - 1 }
-        if (above >= 0) return above + 1
-        val holds = rows.indexOfFirst { lane in it.lanes }
-        return if (holds >= 0) holds else rows.size
+    /** Scroll the rows after main to [y] dp, as far as they go. */
+    fun scrollRows(y: Float) {
+        scrollY = strip.scrollTo(y.toDouble()).toFloat()
     }
 
     /**
@@ -1632,7 +1609,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         snapshot.onSuccess { read ->
             if (lanes != read.lanes) {
                 lanes = read.lanes
-                regroup()
+                lay(strip.setLanes(lanes, rowFocus))
             }
             durationUs = read.durationUs
             if (ratios != read.ratios) ratios = read.ratios
@@ -2138,6 +2115,9 @@ data class ShownRow(
     /** Several lanes on one line: a clip on it moves in time only. */
     val summary: Boolean,
     /** Clips drawn over another of the same start and end, which show the edge of a card behind them. */
-    val stacked: Set<String> = emptySet(),
+    val stacked: Set<String>,
+    /** Its top before any scroll, in dp down from the top of main. */
+    val top: Float,
+    val height: Float,
 )
 

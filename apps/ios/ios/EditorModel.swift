@@ -207,6 +207,8 @@ final class EditorModel {
     /// so nothing more is sent until it gives it back.
     private var rust: RustQueue? { exporting ? nil : opened }
     private var opened: RustQueue?
+    /// The template's folder, until `openTemplate` opens it.
+    @ObservationIgnored private var template: String?
     /// Whether an edit made now reaches the project: not once it is closed
     /// or while an export has it.
     var takesEdits: Bool { rust != nil }
@@ -297,10 +299,25 @@ final class EditorModel {
     /// Open the project folder at `project`. Rust reads it off the main
     /// thread; the screen shows a spinner until it is open.
     /// With `asTemplate`, `project` is a template's folder, opened only to
-    /// play it: Rust writes nothing there and refuses a save.
+    /// play it: Rust writes nothing there and refuses a save. That waits
+    /// for `openTemplate`: SwiftUI makes a page, and this model with it,
+    /// several times for one showing, and each would read the project.
     init(project: String, asTemplate: Bool = false) {
+        if asTemplate { template = project } else { open(project, asTemplate: false) }
+    }
+
+    /// Open the template this model was made for, the first time its page
+    /// is on screen.
+    func openTemplate() {
+        guard let project = template else { return }
+        template = nil
+        open(project, asTemplate: true)
+    }
+
+    private func open(_ project: String, asTemplate: Bool) {
         let root = Places.root
         let bundle = Places.bundle
+        if asTemplate { Built.template() }
         Task.detached(priority: .userInitiated) { [weak self] in
             let opened = Result {
                 let editor = asTemplate

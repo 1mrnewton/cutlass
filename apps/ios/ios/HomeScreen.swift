@@ -131,6 +131,9 @@ struct HomeScreen: View {
             // reach into the navigation.
             if let previewing { preview(previewing) }
         }
+        #if DEBUG
+        .onAppear { if TemplateBench.on { tab = .templates } }
+        #endif
         // On the whole screen: a hidden tab hears of neither, and Tools has the
         // glow too.
         .onChange(of: closed) { reload() }

@@ -83,6 +83,7 @@ struct TemplatePage: View {
                 }
             }
         }
+        .onAppear(perform: model.openTemplate)
         .task { cover = await ProjectPictures.picture(of: template.path) }
         .onChange(of: ready) { _, ready in if ready { play() } }
         .onChange(of: model.isPlaying) { _, playing in

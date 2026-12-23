@@ -1,13 +1,15 @@
 import SwiftUI
 
-/// How often the editor's big views were built, counted in Debug builds for
-/// `StepBench`. In Release each call is empty.
+/// How often the editor's big views were built, and templates opened to be
+/// played, counted in Debug builds for `StepBench` and `TemplateBench`. In
+/// Release each call is empty.
 @MainActor
 enum Built {
     #if DEBUG
     static var screens = 0
     static var strips = 0
     static var speechReads = 0
+    static var templates = 0
     #endif
 
     /// `EditorScreen.body` ran.
@@ -28,6 +30,13 @@ enum Built {
     @inline(__always) static func speechRead() {
         #if DEBUG
         speechReads += 1
+        #endif
+    }
+
+    /// A template's project began to open for its page.
+    @inline(__always) static func template() {
+        #if DEBUG
+        templates += 1
         #endif
     }
 }

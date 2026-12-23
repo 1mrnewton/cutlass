@@ -589,6 +589,7 @@ struct TimelineStrip: View {
                 .updating($gripTouch) { _, touch, _ in touch = trim }
                 .onChanged { drag in
                     let mine = take(trim) {
+                        putBackSquares()
                         model.pause()
                         model.hold(clip.id, grab)
                     }
@@ -650,7 +651,14 @@ struct TimelineStrip: View {
     /// `touch` moved: take hold with `begin` when no other has, and say
     /// whether the clip is its own. One that lost its clip does not take hold
     /// again.
+    ///
+    /// A finger resting on a grip, or on a clip to slip, has held the whole
+    /// clip by the time it moves. Moving is then the grip's, or the slip's.
     private func take(_ touch: ClipTouch, _ begin: () -> Void) -> Bool {
+        if let holding = taken?.touch, holding.moves, !touch.moves {
+            takenAway()
+            taken = nil
+        }
         if taken == nil {
             taken = (touch, true)
             begin()
@@ -689,13 +697,22 @@ struct TimelineStrip: View {
 
     // MARK: Reorder main
 
+    /// The held main clip goes back to its place in the row.
+    private func putBackSquares() {
+        rowScroll?.cancel()
+        rowScroll = nil
+        reordering = nil
+        rowShift = 0
+    }
+
     /// Hold a main clip: the row folds into squares, the held one follows the
     /// finger, and the others make room where it would land.
     private func reorder(_ clip: Clip) -> some Gesture {
         LongPressGesture(minimumDuration: 0.3)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("strip")))
             .onChanged { value in
-                guard case .second(true, let drag) = value else { return }
+                // A finger on a grip of the clip trims it (see `take`).
+                guard taken == nil, case .second(true, let drag) = value else { return }
                 if reordering == nil {
                     // The hold ends before the finger moves, so there is no
                     // drag location yet: the squares gather on the middle of
@@ -929,6 +946,11 @@ struct TimelineStrip: View {
 private enum ClipTouch: Equatable {
     case hold(String, StripGrab)
     case slip(String)
+
+    /// Whether it holds a whole clip, to move it.
+    var moves: Bool {
+        if case .hold(_, .move) = self { true } else { false }
+    }
 }
 
 /// One clip: a filmstrip for a picture, else its colour by kind and its

@@ -20,6 +20,7 @@ use cutlass_model::{Draft, FrameRate, MaterialRef, SegmentId, TimeRange, templat
 use cutlass_playback::FrameCache;
 use cutlass_session::Session;
 
+use super::render_space::touch;
 use super::{Shell, ShellError, export_failure, locate};
 
 /// The draft's id and revision a copy was made from, and the copy.
@@ -51,6 +52,12 @@ impl Precompiled {
 /// The file of a pre-processed clip whose inside has `key`, in `folder`.
 fn file_for(folder: &std::path::Path, key: u64) -> PathBuf {
     folder.join(format!("compound-{key:016x}.webp"))
+}
+
+/// The key in the name [`file_for`] gives a file.
+pub(super) fn read_file_name(name: &str) -> Option<u64> {
+    let key = name.strip_prefix("compound-")?.strip_suffix(".webp")?;
+    u64::from_str_radix(key, 16).ok()
 }
 
 impl Shell {
@@ -114,6 +121,7 @@ impl Shell {
         let folder = self.renders_folder();
         let path = file_for(&folder, key);
         if path.is_file() {
+            touch(&path);
             self.precompiled.forget();
             self.set_notice("Pre-processed".to_owned());
             return Ok(());
@@ -170,6 +178,7 @@ impl Shell {
             Box::new(move |shell: &mut Shell| {
                 written.map_err(export_failure)?;
                 shell.precompiled.forget();
+                shell.prune_renders();
                 shell.set_notice("Pre-processed".to_owned());
                 Ok(())
             })
@@ -225,7 +234,7 @@ impl Shell {
 }
 
 /// The key a pre-processed file of `inside` is named by.
-fn key_of(inside: &Draft) -> u64 {
+pub(super) fn key_of(inside: &Draft) -> u64 {
     cutlass_export::render_key(inside)
 }
 

@@ -87,6 +87,7 @@ mod reframe;
 mod relight;
 mod removal;
 mod render;
+mod render_space;
 mod retouch;
 mod scene;
 mod select;

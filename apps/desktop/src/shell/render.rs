@@ -4,8 +4,8 @@
 //! Preview renders at a small size, Full at the canvas's own. A render
 //! stands for the project as it was drawn: an edit leaves it behind, and
 //! an undo back to the same project finds it again, as do later runs while
-//! the file stays in the cache. The sound still comes from the timeline,
-//! and export never reads a render.
+//! the file stays in the cache, which is held to a size. The sound still
+//! comes from the timeline, and export never reads a render.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use cutlass_model::{Micros, TimeRange};
 use cutlass_playback::FrameCache;
 use cutlass_session::Session;
 
+use super::render_space::{RENDER_BYTES, touch};
 use super::{ExportSpan, Shell, ShellError, export_failure};
 
 /// One render the preview can play.
@@ -25,9 +26,21 @@ pub(crate) struct Rendered {
     pub(crate) session: Session,
 }
 
+impl Rendered {
+    /// Its file is still in the cache.
+    fn is_there(&self) -> bool {
+        let movies = &self.session.draft().materials.videos;
+        movies
+            .first()
+            .is_some_and(|movie| Path::new(&movie.path).is_file())
+    }
+}
+
 /// The renders and what playing them needs.
 pub(crate) struct Renders {
     folder: PathBuf,
+    /// The most the folder keeps, in bytes.
+    budget: u64,
     list: Vec<Rendered>,
     /// Pictures of the renders, apart from the timeline's.
     pub(crate) cache: RefCell<FrameCache>,
@@ -39,6 +52,9 @@ impl Renders {
     pub(crate) fn new(folder: PathBuf) -> Self {
         Self {
             folder,
+            // A test that sets no folder of its own must not empty the
+            // person's.
+            budget: if cfg!(test) { u64::MAX } else { RENDER_BYTES },
             list: Vec::new(),
             cache: RefCell::new(FrameCache::new()),
             memo: RefCell::new(None),
@@ -52,6 +68,15 @@ impl Renders {
         self.memo.borrow_mut().take();
     }
 
+    pub(super) fn budget(&self) -> u64 {
+        self.budget
+    }
+
+    /// Forget the renders whose files are gone.
+    pub(super) fn forget_gone(&mut self) {
+        self.list.retain(Rendered::is_there);
+    }
+
     /// The render of the draft keyed `key` the preview plays at `time`.
     pub(crate) fn at(&self, key: u64, time: Micros) -> Option<&Rendered> {
         self.list
@@ -61,15 +86,7 @@ impl Renders {
                 let start = render.range.start.0;
                 (start..start + render.range.duration.0).contains(&time.0)
             })
-            .filter(|render| {
-                render
-                    .session
-                    .draft()
-                    .materials
-                    .videos
-                    .first()
-                    .is_some_and(|movie| Path::new(&movie.path).is_file())
-            })
+            .filter(|render| render.is_there())
             .max_by_key(|render| render.side)
     }
 
@@ -83,7 +100,10 @@ impl Renders {
             .filter_map(|entry| {
                 let name = entry.file_name().into_string().ok()?;
                 let (found, range, side) = cutlass_export::read_render_name(&name)?;
-                (found == key).then(|| rendered(draft, &entry.path(), key, range, side))
+                (found == key).then(|| {
+                    touch(&entry.path());
+                    rendered(draft, &entry.path(), key, range, side)
+                })
             })
             .collect()
     }
@@ -106,7 +126,7 @@ fn rendered(
 
 impl Shell {
     /// The key of the project as the window shows it now.
-    fn render_key_now(&self) -> Option<u64> {
+    pub(super) fn render_key_now(&self) -> Option<u64> {
         let session = self.session.as_ref()?;
         let draft = session.draft();
         let id = draft.id.to_string();
@@ -167,6 +187,7 @@ impl Shell {
         };
         let found = self.renders.found(key, draft);
         self.renders.list = found;
+        self.prune_renders();
     }
 
     /// Render the selected clips' stretch: at a small size for `full`
@@ -183,6 +204,7 @@ impl Shell {
             .folder
             .join(cutlass_export::render_name(key, &range, side));
         if path.is_file() {
+            touch(&path);
             self.keep_render(rendered(&draft, &path, key, range, side));
             self.set_notice("Rendered".to_owned());
             return Ok(());
@@ -231,6 +253,7 @@ impl Shell {
             Box::new(move |shell: &mut Shell| {
                 written.map_err(export_failure)?;
                 shell.keep_render(rendered(&draft, &path, key, range, side));
+                shell.prune_renders();
                 shell.set_notice("Rendered".to_owned());
                 Ok(())
             })
@@ -255,6 +278,11 @@ impl Shell {
     pub(crate) fn set_renders_folder(&mut self, folder: PathBuf) {
         self.renders = Renders::new(folder);
         self.precompiled.forget();
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_renders_budget(&mut self, bytes: u64) {
+        self.renders.budget = bytes;
     }
 }
 

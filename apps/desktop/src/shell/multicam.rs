@@ -155,7 +155,10 @@ pub(super) fn multicam_words(error: &MulticamError) -> &'static str {
             "each clip must play forwards at normal speed to stay in step"
         }
         MulticamError::SoundApart { .. } => {
-            "a clip's extracted sound was cut on its own; recover its audio first, or pick the sound too"
+            "a clip's extracted sound was cut or changed on its own; recover its audio first, or pick the sound too"
+        }
+        MulticamError::SoundFaded { .. } => {
+            "a clip's extracted sound has a fade its picture does not; take that fade off first"
         }
         MulticamError::NoPicture => "one of the clips must be a video",
         MulticamError::NoAngle { .. } => "that angle is no longer in the clip",

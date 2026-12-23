@@ -815,3 +815,7 @@ fn a_transition_stops_a_rolled_cut_where_it_still_fits() {
 }
 
 mod real_edit;
+        multicam_words(&M::SoundFaded {
+            clip: "a".into(),
+            sound: "b".into(),
+        }),

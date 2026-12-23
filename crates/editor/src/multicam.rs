@@ -7,7 +7,9 @@
 
 use std::collections::HashSet;
 
-use cutlass_model::{Draft, MaterialRef, Micros, Segment, SegmentId, TimeRange, Track, TrackType};
+use cutlass_model::{
+    Draft, LinkPair, MaterialRef, Micros, Segment, SegmentId, TimeRange, Track, TrackType,
+};
 use cutlass_session::{AngleClip, NewAngle};
 
 use crate::gesture::constant_speed;
@@ -29,6 +31,9 @@ pub struct AngleTake {
     pub path: String,
     /// The part of its media it plays.
     pub range: TimeRange,
+    /// Its sound is turned all the way down or muted on the timeline, or was
+    /// taken off, so it is not the one to hear.
+    pub silent: bool,
 }
 
 /// The clips a new multi-camera clip is made of.
@@ -137,9 +142,46 @@ fn take_of(draft: &Draft, row: usize, track: &Track, segment: &Segment) -> Optio
     })
 }
 
-/// The picked sounds that were extracted from a picked picture and still
-/// play the same part of it: they go back into it.
-fn own_sounds(draft: &Draft, selection: &[SegmentId]) -> HashSet<SegmentId> {
+/// Whether nothing is heard of `segment` where it is: itself, or the clip
+/// its sound was extracted to when that goes back into it.
+fn is_silent(draft: &Draft, track: &Track, segment: &Segment) -> bool {
+    let down = |track: &Track, segment: &Segment| {
+        track.attribute.is_muted()
+            || !segment.visible
+            || (segment.volume <= 0.0 && !crate::isolate::keys_volume(segment))
+    };
+    let taken_off = matches!(
+        draft.materials.get(segment.material_id.as_str()),
+        Some(MaterialRef::Video(video)) if video.has_sound_separated
+    );
+    if !taken_off {
+        return down(track, segment);
+    }
+    let own: HashSet<&SegmentId> = links(draft)
+        .filter(|pair| pair.owner == segment.id && takes_back(draft, pair))
+        .map(|pair| &pair.dependent)
+        .collect();
+    !draft.tracks.iter().any(|track| {
+        let mut sounds = track
+            .segments
+            .iter()
+            .filter(|other| own.contains(&other.id));
+        sounds.any(|sound| !down(track, sound))
+    })
+}
+
+fn links(draft: &Draft) -> impl Iterator<Item = &LinkPair> {
+    draft
+        .relationships
+        .iter()
+        .filter(|relationship| relationship.kind == "linkage")
+        .flat_map(|relationship| &relationship.id_to_id)
+}
+
+/// Whether `pair` is a picture and the sound extracted from it, which still
+/// plays the same part of it the same way, so it can go back in.
+fn takes_back(draft: &Draft, pair: &LinkPair) -> bool {
+        silent: is_silent(draft, track, segment),
     let find = |id: &SegmentId| {
         draft
             .tracks
@@ -147,27 +189,27 @@ fn own_sounds(draft: &Draft, selection: &[SegmentId]) -> HashSet<SegmentId> {
             .flat_map(|track| &track.segments)
             .find(|segment| &segment.id == id)
     };
-    draft
-        .relationships
-        .iter()
-        .filter(|relationship| relationship.kind == "linkage")
-        .flat_map(|relationship| &relationship.id_to_id)
+    let (Some(picture), Some(sound)) = (find(&pair.owner), find(&pair.dependent)) else {
+        return false;
+    };
+    let Some(MaterialRef::Audio(audio)) = draft.materials.get(sound.material_id.as_str()) else {
+        return false;
+    };
+    audio.kind == "video_original_sound"
+        && draft
+            .materials
+            .same_video(audio.video_id.as_str(), picture.material_id.as_str())
+        && picture.target == sound.target
+        && picture.source_range == sound.source_range
+        && picture.reverse == sound.reverse
+}
+
+/// The picked sounds that were extracted from a picked picture and still
+/// play the same part of it: they go back into it.
+fn own_sounds(draft: &Draft, selection: &[SegmentId]) -> HashSet<SegmentId> {
+    links(draft)
         .filter(|pair| selection.contains(&pair.owner) && selection.contains(&pair.dependent))
-        .filter(|pair| {
-            let (Some(picture), Some(sound)) = (find(&pair.owner), find(&pair.dependent)) else {
-                return false;
-            };
-            let Some(MaterialRef::Audio(audio)) = draft.materials.get(sound.material_id.as_str())
-            else {
-                return false;
-            };
-            audio.kind == "video_original_sound"
-                && draft
-                    .materials
-                    .same_video(audio.video_id.as_str(), picture.material_id.as_str())
-                && picture.target == sound.target
-                && picture.source_range == sound.source_range
-        })
+        .filter(|pair| takes_back(draft, pair))
         .map(|pair| pair.dependent.clone())
         .collect()
 }
@@ -257,9 +299,10 @@ fn trust(sync: &str) -> u8 {
 /// Each clip is an angle of its own, but for a camera that was stopped and
 /// started: clips on one row that follow one another.
 ///
-/// The sound is a recorder's when there is one, else a camera's: one that
-/// plays through at least half of what the longest does, surely placed,
-/// not recorded too loud, and the loudest of those.
+/// The sound is a recorder's when there is one, else a camera's, of those
+/// that are heard on the timeline: one that plays through at least half of
+/// what the longest does, surely placed, not recorded too loud, and the
+/// loudest of those.
 #[must_use]
 pub fn multicam_angles(plan: &MulticamPlan, placed: &[PlacedTake]) -> Option<PlannedAngles> {
     let takes = &plan.takes;
@@ -324,7 +367,7 @@ pub fn multicam_angles(plan: &MulticamPlan, placed: &[PlacedTake]) -> Option<Pla
         .map(|group| {
             group
                 .iter()
-                .filter(|&&one| placed[one].loudness.is_some())
+                .filter(|&&one| loudness(one).is_some())
                 .map(|&one| takes[one].range.duration.0)
                 .sum()
         })
@@ -332,19 +375,21 @@ pub fn multicam_angles(plan: &MulticamPlan, placed: &[PlacedTake]) -> Option<Pla
     let longest = sounding.iter().copied().max().unwrap_or_default();
     let mut best = None;
     for (index, group) in members.iter().enumerate() {
-        let Some(loudness) = group
+        let Some(loud) = group
             .iter()
-            .filter_map(|&one| placed[one].loudness)
+            .filter_map(|&one| loudness(one))
             .max_by(f32::total_cmp)
         else {
             continue;
         };
+    // One that is silent on the timeline is not chosen for its file's sound.
+    let loudness = |one: usize| placed[one].loudness.filter(|_| !takes[one].silent);
         let rank = (
             sounding[index] >= longest / 2,
             !takes[group[0]].picture,
             group.iter().all(|&one| placed[one].sure),
             !group.iter().any(|&one| placed[one].clips),
-            loudness,
+            loud,
         );
         if best.as_ref().is_none_or(|(_, than)| rank > *than) {
             best = Some((index, rank));
@@ -582,3 +627,47 @@ mod tests {
         assert_eq!(made.sound.as_deref(), Some("angle-1"));
     }
 }
+
+    #[test]
+    fn a_camera_that_is_silent_on_the_timeline_is_not_the_one_heard() {
+        let sound = |draft: &Draft| {
+            let plan = multicam_plan(draft, &ids(&["a1", "c1"])).unwrap();
+            let loud = |loudness| PlacedTake {
+                loudness: Some(loudness),
+                ..at(0)
+            };
+            multicam_angles(&plan, &[loud(-10.0), loud(-30.0)])
+                .unwrap()
+                .sound
+        };
+        let draft = draft();
+        assert_eq!(sound(&draft).as_deref(), Some("angle-1"));
+        // Turned down, on a muted row, or its sound taken off and deleted.
+        let mut down = draft.clone();
+        down.tracks[1].segments[0].volume = 0.0;
+        assert_eq!(sound(&down).as_deref(), Some("angle-2"));
+        let mut muted = draft.clone();
+        muted.tracks[1].attribute = muted.tracks[1].attribute.with(1, true);
+        assert_eq!(sound(&muted).as_deref(), Some("angle-2"));
+        let mut gone = draft.clone();
+        gone.materials.videos[0].has_sound_separated = true;
+        assert_eq!(sound(&gone).as_deref(), Some("angle-2"));
+
+        // Its sound on a clip of its own counts, unless that one is muted.
+        let mut session = cutlass_session::Session::open(draft);
+        let extract = cutlass_session::Request::ExtractAudio {
+            source_id: "a1".into(),
+            track_id: "own".into(),
+            segment_id: "a1-sound".into(),
+            material_id: "m-a1-sound".into(),
+        };
+        session.apply(0, &[extract]).unwrap();
+        assert_eq!(sound(session.draft()).as_deref(), Some("angle-1"));
+        let mute = cutlass_session::Request::SetTrackAttribute {
+            track_id: "own".into(),
+            bit: 1,
+            on: true,
+        };
+        session.apply(1, &[mute]).unwrap();
+        assert_eq!(sound(session.draft()).as_deref(), Some("angle-2"));
+    }

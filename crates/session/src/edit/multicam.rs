@@ -10,11 +10,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cutlass_model::{
-    Angle, Draft, MaterialDraft, MaterialId, MaterialRef, Micros, Multicam, Segment, SegmentId,
-    SpeedPoint, TimeRange, Track, TrackFlag, TrackId, TrackType,
+    Angle, CommonKeyframe, CommonKeyframeGroup, Draft, MaterialAudioFade, MaterialDraft,
+    MaterialId, MaterialRef, Micros, Multicam, Segment, SegmentId, SpeedPoint, TimeRange, Track,
+    TrackFlag, TrackId, TrackType, VOLUME_KEY,
 };
 use serde::{Deserialize, Serialize};
 
+use super::flatten::{fade_of, is_volume, volume_keys};
 use super::nest::{self, end, ensure_apart, is_picture_row, length_of};
 use super::speed::{curve_points, map_timeline_to_source, timeline_speed};
 use super::{EditError, MAX_TIMELINE, ensure_unlocked, locate, seconds};
@@ -86,8 +88,12 @@ pub enum MulticamError {
     MixedAngle { angle: String },
     /// The clip plays at another speed, on a curve or backwards.
     ClipSpeed { clip: SegmentId },
-    /// The clip's own sound is on the clip `sound`, cut differently.
+    /// The clip's own sound is on the clip `sound`, cut differently or
+    /// played another way.
     SoundApart { clip: SegmentId, sound: SegmentId },
+    /// The clip's own sound is on the clip `sound`, faded in a way the
+    /// picture could only play by fading too.
+    SoundFaded { clip: SegmentId, sound: SegmentId },
     /// No angle has a picture.
     NoPicture,
     /// A word for how an angle was placed, a confidence or a drift that is
@@ -156,7 +162,11 @@ impl std::fmt::Display for MulticamError {
             ),
             Self::SoundApart { clip, sound } => write!(
                 f,
-                "clip \"{clip}\" has its sound on clip \"{sound}\", which is cut differently; recover_audio puts it back, or give \"{sound}\" an angle of its own"
+                "clip \"{clip}\" has its sound on clip \"{sound}\", which is cut or played differently; recover_audio puts it back, or give \"{sound}\" an angle of its own"
+            ),
+            Self::SoundFaded { clip, sound } => write!(
+                f,
+                "clip \"{clip}\" has its sound on clip \"{sound}\", whose fade would fade the picture too; take that fade off, or give \"{sound}\" an angle of its own"
             ),
             Self::NoPicture => f.write_str("none of the angles has a picture"),
             Self::AngleSync { angle } => write!(
@@ -346,7 +356,8 @@ fn check_angle(
 
 /// Give each picture of `clips` whose sound was extracted to a clip of its
 /// own that sound back, unless the sound is one of `clips` too. Left out of
-/// the clip, it would play on where the picture was.
+/// the clip, it would play on where the picture was. The picture then
+/// sounds as that clip did, with all that was done to it.
 fn take_sounds_back(draft: &mut Draft, clips: &HashSet<SegmentId>) -> Result<(), EditError> {
     let pairs: Vec<_> = draft
         .relationships
@@ -358,27 +369,108 @@ fn take_sounds_back(draft: &mut Draft, clips: &HashSet<SegmentId>) -> Result<(),
         .collect();
     for pair in pairs {
         let (track, index) = locate(draft, &pair.owner)?;
-        let picture = draft.tracks[track].segments[index].clone();
+        let picture = &draft.tracks[track].segments[index];
         if !super::extract::sound_for(draft, &pair.dependent, &picture.material_id) {
             continue;
         }
         let (sound_track, sound_index) = locate(draft, &pair.dependent)?;
-        let sound = &draft.tracks[sound_track].segments[sound_index];
-        if sound.target != picture.target || sound.source_range != picture.source_range {
+        let row = &draft.tracks[sound_track];
+        let sound = &row.segments[sound_index];
+        if sound.target != picture.target
+            || sound.source_range != picture.source_range
+            || sound.reverse != picture.reverse
+            || curve_points(draft, sound).is_some()
+            || (timeline_speed(draft, sound) - 1.0).abs() > 1e-9
+        {
             return Err(MulticamError::SoundApart {
                 clip: pair.owner,
                 sound: pair.dependent,
             }
             .into());
         }
-        let (volume, last) = (sound.volume, sound.last_nonzero_volume);
+        let silent = row.attribute.is_muted() || !sound.visible;
+        let sound = sound.clone();
+        let keys = if silent {
+            Vec::new()
+        } else {
+            sounded_keys(draft, picture, &sound).ok_or_else(|| MulticamError::SoundFaded {
+                clip: pair.owner.clone(),
+                sound: pair.dependent.clone(),
+            })?
+        };
+        // What is linked to the sound, such as captions heard from it, stays
+        // on the timeline, as what is linked to the picture does.
+        super::linkage::drop_pairs_where(draft, |other| other.owner == pair.dependent);
         super::extract::recover_audio(draft, &pair.owner)?;
         let (track, index) = locate(draft, &pair.owner)?;
         let picture = &mut draft.tracks[track].segments[index];
-        picture.volume = volume;
-        picture.last_nonzero_volume = last;
+        picture.common_keyframes.retain(|group| !is_volume(group));
+        picture.common_keyframes.extend(keys);
+        picture.last_nonzero_volume = if sound.volume > 0.0 {
+            sound.volume
+        } else {
+            sound.last_nonzero_volume
+        };
+        // Silenced on its row, it is silenced here, where it can be turned
+        // up again.
+        picture.volume = if silent { 0.0 } else { sound.volume };
+        picture.is_tone_modify = sound.is_tone_modify;
+        picture.normalize = sound.normalize;
+        picture.fill_channel = sound.fill_channel;
+        picture.voice = sound.voice;
+        picture.clean_voice = sound.clean_voice;
     }
     Ok(())
+}
+
+/// The volume keys that make `picture` sound as `sound`, its extracted
+/// sound, does. A fade fades a clip's picture with its sound, so one that
+/// only the sound has becomes keys. `None` when keys cannot say it.
+fn sounded_keys(
+    draft: &Draft,
+    picture: &Segment,
+    sound: &Segment,
+) -> Option<Vec<CommonKeyframeGroup>> {
+    /// The types of fade that are not a straight ramp.
+    const CURVED: [i32; 3] = [1, 3, 4];
+    let keys = volume_keys(sound);
+    let ramps = |fade: &MaterialAudioFade| {
+        let (into, out) = (fade.fade_in_duration.0, fade.fade_out_duration.0);
+        (into, out, fade.fade_type)
+    };
+    let (own, fade) = (fade_of(draft, picture), fade_of(draft, sound));
+    if own.as_ref().map(ramps) == fade.as_ref().map(ramps) {
+        return Some(keys);
+    }
+    let (Some(fade), None) = (fade, own) else {
+        return None;
+    };
+    let (into, out, kind) = ramps(&fade);
+    let (into, out) = (into.max(0), out.max(0));
+    let length = sound.target.duration.0;
+    if !keys.is_empty() || CURVED.contains(&kind) || into.saturating_add(out) > length {
+        return None;
+    }
+    let mut points = Vec::new();
+    if into > 0 {
+        points.extend([(0, 0.0), (into, sound.volume)]);
+    }
+    if out > 0 {
+        points.extend([(length - out, sound.volume), (length, 0.0)]);
+    }
+    points.dedup();
+    let key = |(at, volume): (i64, f64)| CommonKeyframe {
+        id: format!("{}:fade-{at}", sound.id),
+        curve_type: "Line".to_owned(),
+        time_offset: Micros(at),
+        values: vec![volume],
+        ..CommonKeyframe::default()
+    };
+    Some(vec![CommonKeyframeGroup {
+        property_type: VOLUME_KEY.to_owned(),
+        keyframe_list: points.into_iter().map(key).collect(),
+        ..CommonKeyframeGroup::default()
+    }])
 }
 
 /// Whether nothing on `row` plays while `segment` would.
@@ -535,11 +627,23 @@ fn lay_out(
     Ok((made, length))
 }
 
-/// The angle heard when a request names none: one known to have sound
-/// before one that may, a sound recorder before a camera, then the one
+/// The angle heard when a request names none: one that is not turned all
+/// the way down before one that is, one known to have sound before one that
+/// may, a sound recorder before a camera, then the one
 /// placed most surely, then the first.
 fn best_sound(multicam: &Multicam, inside: &Draft, angles: &[NewAngle]) -> Option<String> {
-    let mut best: Option<(&NewAngle, (bool, bool, f64))> = None;
+    // Turned up, known to sound, a recorder, and how surely placed.
+    type Rank = (bool, bool, bool, f64);
+    let mut best: Option<(&NewAngle, Rank)> = None;
+    let turned_up = |id: &str| {
+        let row = multicam.angle(id).map(|angle| &angle.track);
+        inside
+            .tracks
+            .iter()
+            .filter(|track| Some(&track.id) == row)
+            .flat_map(|track| &track.segments)
+            .any(|clip| clip.volume > 0.0 || !volume_keys(clip).is_empty())
+    };
     for angle in angles {
         if !multicam.has_sound(inside, &angle.id) {
             continue;
@@ -547,7 +651,12 @@ fn best_sound(multicam: &Multicam, inside: &Draft, angles: &[NewAngle]) -> Optio
         let recorder = !multicam.has_picture(inside, &angle.id);
         // One with no confidence is the clip the others were matched to.
         let sure = multicam.surely_sounds(inside, &angle.id);
-        let rank = (sure, recorder, angle.confidence.unwrap_or(1.0));
+        let rank = (
+            turned_up(&angle.id),
+            sure,
+            recorder,
+            angle.confidence.unwrap_or(1.0),
+        );
         if best.is_none_or(|(_, than)| rank > than) {
             best = Some((angle, rank));
         }

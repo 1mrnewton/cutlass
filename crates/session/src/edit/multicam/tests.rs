@@ -574,6 +574,217 @@ fn a_camera_takes_its_extracted_sound_in_with_it() {
     assert!(!bench.cams().has_picture(bench.inside(), "own"));
 }
 
+/// [`footage`] with camera one's sound extracted to `one-sound` on the row
+/// `own`, then `edits`.
+fn extracted_with(edits: Vec<Request>) -> Bench {
+    let mut bench = Bench::new(footage(true));
+    bench.given(Request::ExtractAudio {
+        source_id: "one".into(),
+        track_id: "own".into(),
+        segment_id: "one-sound".into(),
+        material_id: "m-one-sound".into(),
+    });
+    for edit in edits {
+        bench.given(edit);
+    }
+    bench
+}
+
+fn volume_group(points: &[(i64, f64)]) -> CommonKeyframeGroup {
+    CommonKeyframeGroup {
+        property_type: VOLUME_KEY.to_owned(),
+        keyframe_list: points
+            .iter()
+            .map(|(at, volume)| CommonKeyframe {
+                curve_type: "Line".to_owned(),
+                time_offset: Micros(*at),
+                values: vec![*volume],
+                ..CommonKeyframe::default()
+            })
+            .collect(),
+        ..CommonKeyframeGroup::default()
+    }
+}
+
+fn volume_points(segment: &Segment) -> Vec<(i64, f64)> {
+    volume_keys(segment)
+        .iter()
+        .flat_map(|group| &group.keyframe_list)
+        .map(|key| (key.time_offset.0, key.values[0]))
+        .collect()
+}
+
+fn fade(clip: &str, fade_in: i64, fade_out: i64) -> Request {
+    Request::SetFade {
+        segment_id: clip.into(),
+        fade_id: format!("{clip}-ramp").as_str().into(),
+        fade_in: Micros(fade_in),
+        fade_out: Micros(fade_out),
+    }
+}
+
+#[test]
+fn a_camera_keeps_what_was_done_to_its_extracted_sound() {
+    let sound = || SegmentId::new("one-sound");
+    let words = cutlass_model::WordColumns {
+        text: vec!["hello".to_owned()],
+        start_time: vec![0],
+        end_time: vec![900],
+        ..Default::default()
+    };
+    let mut bench = extracted_with(vec![
+        // The picture's own volume keys are not what was heard.
+        Request::SetKeyframes {
+            segment_id: "one".into(),
+            keyframes: vec![volume_group(&[(0, 3.0)])],
+        },
+        Request::SetVoice {
+            segment_id: sound(),
+            voice: Some(cutlass_model::VoiceChange {
+                id: "radio".to_owned(),
+                amount: 0.8,
+                rest: serde_json::Map::new(),
+            }),
+        },
+        Request::SetCleanVoice {
+            segment_id: sound(),
+            reduce_noise: true,
+            enhance: Some(75.0),
+        },
+        Request::SetFillChannel {
+            segment_id: sound(),
+            side: Some(cutlass_model::FillChannel::Left),
+        },
+        Request::SetKeyframes {
+            segment_id: sound(),
+            keyframes: vec![volume_group(&[(0, 0.0), (S, 1.0)])],
+        },
+        Request::AddCaption {
+            source_id: sound(),
+            track_id: "words".into(),
+            segment_id: "hello".into(),
+            material_id: "m-hello".into(),
+            words,
+            span: None,
+            face: String::new(),
+            heard: None,
+        },
+    ]);
+    let was = bench.segment("one-sound").clone();
+    assert!(was.voice.is_some() && was.clean_voice.is_some());
+    bench.apply(create(all()));
+    let one = &bench.inside().tracks[0].segments[0];
+    assert_eq!(one.id.as_str(), "one");
+    assert_eq!(one.voice, was.voice);
+    assert_eq!(one.clean_voice, was.clean_voice);
+    assert_eq!(one.fill_channel, was.fill_channel);
+    assert_eq!(volume_points(one), [(0, 0.0), (S, 1.0)]);
+    // What was captioned from the sound is still on the timeline.
+    assert_eq!(bench.segment("hello").target.start, Micros(0));
+}
+
+#[test]
+fn a_fade_of_an_extracted_sound_does_not_fade_the_picture() {
+    let mut bench = extracted_with(vec![
+        Request::SetVolume {
+            segment_id: "one-sound".into(),
+            volume: 0.8,
+        },
+        fade("one-sound", S / 2, S),
+    ]);
+    bench.apply(create(all()));
+    let one = &bench.inside().tracks[0].segments[0];
+    assert!(fade_of(bench.inside(), one).is_none());
+    assert_eq!(
+        volume_points(one),
+        [(0, 0.0), (S / 2, 0.8), (9 * S, 0.8), (10 * S, 0.0)]
+    );
+
+    // Ramps that meet share the key between them.
+    let mut bench = extracted_with(vec![fade("one-sound", 4 * S, 6 * S)]);
+    bench.apply(create(all()));
+    let one = &bench.inside().tracks[0].segments[0];
+    assert_eq!(volume_points(one), [(0, 0.0), (4 * S, 1.0), (10 * S, 0.0)]);
+
+    // One both have stays a fade.
+    let mut bench = Bench::new(footage(true));
+    bench.given(fade("one", S, S));
+    bench.given(Request::ExtractAudio {
+        source_id: "one".into(),
+        track_id: "own".into(),
+        segment_id: "one-sound".into(),
+        material_id: "m-one-sound".into(),
+    });
+    bench.apply(create(all()));
+    let one = &bench.inside().tracks[0].segments[0];
+    assert!(fade_of(bench.inside(), one).is_some());
+    assert!(volume_points(one).is_empty());
+
+    // What keys cannot say is refused, and the sound can have an angle.
+    let keyed = Request::SetKeyframes {
+        segment_id: "one-sound".into(),
+        keyframes: vec![volume_group(&[(0, 0.0), (S, 1.0)])],
+    };
+    for edits in [
+        vec![keyed, fade("one-sound", S, 0)],
+        vec![fade("one-sound", 6 * S, 6 * S)],
+        vec![fade("one", S, 0), fade("one-sound", 2 * S, 0)],
+        vec![fade("one", S, 0)],
+    ] {
+        let mut bench = extracted_with(edits);
+        bench.refuse(
+            create(all()),
+            &MulticamError::SoundFaded {
+                clip: "one".into(),
+                sound: "one-sound".into(),
+            }
+            .into(),
+        );
+        let mut angles = all();
+        angles.push(angle_of("own", "one-sound"));
+        bench.apply(create(angles));
+    }
+}
+
+#[test]
+fn a_sound_that_was_silenced_stays_silent_and_is_not_the_one_chosen() {
+    let mute = Request::SetTrackAttribute {
+        track_id: "own".into(),
+        bit: 1,
+        on: true,
+    };
+    let keyed = Request::SetKeyframes {
+        segment_id: "one-sound".into(),
+        keyframes: vec![volume_group(&[(0, 0.5)])],
+    };
+    let mut bench = extracted_with(vec![keyed, fade("one-sound", S, 0), mute]);
+    // Without the recorder, the first camera would be the one heard.
+    let cameras: Vec<NewAngle> = all().into_iter().filter(|a| a.id != "t").collect();
+    assert_eq!(cameras.len(), 3);
+    bench.apply(create(cameras));
+    let one = &bench.inside().tracks[0].segments[0];
+    assert_eq!((one.volume, one.last_nonzero_volume), (0.0, 1.0));
+    assert!(volume_points(one).is_empty());
+    assert_eq!(bench.cams().sound.as_deref(), Some("b"));
+}
+
+#[test]
+fn an_extracted_sound_turned_around_is_not_taken_back_as_it_was() {
+    let mut bench = extracted_with(Vec::new());
+    let mut draft = bench.draft().clone();
+    let (track, index) = locate(&draft, &"one-sound".into()).unwrap();
+    draft.tracks[track].segments[index].reverse = true;
+    bench = Bench::new(draft);
+    bench.refuse(
+        create(all()),
+        &MulticamError::SoundApart {
+            clip: "one".into(),
+            sound: "one-sound".into(),
+        }
+        .into(),
+    );
+}
+
 #[test]
 fn an_effect_bound_to_a_camera_goes_in_and_follows_it() {
     let mut bench = Bench::new(footage(true));

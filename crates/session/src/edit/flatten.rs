@@ -346,7 +346,7 @@ fn part(materials: &Materials, id: &MaterialId) -> Part {
     }
 }
 
-fn is_volume(group: &CommonKeyframeGroup) -> bool {
+pub(super) fn is_volume(group: &CommonKeyframeGroup) -> bool {
     [VOLUME_KEY, "volume"].contains(&group.property_type.as_str())
 }
 
@@ -841,7 +841,7 @@ struct Heard {
     tone: bool,
 }
 
-fn fade_of(draft: &Draft, segment: &Segment) -> Option<MaterialAudioFade> {
+pub(super) fn fade_of(draft: &Draft, segment: &Segment) -> Option<MaterialAudioFade> {
     segment
         .extra_material_refs
         .iter()
@@ -852,7 +852,7 @@ fn fade_of(draft: &Draft, segment: &Segment) -> Option<MaterialAudioFade> {
         .filter(|fade| fade.fade_in_duration.0 > 0 || fade.fade_out_duration.0 > 0)
 }
 
-fn volume_keys(segment: &Segment) -> Vec<CommonKeyframeGroup> {
+pub(super) fn volume_keys(segment: &Segment) -> Vec<CommonKeyframeGroup> {
     segment
         .common_keyframes
         .iter()

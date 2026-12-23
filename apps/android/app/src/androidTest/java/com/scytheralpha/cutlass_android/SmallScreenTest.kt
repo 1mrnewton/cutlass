@@ -2,6 +2,7 @@ package com.scytheralpha.cutlass_android
 
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
@@ -12,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -24,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,6 +42,7 @@ import org.junit.runner.RunWith
 import uniffi.cutlass_ffi_bindings.ToolBar
 import uniffi.cutlass_ffi_bindings.createProject
 import uniffi.cutlass_ffi_bindings.deleteProject
+import uniffi.cutlass_ffi_bindings.listProjects
 
 /** The tool panels and the cover sheet where there is little height: a small phone, or one held sideways. */
 @RunWith(AndroidJUnit4::class)
@@ -148,6 +153,64 @@ class SmallScreenTest {
             assertTrue("$next has no check", done.isNotEmpty())
             compose.onAllNodes(hasContentDescription("Done"))[0].assertIsDisplayed()
         }
+    }
+
+    /**
+     * The app's own editor screen, not a box cut to size, on the screen the
+     * test runs on: tap Edit, open Mask, add a circle, and reach every row
+     * under it, then Chroma key's last row.
+     */
+    private fun theEditorReachesMaskAndChroma() {
+        compose.runOnUiThread { model.close() }
+        val closed = CountDownLatch(1)
+        EditorDoor.shared.leave { closed.countDown() }
+        assertTrue(closed.await(60, TimeUnit.SECONDS))
+        val summary = listProjects(Places.root).first { it.path == project }
+        compose.setContent { EditorScreen(summary) {} }
+        fun shows(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        compose.waitUntil(60_000) { shows("Edit") }
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitUntil(20_000) { shows("Mask") }
+        compose.onNodeWithText("Mask").performScrollTo().performClick()
+        val circle = hasContentDescription("circle", substring = true, ignoreCase = true) and hasClickAction()
+        compose.waitUntil(20_000) { compose.onAllNodes(circle).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodes(circle)[0].performScrollTo().performClick()
+        compose.waitUntil(20_000) { compose.onAllNodes(hasContentDescription("Rotate")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        slider("Feather")
+        val rotate = slider("Rotate")
+        // Where Feather is now, with Rotate scrolled to: above it, or out of sight.
+        val feather = compose.onNodeWithContentDescription("Feather").fetchSemanticsNode().boundsInRoot
+        assertTrue("Feather $feather is over Rotate $rotate", feather.bottom <= rotate.top)
+        val done = compose.onNodeWithContentDescription("Done").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        Log.i("cutlass-small", "Rotate $rotate under the check $done")
+        compose.onNodeWithContentDescription("Done").performClick()
+
+        compose.waitUntil(20_000) { shows("Chroma key") }
+        compose.onNodeWithText("Chroma key").performScrollTo().performClick()
+        compose.waitUntil(20_000) { compose.onAllNodes(hasContentDescription("Clean up")).fetchSemanticsNodes().isNotEmpty() }
+        slider("Clean up")
+        compose.onNodeWithContentDescription("Done").assertIsDisplayed()
+    }
+
+    /** Upright on a small phone: the emulator's 320 by 640 dp is under the smallest phones sold. */
+    @Test
+    fun the_editor_upright_reaches_every_mask_and_chroma_control() {
+        val shown = compose.activity.resources.configuration
+        Log.i("cutlass-small", "upright ${shown.screenWidthDp} by ${shown.screenHeightDp} dp")
+        theEditorReachesMaskAndChroma()
+    }
+
+    /** Sideways, where the preview has no grip to give the panel more room. */
+    @Test
+    fun the_editor_sideways_reaches_every_mask_and_chroma_control() {
+        compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        compose.waitUntil(20_000) {
+            compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        }
+        val shown = compose.activity.resources.configuration
+        Log.i("cutlass-small", "sideways ${shown.screenWidthDp} by ${shown.screenHeightDp} dp")
+        theEditorReachesMaskAndChroma()
     }
 
     @Test

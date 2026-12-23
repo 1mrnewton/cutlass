@@ -67,8 +67,16 @@ import UIKit
 ///   names and values are shown whole. Launch it also with
 ///   `-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityXL`.
 /// - `speech`: the speech model in use says that it is selected.
+/// - `previewer`: the handles of the media previewer's kept part say where
+///   they are and take a swipe. Needs a video in the photo library and leave
+///   to read it.
+/// - `swatches`: each color of Background and Chroma key has a name of its own.
+/// - `length`: the slider of an animation's length says what it is and its seconds.
+/// - `arrived`: a model whose download ends during an export is used once the
+///   export gives the project back, for captions, the AI tools, picking and
+///   Text to speech. No bytes are downloaded.
 ///
-/// `export`, `panels`, `access`, `importing`, `broken`, `missing`, `unsaved`, `noaccess`, `words`, `targets`, `largetext` and `speech` read the accessibility tree, which the system builds only
+/// `export`, `panels`, `access`, `importing`, `broken`, `missing`, `unsaved`, `noaccess`, `words`, `targets`, `largetext`, `speech`, `previewer`, `swatches` and `length` read the accessibility tree, which the system builds only
 /// when asked. In the simulator, before the launch:
 /// `simctl spawn <device> defaults write com.apple.Accessibility
 /// ApplicationAccessibilityEnabled -bool true`.
@@ -191,6 +199,10 @@ enum ScreenBench {
             case "targets": await targets(model)
             case "largetext": await largeText(model, hands)
             case "speech": await speech()
+            case "previewer": await previewer()
+            case "swatches": await swatches(hands)
+            case "length": await animationLength(model, hands)
+            case "arrived": await arrived(model)
             default: expect(false, "a check named \(check ?? "")")
             }
         }
@@ -388,6 +400,166 @@ enum ScreenBench {
             }
         }
         await picture("speech")
+    }
+
+    // MARK: The media previewer
+
+    private static func previewer() async {
+        let videos = PHAsset.fetchAssets(with: .video, options: nil)
+        guard let video = videos.firstObject, let window = top?.window, var shown = window.rootViewController
+        else { return expect(false, "a video in the photo library") }
+        while let next = shown.presentedViewController { shown = next }
+        var kept: ClipPart?
+        shown.present(UIHostingController(rootView: MediaPreview(
+            items: videos, first: video, tile: { _ in nil }, number: { _ in nil }, used: { _ in false },
+            trims: true, part: { _ in nil }, toggle: { _ in },
+            setPart: { _, start, end in
+                kept = ClipPart(startUs: start, endUs: end)
+                return ClipPart(startUs: start, endUs: end)
+            },
+            moved: { _ in }, close: {})), animated: false)
+        await nap(3)
+        dump()
+        let length = Int64(video.duration * 1_000_000)
+        say("the video is \(length) us")
+        let handle = { (name: String) in find { $0.accessibilityLabel == "\(name) of the kept part" } }
+        for name in ["Start", "End"] {
+            expect(handle(name)?.accessibilityTraits.contains(.adjustable) == true, "\(name) is adjustable")
+        }
+        let first = handle("Start")?.accessibilityValue
+        expect(first == "0.0 seconds", "Start says where it is: \(first ?? "nothing")")
+        handle("Start")?.accessibilityIncrement()
+        await nap(1)
+        let start = kept?.startUs ?? 0
+        expect(start >= 100_000 && start < length, "a swipe up moves the start later: \(start)")
+        let moved = handle("Start")?.accessibilityValue
+        expect(moved != nil && moved != first, "and it says so: \(moved ?? "nothing")")
+        handle("End")?.accessibilityDecrement()
+        await nap(1)
+        let end = kept?.endUs ?? length
+        expect(end < length && end > start, "a swipe down moves the end earlier: \(end)")
+        expect(kept?.startUs == start, "and leaves the start")
+        act("0.1 seconds later", on: "Start of the kept part")
+        await nap(1)
+        expect(abs((kept?.startUs ?? 0) - start - 100_000) < 2, "the start moves by a tenth: \(kept?.startUs ?? 0)")
+        await picture("previewer")
+        for _ in 0..<40 { handle("Start")?.accessibilityIncrement(); await nap(0.05) }
+        await nap(0.5)
+        let least = (kept?.endUs ?? 0) - (kept?.startUs ?? 0)
+        expect(kept?.endUs == end && abs(least - 100_000) < 2, "the start stops before the end: \(least) us are left")
+        for _ in 0..<40 { handle("Start")?.accessibilityDecrement(); await nap(0.05) }
+        await nap(0.5)
+        expect(kept?.startUs == 0, "and at the video's beginning")
+    }
+
+    // MARK: Colors and an animation's length
+
+    private static func swatches(_ hands: Hands) async {
+        for (name, panel, square) in [("Background", .background, tile), ("Chroma key", .chromaKey, 36)]
+            as [(String, EditorScreen.Panel, CGFloat)] {
+            if name == "Chroma key" {
+                hands.panel(nil)
+                await nap(0.5)
+                _ = find { $0.accessibilityLabel?.contains("photo 2") == true }?.accessibilityActivate()
+                await nap(0.5)
+            }
+            hands.panel(panel)
+            await nap(1.5)
+            let labels = top.map { top in
+                elements(top.view).filter {
+                    let frame = place($0, in: top.window)
+                    return $0.accessibilityTraits.contains(.button) && abs(frame.width - square) < 1
+                        && abs(frame.height - square) < 1
+                }.map { $0.accessibilityLabel ?? "" }
+            } ?? []
+            say("\(name): \(labels)")
+            expect(labels.count >= 6, "\(name) has \(labels.count) tiles")
+            expect(!labels.contains { $0.isEmpty || $0.hasPrefix("#") }, "none is read as a code")
+            expect(Set(labels).count == labels.count, "no two have the same name")
+            await picture("swatches")
+        }
+    }
+
+    private static func animationLength(_ model: EditorModel, _ hands: Hands) async {
+        model.selectedClip = clips(model)[1].id
+        await nap(0.5)
+        guard let preset = animationChoices(side: .in, title: false).first else { return expect(false, "an animation") }
+        model.setAnimation(side: .in, id: preset.id, durationUs: 500_000)
+        await nap(0.5)
+        hands.panel(.animations)
+        await nap(1.5)
+        dump()
+        let slider = { find { $0.accessibilityLabel == "Length" && $0.accessibilityTraits.contains(.adjustable) } }
+        expect(slider() != nil, "the slider has a name")
+        expect(slider()?.accessibilityValue == "0.5 seconds", "it says its seconds: \(slider()?.accessibilityValue ?? "nothing")")
+        slider()?.accessibilityIncrement()
+        await nap(1.5)
+        let now = model.animations?.inUs ?? 0
+        expect(now > 500_000, "a swipe up makes it longer: \(now)")
+        let said = slider()?.accessibilityValue ?? "nothing"
+        expect(said == StripAccess.seconds(now), "and it says so: \(said)")
+        await picture("length")
+    }
+
+    // MARK: A model that comes in during an export
+
+    private static func arrived(_ model: EditorModel) async {
+        let clip = clips(model)[0].id
+        // Captions and speech get as far as saying that the model is not
+        // there, as no bytes came in.
+        for exports in [false, true] {
+            let when = exports ? "during an export" : "with the project free"
+            /// Download, with an export holding the project until the model
+            /// is in, and see that the job runs once the project is back.
+            func job(_ name: String, _ start: () -> Void, busy: () -> Bool, ran: () -> Bool) async {
+                if exports { expect(model.beginExport() != nil, "an export takes the project") }
+                model.clearNotice()
+                start()
+                if exports {
+                    await nap(1)
+                    expect(!busy() && !ran(), "\(name), its model in \(when): nothing runs or shows as running yet")
+                    model.endExport()
+                }
+                var went = ran()
+                for _ in 0..<100 where !went { await nap(0.02); went = ran() }
+                expect(went, "\(name), its model in \(when): it runs, says \(model.notice?.text ?? "nothing")")
+                for _ in 0..<100 where busy() { await nap(0.1) }
+                expect(!busy(), "\(name) ends")
+                await nap(0.3)
+            }
+            await job("captions", {
+                model.speechClip = clip
+                model.acceptSpeechModel()
+            }, busy: { model.speech != nil }, ran: { model.notice != nil })
+            var tools = 0
+            await job("an AI tool", {
+                model.aiAsk = AIAsk(model: .beats, question: "")
+                model.aiWaiting = {
+                    model.runAI("Bench", clip: clip, needs: []) { _, _ in 0 } done: { _ in tools += 1 }
+                }
+                model.acceptAIModel()
+            }, busy: { model.ai != nil }, ran: { tools == 1 })
+            var picks = 0
+            await job("picking", {
+                model.picks.ask = PicksAsk(feature: .customRemoval, question: "") {
+                    model.runAI("Bench", clip: clip, needs: []) { _, _ in 0 } done: { _ in picks += 1 }
+                }
+                model.acceptPickModels()
+            }, busy: { model.ai != nil }, ran: { picks == 1 })
+            await job("speech", {
+                model.voiceAsk = VoiceAsk(question: "", job: .make(clip))
+                model.acceptVoiceModel()
+            }, busy: { model.voiceWork != nil }, ran: { model.notice != nil })
+        }
+        // The panel that asked for a sample closes while the export goes on.
+        expect(model.beginExport() != nil, "an export takes the project")
+        model.openVoice()
+        model.voiceAsk = VoiceAsk(question: "", job: .sample)
+        model.acceptVoiceModel()
+        await nap(1)
+        model.closeVoice()
+        model.endExport()
+        expect(model.voiceWork == nil, "a sample nobody waits for any more is not made")
     }
 
     // MARK: A template's words

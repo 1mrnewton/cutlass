@@ -34,6 +34,14 @@ enum LongDownload {
         now.ask()
     }
 
+    /// Bring a model in with `get`. A bench stands in for the bytes.
+    nonisolated static func fetch(_ get: () throws -> Void) throws {
+        #if DEBUG
+        if ScreenBench.check == "arrived" { return }
+        #endif
+        try get()
+    }
+
     /// `share` of `job`, 0 to 1, is in.
     static func progress(_ job: String, _ share: Double) {
         running[job]?.progress(share)

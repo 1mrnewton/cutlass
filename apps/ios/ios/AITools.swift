@@ -125,7 +125,9 @@ extension EditorModel {
         LongDownload.begin(self.job("models"), "Downloading the model") { listener.stop() }
         let root = Places.root
         Task.detached(priority: .userInitiated) {
-            let result = Result { try downloadAiModel(root: root, model: ask.model, progress: listener) }
+            let result = Result {
+                try LongDownload.fetch { try downloadAiModel(root: root, model: ask.model, progress: listener) }
+            }
             await LongDownload.end(self.job("models"), done: result.isSuccess)
             await LongDownload.onScreen()
             await MainActor.run {

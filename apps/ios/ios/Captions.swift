@@ -123,7 +123,7 @@ extension EditorModel {
         let wanted = chosenSpeechModel.id
         Task.detached(priority: .userInitiated) {
             let result = Result {
-                try downloadSpeechModelOf(root: root, model: wanted, progress: listener)
+                try LongDownload.fetch { try downloadSpeechModelOf(root: root, model: wanted, progress: listener) }
             }
             await LongDownload.end(self.job("speech model"), done: result.isSuccess)
             await LongDownload.onScreen()

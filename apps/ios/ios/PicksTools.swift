@@ -124,7 +124,7 @@ extension EditorModel {
         let root = Places.root
         Task.detached(priority: .userInitiated) {
             let result = Result {
-                try downloadPickModels(root: root, feature: ask.feature, progress: listener)
+                try LongDownload.fetch { try downloadPickModels(root: root, feature: ask.feature, progress: listener) }
             }
             await LongDownload.end(self.job("models"), done: result.isSuccess)
             await LongDownload.onScreen()

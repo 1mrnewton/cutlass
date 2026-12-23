@@ -140,7 +140,7 @@ extension EditorModel {
         LongDownload.begin(self.job("voices"), "Downloading the voice model") { listener.stop() }
         Task.detached(priority: .userInitiated) {
             let result = Result {
-                try downloadVoiceModel(root: root, memory: memory, progress: listener)
+                try LongDownload.fetch { try downloadVoiceModel(root: root, memory: memory, progress: listener) }
             }
             await LongDownload.end(self.job("voices"), done: result.isSuccess)
             await LongDownload.onScreen()

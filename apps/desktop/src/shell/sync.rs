@@ -65,6 +65,11 @@ impl Shell {
         }
         if mute_camera {
             self.refuse_locked(&plan.reference)?;
+            let mut clips = plan.others.clone();
+            clips.push(plan.reference.clone());
+            for sound in cutlass_editor::camera_sounds(draft, &clips) {
+                self.refuse_locked(&sound.id)?;
+            }
         }
         let draft = self.session_draft()?;
         let clip = |id: &SegmentId| -> Result<SyncClip, ShellError> {
@@ -193,12 +198,7 @@ impl Shell {
         } else {
             Vec::new()
         };
-        let has_recorder = synced.iter().any(|id| {
-            draft.tracks.iter().any(|track| {
-                track.kind == cutlass_model::TrackType::Audio
-                    && track.segments.iter().any(|segment| segment.id == *id)
-            })
-        });
+        let has_recorder = cutlass_editor::has_recorder(draft, &synced);
         let mut said = match moved.len() {
             0 => "The clips were already in sync".to_owned(),
             1 => "Synced 1 clip to the video".to_owned(),
@@ -807,6 +807,37 @@ pub(crate) mod tests {
                 .notice()
                 .starts_with("The clips were already in sync; muted the video's own sound")
         );
+    }
+
+    #[test]
+    fn muting_the_camera_mutes_the_sound_taken_off_it() {
+        let temp = Temp::new();
+        project(&temp.path);
+        let mut desktop = opened(&temp, &["video", "take"]);
+        desktop
+            .apply(cutlass_session::Request::ExtractAudio {
+                source_id: "video".into(),
+                track_id: "own".into(),
+                segment_id: "own-sound".into(),
+                material_id: "m-own-sound".into(),
+            })
+            .unwrap();
+        // Its row is locked, so it cannot be muted: nothing happens.
+        let row = desktop.track_of(&"own-sound".into()).unwrap();
+        let lock = cutlass_model::TrackAttribute::LOCK;
+        desktop.toggle_attribute(row.clone(), lock).unwrap();
+        assert_eq!(
+            desktop.start_sync(true).unwrap_err().to_string(),
+            "the track is locked"
+        );
+        desktop.toggle_attribute(row, lock).unwrap();
+        sync(&mut desktop, true);
+        assert_eq!(
+            desktop.notice(),
+            "Synced 1 clip to the video and muted the video's own sound"
+        );
+        assert_eq!(volume_of(&desktop, "own-sound"), 0.0);
+        assert_eq!(volume_of(&desktop, "take"), 1.0);
     }
 
     #[test]

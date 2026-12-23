@@ -220,7 +220,8 @@ pub use sticker_place::{
 };
 pub use subtitles::{SubtitleFormat, SubtitleMiss, subtitle_request};
 pub use sync::{
-    SyncMiss, SyncMoves, SyncPlan, mute_camera_requests, staying_clip, sync_plan, sync_requests,
+    SyncMiss, SyncMoves, SyncPlan, camera_sounds, has_recorder, mute_camera_requests, staying_clip,
+    sync_plan, sync_requests,
 };
 pub use template_fill::{
     FillError, SlotFraming, TEMPLATE_CARD_PREFIX, TemplateFill, fits_slot, fits_slot_alone,

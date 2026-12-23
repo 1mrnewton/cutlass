@@ -43,35 +43,105 @@ impl std::fmt::Display for SyncMiss {
 impl std::error::Error for SyncMiss {}
 
 impl SyncPlan {
-    /// Whether a sound clip is among the clips, so the videos' own sound
-    /// can be muted for it.
+    /// Whether a separate sound recording is among the clips, so the videos'
+    /// own sound can be muted for it.
     #[must_use]
     pub fn has_recorder(&self, draft: &Draft) -> bool {
-        self.others.iter().any(|id| is_recorder(draft, id))
+        let mut clips = self.others.clone();
+        clips.push(self.reference.clone());
+        has_recorder(draft, &clips)
     }
 }
 
-/// Whether clip `id` is on a sound lane.
-fn is_recorder(draft: &Draft, id: &SegmentId) -> bool {
-    draft.tracks.iter().any(|track| {
-        track.kind == TrackType::Audio && track.segments.iter().any(|segment| segment.id == *id)
-    })
-}
-
-/// The requests that mute the video clips among `synced`, the clips that
-/// play in sync, so only the recorder is heard. None when there is no
-/// sound clip among them: muting would leave them silent.
-#[must_use]
-pub fn mute_camera_requests(draft: &Draft, synced: &[SegmentId]) -> Vec<Request> {
-    if !synced.iter().any(|id| is_recorder(draft, id)) {
-        return Vec::new();
-    }
+/// The clips of `ids` on the timeline that are on a row of kind `kind`.
+fn on_rows<'a>(
+    draft: &'a Draft,
+    ids: &'a [SegmentId],
+    kind: TrackType,
+) -> impl Iterator<Item = &'a Segment> {
     draft
         .tracks
         .iter()
-        .filter(|track| track.kind == TrackType::Video)
+        .filter(move |track| track.kind == kind)
         .flat_map(|track| &track.segments)
-        .filter(|segment| synced.contains(&segment.id))
+        .filter(|segment| ids.contains(&segment.id))
+}
+
+/// Whether `sound` is the own sound of the video clip `camera`, extracted to
+/// a clip of its own: linked to it, or playing the same moments of its file
+/// at the same time.
+fn is_sound_of(draft: &Draft, sound: &Segment, camera: &Segment) -> bool {
+    let Some(MaterialRef::Audio(audio)) = draft.materials.get(sound.material_id.as_str()) else {
+        return false;
+    };
+    if audio.kind != "video_original_sound"
+        || !draft
+            .materials
+            .same_video(audio.video_id.as_str(), camera.material_id.as_str())
+    {
+        return false;
+    }
+    let ahead = |clip: &Segment| {
+        let source = clip.source_range.as_ref().map_or(0, |range| range.start.0);
+        clip.target.start.0.saturating_sub(source)
+    };
+    let together = sound.target.start.0 < camera.target.end().0
+        && camera.target.start.0 < sound.target.end().0;
+    (together && ahead(sound) == ahead(camera))
+        || crate::multicam::links(draft)
+            .any(|pair| pair.owner == camera.id && pair.dependent == sound.id)
+}
+
+/// Whether a sound clip among `clips` is a recording of its own, and not the
+/// extracted sound of one of the videos among them.
+#[must_use]
+pub fn has_recorder(draft: &Draft, clips: &[SegmentId]) -> bool {
+    on_rows(draft, clips, TrackType::Audio).any(|sound| {
+        !on_rows(draft, clips, TrackType::Video).any(|camera| is_sound_of(draft, sound, camera))
+    })
+}
+
+/// The clips that play the own sound of the videos among `clips`: each
+/// video, or the clips its sound was extracted to, whether or not those are
+/// among `clips` too.
+#[must_use]
+pub fn camera_sounds<'a>(draft: &'a Draft, clips: &'a [SegmentId]) -> Vec<&'a Segment> {
+    let cameras: Vec<&Segment> = on_rows(draft, clips, TrackType::Video).collect();
+    let silent = |camera: &Segment| {
+        matches!(
+            draft.materials.get(camera.material_id.as_str()),
+            Some(MaterialRef::Video(video)) if video.has_sound_separated
+        )
+    };
+    let sounds = draft
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackType::Audio)
+        .flat_map(|track| &track.segments)
+        .filter(|sound| {
+            cameras
+                .iter()
+                .any(|camera| is_sound_of(draft, sound, camera))
+        });
+    cameras
+        .iter()
+        .copied()
+        .filter(|camera| !silent(camera))
+        .chain(sounds)
+        .collect()
+}
+
+/// The requests that mute the own sound of the videos among `synced`, the
+/// clips that play in sync, so only the recorder is heard: see
+/// [`camera_sounds`]. None when no recorder is among them: muting would
+/// leave them silent.
+#[must_use]
+pub fn mute_camera_requests(draft: &Draft, synced: &[SegmentId]) -> Vec<Request> {
+    if !has_recorder(draft, synced) {
+        return Vec::new();
+    }
+    camera_sounds(draft, synced)
+        .into_iter()
         .filter(|segment| segment.volume != 0.0 || crate::isolate::keys_volume(segment))
         .flat_map(crate::isolate::silence_requests)
         .collect()
@@ -917,6 +987,52 @@ mod tests {
                 session.apply(0, &[recover]).unwrap();
                 let mut left = session.draft().tracks.iter().flat_map(|t| &t.segments);
                 assert!(left.all(|clip| clip.id.as_str() != "b-sound"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cameras_extracted_sound_is_muted_with_it_and_is_no_recorder() {
+        let extracted = |source: &str| Request::ExtractAudio {
+            source_id: source.into(),
+            track_id: "own".into(),
+            segment_id: format!("{source}-sound").as_str().into(),
+            material_id: format!("m-{source}-sound").as_str().into(),
+        };
+        let mut session = Session::open(draft());
+        session.apply(0, &[extracted("video")]).unwrap();
+        let sound_of = |draft: &Draft, id: &str| {
+            let mut clips = draft.tracks.iter().flat_map(|track| &track.segments);
+            clips.find(|clip| clip.id.as_str() == id).unwrap().volume
+        };
+        // Alone with its camera it is not a recording to mute it for.
+        let own = ids(&["video", "video-sound"]);
+        assert!(!has_recorder(session.draft(), &own));
+        assert!(mute_camera_requests(session.draft(), &own).is_empty());
+        // Another camera's sound is.
+        assert!(has_recorder(
+            session.draft(),
+            &ids(&["second", "video-sound"])
+        ));
+
+        // Whether it was picked or not, and with its link taken off too.
+        for picked in [&["video", "take"][..], &["video", "video-sound", "take"]] {
+            for linked in [true, false] {
+                let mut session = Session::open(session.draft().clone());
+                if !linked {
+                    let unlink = Request::Unlink {
+                        segment_id: "video-sound".into(),
+                    };
+                    session.apply(0, &[unlink]).unwrap();
+                }
+                let requests = mute_camera_requests(session.draft(), &ids(picked));
+                let revision = session.revision();
+                session.apply(revision, &requests).unwrap();
+                let after = session.draft();
+                assert_eq!(sound_of(after, "video-sound"), 0.0, "{picked:?} {linked}");
+                assert_eq!(sound_of(after, "take"), 1.0);
+                assert_eq!(sound_of(after, "second"), 1.0);
+                assert!(mute_camera_requests(after, &ids(picked)).is_empty());
             }
         }
     }

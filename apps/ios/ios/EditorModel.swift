@@ -1690,6 +1690,7 @@ final class EditorModel {
     func say(_ text: String) {
         Self.log.notice("\(text, privacy: .public)")
         notice = Notice(text: text)
+        Spoken.say(text)
     }
 
     func show(_ error: Error) {

@@ -458,6 +458,7 @@ struct MediaBrowser: View {
 
     private func say(_ text: String, undoes: Bool = false) {
         notice = text
+        Spoken.say(text)
         self.undoes = undoes
         Task {
             try? await Task.sleep(for: .seconds(undoes ? 4 : 2))

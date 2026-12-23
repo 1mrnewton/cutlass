@@ -98,7 +98,7 @@ fn a_held_clip_shows_where_the_phones_showed_it() {
         let own = strip.lane_of(&id).unwrap();
         let lane = &strip.lanes[own];
         let clip = lane.clips.iter().find(|clip| clip.id == id).unwrap();
-        let end = clip.start.0 + clip.duration.0;
+        let (clip_start, end) = (clip.start, clip.start.0 + clip.duration.0);
         let points = |time: Micros| time.0 as f64 * zoom;
         let (left, shown_width, shown, by, push, lead) = match look.place {
             HeldPlace::Move { x, y, opens_y } => {
@@ -139,7 +139,17 @@ fn a_held_clip_shows_where_the_phones_showed_it() {
         let edge = match strip.drop_held(dx, dy, playhead) {
             Dropped::Move { start, .. } => start,
             Dropped::Trim { time, .. } => time,
-            Dropped::Nothing | Dropped::Reorder { .. } => panic!("{name}"),
+            // The phones recorded an edit that changes nothing.
+            Dropped::Nothing => {
+                let rest = if grab == Grab::TrimEnd {
+                    Micros(end)
+                } else {
+                    clip_start
+                };
+                assert_eq!(rest, time(&answer["drop_us"]), "{name}");
+                continue;
+            }
+            Dropped::Reorder { .. } => panic!("{name}"),
         };
         assert_eq!(edge, time(&answer["drop_us"]), "{name}");
     }
@@ -395,18 +405,46 @@ fn a_hold_the_finger_never_moved_records_nothing() {
         assert_eq!(strip.look(Micros(0)), None);
         assert!(!strip.landed(drag));
     }
-    // Back where it began is a move all the same, as it was.
+}
+
+/// The phones sent these as edits, and each left an undo step that changed
+/// nothing.
+#[test]
+fn a_clip_or_edge_brought_back_records_nothing() {
+    // The last one: down into the gap by its own row, where it is alone.
+    for (id, grab, dy) in [
+        ("a", Grab::Move, 0.0),
+        ("m2", Grab::TrimStart, 0.0),
+        ("m1", Grab::TrimEnd, 0.0),
+        ("a", Grab::Move, 24.0),
+    ] {
+        let mut strip = film_strip(Some(RowGroup::Overlays));
+        let drag = begin(&mut strip, id, grab);
+        strip.give_snap(drag, snap_of(id, grab), Micros(0));
+        strip.drag(60.0, dy, 200.0, Micros(0)).unwrap();
+        assert_eq!(strip.drop_held(0.0, dy, Micros(0)), Dropped::Nothing);
+        assert_eq!(strip.look(Micros(0)), None, "{id}: rests at once");
+        assert!(!strip.landed(drag));
+    }
+}
+
+/// Back at its time is still a move when it goes to another row.
+#[test]
+fn a_clip_at_its_own_time_on_another_row_is_a_move() {
     let mut strip = film_strip(Some(RowGroup::Overlays));
-    begin(&mut strip, "a", Grab::Move);
-    strip.drag(5.0, 0.0, 200.0, Micros(0));
-    let dropped = strip.drop_held(0.0, 0.0, Micros(0));
-    assert!(matches!(
-        dropped,
-        Dropped::Move {
-            start: Micros(SECOND),
-            ..
-        }
-    ));
+    let drag = begin(&mut strip, "c", Grab::Move);
+    strip.give_snap(drag, snap_of("c", Grab::Move), Micros(0));
+    strip.drag(0.0, -48.0, 200.0, Micros(0)).unwrap();
+    let dropped = strip.drop_held(0.0, -48.0, Micros(0));
+    let up = DropSpot {
+        row: 0,
+        between: false,
+    };
+    assert!(
+        matches!(dropped, Dropped::Move { spot, start: Micros(12_000_000), .. } if spot == up),
+        "{dropped:?}"
+    );
+    assert!(strip.landed(drag));
 }
 
 #[test]

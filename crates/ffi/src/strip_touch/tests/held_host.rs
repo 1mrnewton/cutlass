@@ -203,8 +203,32 @@ impl Phone<'_> {
                 let wanted = if first { cut.min(0.0) } else { 0.0 };
                 assert!((lead - wanted).abs() < 1e-6, "{what}: {look:?}");
             }
+            // Back where it was, so there is nothing to wait for or undo.
+            (Dropped::Nothing, place) => {
+                match place {
+                    HeldPlace::Move { x, opens_y, .. } => {
+                        assert_eq!((*x, *opens_y), (0.0, None), "{what}");
+                    }
+                    HeldPlace::Trim { cut, edge, .. } => {
+                        let resting = if grab == Grab::TrimStart {
+                            rest.0
+                        } else {
+                            rest.1
+                        };
+                        assert_eq!((*cut, edge.0), (0.0, resting), "{what}");
+                    }
+                    HeldPlace::Reorder { .. } => panic!("{what}: {place:?}"),
+                }
+                assert_eq!(self.strip.look(playhead), None, "{what}");
+                return done;
+            }
             (dropped, place) => panic!("{what}: {dropped:?} after {place:?}"),
         }
+        assert_ne!(
+            self.host.draft(),
+            &before,
+            "{what}: an undo step for nothing"
+        );
 
         // Read back: at its new place and no longer held.
         self.strip.set_lanes(self.host.lanes(), self.focus);

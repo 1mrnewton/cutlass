@@ -320,7 +320,8 @@ impl StripTouch {
     /// The finger lifted after going `dx` right and `dy` down: what to
     /// record. The clip shows where it was left, and its rows stay, until
     /// [`Self::landed`]. `Nothing` ends the drag here: no clip is held, the
-    /// finger never moved, or a clip on main kept its place.
+    /// finger never moved, or the clip or edge is back where it was, so there
+    /// is nothing to undo.
     pub fn drop_held(&mut self, dx: f64, dy: f64, playhead: Micros) -> Dropped {
         let Some(held) = self.held.as_mut().filter(|held| held.under_finger()) else {
             return Dropped::Nothing;
@@ -400,6 +401,14 @@ impl StripTouch {
             .filter(|held| held.dragged || held.grab == Grab::Reorder)?;
         let resting = self.resting(&held.clip)?;
         let reached = self.reached(held, resting.clip, playhead, held.pull(playhead));
+        let at_rest = match held.grab {
+            Grab::Move => reached.time == reached.rest && self.keeps_lane(held, &reached, playhead),
+            Grab::TrimStart | Grab::TrimEnd => reached.time == reached.rest,
+            Grab::Reorder => self.squares_place(held) == held.squares.start,
+        };
+        if at_rest {
+            return None;
+        }
         let trim = |start_edge| Dropped::Trim {
             clip: held.clip.clone(),
             start_edge,
@@ -415,16 +424,10 @@ impl StripTouch {
             },
             Grab::TrimStart => trim(true),
             Grab::TrimEnd => trim(false),
-            Grab::Reorder => {
-                let place = self.squares_place(held);
-                if place == held.squares.start {
-                    return None;
-                }
-                Dropped::Reorder {
-                    clip: held.clip.clone(),
-                    place,
-                }
-            }
+            Grab::Reorder => Dropped::Reorder {
+                clip: held.clip.clone(),
+                place: self.squares_place(held),
+            },
         };
         let held = self.held.as_mut()?;
         held.let_go = Some(reached.time);
@@ -515,11 +518,31 @@ impl StripTouch {
         self.drop_spot(&held.clip, from, held.dy)
     }
 
+    /// Whether the held clip, let go now, stays on its own lane.
+    fn keeps_lane(&self, held: &Held, reached: &Reached, playhead: Micros) -> bool {
+        let own = self.lane_of(&held.clip);
+        let over = self.held_spot(held);
+        if !over.between && own == Some(over.row) {
+            return true;
+        }
+        // A gap beside a lane it is alone on opens none.
+        self.landing(held, reached, playhead)
+            .is_some_and(|landing| !landing.opens && own == usize::try_from(landing.row).ok())
+    }
+
     /// Where the line shows for a row the held clip would open. None until
-    /// its snapping has come, which answers for the draft, or the finger has
-    /// moved, as a clip let go before that records nothing.
+    /// the finger has moved, as a clip let go before that records nothing.
     fn opens_y(&self, held: &Held, reached: &Reached, playhead: Micros) -> Option<f64> {
-        let snap = held.snap.as_ref().filter(|_| held.dragged)?;
+        let landing = self
+            .landing(held, reached, playhead)
+            .filter(|landing| held.dragged && landing.opens)?;
+        Some(self.gap_y(&held.clip, usize::try_from(landing.row).ok()?))
+    }
+
+    /// Where the held clip would land if let go now. None until its snapping
+    /// has come, which answers for the draft.
+    fn landing(&self, held: &Held, reached: &Reached, playhead: Micros) -> Option<Landing> {
+        let snap = held.snap.as_ref()?;
         let over = self.held_spot(held);
         let drag = Drag {
             row: u32::try_from(over.row).ok()?,
@@ -532,12 +555,7 @@ impl StripTouch {
         } else {
             Spot::On
         };
-        match snap.landing(drag, spot) {
-            Ok(Some(Landing { row, opens: true })) => {
-                Some(self.gap_y(&held.clip, usize::try_from(row).ok()?))
-            }
-            _ => None,
-        }
+        snap.landing(drag, spot).ok().flatten()
     }
 
     /// Points from `from` to `to` at this zoom.

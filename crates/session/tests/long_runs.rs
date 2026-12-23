@@ -575,3 +575,40 @@ fn a_clip_placed_from_before_its_media_starts_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_pasted_look_or_a_tilt_that_is_not_a_number_is_refused() {
+    let mut session = session();
+    apply(&mut session, &[place("over", "a", "film", 0, 1_000_000)]).unwrap();
+    let clip = clip(session.draft(), "a").clone();
+    let mut turned = clip.clip.clone();
+    turned.rotation = f64::NAN;
+    let mut tilted = clip.clip.clone();
+    tilted.space.rotation_x = f64::INFINITY;
+    for look in [turned, tilted.clone()] {
+        let pasted = apply(
+            &mut session,
+            &[Request::PasteAttributes {
+                segment_ids: vec!["a".into()],
+                attributes: Box::new(cutlass_session::ClipAttributes {
+                    clip: Some(look),
+                    uniform_scale: None,
+                    volume: None,
+                }),
+            }],
+        );
+        assert!(pasted.is_err(), "{pasted:?}");
+    }
+    let mut placed = clip;
+    placed.id = "b".into();
+    placed.target.start = Micros(5_000_000);
+    placed.clip = tilted;
+    let placed = apply(
+        &mut session,
+        &[Request::Place {
+            track_id: "over".into(),
+            segment: Box::new(placed),
+        }],
+    );
+    assert!(placed.is_err(), "{placed:?}");
+}

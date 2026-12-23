@@ -209,11 +209,13 @@ fn free_slot(
 }
 
 /// The requests that add the whole of `material_id` at the end of its lane.
-/// A picture on main gets the blur or drawn background the others have.
+/// With `background`, a picture on main gets the blur or drawn background
+/// the others have, as the last request.
 pub(crate) fn append_requests(
     draft: &Draft,
     material_id: &str,
     part: Option<ClipPart>,
+    background: bool,
 ) -> Result<(Vec<Request>, SegmentId), FfiError> {
     let (kind, whole) = material_span(draft, material_id).ok_or_else(|| FfiError::Refused {
         reason: "the media is not in the library".to_owned(),
@@ -252,7 +254,7 @@ pub(crate) fn append_requests(
         segment: Box::new(segment),
     });
     requests.extend(cutlass_session::follow_first_picture(draft, material_id));
-    if on_main {
+    if on_main && background {
         requests.extend(crate::canvas::same_background(draft, &segment_id, &taken));
     }
     Ok((requests, segment_id))

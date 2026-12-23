@@ -792,8 +792,18 @@ impl PhoneHost {
         material_id: &str,
         part: Option<ClipPart>,
     ) -> Result<SegmentId, FfiError> {
-        let (requests, segment_id) = media::append_requests(self.draft(), material_id, part)?;
-        self.apply(self.revision(), &requests)?;
+        let (requests, segment_id) = media::append_requests(self.draft(), material_id, part, true)?;
+        let Err(error) = self.apply(self.revision(), &requests) else {
+            return Ok(segment_id);
+        };
+        // The others' background is copied as the file holds it, and a file
+        // from elsewhere can hold one no request takes (seven colors, say).
+        // The clip then comes in without it rather than not at all.
+        let (plain, segment_id) = media::append_requests(self.draft(), material_id, part, false)?;
+        if plain.len() == requests.len() {
+            return Err(error);
+        }
+        self.apply(self.revision(), &plain)?;
         Ok(segment_id)
     }
 
@@ -3316,6 +3326,94 @@ mod tests {
         .unwrap();
         host.append(&id).unwrap();
         assert_eq!(host.draft().materials.canvases.len(), 1);
+    }
+
+    /// A project made elsewhere can hold a background no request takes: a
+    /// blur out of range, a design of seven colors. Copying it behind an
+    /// added clip must not keep the clip out.
+    #[test]
+    fn a_picture_is_added_though_the_others_background_is_one_no_request_takes() {
+        use crate::{PhoneBackground, background_designs};
+
+        fn canvases(value: &mut serde_json::Value, change: &dyn Fn(&mut serde_json::Value)) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    let kind = map.get("type").and_then(|kind| kind.as_str());
+                    if matches!(kind, Some("canvas_blur" | "canvas_pattern")) {
+                        change(value);
+                    } else {
+                        map.values_mut().for_each(|inner| canvases(inner, change));
+                    }
+                }
+                serde_json::Value::Array(list) => {
+                    list.iter_mut().for_each(|inner| canvases(inner, change));
+                }
+                _ => {}
+            }
+        }
+        let design = PhoneBackground::Pattern(background_designs()[0].name.clone());
+        let blur = PhoneBackground::Blur(0.05);
+        type Change = fn(&mut serde_json::Value);
+        // What the file is given, and the blur behind the added clip, if any.
+        let cases: [(&PhoneBackground, Change, Option<f64>); 4] = [
+            (&blur, |canvas| canvas["blur"] = 1.5.into(), Some(1.0)),
+            (&blur, |canvas| canvas["blur"] = (-0.5).into(), None),
+            (
+                &design,
+                |canvas| canvas["pattern"]["colors"] = vec!["#102030"; 7].into(),
+                None,
+            ),
+            (
+                &design,
+                |canvas| canvas["pattern"]["colors"] = vec!["#FFF"].into(),
+                None,
+            ),
+        ];
+        for (index, (background, change, behind)) in cases.into_iter().enumerate() {
+            let temp = Temp::new();
+            let roots = Roots::new(&temp);
+            let mut host = roots.create();
+            let id = host
+                .import_probed(&fixture("pattern.png"), still(1_000_000))
+                .unwrap();
+            host.append(&id).unwrap();
+            host.append(&id).unwrap();
+            host.set_background(background).unwrap();
+            host.save().unwrap();
+            let written = host.draft().materials.canvases.clone();
+            drop(host);
+            let file = roots.project.join("draft_info.json");
+            let mut draft: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            canvases(&mut draft, &change);
+            fs::write(&file, serde_json::to_vec(&draft).unwrap()).unwrap();
+
+            let mut host = roots.open();
+            // The file's own value is read as it is, and still chosen.
+            assert_ne!(host.background(), PhoneBackground::None, "case {index}");
+            assert_ne!(host.draft().materials.canvases, written, "case {index}");
+            let before = host.draft().clone();
+            let added = host
+                .append(&id)
+                .unwrap_or_else(|error| panic!("case {index}: the clip was kept out: {error}"));
+            let main = host.draft().main_track().unwrap();
+            assert_eq!(main.segments.len(), 3, "case {index}");
+            let segment = main.segments.iter().find(|own| own.id == added).unwrap();
+            let canvas = host
+                .draft()
+                .materials
+                .canvases
+                .iter()
+                .find(|canvas| segment.extra_material_refs.contains(&canvas.id));
+            assert_eq!(
+                canvas.map(|canvas| (canvas.kind.as_str(), canvas.blur)),
+                behind.map(|blur| ("canvas_blur", blur)),
+                "case {index}"
+            );
+            // Still one step, and the clips that were there are untouched.
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before, "case {index}");
+        }
     }
 
     #[test]

@@ -239,6 +239,10 @@ pub(crate) fn background_requests(
 /// project's. `None` when they have neither, or not all the same. A drawn
 /// background is copied as stored, so the new clip matches the others
 /// though the app's own list has changed.
+///
+/// A file made elsewhere can hold a blur no request takes. One above 1 is
+/// drawn as 1, so the new clip gets 1 and looks the same; one below 0 is
+/// drawn as no blur at all, so the new clip gets none.
 pub(crate) fn same_background(
     draft: &Draft,
     segment_id: &SegmentId,
@@ -247,11 +251,14 @@ pub(crate) fn same_background(
     let segment_id = segment_id.clone();
     let canvas_id = MaterialId::new(fresh(taken, "canvas"));
     match phone_background(draft) {
-        PhoneBackground::Blur(blur) => Some(Request::SetLetterboxBlur {
-            segment_id,
-            blur: Some(blur),
-            canvas_id,
-        }),
+        PhoneBackground::Blur(blur) if blur.is_finite() && blur >= 0.0 => {
+            Some(Request::SetLetterboxBlur {
+                segment_id,
+                blur: Some(blur.min(1.0)),
+                canvas_id,
+            })
+        }
+        PhoneBackground::Blur(_) => None,
         PhoneBackground::Pattern(_) => {
             let drawn = drawn_behind(draft, main_pictures(draft).last()?)?;
             Some(Request::SetLetterboxPattern {

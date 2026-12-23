@@ -194,6 +194,27 @@ impl Shell {
         requests
     }
 
+    /// The requests that fill shape `segment_id`, the selected one, with
+    /// `color` at `opacity`, keyed here where either is keyed.
+    fn fill_requests(&self, segment_id: SegmentId, color: &str, opacity: f64) -> Vec<Request> {
+        let fill = Request::SetShapeFill {
+            segment_id,
+            color: color.to_owned(),
+            opacity,
+        };
+        let mut requests = self.with_shape_keys(fill, &[(Key::FillOpacity, vec![opacity])]);
+        let rgb = super::inspector::unit_rgb(color);
+        // Taking the fill off takes the keys on its color off too.
+        if !color.is_empty()
+            && self
+                .shape()
+                .is_some_and(|now| super::inspector::unit_rgb(&now.color) != rgb)
+        {
+            requests.extend(self.key_setting_here(KeyedSetting::ShapeFillColor, rgb.to_vec()));
+        }
+        requests
+    }
+
     /// Make the selected shape `width` by `height` canvas pixels.
     pub fn set_shape_size(&mut self, width: f64, height: f64) -> Result<(), ShellError> {
         let segment_id = self.shape_segment()?;
@@ -216,12 +237,7 @@ impl Shell {
     /// takes the fill off; switched back on it is grey.
     pub fn set_shape_fill(&mut self, color: &str, opacity: f64) -> Result<(), ShellError> {
         let segment_id = self.shape_segment()?;
-        let fill = Request::SetShapeFill {
-            segment_id,
-            color: color.to_owned(),
-            opacity,
-        };
-        let requests = self.with_shape_keys(fill, &[(Key::FillOpacity, vec![opacity])]);
+        let requests = self.fill_requests(segment_id, color, opacity);
         self.apply_requests(&requests)
     }
 
@@ -358,12 +374,7 @@ impl Shell {
         if shape.color.is_empty() || shape.global_alpha <= GLASS_FILL_MOST {
             return self.apply(glass);
         }
-        let fill = Request::SetShapeFill {
-            segment_id,
-            color: GLASS_TINT.0.to_owned(),
-            opacity: GLASS_TINT.1,
-        };
-        let mut requests = self.with_shape_keys(fill, &[(Key::FillOpacity, vec![GLASS_TINT.1])]);
+        let mut requests = self.fill_requests(segment_id, GLASS_TINT.0, GLASS_TINT.1);
         requests.push(glass);
         self.apply_requests(&requests)
     }

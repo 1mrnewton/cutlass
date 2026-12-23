@@ -18226,6 +18226,63 @@ mod tests {
     }
 
     #[test]
+    fn a_keyed_shape_fill_takes_a_new_colour_the_glass_tint_and_fill_off() {
+        use super::KeyedSetting;
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.add_shape("shape:Rectangle").unwrap();
+        desktop.set_shape_fill("#ff0000", 1.0).unwrap();
+        // Red to green over two seconds, as the assistant keys it.
+        let segment_id = desktop.selected().unwrap().clone();
+        for (at, rgb) in [(0, [1.0, 0.0, 0.0]), (2_000_000, [0.0, 1.0, 0.0])] {
+            let values = cutlass_model::SHAPE_FILL_COLOR_KEYS
+                .iter()
+                .zip(rgb)
+                .map(|(name, value)| ((*name).to_owned(), value))
+                .collect();
+            desktop
+                .apply(cutlass_session::Request::KeyValues {
+                    segment_id: segment_id.clone(),
+                    offset: Micros(at),
+                    values,
+                })
+                .unwrap();
+        }
+        let color = |desktop: &Shell| desktop.shape().unwrap().color;
+        let keys = |desktop: &Shell| {
+            desktop
+                .setting_keys(KeyedSetting::ShapeFillColor)
+                .unwrap()
+                .times
+                .len()
+        };
+        desktop.seek(Micros(1_000_000));
+        assert_eq!(color(&desktop), "#808000");
+
+        // The opacity alone keys no colour.
+        desktop.set_shape_fill("#808000", 0.9).unwrap();
+        assert_eq!(keys(&desktop), 2);
+        desktop.set_shape_fill("#0000ff", 0.9).unwrap();
+        assert_eq!((color(&desktop).as_str(), keys(&desktop)), ("#0000ff", 3));
+        desktop.undo().unwrap();
+        assert_eq!((color(&desktop).as_str(), keys(&desktop)), ("#808000", 2));
+
+        desktop.toggle_shape_glass().unwrap();
+        assert_eq!(color(&desktop), super::shape::GLASS_TINT.0);
+        desktop.undo().unwrap();
+
+        desktop.toggle_shape_fill().unwrap();
+        assert_eq!((color(&desktop).as_str(), keys(&desktop)), ("", 0));
+        desktop.toggle_shape_fill().unwrap();
+        assert_eq!(color(&desktop), cutlass_model::SHAPE_FILL);
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        assert_eq!((color(&desktop).as_str(), keys(&desktop)), ("#808000", 2));
+    }
+
+    #[test]
     fn a_curve_on_one_pose_part_leaves_the_others_straight() {
         let temp = Temp::new();
         let mut draft = Draft::empty("draft");

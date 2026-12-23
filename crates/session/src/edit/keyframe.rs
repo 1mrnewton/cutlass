@@ -221,6 +221,32 @@ pub fn set_keyframe_graph(
     Ok(())
 }
 
+/// Take every key on `properties` off the unlocked clip `segment_id`, and
+/// those a split or trim left outside it too, as they still shape it. A
+/// clip with none is left as it is.
+pub(super) fn drop_keys(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    properties: &[&str],
+) -> Result<(), EditError> {
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    ensure_unlocked(draft.tracks[track_index].attribute)?;
+    let groups = &mut draft.tracks[track_index].segments[segment_index].common_keyframes;
+    let mut graphs = Vec::new();
+    groups.retain(|group| {
+        let dropped = properties.contains(&group.property_type.as_str());
+        if dropped {
+            graphs.extend(group.keyframe_list.iter().map(|key| key.graph_id.clone()));
+        }
+        !dropped
+    });
+    graphs.retain(|id| !id.is_empty());
+    if !graphs.is_empty() {
+        prune(draft, &graphs);
+    }
+    Ok(())
+}
+
 /// Drop the graphs `ids` that no key points at any more.
 fn prune(draft: &mut Draft, ids: &[String]) {
     let used: Vec<String> = draft

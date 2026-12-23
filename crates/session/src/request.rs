@@ -856,7 +856,7 @@ pub enum Request {
         height: f64,
     },
     /// Fill the shape with `color` at `opacity` from 0 to 1. An empty color
-    /// takes the fill off.
+    /// takes the fill off, and the keys on its color with it.
     SetShapeFill {
         segment_id: SegmentId,
         color: String,

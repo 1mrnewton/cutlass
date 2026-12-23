@@ -130,7 +130,7 @@ pub fn set_shape_size(
 }
 
 /// Fill the shape with `color` at `opacity`; an empty color takes the fill
-/// off.
+/// off, with the keys on its color, as they would go on drawing it.
 pub fn set_shape_fill(
     draft: &mut Draft,
     segment_id: &SegmentId,
@@ -145,6 +145,9 @@ pub fn set_shape_fill(
     let shape = &mut draft.materials.shapes[index];
     shape.color = color.to_owned();
     shape.global_alpha = opacity;
+    if color.is_empty() {
+        super::keyframe::drop_keys(draft, segment_id, &cutlass_model::SHAPE_FILL_COLOR_KEYS)?;
+    }
     Ok(())
 }
 
@@ -454,7 +457,7 @@ fn own_shape(draft: &mut Draft, segment_id: &SegmentId) -> Result<usize, EditErr
 #[cfg(test)]
 mod tests {
     use cutlass_model::{
-        Draft, MaterialId, SHAPE_FILL, SegmentId, ShapeKind, ShapePoint, TimeRange, TrackId,
+        Draft, MaterialId, Micros, SHAPE_FILL, SegmentId, ShapeKind, ShapePoint, TimeRange, TrackId,
     };
 
     use super::*;
@@ -815,6 +818,53 @@ mod tests {
         }
         set_shape_softness(&mut draft, &seg, 0.0).unwrap();
         assert!(draft.materials.shapes[0].softness.abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_fill_taken_off_takes_its_colour_keys_off_and_no_others() {
+        let mut draft = placed(ShapeKind::Rectangle);
+        let seg = SegmentId::new("seg");
+        let [red, green, blue] = cutlass_model::SHAPE_FILL_COLOR_KEYS;
+        let segment = draft
+            .tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.segments)
+            .find(|segment| segment.id == seg)
+            .unwrap();
+        // The last is past the clip's end, as a split leaves one.
+        let past = Micros(segment.target.duration.0 + 1_000_000);
+        for name in [red, green, blue, "KFTypeShapeFillAlpha"] {
+            for at in [Micros(0), past] {
+                cutlass_model::put_key(segment, name, at, 0.5);
+            }
+        }
+        let keyed = |draft: &Draft| -> Vec<String> {
+            draft
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .flat_map(|segment| &segment.common_keyframes)
+                .map(|group| group.property_type.clone())
+                .collect()
+        };
+        set_shape_fill(&mut draft, &seg, "#0000ff", 1.0).unwrap();
+        assert_eq!(keyed(&draft).len(), 4, "a new colour leaves the keys");
+        set_shape_fill(&mut draft, &seg, "", 1.0).unwrap();
+        assert_eq!(keyed(&draft), ["KFTypeShapeFillAlpha"]);
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id == seg)
+            .unwrap();
+        let shown = cutlass_model::shape_style_at(
+            &draft.materials.shapes[0],
+            segment,
+            &draft.keyframe_graph_list,
+            segment.target.start,
+        )
+        .unwrap();
+        assert_eq!(shown.color, "", "nothing is filled");
     }
 
     #[test]

@@ -796,10 +796,7 @@ fn svc_extension(bits: &mut Bits<'_>, chroma_array: u8) -> Result<SvcSyntax, Cod
             scale.ref_chroma_x = if bits.bit()? { 0 } else { -1 };
             scale.ref_chroma_y = chroma_phase_y(bits)?;
         }
-        scale.left = bits.se()?;
-        scale.top = bits.se()?;
-        scale.right = bits.se()?;
-        scale.bottom = bits.se()?;
+        read_window(bits, &mut scale)?;
     }
     let seq_tcoeff = bits.bit()?;
     let adaptive_tcoeff = if seq_tcoeff { bits.bit()? } else { false };
@@ -812,6 +809,24 @@ fn svc_extension(bits: &mut Bits<'_>, chroma_array: u8) -> Result<SvcSyntax, Cod
         restriction,
         scale,
     })
+}
+
+/// The left, top, right and bottom `scaled_ref_layer` offsets, of a subset
+/// SPS or a slice. The standard keeps each in −2^15..=2^15 − 1; the code
+/// that resamples adds them to picture sizes in 32 bits on that promise.
+pub(crate) fn read_window(bits: &mut Bits<'_>, scale: &mut SvcScale) -> Result<(), CodecError> {
+    for offset in [
+        &mut scale.left,
+        &mut scale.top,
+        &mut scale.right,
+        &mut scale.bottom,
+    ] {
+        *offset = bits.se()?;
+        if !(-(1 << 15)..1 << 15).contains(offset) {
+            return Err(bits.malformed("scaled reference layer"));
+        }
+    }
+    Ok(())
 }
 
 /// `chroma_phase_y_plus1` is 0, 1, or 2. The phase is that value minus 1.

@@ -4529,10 +4529,7 @@ fn slice_scale(bits: &mut Bits<'_>, sps: &Sps) -> Result<set::SvcScale, CodecErr
         }
         scale.ref_chroma_y = plus1 as i8 - 1;
     }
-    scale.left = bits.se()?;
-    scale.top = bits.se()?;
-    scale.right = bits.se()?;
-    scale.bottom = bits.se()?;
+    set::read_window(bits, &mut scale)?;
     Ok(scale)
 }
 

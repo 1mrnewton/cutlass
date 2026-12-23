@@ -53,9 +53,9 @@ pub(crate) mod solid;
 /// Pictures each open clip decodes ahead of the time asked for.
 const READ_AHEAD: usize = 8;
 
-/// How much of the movie a clip stays open for after the playhead has left
-/// it, when opening ahead needs its place: a step back over a cut finds the
-/// clip before it still open.
+/// How much of the movie a clip stays open for after the last frame that
+/// drew it, in a run that only goes forward. A clip that flashes on and off
+/// faster than this is not opened again on each flash.
 const LINGER: Micros = Micros(1_000_000);
 
 /// The clips, and the compounds, kept open within one revision when the
@@ -63,8 +63,13 @@ const LINGER: Micros = Micros(1_000_000);
 /// file open twice, a decode thread and [`READ_AHEAD`] pictures, so a
 /// timeline of hundreds of cuts played or exported from end to end would
 /// otherwise pass the files a process may hold open (256 on macOS) and
-/// keep every picture it decoded ahead.
-const MAX_OPEN: usize = 16;
+/// keep every picture it decoded ahead. A phone stops an app that holds too
+/// much, and a photo is about 12 MB here, so it keeps half as many.
+const MAX_OPEN: usize = if cfg!(any(target_os = "ios", target_os = "android")) {
+    8
+} else {
+    16
+};
 
 /// A clip whose file is there and did not open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -243,6 +248,12 @@ pub struct OpenClips {
     nested: bool,
     /// The finder these clips use in place of the process's, if any.
     finder: Option<Arc<dyn crate::subject::SubjectFinder>>,
+    /// The time of the frame being drawn, in a run that only goes forward.
+    /// See [`Self::forward_to`]. `None` keeps every clip open.
+    forward: Option<Micros>,
+    /// When each clip and each compound was last asked for, while
+    /// `forward` is set.
+    drawn_at: HashMap<SegmentId, Micros>,
     /// Counts the frames drawn: [`Self::prepare`] starts each one.
     frame: u64,
     /// The frame each open clip and compound was last asked for.
@@ -279,6 +290,8 @@ impl OpenClips {
             worked: Arc::default(),
             nested: false,
             finder: None,
+            forward: None,
+            drawn_at: HashMap::new(),
             frame: 0,
             used: HashMap::new(),
             failed: HashMap::new(),
@@ -334,6 +347,7 @@ impl OpenClips {
             }
             self.sources.remove(&id);
             self.used.remove(&id);
+            self.drawn_at.remove(&id);
             self.relights.remove(&id);
             self.mattes.remove(&id);
             // A finder that runs as the clip is drawn holds no file.
@@ -387,7 +401,74 @@ impl OpenClips {
             }
             self.nests.remove(&id);
             self.used.remove(&id);
+            self.drawn_at.remove(&id);
         }
+    }
+
+    /// Move to the frame at `time` in a run that only goes forward, as an
+    /// export does, and close every clip and compound that no frame of the
+    /// last second of the movie drew.
+    ///
+    /// Without this a clip stays open until the project changes, and an
+    /// export never changes it: a movie of photos held every photo's
+    /// picture, file and decode thread until its last frame. A clip that
+    /// is drawn again later opens again and shows the same picture.
+    pub fn forward_to(&mut self, time: Micros) {
+        self.forward = Some(time);
+        let drawn_at = &mut self.drawn_at;
+        let used = &mut self.used;
+        // A clip opened before the first call counts as drawn now.
+        let mut past = |id: &SegmentId| {
+            let at = *drawn_at.entry(id.clone()).or_insert(time);
+            let past = time.0.saturating_sub(at.0) > LINGER.0;
+            if past {
+                drawn_at.remove(id);
+                used.remove(id);
+            }
+            past
+        };
+        let mut closed = Vec::new();
+        self.sources.retain(|id, _| {
+            let past = past(id);
+            if past {
+                closed.push(id.clone());
+            }
+            !past
+        });
+        self.nests.retain(|id, _| !past(id));
+        for id in &closed {
+            // Its light, its cut and its subject's matte are videos of
+            // their own. A subject found as it is drawn stays: it carries
+            // what it has seen from one frame to the next.
+            self.relights.remove(id);
+            self.mattes.remove(id);
+            if matches!(self.subjects.get(id), Some(Some(Subject::Made(_)))) {
+                self.subjects.remove(id);
+            }
+        }
+        for nest in self.nests.values_mut() {
+            nest.forward_to(time);
+        }
+    }
+
+    /// Note that clip or compound `id` is asked for by the frame being
+    /// drawn.
+    fn drawn(&mut self, id: &SegmentId) {
+        let Some(now) = self.forward else {
+            return;
+        };
+        match self.drawn_at.get_mut(id) {
+            Some(at) => *at = now,
+            None => {
+                self.drawn_at.insert(id.clone(), now);
+            }
+        }
+    }
+
+    /// How many clips are open, the clips of open compounds among them.
+    #[must_use]
+    pub fn open_clips(&self) -> usize {
+        self.sources.len() + self.nests.values().map(Self::open_clips).sum::<usize>()
     }
 
     /// Finds body-effect subjects with `finder` in place of the one
@@ -487,6 +568,7 @@ impl OpenClips {
         self.reframes.clear();
         self.faces.clear();
         self.worked.clear();
+        self.drawn_at.clear();
         self.used.clear();
         self.failed.clear();
         self.draft = None;
@@ -675,6 +757,7 @@ impl OpenClips {
         for (_, id) in idle(self.sources.keys().collect(), &self.used) {
             self.sources.remove(&id);
             self.used.remove(&id);
+            self.drawn_at.remove(&id);
             self.relights.remove(&id);
             self.mattes.remove(&id);
             // A finder that runs as the clip is drawn holds no file.
@@ -685,6 +768,7 @@ impl OpenClips {
         for (_, id) in idle(self.nests.keys().collect(), &self.used) {
             self.nests.remove(&id);
             self.used.remove(&id);
+            self.drawn_at.remove(&id);
         }
         for nest in self.nests.values_mut() {
             nest.close_all_but(keep);
@@ -725,6 +809,8 @@ impl OpenClips {
         let patient = self.patient;
         let still_edge = self.still_edge;
         let worked = Arc::clone(&self.worked);
+        let forward = self.forward;
+        self.drawn(id);
         if !self.nests.contains_key(id) {
             self.make_nest_room();
             if let Some(kept) = self.kept_nests.remove(id) {
@@ -742,6 +828,8 @@ impl OpenClips {
         child.set_still_edge(still_edge);
         child.nested = true;
         child.worked = worked;
+        // A compound's clips are closed by the movie's time, not its own.
+        child.forward = forward;
         child
     }
 
@@ -801,6 +889,7 @@ impl OpenClips {
     /// when it reads the same file the same way. `false` when it will not
     /// open; [`Self::take_failed`] then names it if its file is there.
     fn ensure_clip(&mut self, media: &ReaderFactory, draft: &Draft, id: &SegmentId) -> bool {
+        self.drawn(id);
         if self.sources.contains_key(id) {
             self.used.insert(id.clone(), self.frame);
             return true;
@@ -6043,6 +6132,111 @@ mod tests {
                 draft.tracks[0].segments.push(segment);
             }
             draft
+        }
+
+        #[test]
+        fn a_run_that_only_goes_forward_closes_the_clips_it_has_passed() {
+            use cutlass_model::Micros;
+
+            use super::super::video_layers;
+
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            let draft = slideshow(12);
+            // Four frames a second through the whole movie.
+            let times = || (0..48).map(|frame| Micros(frame * 250_000));
+
+            // As it was: every photo is still open at the last frame.
+            let mut all = OpenClips::new();
+            for time in times() {
+                all.prepare(&draft, 1);
+                video_layers(&draft, &media, 16, 16, time, &mut all);
+            }
+            assert_eq!(all.open_clips(), 12);
+            opens();
+
+            // Going forward, only the photo on screen and those of the last
+            // second stay open, and none is opened twice.
+            let mut forward = OpenClips::new();
+            let mut most = 0;
+            for time in times() {
+                forward.forward_to(time);
+                forward.prepare(&draft, 1);
+                let drawn = video_layers(&draft, &media, 16, 16, time, &mut forward).len();
+                assert_eq!(drawn, 1, "the photo at {time:?} is drawn");
+                most = most.max(forward.open_clips());
+            }
+            assert!(most <= 3, "{most} photos open at once");
+            assert_eq!(forward.drawn_at.len(), forward.open_clips());
+            let once = opens();
+
+            // A photo drawn again after it was closed opens again.
+            forward.forward_to(Micros(12_000_000));
+            assert!(forward.ensure_clip(&media, &draft, &SegmentId::new("photo-0")));
+            assert!(opens() > 0, "a closed clip opens again");
+
+            // The same walk without closing opens each file as often.
+            let mut kept = OpenClips::new();
+            for time in times() {
+                kept.prepare(&draft, 1);
+                video_layers(&draft, &media, 16, 16, time, &mut kept);
+            }
+            assert_eq!(opens(), once);
+        }
+
+        #[test]
+        fn a_clip_drawn_on_and_off_within_a_second_stays_open() {
+            use cutlass_model::Micros;
+
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            let draft = slideshow(1);
+            let id = SegmentId::new("photo-0");
+            let mut clips = OpenClips::new();
+            clips.prepare(&draft, 1);
+            clips.forward_to(Micros(0));
+            assert!(clips.ensure_clip(&media, &draft, &id));
+            opens();
+            // Left out of frames for exactly a second, then drawn.
+            clips.forward_to(Micros(500_000));
+            clips.forward_to(Micros(1_000_000));
+            assert!(clips.ensure_clip(&media, &draft, &id));
+            assert_eq!(opens(), 0);
+            // Left out for longer: closed, with nothing kept about it.
+            clips.forward_to(Micros(2_000_001));
+            assert_eq!(clips.open_clips(), 0);
+            assert!(clips.drawn_at.is_empty());
+            opens();
+        }
+
+        #[test]
+        fn a_compound_and_its_clips_close_by_the_time_of_the_movie() {
+            use cutlass_model::Micros;
+
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            let inner = slideshow(3);
+            let nest = SegmentId::new("nest");
+            let mut clips = OpenClips::new();
+            clips.forward_to(Micros(0));
+            for (place, at) in [(0, 0), (1, 1_000_000), (2, 2_000_000)] {
+                clips.forward_to(Micros(at));
+                let child = clips.child(&nest);
+                child.prepare(&inner, 1);
+                let id = SegmentId::new(format!("photo-{place}"));
+                assert!(child.ensure_clip(&media, &inner, &id));
+            }
+            // At 2 s the first photo was last drawn two seconds ago.
+            clips.forward_to(Micros(2_000_000));
+            assert_eq!(clips.open_clips(), 2);
+            // The compound itself goes once the movie is a second past it.
+            clips.forward_to(Micros(3_000_001));
+            assert_eq!(clips.open_clips(), 0);
+            assert!(clips.nests.is_empty());
+            opens();
         }
 
         /// Play with no edit and no caller that closes clips, as the

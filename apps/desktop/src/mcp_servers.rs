@@ -4,15 +4,19 @@
 //!
 //! A server starts on its first call and stays up for the next ones. It is
 //! stopped when its settings change, when it fails, and when Cutlass
-//! quits. Whether a server may be called at all is the agent's check
+//! quits. A server may take minutes to answer, so a call can be made from
+//! any thread, through a [`Reach`]; calls to one server take turns.
+//! Whether a server may be called at all is the agent's check
 //! (`McpClient`), against the enabled switch the user set; turning a
 //! remote one on asked the user then.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
 
 use cutlass_agent::{McpConnection, McpError, McpTransport, McpWire};
 use cutlass_settings::McpServer;
@@ -20,70 +24,229 @@ use cutlass_settings::McpServer;
 /// How long a server may take to answer one message.
 const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 
-/// The servers started so far, by name, each with the settings it was
+/// How often a call that waits looks at whether it was given up.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// The servers that may be called, by name, each with the settings it is
 /// started with.
 #[derive(Default)]
 pub struct McpServers {
-    known: Vec<McpServer>,
-    live: BTreeMap<String, (McpServer, McpConnection<Wire>)>,
+    known: BTreeMap<String, Server>,
+}
+
+/// One server, started or not. Dropping it stops its program, and with it
+/// a call another thread is waiting in.
+struct Server {
+    settings: McpServer,
+    line: Line,
+    program: Program,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.program.close();
+    }
+}
+
+/// The connection to one server, none until its first call. It is locked
+/// for as long as a call runs.
+type Line = Arc<Mutex<Option<McpConnection<Wire>>>>;
+
+/// The program of a local server, stopped from any thread while a call
+/// still waits on it.
+#[derive(Clone, Default)]
+struct Program(Arc<Mutex<Seat>>);
+
+#[derive(Default)]
+struct Seat {
+    child: Option<Child>,
+    /// The server went away: nothing is started for it again.
+    closed: bool,
+}
+
+impl Program {
+    fn seat(&self) -> MutexGuard<'_, Seat> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keep `child` as the running program; false when the server went
+    /// away meanwhile, and `child` is stopped.
+    fn hold(&self, mut child: Child) -> bool {
+        let mut seat = self.seat();
+        if seat.closed {
+            end(&mut child);
+            return false;
+        }
+        seat.child = Some(child);
+        true
+    }
+
+    fn stop(&self) {
+        if let Some(mut child) = self.seat().child.take() {
+            end(&mut child);
+        }
+    }
+
+    fn close(&self) {
+        self.seat().closed = true;
+        self.stop();
+    }
+
+    fn running(&self) -> bool {
+        self.seat()
+            .child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+}
+
+fn end(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl McpServers {
     /// Take the servers in `servers` as the ones that may be started. A
     /// running server whose settings changed or went away is stopped.
     pub fn configure(&mut self, servers: &[McpServer]) {
-        self.known = servers.to_vec();
-        self.live.retain(|name, (started, _)| {
-            servers
-                .iter()
-                .any(|server| &server.name == name && same_place(server, started))
-        });
+        let mut before = std::mem::take(&mut self.known);
+        for server in servers {
+            if self.known.contains_key(&server.name) {
+                continue;
+            }
+            let kept = before
+                .remove(&server.name)
+                .filter(|known| same_place(server, &known.settings));
+            self.known.insert(
+                server.name.clone(),
+                kept.unwrap_or_else(|| Server {
+                    settings: server.clone(),
+                    line: Line::default(),
+                    program: Program::default(),
+                }),
+            );
+        }
     }
 
-    /// The names of the servers running now.
+    /// The names of the servers connected now.
     #[must_use]
     pub fn running(&self) -> Vec<String> {
-        self.live.keys().cloned().collect()
+        self.known
+            .iter()
+            .filter(|(_, server)| match server.line.try_lock() {
+                Ok(line) => line.is_some(),
+                Err(TryLockError::WouldBlock) => true,
+                Err(TryLockError::Poisoned(line)) => line.get_ref().is_some(),
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
     }
-}
 
-/// Whether `a` and `b` reach the same server the same way.
-fn same_place(a: &McpServer, b: &McpServer) -> bool {
-    a.kind == b.kind && a.command == b.command && a.args == b.args && a.url == b.url
+    /// The servers as they are now, for a call made from any thread and
+    /// given up once `halt` is set.
+    #[must_use]
+    pub fn reach(&self, halt: Arc<AtomicBool>) -> Reach {
+        Reach {
+            servers: self
+                .known
+                .iter()
+                .map(|(name, server)| {
+                    let parts = (
+                        server.settings.clone(),
+                        Arc::clone(&server.line),
+                        server.program.clone(),
+                    );
+                    (name.clone(), parts)
+                })
+                .collect(),
+            halt,
+        }
+    }
 }
 
 impl McpTransport for McpServers {
     fn call(&mut self, server_name: &str, tool: &str, arguments: &str) -> Result<String, McpError> {
-        if !self.live.contains_key(server_name) {
-            let server = self
-                .known
-                .iter()
-                .find(|server| server.name == server_name)
-                .cloned()
-                .ok_or_else(|| McpError::Unknown {
-                    name: server_name.to_owned(),
-                })?;
-            let wire = Wire::start(&server)?;
-            cutlass_logger::info!("mcp server {server_name} started ({})", server.kind);
-            self.live.insert(
-                server_name.to_owned(),
-                (server, McpConnection::new(wire, server_name)),
-            );
-        }
-        let Some((_, connection)) = self.live.get_mut(server_name) else {
+        self.reach(Arc::default())
+            .call(server_name, tool, arguments)
+    }
+}
+
+/// [`McpServers`] from another thread. It keeps no server alive: one
+/// whose settings change is stopped under it.
+pub struct Reach {
+    servers: BTreeMap<String, (McpServer, Line, Program)>,
+    halt: Arc<AtomicBool>,
+}
+
+impl McpTransport for Reach {
+    fn call(&mut self, server_name: &str, tool: &str, arguments: &str) -> Result<String, McpError> {
+        let Some((server, line, program)) = self.servers.get(server_name) else {
             return Err(McpError::Unknown {
                 name: server_name.to_owned(),
             });
         };
+        let mut line = self.turn(server_name, line)?;
+        let connection = match &mut *line {
+            Some(connection) => connection,
+            none => {
+                let wire = Wire::start(server, program)?;
+                cutlass_logger::info!("mcp server {server_name} started ({})", server.kind);
+                none.insert(McpConnection::new(wire, server_name))
+            }
+        };
+        connection.wire_mut().halt_on(&self.halt);
         let answer = connection.call(tool, arguments);
         if let Err(error) = &answer
             && connection.wire_mut().broken()
         {
             cutlass_logger::warn!("mcp server {server_name} stopped: {error}");
-            self.live.remove(server_name);
+            *line = None;
         }
         answer
     }
+}
+
+impl Reach {
+    /// The server's connection, once the call before this one is done
+    /// with it.
+    fn turn<'a>(
+        &self,
+        name: &str,
+        line: &'a Line,
+    ) -> Result<MutexGuard<'a, Option<McpConnection<Wire>>>, McpError> {
+        let until = Instant::now() + ANSWER_WITHIN;
+        loop {
+            if self.halt.load(Ordering::Relaxed) {
+                return Err(given_up(name));
+            }
+            match line.try_lock() {
+                Ok(line) => return Ok(line),
+                Err(TryLockError::Poisoned(line)) => {
+                    // A call that died part-way left it in no known state.
+                    let mut line = line.into_inner();
+                    *line = None;
+                    return Ok(line);
+                }
+                Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(LOOK_EVERY);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(McpError::Transport(format!(
+                        "{name} is still busy with an earlier call"
+                    )));
+                }
+            }
+        }
+    }
+}
+
+fn given_up(name: &str) -> McpError {
+    McpError::Transport(format!("the call to {name} was stopped"))
+}
+
+/// Whether `a` and `b` reach the same server the same way.
+fn same_place(a: &McpServer, b: &McpServer) -> bool {
+    a.kind == b.kind && a.command == b.command && a.args == b.args && a.url == b.url
 }
 
 /// One server's bytes.
@@ -93,11 +256,20 @@ pub enum Wire {
 }
 
 impl Wire {
-    fn start(server: &McpServer) -> Result<Self, McpError> {
+    fn start(server: &McpServer, program: &Program) -> Result<Self, McpError> {
         if server.kind == McpServer::REMOTE {
             return Remote::new(&server.url).map(Wire::Remote);
         }
-        Process::start(&server.command, &server.args).map(Wire::Process)
+        Process::start(&server.command, &server.args, program).map(Wire::Process)
+    }
+
+    /// Give up the call made next once `halt` is set.
+    fn halt_on(&mut self, halt: &Arc<AtomicBool>) {
+        let kept = match self {
+            Self::Process(process) => &mut process.halt,
+            Self::Remote(remote) => &mut remote.halt,
+        };
+        *kept = Arc::clone(halt);
     }
 
     /// Whether the connection can no longer be used.
@@ -127,15 +299,16 @@ impl McpWire for Wire {
 
 /// A server program, one JSON message a line each way.
 pub struct Process {
-    child: Child,
+    program: Program,
     stdin: ChildStdin,
     lines: Receiver<String>,
     name: String,
     closed: bool,
+    halt: Arc<AtomicBool>,
 }
 
 impl Process {
-    fn start(command: &str, args: &[String]) -> Result<Self, McpError> {
+    fn start(command: &str, args: &[String], program: &Program) -> Result<Self, McpError> {
         if command.trim().is_empty() {
             return Err(McpError::Transport(
                 "the server has no program to start; name one in Settings › Assistant".to_owned(),
@@ -171,12 +344,16 @@ impl Process {
                 "could not read {command}: {error}"
             )));
         }
+        if !program.hold(child) {
+            return Err(given_up(command));
+        }
         Ok(Self {
-            child,
+            program: program.clone(),
             stdin,
             lines,
             name: command.to_owned(),
             closed: false,
+            halt: Arc::default(),
         })
     }
 
@@ -195,32 +372,41 @@ impl Process {
     /// The server's next line, waited for no longer than `within`, which
     /// is what is left of the time it has to answer the request.
     fn receive(&mut self, within: Duration) -> Result<String, McpError> {
-        match self.lines.recv_timeout(within.min(ANSWER_WITHIN)) {
-            Ok(line) => Ok(line),
-            Err(RecvTimeoutError::Timeout) => {
-                self.closed = true;
-                Err(McpError::Transport(format!(
-                    "{} did not answer within {} seconds",
-                    self.name,
-                    ANSWER_WITHIN.as_secs()
-                )))
+        let until = Instant::now() + within.min(ANSWER_WITHIN);
+        loop {
+            // The answer to a call given up may still come; it is passed
+            // over when the next call reads, so the server stays up.
+            if self.halt.load(Ordering::Relaxed) {
+                return Err(given_up(&self.name));
             }
-            Err(RecvTimeoutError::Disconnected) => {
-                self.closed = true;
-                Err(McpError::Transport(format!("{} closed", self.name)))
+            let left = until.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left.min(LOOK_EVERY)) {
+                Ok(line) => return Ok(line),
+                Err(RecvTimeoutError::Timeout) if left > LOOK_EVERY => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    self.closed = true;
+                    return Err(McpError::Transport(format!(
+                        "{} did not answer within {} seconds",
+                        self.name,
+                        ANSWER_WITHIN.as_secs()
+                    )));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.closed = true;
+                    return Err(McpError::Transport(format!("{} closed", self.name)));
+                }
             }
         }
     }
 
     fn broken(&mut self) -> bool {
-        self.closed || !matches!(self.child.try_wait(), Ok(None))
+        self.closed || !self.program.running()
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.program.stop();
     }
 }
 
@@ -232,6 +418,7 @@ pub struct Remote {
     session: Option<String>,
     answers: VecDeque<String>,
     broken: bool,
+    halt: Arc<AtomicBool>,
 }
 
 impl Remote {
@@ -251,10 +438,14 @@ impl Remote {
             session: None,
             answers: VecDeque::new(),
             broken: false,
+            halt: Arc::default(),
         })
     }
 
     fn send(&mut self, message: &str) -> Result<(), McpError> {
+        if self.halt.load(Ordering::Relaxed) {
+            return Err(given_up(&self.url));
+        }
         let mut headers = vec![
             ("Content-Type", "application/json"),
             ("Accept", "application/json, text/event-stream"),
@@ -351,6 +542,13 @@ fn messages_in(body: &str, events: bool) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::sync::Arc;
+    #[cfg(unix)]
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[cfg(unix)]
+    use std::time::{Duration, Instant};
+
     use cutlass_agent::McpTransport;
     use cutlass_settings::{McpServer, Settings};
 
@@ -362,6 +560,7 @@ mod tests {
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
+    *'"name":"slow"'*) ;;
     *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}\n' "$id" ;;
     *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Say it back","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
     *'"tools/call"'*) printf 'a log line\n{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"echo: ok"}]}}\n' "$id" ;;
@@ -402,6 +601,64 @@ done
         moved.mcp_servers[0].args.push("again".to_owned());
         client.transport_mut().configure(&moved.mcp_servers);
         assert!(client.transport().running().is_empty());
+    }
+
+    /// Call the tool that never answers from another thread, and hand
+    /// back that thread once the server has the call.
+    #[cfg(unix)]
+    fn hang(
+        servers: &McpServers,
+        halt: &Arc<AtomicBool>,
+    ) -> std::thread::JoinHandle<Result<String, cutlass_agent::McpError>> {
+        let mut reach = servers.reach(Arc::clone(halt));
+        let call = std::thread::spawn(move || reach.call("local", "slow", ""));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!call.is_finished(), "the slow call answered");
+        assert_eq!(servers.running(), ["local"]);
+        call
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_call_given_up_ends_at_once_and_leaves_the_server_up() {
+        let settings = settings("/bin/sh");
+        let mut servers = McpServers::default();
+        servers.configure(&settings.mcp_servers);
+        assert_eq!(servers.call("local", "echo", "").unwrap(), "echo: ok");
+        let halt = Arc::new(AtomicBool::new(false));
+        let call = hang(&servers, &halt);
+        // One that waits its turn behind it is given up as fast.
+        let waiting = Arc::new(AtomicBool::new(false));
+        let mut behind = servers.reach(Arc::clone(&waiting));
+        let behind = std::thread::spawn(move || behind.call("local", "echo", ""));
+        let asked = Instant::now();
+        waiting.store(true, Ordering::Relaxed);
+        assert!(behind.join().unwrap().is_err());
+        halt.store(true, Ordering::Relaxed);
+        let error = call.join().unwrap().unwrap_err();
+        assert!(error.to_string().contains("was stopped"), "{error}");
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        assert_eq!(servers.running(), ["local"]);
+        assert_eq!(servers.call("local", "echo", "").unwrap(), "echo: ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_goes_away_ends_the_call_waiting_on_it() {
+        let settings = settings("/bin/sh");
+        let mut servers = McpServers::default();
+        servers.configure(&settings.mcp_servers);
+        let halt = Arc::default();
+        let call = hang(&servers, &halt);
+        let mut held = servers.reach(Arc::clone(&halt));
+        let asked = Instant::now();
+        servers.configure(&[]);
+        assert!(asked.elapsed() < Duration::from_secs(5), "it waited");
+        assert!(call.join().unwrap().is_err());
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        // A call that had not started its program yet starts none.
+        assert!(held.call("local", "echo", "").is_err());
+        assert!(servers.running().is_empty());
     }
 
     #[test]

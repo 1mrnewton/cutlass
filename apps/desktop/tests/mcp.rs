@@ -129,8 +129,9 @@ fn answers(home: &Home, project: &Path, calls: &[(&str, serde_json::Value)]) -> 
 fn the_language_set_over_mcp_is_kept_and_its_own_answers_stay_english() {
     let (home, project) = Home::new("language");
     let get = ("settings_get", serde_json::json!({}));
-    let search = ("catalog_search", serde_json::json!({"query": "blur"}));
+    let search = ("catalog_search", serde_json::json!({"input": "blur"}));
     let first = answers(&home, &project, &[get.clone(), search.clone()]);
+    assert!(first[1].contains("Motion blur"), "{}", first[1]);
     let generation = |settings: &str| -> u64 {
         let after = settings.split("generation").nth(1).expect("a generation");
         let digits: String = after

@@ -62,13 +62,22 @@ pub enum Probed {
     /// A 3D model, in one GLB file or a `.gltf` with files beside it. The
     /// size is its shape, with 1000 for the longer side. `duration` is the
     /// length its clip is placed at; it can play for any length.
-    /// `animations` counts the animations in the file.
+    /// `animations` are the ones in the file, in its order.
     Model {
         width: i32,
         height: i32,
         duration: i64,
-        animations: usize,
+        animations: Vec<ProbedAnimation>,
     },
+}
+
+/// An animation in a 3D model file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbedAnimation {
+    /// The file's name for it, or "Animation 2" for a second one with none.
+    pub name: String,
+    /// How long one round of it is, in microseconds.
+    pub duration: i64,
 }
 
 /// Read the file at `path` without copying or decoding it. Only a 3D model

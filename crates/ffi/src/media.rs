@@ -443,7 +443,7 @@ mod tests {
             width: 1000,
             height: 1000,
             duration: 3_000_000,
-            animations: 0,
+            animations: Vec::new(),
         };
         assert!(super::check(&probed).is_err());
     }

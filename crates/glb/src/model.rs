@@ -397,6 +397,19 @@ pub struct Animation {
     pub channels: Vec<Channel>,
 }
 
+impl Animation {
+    /// What a person sees it called, when it is number `index` of its file:
+    /// the file's own name, or "Animation 2" for a second one with none. Two
+    /// of a file's may be called the same.
+    #[must_use]
+    pub fn label(&self, index: usize) -> String {
+        match self.name.trim() {
+            "" => format!("Animation {}", index.saturating_add(1)),
+            name => name.to_owned(),
+        }
+    }
+}
+
 /// What one track moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Channel {

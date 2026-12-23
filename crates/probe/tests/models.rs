@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_glb::testing::{Glb, cube, triangle};
-use cutlass_probe::{ModelFile, Probed, model_file, probe};
+use cutlass_probe::{ModelFile, Probed, ProbedAnimation, model_file, probe};
 use serde_json::json;
 
 struct Folder(PathBuf);
@@ -61,12 +61,19 @@ fn tall(seconds: &[f32]) -> Glb {
     glb
 }
 
-fn model(duration: i64, animations: usize) -> Probed {
+/// [`tall`] as it is probed, its animations as long as `lengths` say.
+fn model(duration: i64, lengths: &[i64]) -> Probed {
     Probed::Model {
         width: 500,
         height: 1000,
         duration,
-        animations,
+        animations: (1..)
+            .zip(lengths)
+            .map(|(number, duration)| ProbedAnimation {
+                name: format!("Animation {number}"),
+                duration: *duration,
+            })
+            .collect(),
     }
 }
 
@@ -81,18 +88,18 @@ fn a_model_is_known_by_what_is_in_it_as_well_as_by_its_name() {
     for name in ["robot.glb", "ROBOT.GLB", "robot.bin", "robot", "robot.gltf"] {
         let path = folder.write(name, &still.bytes());
         assert_eq!(model_file(&path), Some(ModelFile::Glb), "{name}");
-        assert_eq!(probe(&path).unwrap(), model(3_000_000, 0), "{name}");
+        assert_eq!(probe(&path).unwrap(), model(3_000_000, &[]), "{name}");
     }
     for name in ["robot.gltf", "robot.GLTF", "robot.json", "robot.txt"] {
         let path = folder.gltf(name, &still);
         assert_eq!(model_file(&path), Some(ModelFile::Gltf), "{name}");
-        assert_eq!(probe(&path).unwrap(), model(3_000_000, 0), "{name}");
+        assert_eq!(probe(&path).unwrap(), model(3_000_000, &[]), "{name}");
     }
     // With the mark some editors put first.
     let mut text = b"\xef\xbb\xbf".to_vec();
     text.extend(still.apart().0);
     let path = folder.write("marked.json", &text);
-    assert_eq!(probe(&path).unwrap(), model(3_000_000, 0));
+    assert_eq!(probe(&path).unwrap(), model(3_000_000, &[]));
 }
 
 #[test]
@@ -102,11 +109,27 @@ fn a_clip_starts_as_long_as_the_longest_animation_whole_and_repeated() {
         let path = folder.write("robot.glb", &tall(seconds).bytes());
         probe(&path).unwrap()
     };
-    assert_eq!(length(&[4.0]), model(4_000_000, 1));
-    assert_eq!(length(&[3.0]), model(3_000_000, 1));
-    assert_eq!(length(&[1.25, 0.5]), model(3_750_000, 2));
-    assert_eq!(length(&[0.5, 1.0]), model(3_000_000, 2));
-    assert_eq!(length(&[0.0001]), model(3_000_000, 1));
+    assert_eq!(length(&[4.0]), model(4_000_000, &[4_000_000]));
+    assert_eq!(length(&[3.0]), model(3_000_000, &[3_000_000]));
+    assert_eq!(
+        length(&[1.25, 0.5]),
+        model(3_750_000, &[1_250_000, 500_000])
+    );
+    assert_eq!(length(&[0.5, 1.0]), model(3_000_000, &[500_000, 1_000_000]));
+    assert_eq!(length(&[0.0001]), model(3_000_000, &[100]));
+}
+
+#[test]
+fn an_animation_is_listed_by_the_name_its_file_has_for_it() {
+    let folder = Folder::new("names");
+    let mut glb = tall(&[1.0, 2.0]);
+    glb.json["animations"][1]["name"] = json!(" Walk ");
+    let path = folder.write("robot.glb", &glb.bytes());
+    let Probed::Model { animations, .. } = probe(&path).unwrap() else {
+        panic!("not a model");
+    };
+    let names: Vec<&str> = animations.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(names, ["Animation 1", "Walk"]);
 }
 
 #[test]

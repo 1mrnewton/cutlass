@@ -4,7 +4,7 @@ use std::path::Path;
 
 use cutlass_glb::{GlbError, Model};
 
-use crate::{ProbeError, Probed, read_prefix, read_window};
+use crate::{ProbeError, Probed, ProbedAnimation, read_prefix, read_window};
 
 /// The shortest a model's clip is placed at, in microseconds.
 const SHORTEST: i64 = 3_000_000;
@@ -75,7 +75,15 @@ pub(crate) fn model(path: &Path, header: &[u8]) -> Result<Option<Probed>, ProbeE
         width: edge(width),
         height: edge(height),
         duration: placed_length(&model),
-        animations: model.animations.len(),
+        animations: model
+            .animations
+            .iter()
+            .enumerate()
+            .map(|(index, animation)| ProbedAnimation {
+                name: animation.label(index),
+                duration: micros(animation.seconds),
+            })
+            .collect(),
     }))
 }
 
@@ -86,7 +94,7 @@ fn placed_length(model: &Model) -> i64 {
     let longest = model
         .animations
         .iter()
-        .map(|animation| (f64::from(animation.seconds) * 1_000_000.0).round() as i64)
+        .map(|animation| micros(animation.seconds))
         .max()
         .unwrap_or(0);
     if longest <= 0 {
@@ -94,6 +102,10 @@ fn placed_length(model: &Model) -> i64 {
     }
     let rounds = (SHORTEST + longest - 1) / longest;
     longest.saturating_mul(rounds.max(1))
+}
+
+fn micros(seconds: f32) -> i64 {
+    (f64::from(seconds) * 1_000_000.0).round() as i64
 }
 
 /// The name of a 3D file kind that is not read, by the file's extension.

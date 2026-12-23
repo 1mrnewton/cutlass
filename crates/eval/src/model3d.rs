@@ -79,8 +79,7 @@ fn pose_at(draft: &Draft, segment: &Segment, time: Micros, model: &Model) -> Opt
 pub struct ModelMotion {
     /// What [`ModelAnimation::Number`] calls it.
     pub index: u32,
-    /// The file's own name for it, or "Animation 2" for a second one with
-    /// none. Two of a file's may be called the same.
+    /// As [`cutlass_glb::Animation::label`] has it.
     pub name: String,
     /// How long one round of it is.
     pub seconds: f64,
@@ -91,10 +90,7 @@ impl ModelMotion {
     pub(crate) fn all(model: &Model) -> Arc<[Self]> {
         let named = |(index, animation): (u32, &cutlass_glb::Animation)| Self {
             index,
-            name: match animation.name.trim() {
-                "" => format!("Animation {}", u64::from(index) + 1),
-                name => name.to_owned(),
-            },
+            name: animation.label(index as usize),
             seconds: f64::from(animation.seconds),
         };
         (0..).zip(&model.animations).map(named).collect()

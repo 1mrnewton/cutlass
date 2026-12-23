@@ -76,10 +76,19 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +120,7 @@ import uniffi.cutlass_ffi_bindings.MoveLanding
 import uniffi.cutlass_ffi_bindings.Tile
 import uniffi.cutlass_ffi_bindings.TimelineLine
 import uniffi.cutlass_ffi_bindings.Wave
+import uniffi.cutlass_ffi_bindings.clock
 
 // Sizes are in dp, as the iOS strip's points. The model's pixelSize is dp
 // per microsecond here, as it is points per microsecond on iOS, so the
@@ -171,6 +181,9 @@ internal object StripWork {
         clips.clear()
     }
 }
+
+/** How far one trim step of TalkBack or Switch Access goes. */
+private const val TRIM_STEP_US = 100_000L
 
 /** How long a press must last before a clip lifts, as on iOS. */
 private const val HOLD_MILLIS = 300L
@@ -405,8 +418,40 @@ fun TimelineStrip(
                 onAdd = onAdd,
                 modifier = Modifier.offset(x = (width - 52).dp, y = (RULER_HEIGHT + MAIN_TOP + 6).dp),
             )
+            PlayheadControl(model, Modifier.fillMaxWidth().height(RULER_HEIGHT.dp))
         }
     }
+}
+
+/**
+ * The playhead for TalkBack and Switch Access, over the ruler: a value they
+ * step a second at a time. It draws nothing and leaves touches to the strip.
+ */
+@Composable
+private fun PlayheadControl(model: EditorModel, modifier: Modifier) {
+    if (model.durationUs <= 0) return
+    // Whole seconds, so play composes this once a second and not every frame.
+    val second by remember(model) { derivedStateOf { model.playheadUs / 1_000_000 } }
+    val last = (model.durationUs + 999_999) / 1_000_000
+    Box(
+        modifier.semantics {
+            contentDescription = "Playhead"
+            stateDescription = "${clock(second * 1_000_000)} of ${clock(model.durationUs)}"
+            progressBarRangeInfo = ProgressBarRangeInfo(second.toFloat(), 0f..last.toFloat(), (last - 1).toInt())
+            setProgress { target ->
+                // A step under a second would come back to the second it left.
+                val to = when {
+                    target > second -> max(target, second + 1f)
+                    target < second -> min(target, second - 1f)
+                    else -> return@setProgress false
+                }
+                model.stopCoast()
+                model.pause()
+                model.seek((to * 1_000_000.0).toLong())
+                true
+            }
+        },
+    )
 }
 
 // Time and dp
@@ -980,6 +1025,23 @@ private val RowGroup.label: String
         RowGroup.EFFECTS -> "effect"
     }
 
+/** What a clip is, by its row, for TalkBack. */
+private val Lane.clipLabel: String
+    get() = if (main) {
+        "Main clip"
+    } else {
+        when (kind) {
+            LaneKind.VIDEO -> "Overlay clip"
+            LaneKind.AUDIO -> "Sound clip"
+            LaneKind.TEXT -> "Text clip"
+            LaneKind.STICKER -> "Sticker"
+            LaneKind.EFFECT -> "Effect"
+            LaneKind.FILTER -> "Filter"
+            LaneKind.ADJUST -> "Adjustment"
+            LaneKind.OTHER -> "Clip"
+        }
+    }
+
 @Composable
 private fun ClipView(
     model: EditorModel,
@@ -1049,6 +1111,10 @@ private fun ClipView(
     val slipMode = selected && model.slipClip == clip.id && !lane.locked
     val tiles = slipTiles ?: preview?.tiles ?: film
 
+    val choose = {
+        model.stopCoast()
+        if (model.picked != null) model.togglePicked(clip.id) else model.selectedClip = clip.id
+    }
     val gestures = when {
         lane.locked -> Modifier
         slipMode -> Modifier.pointerInput(clip, "slip") { slipDrag(model, state, clip, placed) }
@@ -1089,14 +1155,32 @@ private fun ClipView(
                 }
             }
             .pointerInput(clip.id) {
-                detectTapGestures(
-                    onTap = {
+                detectTapGestures(onTap = { choose() })
+            }
+            .then(gestures)
+            // The name and the length drawn on it are said here, with the rest.
+            .semantics {
+                contentDescription = listOf(
+                    lane.clipLabel,
+                    clip.name,
+                    "from ${clock(clip.startUs)}",
+                    String.format(Locale.ROOT, "%.1f seconds", clip.durationUs / 1_000_000.0),
+                ).filter { it.isNotEmpty() }.joinToString()
+                this.selected = selected || picked
+                role = Role.Button
+                onClick(label = "Select") {
+                    choose()
+                    true
+                }
+                customActions = listOf(
+                    CustomAccessibilityAction("Put the playhead at its start") {
                         model.stopCoast()
-                        if (model.picked != null) model.togglePicked(clip.id) else model.selectedClip = clip.id
+                        model.pause()
+                        model.seek(clip.startUs)
+                        true
                     },
                 )
-            }
-            .then(gestures),
+            },
     ) {
         ClipBlock(
             clip = clip,
@@ -1132,7 +1216,8 @@ private fun ClipView(
                     .align(if (filmed) Alignment.TopStart else Alignment.BottomStart)
                     .offset(x = (-cut + if (lane.locked) 4f else 16f).dp, y = (if (filmed) 4f else -4f).dp)
                     .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(3.dp))
-                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                    .clearAndSetSemantics {},
             )
         }
         if (slipMode) {
@@ -1179,7 +1264,8 @@ private fun ClipView(
 /**
  * A white tab on one end of the selected clip. Dragging it trims that end.
  * It takes the finger at once, before the strip or the clip can, in a box
- * 8 dp wider than the tab on its inner and outer side.
+ * 8 dp wider than the tab on its inner and outer side. TalkBack and Switch
+ * Access, which cannot drag it, trim to the playhead or a step at a time.
  */
 @Composable
 private fun Grip(model: EditorModel, state: StripState, clip: Clip, startEdge: Boolean, modifier: Modifier) {
@@ -1189,6 +1275,13 @@ private fun Grip(model: EditorModel, state: StripState, clip: Clip, startEdge: B
         RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp)
     }
     val placed = remember { Placed() }
+    val trimTo = { time: Long ->
+        model.stopCoast()
+        model.pause()
+        model.trim(clip.id, startEdge, time, 0)
+        true
+    }
+    val edge = if (startEdge) clip.startUs else clip.endUs
     Box(
         modifier
             .width(28.dp)
@@ -1196,7 +1289,24 @@ private fun Grip(model: EditorModel, state: StripState, clip: Clip, startEdge: B
             .onPlaced { placed.coordinates = it }
             .benchSpot("grip:${clip.id}:$startEdge")
             .pointerInput(clip, startEdge) { trimEdge(model, state, clip, startEdge, placed) }
-            .semantics { contentDescription = if (startEdge) "Trim start" else "Trim end" },
+            .semantics {
+                contentDescription = if (startEdge) "Trim start" else "Trim end"
+                stateDescription = String.format(Locale.ROOT, "Clip is %.1f seconds", clip.durationUs / 1_000_000.0)
+                role = Role.Button
+                onClick(label = "Trim to the playhead") {
+                    val at = model.playheadUs
+                    if (at > clip.startUs && at < clip.endUs) {
+                        trimTo(at)
+                    } else {
+                        model.say("Put the playhead over the clip first")
+                        false
+                    }
+                }
+                customActions = listOf(
+                    CustomAccessibilityAction("Earlier by 0.1 seconds") { trimTo(edge - TRIM_STEP_US) },
+                    CustomAccessibilityAction("Later by 0.1 seconds") { trimTo(edge + TRIM_STEP_US) },
+                )
+            },
     ) {
         Box(
             Modifier
@@ -1843,7 +1953,8 @@ private fun ClipBlock(
                 modifier = Modifier
                     .offset(x = (nameLeft + if (selected) 16 else 6).dp, y = 4.dp)
                     .wrapContentWidth(Alignment.Start, unbounded = true)
-                    .widthIn(max = (nameWidth - if (selected) 22 else 12).coerceIn(0f, 4_000f).dp),
+                    .widthIn(max = (nameWidth - if (selected) 22 else 12).coerceIn(0f, 4_000f).dp)
+                    .clearAndSetSemantics {},
             )
         } else {
             Film(tiles, thumbs, shift, Modifier.fillMaxSize())

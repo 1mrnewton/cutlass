@@ -37,7 +37,9 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
@@ -172,7 +174,15 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
                     label = "Scale and turn",
                     at = inside(corner(boxCenter, box, stage.turn, 1f), area, controlHalf),
                     turn = stage.turn,
-                    modifier = Modifier,
+                    // For TalkBack and Switch Access, which cannot drag it.
+                    modifier = Modifier.semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction("Larger") { nudge(model, pinch = 1.1) },
+                            CustomAccessibilityAction("Smaller") { nudge(model, pinch = 1 / 1.1) },
+                            CustomAccessibilityAction("Turn right") { nudge(model, turn = 15.0) },
+                            CustomAccessibilityAction("Turn left") { nudge(model, turn = -15.0) },
+                        )
+                    },
                     // Mirrored, its arrows point up-left and down-right, along the drag, as on the iPhone.
                     mirror = true,
                 )
@@ -321,6 +331,15 @@ private suspend fun AwaitPointerEventScope.moveAndTwist(
         if (started) model.endStage()
         setLive(false)
     }
+}
+
+/** One step of the corner handle about the box centre, as one undo step. */
+private fun nudge(model: EditorModel, pinch: Double = 1.0, turn: Double = 0.0): Boolean {
+    val clip = model.selectedClip ?: return false
+    if (!model.beginStage(clip) {}) return false
+    model.moveStage(0.0, 0.0, pinch, turn)
+    model.endStage()
+    return true
 }
 
 /** The corner handle scales and turns about the box centre with one finger. */

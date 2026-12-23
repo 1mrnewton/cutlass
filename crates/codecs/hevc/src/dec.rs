@@ -48,9 +48,14 @@ const MAX_DPB_BYTES: u64 = 8 * ps::MAX_LUMA_SAMPLES * 6;
 const MAX_PACKET_PICTURES: usize = 64;
 const MAX_PACKET_LUMA: u64 = 2 * ps::MAX_LUMA_SAMPLES;
 /// Pictures waiting to be handed out past which the failed ones among them
-/// are dropped: each call reports one failed picture, and a packet may
-/// hold many.
+/// are dropped but one: each call reports one failed picture, and a packet
+/// may hold many.
 const MAX_WAITING: usize = 2 * MAX_THREADS;
+/// Bytes of samples past which no more pictures are started at once, and
+/// past which the pictures chosen for output are waited for rather than
+/// left to pile up behind a slow one. Ten 8K pictures of 10-bit 4:2:0;
+/// 4K never gets there.
+const MAX_FLIGHT_BYTES: u64 = 1 << 30;
 
 /// Bytes of a decoded picture's samples.
 fn picture_bytes(sps: &Sps) -> u64 {
@@ -274,6 +279,14 @@ impl Ready {
         }
     }
 
+    /// Bytes of the picture's samples.
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Eight(j) => picture_bytes(&j.pic.sps),
+            Self::Deep(j) => picture_bytes(&j.pic.sps),
+        }
+    }
+
     /// Whether the picture's slice segments decode as wavefronts.
     fn wavefront(&self) -> bool {
         match self {
@@ -418,10 +431,13 @@ pub struct HevcDecoder {
     form: OutForm,
     /// Most luma samples of the pictures of one packet.
     packet_luma: u64,
+    /// [`MAX_FLIGHT_BYTES`]; a test lowers it.
+    flight_bytes: u64,
     shared: Arc<Shared>,
     workers: Arc<Workers>,
-    /// Pictures whose jobs were started, oldest first, until they end.
-    running: VecDeque<Arc<Frame>>,
+    /// Pictures whose jobs were started, oldest first, until they end,
+    /// and the bytes of their samples.
+    running: VecDeque<(Arc<Frame>, u64)>,
     /// Pictures chosen for output whose samples are not handed out yet.
     queue: VecDeque<Bumped>,
 }
@@ -449,6 +465,7 @@ impl HevcDecoder {
             split: None,
             form: OutForm::Planes,
             packet_luma: MAX_PACKET_LUMA,
+            flight_bytes: MAX_FLIGHT_BYTES,
             shared: Arc::new(Shared::default()),
             workers: Arc::new(Workers::default()),
             running: VecDeque::new(),
@@ -886,6 +903,7 @@ impl HevcDecoder {
 
     /// Start the decode of a picture, on a worker or (one thread) here.
     fn start(&mut self, ready: Ready) {
+        let bytes = ready.bytes();
         // Keep at most so many pictures decoding. The next starts as soon
         // as any of them is released: done, or down to its last rows with
         // threads to spare.
@@ -909,8 +927,11 @@ impl HevcDecoder {
         };
         loop {
             let seen = self.shared.frames.released();
-            self.running.retain(|f| !f.is_released());
-            if self.running.len() < frames {
+            self.running.retain(|(f, _)| !f.is_released());
+            let held: u64 = self.running.iter().map(|(_, bytes)| bytes).sum();
+            if self.running.is_empty()
+                || (self.running.len() < frames && held + bytes <= self.flight_bytes)
+            {
                 break;
             }
             self.shared.frames.wait_released(seen);
@@ -932,18 +953,24 @@ impl HevcDecoder {
         if self.threads <= 1 {
             job();
         } else {
-            self.running.push_back(frame);
+            self.running.push_back((frame, bytes));
             self.workers.run(job);
         }
     }
 
+    /// Bytes of the pictures chosen for output and not yet handed out.
+    fn waiting_bytes(&self) -> u64 {
+        self.queue.iter().map(|(_, m)| picture_bytes(&m.sps)).sum()
+    }
+
     /// The pictures chosen for output whose jobs have ended, in output
-    /// order; with `wait`, every one. A failed picture ends the run: it is
+    /// order; with `wait`, every one. Those past [`MAX_FLIGHT_BYTES`] are
+    /// waited for in any case. A failed picture ends the run: it is
     /// reported alone, by this call when nothing came before it.
     fn collect(&mut self, wait: bool) -> Result<Vec<(OutSamples, Arc<Meta>)>, CodecError> {
         let mut out = Vec::new();
         while let Some((frame, _)) = self.queue.front() {
-            if !wait && !frame.is_done() {
+            if !wait && !frame.is_done() && self.waiting_bytes() <= self.flight_bytes {
                 break;
             }
             if !out.is_empty() && frame.failed() {
@@ -995,8 +1022,11 @@ impl HevcDecoder {
             }
         }
         self.queue.extend(bumped);
-        if self.queue.len() > MAX_WAITING {
-            self.queue.retain(|(frame, _)| !frame.failed());
+        if self.queue.len() > MAX_WAITING || self.waiting_bytes() > self.flight_bytes {
+            // The first is kept, so that the failure is still reported.
+            let mut reported = false;
+            self.queue
+                .retain(|(frame, _)| !frame.failed() || !std::mem::replace(&mut reported, true));
         }
         self.drained = false;
         self.collect(self.threads <= 1)
@@ -1011,7 +1041,7 @@ impl HevcDecoder {
         self.state.flush(&mut bumped);
         self.queue.extend(bumped);
         let out = self.collect(true)?;
-        self.running.retain(|f| !f.is_done());
+        self.running.retain(|(f, _)| !f.is_done());
         Ok(out)
     }
 
@@ -1573,6 +1603,45 @@ mod tests {
                 .grey
                 .is_some_and(|(_, frame)| frame.upgrade().is_none())
         );
+    }
+
+    #[test]
+    fn pictures_in_flight_hold_bounded_bytes() {
+        // One 8-bit 4:2:0 picture of 64x320, which stands for a large one:
+        // each is started and waited for by its bytes, not its number.
+        let data = include_bytes!("../tests/fixtures/wavefront-slices.hevc");
+        let picture = 64 * 320 * 3 / 2;
+        let params = CodecParams::video(CodecId::Hevc, 0, 0);
+        for limit in [0, picture, 3 * picture] {
+            let mut decoder = HevcDecoder::open_with_threads(&params, 16).unwrap();
+            decoder.flight_bytes = limit;
+            let mut got = 0;
+            for n in 0..60 {
+                let packet = Packet::video(data.to_vec(), n, 1, 30, true);
+                got += decoder.push_pictures(&packet).unwrap().len();
+                assert!(decoder.waiting_bytes() <= limit, "push {n}, limit {limit}");
+                let most = (limit / picture).max(1) as usize;
+                assert!(
+                    decoder.running.len() <= most,
+                    "push {n}, limit {limit}: {} running",
+                    decoder.running.len()
+                );
+            }
+            got += decoder.drain_pictures().unwrap().len();
+            assert_eq!(got, 60);
+        }
+    }
+
+    #[test]
+    fn a_failed_picture_is_reported_however_little_may_wait() {
+        let broken = include_bytes!("../tests/fixtures/wavefront-broken-row.hevc");
+        let params = CodecParams::video(CodecId::Hevc, 0, 0);
+        let mut decoder = HevcDecoder::open_with_threads(&params, 4).unwrap();
+        decoder.flight_bytes = 0;
+        for n in 0..20 {
+            let packet = Packet::video(broken.to_vec(), n, 1, 30, true);
+            assert!(decoder.push_pictures(&packet).is_err(), "push {n}");
+        }
     }
 
     #[test]

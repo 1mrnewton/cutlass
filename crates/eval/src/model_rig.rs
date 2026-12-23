@@ -186,6 +186,15 @@ impl ModelRoom {
             .find(|room| room.id == id)
             .unwrap_or(&STUDIO)
     }
+
+    /// Whether its light comes so evenly from all round that turning the
+    /// room or raising its main light changes nothing anyone can see.
+    #[must_use]
+    pub fn is_even(&self) -> bool {
+        let brightest = self.key.light.into_iter().fold(0.0, f32::max);
+        let round = self.horizon.into_iter().fold(f32::INFINITY, f32::min);
+        self.fills.is_empty() && brightest < 0.1 * round
+    }
 }
 
 /// A room as one clip has it: turned, and its main light raised.
@@ -265,6 +274,12 @@ mod tests {
         }
         assert_eq!(ModelRoom::named("neon").id, listed[0]);
         assert_eq!(ModelRig::default().room.id, listed[0]);
+    }
+
+    #[test]
+    fn only_the_flat_room_is_the_same_whichever_way_it_is_turned() {
+        let even: Vec<_> = ROOMS.into_iter().filter(|room| room.is_even()).collect();
+        assert_eq!(even, [&FLAT]);
     }
 
     #[test]

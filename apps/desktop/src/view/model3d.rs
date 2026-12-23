@@ -23,6 +23,8 @@ use super::inspector::{
 const TILE_PIXELS: usize = 128;
 /// How often a model being read is looked at again.
 const READING: std::time::Duration = std::time::Duration::from_millis(100);
+/// In place of the light's dials, for a light they do nothing to.
+const EVEN: &str = "This light is the same from every side, so it has no angle or height.";
 
 /// The Model section: the light's preset, how far it is turned round the
 /// model and raised, the animation the file plays, and the ground shadow.
@@ -41,25 +43,31 @@ pub(super) fn model_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
     let mut wanted = look.clone();
     body(ui, |ui| {
         light_tiles(ui, state, &mut wanted);
-        let key = ModelRoom::named(&look.light).key;
-        for (name, face, rest, stored, value) in [
-            (
-                "Light angle",
-                DialFace::Round,
-                f64::from(key.round),
-                look.light_angle,
-                &mut wanted.light_angle,
-            ),
-            (
-                "Light height",
-                DialFace::Rise,
-                f64::from(key.up),
-                look.light_height,
-                &mut wanted.light_height,
-            ),
-        ] {
-            if let Some(next) = dial_row(ui, state, (name, face, rest), stored) {
-                *value = next;
+        let room = ModelRoom::named(&look.light);
+        let key = room.key;
+        // They keep their values for the other lights.
+        if room.is_even() {
+            note(ui, EVEN);
+        } else {
+            for (name, face, rest, stored, value) in [
+                (
+                    "Light angle",
+                    DialFace::Round,
+                    f64::from(key.round),
+                    look.light_angle,
+                    &mut wanted.light_angle,
+                ),
+                (
+                    "Light height",
+                    DialFace::Rise,
+                    f64::from(key.up),
+                    look.light_height,
+                    &mut wanted.light_height,
+                ),
+            ] {
+                if let Some(next) = dial_row(ui, state, (name, face, rest), stored) {
+                    *value = next;
+                }
             }
         }
         animation_rows(shell, ui, &look, &mut wanted);

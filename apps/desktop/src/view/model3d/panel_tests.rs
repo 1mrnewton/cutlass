@@ -375,6 +375,43 @@ fn a_lights_height_stops_where_the_light_is_straight_above() {
     assert_eq!(number.value().as_deref(), Some("32"));
 }
 
+#[test]
+fn a_light_that_is_the_same_all_round_says_so_in_place_of_its_dials() {
+    let folder = project("even", &[], false);
+    let mut shell = open(&folder);
+    shell.select(Some(SegmentId::new("robot")));
+    let turned = ModelLook {
+        light_angle: 40.0,
+        light_height: -20.0,
+        ..ModelLook::default()
+    };
+    shell.set_model_look(&turned).unwrap();
+    let mut harness = window(shell, "robot", TALL);
+    for light in MODEL_LIGHTS {
+        if light.id != look(&harness).light {
+            click(&mut harness, &format!("{} light", light.name));
+        }
+        let labels = labels(&harness);
+        let even = light.id == "flat";
+        assert_eq!(has(&labels, EVEN), even, "{}", light.name);
+        for dial in ["Light angle", "Light height"] {
+            assert_eq!(has(&labels, dial), !even, "{dial} under {}", light.name);
+        }
+        // What the dials were at is kept for the next light.
+        let expected = ModelLook {
+            light: light.id.to_owned(),
+            ..turned.clone()
+        };
+        assert_eq!(look(&harness), expected);
+        if even && let Some(folder) = std::env::var_os("CUTLASS_RENDER_DIR") {
+            let picture = harness.render().unwrap();
+            picture
+                .save(std::path::Path::new(&folder).join("model-even-light.png"))
+                .unwrap();
+        }
+    }
+}
+
 /// The assistant is told where each light is straight above.
 #[test]
 fn the_assistant_knows_how_high_each_light_goes() {

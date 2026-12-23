@@ -14,6 +14,8 @@
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+#[cfg(target_os = "windows")]
+mod console;
 mod format;
 mod limits;
 mod mf;
@@ -30,6 +32,8 @@ pub use mf::{
     register_decoders, register_decoders_with, register_encoders, register_encoders_with,
 };
 
+#[cfg(target_os = "windows")]
+pub use console::use_parent_console;
 #[cfg(not(target_os = "windows"))]
 pub use off::{OutputQueue, StreamSink};
 #[cfg(target_os = "windows")]

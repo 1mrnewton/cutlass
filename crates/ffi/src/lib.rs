@@ -2060,16 +2060,12 @@ impl PhoneHost {
     /// already gone is passed over; a locked one refuses them all.
     pub fn remove_clips(&mut self, segment_ids: &[SegmentId]) -> Result<(), FfiError> {
         let draft = self.draft();
-        let mut requests = Vec::new();
         for id in segment_ids {
-            if clip::locate(draft, id).is_none() {
-                continue;
+            if clip::locate(draft, id).is_some() {
+                clip::unlocked(draft, id)?;
             }
-            clip::unlocked(draft, id)?;
-            requests.push(Request::Remove {
-                segment_id: id.clone(),
-            });
         }
+        let requests = cutlass_editor::delete_clips(draft, segment_ids);
         if requests.is_empty() {
             return Err(FfiError::Refused {
                 reason: "nothing is picked".to_owned(),
@@ -2461,6 +2457,34 @@ mod tests {
     impl Drop for Temp {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// A clip takes what is linked to it along, so one picked before its
+    /// title was gone with it when the title's own turn came.
+    #[test]
+    fn a_clip_picked_before_what_is_linked_to_it_goes_with_it() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        fs::create_dir_all(roots.project()).unwrap();
+        let path = crate::create_project(roots.project()).unwrap();
+        let mut host = PhoneHost::open(&path, &roots.bundle, &roots.cache, 0).unwrap();
+        assert!(host.linkage_enabled());
+        let photo = host.import(&fixture("pattern.png")).unwrap();
+        host.append(&photo).unwrap();
+        host.append(&photo).unwrap();
+        let over = host.add_overlay(&photo, Micros(0)).unwrap();
+        host.trim(&over, false, drag(0, 1_000_000)).unwrap();
+        let main = host.draft().main_track().unwrap().segments[0].id.clone();
+        let before = host.draft().clone();
+        for picked in [[main.clone(), over.clone()], [over, main]] {
+            host.remove_clips(&picked).unwrap();
+            let left = |draft: &cutlass_session::Draft| -> usize {
+                draft.tracks.iter().map(|track| track.segments.len()).sum()
+            };
+            assert_eq!(left(host.draft()), 1);
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before);
         }
     }
 

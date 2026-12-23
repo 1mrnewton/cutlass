@@ -12,6 +12,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use cutlass_model::{Draft, LinkageSettings, Micros, SegmentId, Track, TrackAttribute, TrackId};
 use cutlass_session::{Request, Session};
 
+/// Remove `segment_ids`, in an order the session takes whichever was picked
+/// first. Empty when none of the ids is on the timeline.
+#[must_use]
+pub fn delete_clips(draft: &Draft, segment_ids: &[SegmentId]) -> Vec<Request> {
+    in_order(draft, &segment_ids.iter().collect())
+        .into_iter()
+        .map(|segment_id| Request::Remove { segment_id })
+        .collect()
+}
+
 /// Remove `segment_ids` and pull each later clip on their rows left by the
 /// length removed before it. One undo step when applied together. Empty
 /// when none of the ids is on the timeline. `linkage` is how the session

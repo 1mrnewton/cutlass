@@ -8445,11 +8445,7 @@ impl Shell {
         for id in &ids {
             self.refuse_locked(id)?;
         }
-        let requests: Vec<Request> = ids
-            .iter()
-            .cloned()
-            .map(|segment_id| Request::Remove { segment_id })
-            .collect();
+        let requests = cutlass_editor::delete_clips(self.session_draft()?, &ids);
         self.apply_requests(&requests)?;
         self.selection.clear();
         if !self.has_clip() {
@@ -14632,17 +14628,20 @@ mod tests {
         );
         desktop.toggle_linkage().unwrap();
         desktop.undo().unwrap();
-        desktop.select(Some(SegmentId::new(owner)));
-        desktop.remove_selected().unwrap();
-        assert!(
-            desktop
-                .draft()
-                .unwrap()
-                .tracks
-                .iter()
-                .all(|track| track.segments.is_empty())
-        );
-        desktop.undo().unwrap();
+        // The second time what follows the clip is picked too, after it.
+        for picked in [&[owner.clone()][..], &[owner, dependent.to_owned()]] {
+            desktop.select_box(picked.iter().map(SegmentId::new), false);
+            desktop.remove_selected().unwrap();
+            assert!(
+                desktop
+                    .draft()
+                    .unwrap()
+                    .tracks
+                    .iter()
+                    .all(|track| track.segments.is_empty())
+            );
+            desktop.undo().unwrap();
+        }
         assert_eq!(desktop.draft().unwrap().tracks[0].segments.len(), 1);
         assert_eq!(desktop.draft().unwrap().tracks[1].segments.len(), 1);
     }

@@ -174,7 +174,7 @@ pub use project_choices::{
     project_requests, project_settings, rate_fps, rate_label,
 };
 pub use reorder::{place_of, reorder_start};
-pub use ripple::{close_gap, gap_at, ripple_delete};
+pub use ripple::{close_gap, delete_clips, gap_at, ripple_delete};
 pub use row_group::{
     GroupedRow, KindLine, RowGroup, StackClip, focus_after_select, grouped_rows, kind_lines,
     merge_spans, off_bits, row_group, row_off, row_rank, stack_clips,

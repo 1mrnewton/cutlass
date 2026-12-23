@@ -1594,6 +1594,15 @@ impl Shell {
     /// now on. A file that is not there yet holds none.
     pub fn keep_presets_file(&mut self, path: PathBuf) {
         self.saved_looks = cutlass_editor::LookShelf::open(path);
+    /// Where a settings file that did not read was moved to, for the
+    /// window to say once. Whichever program found the file wrote the place
+    /// into the settings; it is taken out here, and out of the file.
+    pub fn take_settings_aside(&mut self) -> Option<PathBuf> {
+        let aside = self.settings.set_aside.take()?;
+        self.save_settings();
+        Some(aside)
+    }
+
     }
 
     /// Read and save the colour presets at `path` from now on. A file that
@@ -13322,6 +13331,37 @@ mod tests {
         let elsewhere = temp.path.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         draft_only(&elsewhere);
+    #[test]
+    fn a_window_says_once_that_another_program_moved_a_damaged_settings_file() {
+        let temp = Temp::new();
+        let file = temp.path.join("settings.json");
+        std::fs::write(
+            &file,
+            br#"{"generation":2,"shortcuts":"split","step_cap":9}"#,
+        )
+        .unwrap();
+        // A program that never saves settings, as `cutlass mcp`, starts
+        // first and finds the file.
+        let first = crate::load_settings_file(&file);
+        assert_eq!(first.settings.step_cap, 9);
+        let aside = temp.path.join("settings.json.damaged");
+        // The window starts after it, on a file that reads.
+        let opened = crate::open_settings_file(&file);
+        assert_eq!(opened.set_aside, None);
+        let (decoders, encoders) = crate::register_codecs();
+        let mut desktop = Shell::new(decoders, encoders, opened.loaded.settings);
+        desktop.keep_settings_file(file.clone(), opened.loaded.generation);
+        assert_eq!(desktop.settings().step_cap, 9);
+        assert_eq!(desktop.take_settings_aside(), Some(aside.clone()));
+        assert!(crate::settings_note(&aside).contains("settings.json.damaged"));
+        // Said once: the next start has nothing to say, and keeps the rest.
+        assert_eq!(desktop.take_settings_aside(), None);
+        let next = crate::open_settings_file(&file);
+        assert_eq!(next.loaded.settings.set_aside, None);
+        assert_eq!(next.loaded.settings.step_cap, 9);
+        assert!(aside.is_file());
+    }
+
         let settings_file = temp.path.join("settings").join("settings.json");
         let mut desktop = shell();
         desktop.keep_settings_file(settings_file.clone(), 0);

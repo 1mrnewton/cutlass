@@ -91,8 +91,9 @@ pub fn run() -> eframe::Result {
             let named = crate::cli::named_files(std::env::args_os().skip(1));
             if let Err(error) = shell.drop_files(&named) {
                 shell.notice_error(&error);
-            } else if let Some(aside) = &opened.set_aside {
-                shell.set_notice(crate::settings_note(aside));
+            } else if let Some(aside) = shell.take_settings_aside() {
+                // This start found the damaged file, or `cutlass mcp` did.
+                shell.set_notice(crate::settings_note(&aside));
             }
             if let Some(state) = creation.wgpu_render_state.as_ref() {
                 shell.attach_gpu(state);

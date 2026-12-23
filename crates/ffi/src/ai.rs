@@ -158,11 +158,20 @@ impl PhoneAiJob {
                 cutlass_ai::depth::make_subject(&self.readers, &dirs, compute, ask, &self.root, job)
             }
             Work::Beats { clip, file } => {
-                cutlass_ai::beats::find_beats(&self.readers, file, &dirs, compute, clip, job).map(
-                    |beats| {
+                cutlass_ai::beats::find_beats(&self.readers, file, &dirs, compute, clip, job)
+                    .and_then(|beats| {
+                        // The model asks before each stretch it reads, so
+                        // the shell has not been asked since the last one
+                        // was read: a phone that went to the background in
+                        // the middle of it says here that the beats are no
+                        // good, and none is marked.
+                        job.fraction(1.0);
+                        if job.cancelled() {
+                            return Err(JobError::Stopped);
+                        }
                         self.beats = beats;
-                    },
-                )
+                        Ok(())
+                    })
             }
         };
         // The models are gone; what the GPU kept for them goes too, or the

@@ -522,12 +522,14 @@ impl PhonePickJob {
     }
 }
 
-/// Ask `progress` once more whether the file a job made is kept. A photo's
-/// is written before the job asks anything, and a video's last frame after
-/// its last question, so a shell that learns late that the work was no
-/// good has this to say so: a phone that went to the background in the
-/// middle of a frame, where the GPU's work is refused without an error.
-/// Refused here, the file is removed and the job counts as stopped.
+/// Ask `progress` once more whether the file a job made is kept. The jobs
+/// ask after their last frame and before the file has its name, so a phone
+/// that went to the background in the middle of a frame, where the GPU's
+/// work is refused without an error, has said so by now and no file is
+/// there. This is the same question once more for a shell that learns
+/// late: refused here, the file is removed and the job counts as stopped.
+/// A shell may be closed while it thinks about this one, with the file
+/// kept, so it is not the place a bad frame is caught.
 fn kept_if_allowed<E>(
     made: Result<PathBuf, Option<E>>,
     progress: &mut dyn FnMut(f32) -> bool,

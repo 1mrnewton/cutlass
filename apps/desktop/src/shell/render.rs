@@ -45,6 +45,13 @@ impl Renders {
         }
     }
 
+    /// Forget the renders and close the ones open. Their files stay.
+    pub(crate) fn forget(&mut self) {
+        self.list.clear();
+        self.cache.borrow_mut().clear();
+        self.memo.borrow_mut().take();
+    }
+
     /// The render of the draft keyed `key` the preview plays at `time`.
     pub(crate) fn at(&self, key: u64, time: Micros) -> Option<&Rendered> {
         self.list
@@ -154,8 +161,7 @@ impl Shell {
 
     /// Look in the cache for renders of the project as it opened.
     pub(super) fn find_renders(&mut self) {
-        self.renders.list.clear();
-        self.renders.cache.borrow_mut().clear();
+        self.renders.forget();
         let (Some(key), Some(draft)) = (self.render_key_now(), self.draft()) else {
             return;
         };

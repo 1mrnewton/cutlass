@@ -1864,6 +1864,7 @@ impl Shell {
             cutlass_logger::info!("close project {}", path.display());
         }
         self.session = None;
+        self.close_media();
         self.close_proxies();
         self.waiting_imports.clear();
         self.lanes_cache.replace(None);
@@ -1890,9 +1891,26 @@ impl Shell {
         self.cancel_clip_drag();
         self.fitted = false;
         self.notice.clear();
-        self.transport.forget_files();
         self.silence();
         Ok(())
+    }
+
+    /// Close every file open for the project that is going, with its
+    /// decoders, their threads and the pictures drawn from it: none of it
+    /// serves the Projects page or another project, and on Windows an open
+    /// file cannot be moved or deleted.
+    fn close_media(&mut self) {
+        self.redraw_preview();
+        self.forget_lent();
+        self.precompiled.forget();
+        self.renders.forget();
+        self.forget_cover_strip();
+        self.film_asks.clear();
+        if let Some(thumbnails) = self.thumbnails.as_ref() {
+            thumbnails.close_files();
+        }
+        self.transport.forget_mixer();
+        self.transport.forget_files();
     }
 
     pub fn playing(&self) -> bool {
@@ -2108,7 +2126,7 @@ impl Shell {
             cutlass_logger::warn!("{}: {note}", path.display());
             self.set_notice(note);
         }
-        self.transport.forget_files();
+        self.close_media();
         self.silence();
         self.find_renders();
         self.open_proxies();
@@ -11287,7 +11305,27 @@ mod tests {
         })
     }
 
+    /// The movies [`open_held`] opened that are still open.
+    static HELD_OPEN: AtomicU32 = AtomicU32::new(0);
+
+    /// A movie that is open for as long as this is.
+    struct HeldOpen;
+
+    impl Drop for HeldOpen {
+        fn drop(&mut self) {
+            HELD_OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn open_held(_path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+        HELD_OPEN.fetch_add(1, Ordering::SeqCst);
+        let mut kept = kept_demux();
+        kept.held = Some(HeldOpen);
+        Ok(Box::new(kept))
+    }
+
     struct Kept {
+        held: Option<HeldOpen>,
         streams: Vec<Stream>,
         packet: FilePacket,
         cursor: usize,
@@ -11301,6 +11339,7 @@ mod tests {
         let packet =
             FilePacket::try_new(1, b"unit".to_vec(), timestamp, scale, true).expect("packet");
         Kept {
+            held: None,
             streams: vec![Stream::new(
                 TrackId::new(1),
                 StreamParams::video(StreamCodec::Known(CodecId::Jpeg), size, Vec::new()),
@@ -17090,6 +17129,90 @@ mod tests {
         let hidden = desktop.preview_bytes().unwrap();
         assert_eq!(KEPT_OPENS.load(Ordering::Relaxed), 3);
         assert_eq!(hidden.rgba, vec![0; 16]);
+    }
+
+    /// A project of one movie, played with [`open_held`]'s readers, with
+    /// its picture drawn and its thumbnail made.
+    fn held_movie(desktop: &mut Shell, folder: &Path) {
+        let movie = folder.join("clip.bin");
+        std::fs::write(&movie, b"12345678").unwrap();
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 2;
+        let mut video = MaterialVideo::new("movie");
+        video.path = movie.display().to_string();
+        draft.materials.videos.push(video);
+        let mut segment = Segment::new("movie", "movie", TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(segment);
+        Folder::new(draft).save(folder).unwrap();
+        desktop.open_folder(folder).unwrap();
+        assert!(
+            desktop
+                .preview_bytes()
+                .unwrap()
+                .rgba
+                .iter()
+                .any(|&byte| byte != 0)
+        );
+        desktop
+            .thumbnails
+            .as_ref()
+            .unwrap()
+            .want([cutlass_engine::ThumbKey {
+                path: movie,
+                time: Micros(0),
+            }]);
+    }
+
+    /// Whether the open movies come to `count` within ten seconds; the
+    /// decode and thumbnail threads close theirs on their own time.
+    fn held_come_to(count: impl Fn(u32) -> bool) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < until {
+            if count(HELD_OPEN.load(Ordering::SeqCst)) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        false
+    }
+
+    #[test]
+    fn closing_a_project_or_opening_another_closes_its_media_files() {
+        let mut desktop = shell();
+        let mut readers = ReaderFactory::new();
+        readers.register_container(probe_counted, open_held);
+        readers.decoders_mut().register(CodecId::Jpeg, open_flat);
+        desktop.set_readers(readers);
+        let (made, thumbs) = std::sync::mpsc::channel();
+        desktop.start_thumbnails(move || {
+            let _ = made.send(());
+        });
+        let wait = std::time::Duration::from_secs(10);
+
+        let (first, second, other) = (Temp::new(), Temp::new(), Temp::new());
+        held_movie(&mut desktop, &first.path);
+        thumbs.recv_timeout(wait).expect("a thumbnail");
+        assert!(HELD_OPEN.load(Ordering::SeqCst) > 0, "the movie is open");
+        desktop.close_project().unwrap();
+        assert!(
+            held_come_to(|open| open == 0),
+            "{} still open on the Projects page",
+            HELD_OPEN.load(Ordering::SeqCst)
+        );
+
+        // Another project opened over it, as another host asks, too.
+        held_movie(&mut desktop, &second.path);
+        thumbs.recv_timeout(wait).expect("a thumbnail");
+        assert!(HELD_OPEN.load(Ordering::SeqCst) > 0);
+        empty_project(&other.path);
+        desktop.open_folder(&other.path).unwrap();
+        assert!(
+            held_come_to(|open| open == 0),
+            "{} still open in the next project",
+            HELD_OPEN.load(Ordering::SeqCst)
+        );
     }
 
     #[test]

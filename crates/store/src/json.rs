@@ -12,15 +12,19 @@
 //! [`MAX_STRING_BYTES`], or an array or object past [`MAX_ITEMS`], is refused
 //! before anything is built from the file. Nesting is bounded by serde_json's
 //! own limit of 128 levels, and a deeper file is refused as
-//! [`StoreError::Json`]. Each refusal is an error, not a panic.
+//! [`StoreError::Json`]. A draft nested past it is not written either, so
+//! what is saved opens again. Each refusal is an error, not a panic.
 
 use std::cell::Cell;
 use std::fmt;
+use std::io;
 use std::path::Path;
 
 use cutlass_model::Draft;
+use serde::Serialize;
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Deserializer, MapAccess, SeqAccess};
 use serde_json::Value;
+use serde_json::ser::Formatter;
 
 use crate::StoreError;
 
@@ -45,6 +49,10 @@ pub(crate) const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
 /// The longest lists a draft holds are keyframes and word timings. Four
 /// million is a keyframe on every frame of over 18 hours at 60 frames a second.
 pub(crate) const MAX_ITEMS: usize = 4_000_000;
+
+/// The most levels of arrays and objects a file is read back from: one
+/// under serde_json's 128, which refuses the 128th.
+const MAX_LEVELS: usize = 127;
 
 /// Which bound a project file went past.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,16 +215,66 @@ impl<'de> de::Visitor<'de> for Walk<'_> {
     }
 }
 
+/// Compact JSON, as `serde_json::to_vec` writes it, that stops past
+/// [`MAX_LEVELS`].
+#[derive(Default)]
+struct Levels {
+    open: usize,
+    too_deep: bool,
+}
+
+impl Levels {
+    fn enter(&mut self) -> io::Result<()> {
+        self.open += 1;
+        self.too_deep = self.open > MAX_LEVELS;
+        if self.too_deep {
+            return Err(io::Error::other("nested too deep"));
+        }
+        Ok(())
+    }
+}
+
+impl Formatter for &mut Levels {
+    fn begin_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.enter()?;
+        writer.write_all(b"[")
+    }
+
+    fn end_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.open -= 1;
+        writer.write_all(b"]")
+    }
+
+    fn begin_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.enter()?;
+        writer.write_all(b"{")
+    }
+
+    fn end_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.open -= 1;
+        writer.write_all(b"}")
+    }
+}
+
 /// Write one draft. A missing animation duration stays missing. Compound
-/// clips are written as the reference editor stores them.
+/// clips are written as the reference editor stores them. A draft nested
+/// deeper than [`parse_draft`] reads is refused: saved, it would never open.
 pub fn write_draft(draft: &Draft) -> Result<Vec<u8>, StoreError> {
-    let mut bytes =
-        serde_json::to_vec(&cutlass_model::compounds_to_file(draft)).map_err(|error| {
+    let mut bytes = Vec::with_capacity(1024);
+    let mut levels = Levels::default();
+    let written = cutlass_model::compounds_to_file(draft).serialize(
+        &mut serde_json::Serializer::with_formatter(&mut bytes, &mut levels),
+    );
+    if let Err(error) = written {
+        return Err(if levels.too_deep {
+            StoreError::TooDeep
+        } else {
             StoreError::Json {
                 path: Path::new("draft_info.json").to_path_buf(),
                 message: error.to_string(),
             }
-        })?;
+        });
+    }
     bytes.push(b'\n');
     Ok(bytes)
 }
@@ -324,6 +382,72 @@ mod tests {
             text["subtitle_keywords"],
             serde_json::json!({"range":[{"location":8,"length":4,"source_type":0}]})
         );
+    }
+
+    /// A draft inside `count` compound clips, one in the next.
+    fn nested(count: usize) -> Draft {
+        let mut draft = Draft::empty("inner");
+        for level in 0..count {
+            let mut outer = Draft::empty(format!("d{level}"));
+            outer
+                .materials
+                .drafts
+                .push(cutlass_model::MaterialDraft::compound(
+                    "group".into(),
+                    "Group",
+                    draft,
+                ));
+            draft = outer;
+        }
+        draft
+    }
+
+    #[test]
+    fn a_draft_is_written_only_as_deep_as_it_reads_back() {
+        // An unoptimized read of 30 levels takes more than a test
+        // thread's 2 MB of stack.
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(written_only_as_deep_as_it_reads_back)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn written_only_as_deep_as_it_reads_back() {
+        let path = Path::new("draft_info.json");
+        let mut refused = 0;
+        for count in 0..40 {
+            let draft = nested(count);
+            let whole = serde_json::to_vec(&cutlass_model::compounds_to_file(&draft)).unwrap();
+            match write_draft(&draft) {
+                Ok(bytes) => {
+                    assert_eq!(bytes[..bytes.len() - 1], whole[..]);
+                    assert_eq!(parse_draft(&bytes, path).unwrap(), draft);
+                }
+                Err(error) => {
+                    assert!(matches!(error, crate::StoreError::TooDeep));
+                    assert!(parse_draft(&whole, path).is_err(), "{count} reads back");
+                    refused += 1;
+                }
+            }
+        }
+        assert!((1..15).contains(&refused), "{refused}");
+        // One level at a time, by a key this build does not know.
+        for levels in 120..132 {
+            let mut draft = Draft::empty("D");
+            let mut value = Value::Null;
+            for _ in 0..levels {
+                value = Value::Array(vec![value]);
+            }
+            draft.rest.insert("future".to_owned(), value);
+            let whole = serde_json::to_vec(&draft).unwrap();
+            assert_eq!(
+                write_draft(&draft).is_ok(),
+                parse_draft(&whole, path).is_ok(),
+                "{levels}"
+            );
+        }
     }
 
     fn limit_of(bytes: &[u8]) -> Option<JsonLimit> {

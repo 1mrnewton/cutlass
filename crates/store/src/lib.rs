@@ -82,6 +82,9 @@ pub enum StoreError {
     /// A project file, or one string, array, or object in it, is past the
     /// bound this loader reads. Nothing is built from the file.
     TooLarge { path: PathBuf, limit: JsonLimit },
+    /// The draft nests more compound clips in each other than this loader
+    /// reads back, so it was not written.
+    TooDeep,
     /// `new_version` is empty, so no upgrade task can be ordered.
     EmptyProtocol { draft_id: String },
     /// `new_version` is not a numeric protocol version.
@@ -120,6 +123,9 @@ impl fmt::Display for StoreError {
             Self::TooLarge { path, limit } => {
                 write!(formatter, "could not read {}: {limit}", path.display())
             }
+            Self::TooDeep => formatter.write_str(
+                "the project was not saved: compound clips are nested too deep in each other to open again",
+            ),
             Self::EmptyProtocol { draft_id } => {
                 write!(formatter, "draft {draft_id} has an empty protocol version")
             }

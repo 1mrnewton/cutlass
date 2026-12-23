@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -328,6 +330,35 @@ impl Materials {
         None
     }
 
+    /// Every material by its id, each the one [`Self::get`] finds. For a
+    /// walk of every clip: `get` searches the pools from the start each time.
+    #[must_use]
+    pub fn by_id(&self) -> HashMap<&str, MaterialRef<'_>> {
+        let mut found = HashMap::new();
+        macro_rules! note {
+            ($($field:ident, $wrap:path);* $(;)?) => {
+                $(
+                    for item in &self.$field {
+                        found.entry(item.id.as_str()).or_insert($wrap(item));
+                    }
+                )*
+            };
+        }
+        each_pool!(note);
+        for item in self
+            .extra_pools
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+        {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                found.entry(id).or_insert(MaterialRef::Extra(item));
+            }
+        }
+        found.remove("");
+        found
+    }
+
     /// Whether the videos `a` and `b` show the same file: the same id, or
     /// one a clip's own copy of the other.
     #[must_use]
@@ -480,6 +511,20 @@ mod tests {
         assert!(!materials.copy_as("f", &"y".into()));
         assert!(!materials.copy_as("missing", &"w".into()));
         assert!(!materials.copy_as("f", &"".into()));
+    }
+
+    #[test]
+    fn every_material_by_id_is_the_one_a_lookup_finds() {
+        let materials: Materials = serde_json::from_str(
+            r#"{"videos":[{"id":"v"},{"id":""}],"texts":[{"id":"t","content":"first"},{"id":"t","content":"second"},{"id":"v"}],"stickers":[{"id":"s"}],"future_pool":[{"id":"z","n":1},{"id":"t"},{"n":2}],"odd_pool":5}"#,
+        )
+        .unwrap();
+        let by_id = materials.by_id();
+        assert_eq!(by_id.len(), 4);
+        for id in ["v", "t", "s", "z", "", "none"] {
+            assert_eq!(by_id.get(id).copied(), materials.get(id), "{id:?}");
+        }
+        assert!(matches!(by_id["t"], MaterialRef::Text(text) if text.content == "first"));
     }
 
     #[test]

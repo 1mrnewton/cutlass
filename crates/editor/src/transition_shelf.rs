@@ -5,6 +5,8 @@
 //! bar is picked, deleted, and made longer or shorter by its edges, between
 //! the shortest blend and the longest the two clips have room for.
 
+use std::collections::HashMap;
+
 use cutlass_effects::TransitionKind;
 use cutlass_model::{
     Draft, MaterialId, MaterialTransition, Micros, Search, Segment, SegmentId, Track,
@@ -325,45 +327,97 @@ pub fn transition_bars(draft: &Draft) -> Vec<TransitionBar> {
     bars
 }
 
-/// The room a blend on the cut after `outgoing_id` has on each side: the
-/// outgoing clip less the blend that comes into it from the cut before,
-/// and the incoming clip less its own blend into the cut after. Also the
-/// blend itself.
+/// The blends and the clips of one lane, looked up once, for a walk of all
+/// its cuts: [`blend_of`] and [`transition_limits`] search from the start
+/// for each.
+pub struct LaneBlends<'a> {
+    blends: HashMap<&'a MaterialId, &'a MaterialTransition>,
+    /// The clip with a length that begins at a time.
+    begins: HashMap<i64, &'a Segment>,
+    /// The clip that ends at a time.
+    ends: HashMap<i64, &'a Segment>,
+}
+
+impl<'a> LaneBlends<'a> {
+    #[must_use]
+    pub fn new(draft: &'a Draft, track: &'a Track) -> Self {
+        let mut blends = HashMap::new();
+        for blend in &draft.materials.transitions {
+            blends.entry(&blend.id).or_insert(blend);
+        }
+        let (mut begins, mut ends) = (HashMap::new(), HashMap::new());
+        for segment in &track.segments {
+            if segment.target.duration.0 > 0 {
+                begins.entry(segment.target.start.0).or_insert(segment);
+            }
+            ends.entry(segment.target.end().0).or_insert(segment);
+        }
+        Self {
+            blends,
+            begins,
+            ends,
+        }
+    }
+
+    /// The blend `segment` carries out of itself, as [`blend_of`] finds it.
+    #[must_use]
+    pub fn blend(&self, segment: &Segment) -> Option<&'a MaterialTransition> {
+        segment
+            .extra_material_refs
+            .iter()
+            .find_map(|id| self.blends.get(id).copied())
+    }
+
+    /// The room a blend on the cut after `outgoing` has on each side: the
+    /// outgoing clip less the blend that comes into it from the cut before,
+    /// and the incoming clip less its own blend into the cut after. `None`
+    /// when no clip meets its end.
+    fn room(&self, outgoing: &Segment) -> Option<(i64, i64)> {
+        let incoming = self.begins.get(&outgoing.target.end().0)?;
+        let extents = |segment: &Segment| {
+            self.blend(segment)
+                .and_then(|blend| blend_extents(blend.duration, blend.is_overlap))
+                .map_or((0, 0), |(left, right)| (left.0, right.0))
+        };
+        let before = self
+            .ends
+            .get(&outgoing.target.start.0)
+            .map_or(0, |before| extents(before).1);
+        let after = extents(incoming).0;
+        Some((
+            outgoing.target.duration.0.saturating_sub(before),
+            incoming.target.duration.0.saturating_sub(after),
+        ))
+    }
+
+    /// The shortest and the longest the blend on the cut after `outgoing`
+    /// can be, as [`transition_limits`] says.
+    #[must_use]
+    pub fn limits(&self, outgoing: &Segment) -> Option<(Micros, Micros)> {
+        let blend = self.blend(outgoing)?;
+        let (left, right) = self.room(outgoing)?;
+        let longest = fit_transition(TRANSITION_LONGEST, left, right, blend.is_overlap)?;
+        Some((Micros(TRANSITION_SHORTEST.min(longest)), Micros(longest)))
+    }
+}
+
+/// The lane that holds the clip `segment_id`, and the clip.
+fn lane_of<'a>(draft: &'a Draft, segment_id: &SegmentId) -> Option<(&'a Track, &'a Segment)> {
+    draft.tracks.iter().find_map(|track| {
+        let segment = track.segments.iter().find(|item| &item.id == segment_id)?;
+        Some((track, segment))
+    })
+}
+
+/// [`LaneBlends::room`] on the cut after `outgoing_id`, and the blend there.
 fn cut_room<'a>(
     draft: &'a Draft,
     outgoing_id: &SegmentId,
 ) -> Option<(i64, i64, Option<&'a MaterialTransition>)> {
-    let track = draft.tracks.iter().find(|track| {
-        track
-            .segments
-            .iter()
-            .any(|segment| &segment.id == outgoing_id)
-    })?;
-    let outgoing = track
-        .segments
-        .iter()
-        .find(|segment| &segment.id == outgoing_id)?;
-    let incoming = track.segments.iter().find(|other| {
-        other.id != outgoing.id
-            && other.target.duration.0 > 0
-            && other.target.start == outgoing.target.end()
-    })?;
-    let extents = |segment: &Segment| {
-        blend_of(draft, segment)
-            .and_then(|blend| blend_extents(blend.duration, blend.is_overlap))
-            .map_or((0, 0), |(left, right)| (left.0, right.0))
-    };
-    let before = track
-        .segments
-        .iter()
-        .find(|other| other.id != outgoing.id && other.target.end() == outgoing.target.start)
-        .map_or(0, |before| extents(before).1);
-    let after = extents(incoming).0;
-    Some((
-        outgoing.target.duration.0.saturating_sub(before),
-        incoming.target.duration.0.saturating_sub(after),
-        blend_of(draft, outgoing),
-    ))
+    let (track, outgoing) = lane_of(draft, outgoing_id)?;
+    let blends = LaneBlends::new(draft, track);
+    let (left, right) = blends.room(outgoing)?;
+    Some((left, right, blends.blend(outgoing)))
 }
 
 /// The shortest and the longest the blend on the cut after `outgoing_id`
@@ -371,9 +425,8 @@ fn cut_room<'a>(
 /// room the two clips have. `None` when the clip has no blend on a cut.
 #[must_use]
 pub fn transition_limits(draft: &Draft, outgoing_id: &SegmentId) -> Option<(Micros, Micros)> {
-    let (outgoing, incoming, blend) = cut_room(draft, outgoing_id)?;
-    let longest = fit_transition(TRANSITION_LONGEST, outgoing, incoming, blend?.is_overlap)?;
-    Some((Micros(TRANSITION_SHORTEST.min(longest)), Micros(longest)))
+    let (track, outgoing) = lane_of(draft, outgoing_id)?;
+    LaneBlends::new(draft, track).limits(outgoing)
 }
 
 /// The request that makes the blend on the cut after `outgoing_id` last
@@ -386,8 +439,7 @@ pub fn transition_length_request(
     duration: Micros,
 ) -> Option<Request> {
     let (shortest, longest) = transition_limits(draft, outgoing_id)?;
-    let (_, _, blend) = cut_room(draft, outgoing_id)?;
-    let blend = blend?;
+    let blend = blend_of(draft, lane_of(draft, outgoing_id)?.1)?;
     let duration = Micros(duration.0.clamp(shortest.0, longest.0));
     (duration != blend.duration).then(|| Request::SetTransition {
         segment_id: outgoing_id.clone(),

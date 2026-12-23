@@ -302,6 +302,14 @@ impl OpenClips {
         }
     }
 
+    /// Leave 3D models out of the frames, and have [`Self::take_stale`] say
+    /// so as it does while one is read, until this is called with `false`:
+    /// for a preview whose GPU is not ready to draw them. Their files are
+    /// read meanwhile. A patient caller has them all the same.
+    pub fn hold_models(&mut self, held: bool) {
+        self.models.hold(held);
+    }
+
     /// Whether any clip showed an earlier picture than the one asked for
     /// since the last call. A caller redraws until this is false.
     pub fn take_stale(&mut self) -> bool {

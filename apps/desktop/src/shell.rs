@@ -3135,6 +3135,7 @@ impl Shell {
         let mut device = SoftwareDevice::new();
         let mut cache = preview_cache.borrow_mut();
         cache.set_patient(false);
+        cache.hold_models(cutlass_eval::has_model(session.draft()) && gpu.hold_models());
         let layers = cache
             .layers(
                 session,

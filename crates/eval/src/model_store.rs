@@ -370,8 +370,10 @@ pub(crate) struct Models {
 struct State {
     kept: HashMap<PathBuf, Kept>,
     revision: u64,
-    /// A model was asked for that is still being read.
+    /// A model was asked for that is still being read, or held back.
     waiting: bool,
+    /// See [`Models::hold`].
+    held: bool,
 }
 
 impl Models {
@@ -382,6 +384,10 @@ impl Models {
         let job = {
             let mut state = locked(&self.state);
             match state.find(path, patient)? {
+                Ok(Ok(_)) if state.held && !patient => {
+                    state.waiting = true;
+                    return None;
+                }
                 Ok(made) => return made.ok(),
                 Err(job) if !patient => {
                     let _ = job;
@@ -396,6 +402,12 @@ impl Models {
             kept.held = Held::Made(made.clone());
         }
         made.ok()
+    }
+
+    /// Give no model to a caller that does not wait, as if each were still
+    /// being read, until this is called with `false`.
+    pub(crate) fn hold(&self, held: bool) {
+        locked(&self.state).held = held;
     }
 
     /// Whether a model was asked for and was not here yet, since the last

@@ -130,16 +130,19 @@ impl Shell {
         })
     }
 
-    /// That a 3D model at the playhead is still being read, while the
-    /// preview waits for it.
+    /// That a 3D model at the playhead is still being read, or the GPU made
+    /// ready for the first one, while the preview waits for it.
     #[must_use]
     pub fn model_loading(&self) -> Option<String> {
         let draft = self.draft()?;
         let at = TimeRange::new(self.sample_time().0, 1);
+        let held = self.gpu.as_ref().is_some_and(|gpu| gpu.models_held());
         let mut reading = cutlass_eval::model_clips(draft, &at);
         reading.retain(|clip| {
-            self.media_file(Some(&clip.path))
-                .is_some_and(|file| cutlass_eval::model_reading(&file))
+            self.media_file(Some(&clip.path)).is_some_and(|file| {
+                cutlass_eval::model_reading(&file)
+                    || held && cutlass_eval::model_problem(&file).is_none()
+            })
         });
         (!reading.is_empty()).then(|| format!("Loading {}\u{2026}", names(&reading).1))
     }
@@ -474,6 +477,30 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("the preview never settled");
+    }
+
+    /// Compiling the shaders takes a second or more after an update, which
+    /// the window would stand still for.
+    #[test]
+    fn the_window_draws_the_rest_while_the_gpu_is_made_ready_for_models() {
+        let Some(state) = window_gpu() else { return };
+        let temp = Temp::new();
+        let mut desktop = open(&temp);
+        // Held, so the file is not what the preview waits for.
+        let _model = cutlass_eval::read_model(&temp.path.join("car.glb")).unwrap();
+        desktop.attach_gpu(&state);
+        desktop.seek(Micros(150_000));
+        desktop.preview_texture().unwrap().expect("a frame");
+        assert!(desktop.preview_pending());
+        assert_eq!(
+            desktop.model_loading().as_deref(),
+            Some("Loading car.glb\u{2026}")
+        );
+        let without = desktop.gpu.as_ref().unwrap().read().unwrap();
+        settle(&mut desktop);
+        assert_eq!(desktop.model_loading(), None);
+        let with = desktop.gpu.as_ref().unwrap().read().unwrap();
+        assert!(without != with, "the model is drawn");
     }
 
     #[test]

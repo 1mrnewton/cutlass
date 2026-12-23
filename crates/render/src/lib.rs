@@ -336,6 +336,20 @@ impl Renderer {
         let _ = self.show.ready();
     }
 
+    /// Whether a frame with a 3D model draws without building the pipelines
+    /// for it first, which takes a second or two when the system has not
+    /// kept them from before.
+    #[must_use]
+    pub fn models_ready(&self) -> bool {
+        self.model.settled()
+    }
+
+    /// Build what draws 3D models, off the thread that draws, as
+    /// [`Self::warm`] does for everything.
+    pub fn warm_models(&self) {
+        let _ = self.model.ready();
+    }
+
     /// Each pipeline group built so far and how long its build took.
     #[must_use]
     pub fn pipeline_times(&self) -> Vec<(&'static str, std::time::Duration)> {

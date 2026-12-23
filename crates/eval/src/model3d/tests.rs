@@ -372,6 +372,43 @@ fn a_preview_draws_the_rest_while_a_large_file_is_read_and_an_export_waits() {
 }
 
 #[test]
+fn a_preview_whose_gpu_is_not_ready_draws_the_rest_until_it_is() {
+    let folder = Folder::new();
+    let draft = showing(&folder.file("a.glb", &slider()), 2);
+    let outer = crate::nested::grouped(draft.clone(), "outer");
+    for draft in [draft, outer] {
+        let mut clips = OpenClips::new();
+        clips.hold_models(true);
+        // An export waits for nothing but the file.
+        assert_eq!(
+            models(&drawn_with(&mut clips, &draft, 2_500_000, 0)).len(),
+            1
+        );
+        assert!(!clips.take_stale());
+        clips.set_patient(false);
+        assert!(models(&drawn_with(&mut clips, &draft, 2_500_000, 0)).is_empty());
+        assert!(clips.take_stale(), "it is asked for again");
+        // Where no model is, there is nothing to wait for.
+        assert!(models(&drawn_with(&mut clips, &draft, 500_000, 0)).is_empty());
+        assert!(!clips.take_stale());
+        clips.hold_models(false);
+        assert_eq!(
+            models(&drawn_with(&mut clips, &draft, 2_500_000, 0)).len(),
+            1
+        );
+        assert!(!clips.take_stale());
+    }
+    // One that will never show is not waited for.
+    let broken = showing(&folder.file("b.glb", b"glTFjunk"), 2);
+    let mut clips = OpenClips::new();
+    drawn_with(&mut clips, &broken, 2_500_000, 0);
+    clips.set_patient(false);
+    clips.hold_models(true);
+    drawn_with(&mut clips, &broken, 2_500_000, 0);
+    assert!(!clips.take_stale());
+}
+
+#[test]
 fn a_missing_or_broken_file_leaves_the_clip_off_the_frame() {
     let folder = Folder::new();
     let mut whole = slider();

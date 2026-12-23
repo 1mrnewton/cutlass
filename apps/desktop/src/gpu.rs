@@ -4,6 +4,7 @@
 //! egui native texture, so a frame never comes back to the CPU.
 
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use cutlass_effects::{PreviewScene, TransitionKind};
 use cutlass_eval::FrameLayers;
@@ -36,7 +37,11 @@ pub(crate) struct Drawn {
 
 /// The preview canvas on eframe's device, shown in egui as a native texture.
 pub(crate) struct Preview {
-    renderer: Renderer,
+    renderer: Arc<Renderer>,
+    /// The thread that builds what draws 3D models, once one is asked for.
+    warming: Option<JoinHandle<()>>,
+    /// Whether the last frame drawn had to leave its models out for that.
+    models_held: bool,
     egui: Arc<RwLock<egui_wgpu::Renderer>>,
     canvas: Option<(Canvas, egui::TextureId)>,
     drawn: Option<Drawn>,
@@ -52,7 +57,9 @@ pub(crate) struct Preview {
 impl Preview {
     pub(crate) fn new(state: &egui_wgpu::RenderState) -> Self {
         Self {
-            renderer: platform_renderer(state.device.clone(), state.queue.clone()),
+            renderer: Arc::new(platform_renderer(state.device.clone(), state.queue.clone())),
+            warming: None,
+            models_held: false,
             egui: Arc::clone(&state.renderer),
             canvas: None,
             drawn: None,
@@ -60,6 +67,33 @@ impl Preview {
             effect_live: None,
             effect_still: None,
         }
+    }
+
+    /// Whether a frame may not have its 3D models yet. The first time it is
+    /// asked, a thread of its own starts to build what draws them: built by
+    /// the first frame with one, it would hold the window still for as long
+    /// as the shaders take to compile.
+    pub(crate) fn hold_models(&mut self) -> bool {
+        self.models_held = !self.renderer.models_ready()
+            && match &self.warming {
+                // It died: the frame says why as it draws.
+                Some(thread) => !thread.is_finished(),
+                None => {
+                    let renderer = Arc::clone(&self.renderer);
+                    let started = std::thread::Builder::new()
+                        .name("cutlass-gpu-models".to_owned())
+                        .spawn(move || renderer.warm_models());
+                    self.warming = started.ok();
+                    self.warming.is_some()
+                }
+            };
+        self.models_held
+    }
+
+    /// Whether the last frame drawn left its 3D models out, as what draws
+    /// them is still being built.
+    pub(crate) fn models_held(&self) -> bool {
+        self.models_held
     }
 
     /// Draw `recipe` at `time` over `scene` on the card canvas egui shows.

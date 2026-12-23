@@ -636,11 +636,23 @@ pub(crate) fn write(
     bytes: &[u8],
     texel: u32,
 ) {
+    write_rows(queue, texture, 0, (width, height), bytes, texel);
+}
+
+/// [`write`] from the row `top` down.
+pub(crate) fn write_rows(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    top: u32,
+    (width, height): (u32, u32),
+    bytes: &[u8],
+    texel: u32,
+) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
+            origin: wgpu::Origin3d { x: 0, y: top, z: 0 },
             aspect: wgpu::TextureAspect::All,
         },
         bytes,

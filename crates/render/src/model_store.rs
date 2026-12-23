@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use cutlass_glb::Model;
 
 use crate::RenderError;
+use crate::model_bend::Bend;
 
 /// What the models of a project may keep on the GPU between frames. The
 /// largest single file the reader takes needs about this much, and a frame
@@ -14,7 +15,7 @@ use crate::RenderError;
 pub(crate) const MAX_BYTES: u64 = 1 << 30;
 
 /// Triangles of one material in a model's buffers.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Part {
     pub(crate) material: usize,
     /// In the index buffer.
@@ -26,6 +27,8 @@ pub(crate) struct Part {
     pub(crate) middle: [f32; 3],
     /// Which sets of texture coordinates it has.
     pub(crate) uvs: [bool; 2],
+    /// The joints and morph targets that move its vertices.
+    pub(crate) bend: Bend,
 }
 
 /// One model's buffers and textures.
@@ -35,6 +38,8 @@ pub(crate) struct Kept {
     pub(crate) indices: wgpu::Buffer,
     /// The parts of each mesh.
     pub(crate) meshes: Vec<Vec<Part>>,
+    /// The joints and morph targets of all parts; see [`crate::model_bend`].
+    pub(crate) still: wgpu::TextureView,
     /// One for each material.
     pub(crate) materials: Vec<wgpu::BindGroup>,
     pub(crate) bytes: u64,

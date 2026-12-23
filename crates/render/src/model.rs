@@ -11,6 +11,9 @@
 //! floating point's precision evenly over the distance. What crosses the
 //! camera's plane is cut at the near plane by the GPU.
 //!
+//! An animation moves whole parts by their nodes. What it bends, by joints
+//! and morph targets, the vertex shader bends; see [`crate::model_bend`].
+//!
 //! The light on a surface is all from the room the model stands in; see
 //! [`crate::model_room`].
 //!
@@ -27,6 +30,7 @@ use cutlass_glb::{
 };
 use wgpu::util::DeviceExt as _;
 
+use crate::model_bend::{Moving, Shown, Still};
 use crate::model_room::Rooms;
 use crate::model_store::{Kept, Part};
 use crate::pool::{Bind, Pool, TextureKey};
@@ -48,7 +52,7 @@ const SAMPLES: u32 = 4;
 const VERTEX: u64 = 12 + 8 + 16 + 8 + 8;
 /// Bytes in the shader's `View`, `Part` and `Look`.
 const VIEW: u64 = 8 * 16;
-const PART: u64 = 7 * 16;
+const PART: u64 = 10 * 16;
 const LOOK: u64 = 13 * 16;
 
 /// What a texture's texels mean, which decides how smaller copies of it are
@@ -334,9 +338,25 @@ impl Meshes {
             },
             count: None,
         };
+        // What bends the vertices: the model's lists, and the frame's.
+        let numbers = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cutlass-render model frame"),
-            entries: &[uniform(0, VIEW, false), uniform(1, PART, true)],
+            entries: &[
+                uniform(0, VIEW, false),
+                uniform(1, PART, true),
+                numbers(2),
+                numbers(3),
+            ],
         });
         // The look, then each texture and its sampler.
         let mut looks = vec![uniform(0, LOOK, false)];
@@ -492,7 +512,12 @@ impl Meshes {
         submit: &dyn Fn(wgpu::CommandBuffer),
         model: &Model,
     ) -> Result<Kept, RenderError> {
-        let (vertices, indices, meshes) = packed(model)?;
+        let Packed {
+            vertices,
+            indices,
+            meshes,
+            still,
+        } = packed(model)?;
         let most = device.limits().max_buffer_size;
         let mut bytes = 0;
         for list in [&vertices, &indices] {
@@ -523,6 +548,9 @@ impl Meshes {
             &indices,
             wgpu::BufferUsages::INDEX,
         );
+
+        let (still, size) = still.texture(device, queue)?;
+        bytes += size;
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("cutlass-render model textures"),
@@ -601,6 +629,7 @@ impl Meshes {
             vertices,
             indices,
             meshes,
+            still,
             materials,
             bytes,
         })
@@ -687,9 +716,14 @@ impl Meshes {
         (kept, room): (&Kept, &wgpu::BindGroup),
         (target, size): (&wgpu::TextureView, (u32, u32)),
     ) -> Result<(), RenderError> {
-        let drawn = near_plane(frame).map(|near| (view_bytes(frame, near), arranged(frame, kept)));
-        let (view, [solid, masked, blended]) =
-            drawn.unwrap_or_else(|| (vec![0; VIEW as usize], <[Vec<Drawn<'_>>; 3]>::default()));
+        let mut moving = Moving::default();
+        let (view, [solid, masked, blended]) = match near_plane(frame) {
+            Some(near) => {
+                moving = Moving::of(&frame.pose);
+                (view_bytes(frame, near), arranged(frame, kept, &mut moving)?)
+            }
+            None => (vec![0; VIEW as usize], Default::default()),
+        };
 
         // Every part's record in one buffer, each a whole step apart.
         let step = PART.next_multiple_of(u64::from(
@@ -715,12 +749,18 @@ impl Meshes {
             records.len() as u64,
             &records,
         );
+        let moving = moving.texture(pool, device, queue)?;
         let window = wgpu::BufferSize::new(PART).unwrap_or(wgpu::BufferSize::MIN);
         let shared = pool.group(
             device,
             "cutlass-render model frame",
             &self.frame_layout,
-            &[(0, Bind::Buffer(&view)), (1, Bind::Window(&parts, window))],
+            &[
+                (0, Bind::Buffer(&view)),
+                (1, Bind::Window(&parts, window)),
+                (2, Bind::View(&kept.still)),
+                (3, Bind::View(moving.as_ref().unwrap_or(&kept.still))),
+            ],
         );
 
         let [samples, depth, light] = self.pictures(size);
@@ -869,27 +909,57 @@ fn view_bytes(frame: &ModelFrame, near: f64) -> Vec<u8> {
 }
 
 /// The parts this frame draws: solid, cut out, and see-through, the last
-/// from the farthest to the nearest.
-fn arranged<'a>(frame: &'a ModelFrame, kept: &'a Kept) -> [Vec<Drawn<'a>>; 3] {
+/// from the farthest to the nearest. What bends them goes to `moving`,
+/// which has the pose's joints.
+fn arranged<'a>(
+    frame: &'a ModelFrame,
+    kept: &'a Kept,
+    moving: &mut Moving,
+) -> Result<[Vec<Drawn<'a>>; 3], RenderError> {
     let model = &frame.model;
+    let pose = &frame.pose;
     let mut lists: [Vec<Drawn<'a>>; 3] = Default::default();
-    for &node in &model.draws {
+    // What joints move is in the model's space already.
+    let whole = Placed::new(&frame.view, &IDENTITY);
+    for (at, &node) in model.draws.iter().enumerate() {
         let (Some(from), Some(place)) = (model.nodes.get(node), frame.pose.nodes.get(node)) else {
             continue;
         };
         let Some(parts) = from.mesh.and_then(|mesh| kept.meshes.get(mesh)) else {
             continue;
         };
-        let place = placed(&frame.view, place);
-        let (turn, mirrored) = turned(&place);
+        let used = pose.draws.get(at);
+        let weights = used.and_then(|draw| pose.weights.get(draw.weights.clone()));
+        let weights = weights.unwrap_or(&[]);
+        let shown = if weights.is_empty() {
+            Shown::default()
+        } else {
+            moving.shown(weights)?
+        };
+        let joints = used
+            .and_then(|draw| Some((draw.joints.start, pose.joints.get(draw.joints.clone())?)))
+            .filter(|(_, joints)| !joints.is_empty());
+        let own = Placed::new(&frame.view, place);
         for part in parts {
+            let (placed, start, joints) = match joints {
+                Some((start, joints)) if part.bend.has_joints() => {
+                    let mirrored = whole.mirrored != part.bend.turned_over(joints);
+                    (
+                        Placed { mirrored, ..whole },
+                        Some(Moving::joint(start)?),
+                        Some(joints),
+                    )
+                }
+                _ => (own, None, None),
+            };
             let Some(material) = model.materials.get(part.material) else {
                 continue;
             };
-            let [x, y, z] = part.middle.map(f64::from);
-            let [_, _, row] = place;
+            let [x, y, z] = part.bend.middle(part.middle, weights, joints);
+            let [_, _, row] = placed.rows;
             let ahead = -(row[0] * x + row[1] * y + row[2] * z + row[3]);
-            let Some(record) = record(&place, &turn, part, mirrored) else {
+            let bends = part.bend.record(part.base as u32, start, shown);
+            let Some(record) = placed.record(part, bends) else {
                 continue;
             };
             let list = match material.alpha {
@@ -901,13 +971,66 @@ fn arranged<'a>(frame: &'a ModelFrame, kept: &'a Kept) -> [Vec<Drawn<'a>>; 3] {
                 part,
                 material,
                 ahead,
-                mirrored,
+                mirrored: placed.mirrored,
                 record,
             });
         }
     }
     lists[2].sort_by(|a, b| b.ahead.total_cmp(&a.ahead));
-    lists
+    Ok(lists)
+}
+
+const IDENTITY: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// How the vertices of a part get to the camera's frame.
+#[derive(Clone, Copy)]
+struct Placed {
+    rows: [[f64; 4]; 3],
+    turn: [[f64; 3]; 3],
+    mirrored: bool,
+}
+
+impl Placed {
+    fn new(view: &ModelView, node: &[f32; 16]) -> Self {
+        let rows = placed(view, node);
+        let (turn, mirrored) = turned(&rows);
+        Self {
+            rows,
+            turn,
+            mirrored,
+        }
+    }
+
+    /// The shader's `Part`. `None` for one with a number too large for it.
+    fn record(&self, part: &Part, bends: [[u32; 4]; 3]) -> Option<Vec<u8>> {
+        let mut bytes = Vec::with_capacity(PART as usize);
+        floats(&mut bytes, self.rows.iter().flatten().copied());
+        let finite = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|value| f32::from_le_bytes(*value).is_finite());
+        if !finite {
+            return None;
+        }
+        floats(
+            &mut bytes,
+            self.turn
+                .iter()
+                .flat_map(|row| [row[0], row[1], row[2], 0.0]),
+        );
+        let flag = |on: bool| if on { 1.0 } else { 0.0 };
+        let [first, second] = part.uvs;
+        floats(
+            &mut bytes,
+            [flag(first), flag(second), flag(self.mirrored), 0.0],
+        );
+        let bends = bends.into_iter().flatten();
+        bytes.extend(bends.flat_map(u32::to_le_bytes));
+        Some(bytes)
+    }
 }
 
 /// Rows that take a point in a node's space to the camera's frame; `node` is
@@ -944,33 +1067,6 @@ fn turned(place: &[[f64; 4]; 3]) -> ([[f64; 3]; 3], bool) {
         .fold(0.0_f64, |most, part| most.max(part.abs()));
     let size = if mirrored { -1.0 } else { 1.0 } / largest.max(f64::MIN_POSITIVE);
     (rows.map(|row| row.map(|part| part * size)), mirrored)
-}
-
-/// The shader's `Part`. `None` for one with a number too large for it.
-fn record(
-    place: &[[f64; 4]; 3],
-    turn: &[[f64; 3]; 3],
-    part: &Part,
-    mirrored: bool,
-) -> Option<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(PART as usize);
-    floats(&mut bytes, place.iter().flatten().copied());
-    let finite = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .all(|value| f32::from_le_bytes(*value).is_finite());
-    if !finite {
-        return None;
-    }
-    floats(
-        &mut bytes,
-        turn.iter().flat_map(|row| [row[0], row[1], row[2], 0.0]),
-    );
-    let flag = |on: bool| if on { 1.0 } else { 0.0 };
-    let [first, second] = part.uvs;
-    floats(&mut bytes, [flag(first), flag(second), flag(mirrored), 0.0]);
-    Some(bytes)
 }
 
 /// The shader's `Look`.
@@ -1034,9 +1130,14 @@ fn texture_rows(used: Option<&TextureUse>) -> [[f64; 4]; 2] {
     })
 }
 
-/// A model's vertices and triangles as the shader reads them, end to end,
-/// and where each part of each mesh is in them.
-type Packed = (Vec<u8>, Vec<u8>, Vec<Vec<Part>>);
+/// A model's vertices, triangles and what bends them as the shader reads
+/// them, end to end, and where each part of each mesh is in them.
+struct Packed {
+    vertices: Vec<u8>,
+    indices: Vec<u8>,
+    meshes: Vec<Vec<Part>>,
+    still: Still,
+}
 
 fn packed(model: &Model) -> Result<Packed, RenderError> {
     let all = || model.meshes.iter().flat_map(|mesh| &mesh.primitives);
@@ -1052,6 +1153,7 @@ fn packed(model: &Model) -> Result<Packed, RenderError> {
     let mut indices = Vec::with_capacity(corners * 4);
     let (mut base, mut first) = (0, 0);
     let mut meshes = Vec::with_capacity(model.meshes.len());
+    let mut still = Still::default();
     for mesh in &model.meshes {
         let mut parts = Vec::with_capacity(mesh.primitives.len());
         for primitive in &mesh.primitives {
@@ -1070,13 +1172,19 @@ fn packed(model: &Model) -> Result<Packed, RenderError> {
                 base,
                 middle: middle(&primitive.positions),
                 uvs: [0, 1].map(|set: usize| primitive.uvs[set].is_some()),
+                bend: still.add(primitive)?,
             });
             first += count;
             base += primitive.positions.len() as i32;
         }
         meshes.push(parts);
     }
-    Ok((vertices, indices, meshes))
+    Ok(Packed {
+        vertices,
+        indices,
+        meshes,
+        still,
+    })
 }
 
 fn put_vertices(bytes: &mut Vec<u8>, primitive: &Primitive) {
@@ -1157,5 +1265,7 @@ fn sampler(device: &wgpu::Device, wanted: Sampler) -> wgpu::Sampler {
 
 #[cfg(test)]
 mod light_tests;
+#[cfg(test)]
+mod motion_tests;
 #[cfg(test)]
 mod tests;

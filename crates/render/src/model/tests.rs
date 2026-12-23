@@ -45,7 +45,7 @@ pub(super) fn layer(model: &Arc<Model>, change: impl FnOnce(&mut Draft, &mut Seg
     .expect("a layer")
 }
 
-fn view(layer: &GpuLayer) -> ModelView {
+pub(super) fn view(layer: &GpuLayer) -> ModelView {
     let GpuSource::Model(frame) = &layer.source else {
         panic!("not a model");
     };
@@ -134,7 +134,7 @@ fn unlit(mut material: Value) -> Value {
     material
 }
 
-fn plain(color: [f64; 4]) -> Value {
+pub(super) fn plain(color: [f64; 4]) -> Value {
     unlit(json!({"pbrMetallicRoughness": {"baseColorFactor": color}}))
 }
 
@@ -233,7 +233,7 @@ const VIEWS: [(&str, Change); 5] = [
 ];
 
 /// The outline around `points`, counter-clockwise as y runs down.
-fn hull(mut points: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+pub(super) fn hull(mut points: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     points.sort_by(|a, b| a.partial_cmp(b).expect("numbers"));
     let half = |points: &mut dyn Iterator<Item = (f64, f64)>| {
         let mut line: Vec<(f64, f64)> = Vec::new();
@@ -255,7 +255,7 @@ fn hull(mut points: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 }
 
 /// How far `p` is inside the outline; below 0 outside it.
-fn inside(hull: &[(f64, f64)], p: (f64, f64)) -> f64 {
+pub(super) fn inside(hull: &[(f64, f64)], p: (f64, f64)) -> f64 {
     (0..hull.len())
         .map(|at| {
             let (a, b) = (hull[at], hull[(at + 1) % hull.len()]);
@@ -278,7 +278,7 @@ fn outline(view: &ModelView, scale: f64) -> Vec<(f64, f64)> {
 /// Checks each pixel against the outline: a sample lies at most this far
 /// from its pixel's middle, so one farther in is covered and one farther out
 /// is not. A corner drawn half a pixel off moves an edge past some of them.
-fn agrees(label: &str, picture: &Picture, outline: &[(f64, f64)]) {
+pub(super) fn agrees(label: &str, picture: &Picture, outline: &[(f64, f64)]) {
     const REACH: f64 = 0.55;
     let (mut full, mut part) = (0, 0);
     for (at, pixel) in picture.rgba.chunks(4).enumerate() {
@@ -749,12 +749,15 @@ fn a_model_goes_to_the_gpu_once_and_leaves_with_its_last_owner() {
     let layers = || vec![layer(&model, |_, _| {}), layer(&model, posed)];
     let first = draw(&renderer, layers());
     let bytes = renderer.model_bytes();
-    // Four points, six corners, the texture with a third more, a white texel
-    // and the material's numbers.
+    // Four points, six corners, the texture with a third more, a white texel,
+    // the material's numbers, and one empty texel of what bends it.
     let texture = (0..=6)
         .map(|level| (64_u64 >> level).pow(2) * 4)
         .sum::<u64>();
-    assert_eq!(bytes, 4 * super::VERTEX + 6 * 4 + texture + 4 + super::LOOK);
+    assert_eq!(
+        bytes,
+        4 * super::VERTEX + 6 * 4 + texture + 4 + super::LOOK + 16
+    );
     let made = renderer.pool.created();
     let second = draw(&renderer, layers());
     assert_eq!(first.rgba, second.rgba);

@@ -36,6 +36,7 @@ mod keep;
 mod layer;
 mod mix;
 mod model;
+mod model_bend;
 mod model_room;
 mod model_store;
 mod on_use;

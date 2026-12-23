@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::Renderer;
 
 /// `model` from the front as `light`, turned and raised, lights it.
-fn under(model: &Arc<Model>, light: &str, angle: f64, height: f64) -> GpuLayer {
+pub(super) fn under(model: &Arc<Model>, light: &str, angle: f64, height: f64) -> GpuLayer {
     layer(model, |_, segment| {
         segment.model = Some(ModelLook {
             light: light.into(),
@@ -72,7 +72,7 @@ const LAMP: ModelRoom = ModelRoom {
     fills: &[],
 };
 
-fn surface(color: [f64; 3], metal: f64, rough: f64) -> Value {
+pub(super) fn surface(color: [f64; 3], metal: f64, rough: f64) -> Value {
     json!({"pbrMetallicRoughness": {
         "baseColorFactor": [color[0], color[1], color[2], 1.0],
         "metallicFactor": metal, "roughnessFactor": rough,

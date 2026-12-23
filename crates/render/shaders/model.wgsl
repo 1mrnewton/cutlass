@@ -23,13 +23,23 @@ struct View {
 };
 
 struct Part {
-    // Rows that take a point of the mesh to the camera's frame.
+    // Rows that take a point of the mesh to the camera's frame. Joints move
+    // a point out of the mesh into the model first, and then these go on.
     place: array<vec4<f32>, 3>,
     // Rows that turn a normal of the mesh the same way.
     turn: array<vec4<f32>, 3>,
     // 1 where the mesh has its first and second texture coordinates; 1 where
     // the part is mirrored, so that its front runs clockwise.
     kind: vec4<f32>,
+    // Where its joints and weights start in `still`, how many texels of them
+    // a vertex has, or 0 for a part no joint moves, where the first joint is
+    // in `moving`, and the number of the part's first vertex.
+    joints: vec4<u32>,
+    // Where its morph targets start in `still`, how many texels a vertex has
+    // in each, how many vertices there are, and how many targets show.
+    morphs: vec4<u32>,
+    // Where the targets that show are listed in `moving`.
+    shown: vec4<u32>,
 };
 
 // A texture's place on the mesh: rows that take the mesh's coordinates to the
@@ -55,6 +65,10 @@ struct Look {
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> part: Part;
+// What bends the vertices, as `model_bend.rs` lays it out: what the file says
+// of each, and what this frame's pose does to the joints and targets.
+@group(0) @binding(2) var still: texture_2d<u32>;
+@group(0) @binding(3) var moving: texture_2d<u32>;
 
 @group(1) @binding(0) var<uniform> look: Look;
 @group(1) @binding(1) var color_map: texture_2d<f32>;
@@ -89,15 +103,108 @@ struct Point {
     @builtin(position) position: vec4<f32>,
     // In the camera's frame.
     @location(0) seen: vec3<f32>,
-    // In the mesh's.
+    // In the mesh's space, or in the model's when joints have moved it.
     @location(1) normal: vec3<f32>,
     @location(2) tangent: vec4<f32>,
     @location(3) uv: vec4<f32>,
     @location(4) color: vec4<f32>,
 };
 
+fn unit(v: vec3<f32>) -> vec3<f32> {
+    return v / max(length(v), 1e-20);
+}
+
+fn of_still(at: u32) -> vec4<u32> {
+    let row = textureDimensions(still).x;
+    return textureLoad(still, vec2<u32>(at % row, at / row), 0);
+}
+
+fn of_moving(at: u32) -> vec4<u32> {
+    let row = textureDimensions(moving).x;
+    return textureLoad(moving, vec2<u32>(at % row, at / row), 0);
+}
+
+// `vertex`, the one numbered `own` of the part, with the targets that show
+// added to it.
+fn morphed(vertex: Vertex, own: u32) -> Vertex {
+    var out = vertex;
+    if part.morphs.w == 0u {
+        return out;
+    }
+    for (var i = 0u; i < part.morphs.w; i++) {
+        let two = of_moving(part.shown.x + i / 2u);
+        let target_weight = select(two.xy, two.zw, (i & 1u) == 1u);
+        let weight = bitcast<f32>(target_weight.y);
+        let at = part.morphs.x + (target_weight.x * part.morphs.z + own) * part.morphs.y;
+        out.position += weight * bitcast<vec3<f32>>(of_still(at).xyz);
+        if part.morphs.y > 1u {
+            let turn = weight * bitcast<vec3<f32>>(of_still(at + 1u).xyz);
+            out.normal += vec4<f32>(turn, 0.0);
+        }
+        if part.morphs.y > 2u {
+            let turn = weight * bitcast<vec3<f32>>(of_still(at + 2u).xyz);
+            out.tangent += vec4<f32>(turn, 0.0);
+        }
+    }
+    out.normal = vec4<f32>(unit(out.normal.xyz), 0.0);
+    return out;
+}
+
+// `vertex` moved by the mean of its joints, each counted as it is weighted.
+fn jointed(vertex: Vertex, own: u32) -> Vertex {
+    var out = vertex;
+    if part.joints.y == 0u {
+        return out;
+    }
+    var x = vec4<f32>();
+    var y = vec4<f32>();
+    var z = vec4<f32>();
+    var all = 0.0;
+    for (var i = 0u; i < part.joints.y * 4u; i++) {
+        let four = of_still(part.joints.x + own * part.joints.y + i / 4u);
+        let two = select(four.xz, four.yw, (i & 2u) == 2u);
+        let pair = select(two & vec2<u32>(0xffffu), two >> vec2<u32>(16u), (i & 1u) == 1u);
+        if pair.y == 0u {
+            continue;
+        }
+        let weight = f32(pair.y);
+        let at = part.joints.z + pair.x * 3u;
+        x += weight * bitcast<vec4<f32>>(of_moving(at));
+        y += weight * bitcast<vec4<f32>>(of_moving(at + 1u));
+        z += weight * bitcast<vec4<f32>>(of_moving(at + 2u));
+        all += weight;
+    }
+    // The weights are rounded; what they add up to is taken out again.
+    x /= all;
+    y /= all;
+    z /= all;
+    let at = vec4<f32>(vertex.position, 1.0);
+    out.position = vec3<f32>(dot(x, at), dot(y, at), dot(z, at));
+
+    // A normal turns as the surface it stands on does, which for one that is
+    // stretched is not how a line along the surface turns. The size of the
+    // joints is taken out first: a file in small units has tiny ones.
+    let widest = max(max(length(x.xyz), length(y.xyz)), max(length(z.xyz), 1e-30));
+    let a = x.xyz / widest;
+    let b = y.xyz / widest;
+    let c = z.xyz / widest;
+    let side = select(1.0, -1.0, dot(a, cross(b, c)) < 0.0);
+    let n = vertex.normal.xyz;
+    let turned = side * vec3<f32>(dot(cross(b, c), n), dot(cross(c, a), n), dot(cross(a, b), n));
+    // One pressed flat along its normal has none; it keeps the one it had.
+    if dot(turned, turned) > 1e-12 {
+        out.normal = vec4<f32>(unit(turned), 0.0);
+    }
+    let t = vertex.tangent.xyz;
+    let along = unit(vec3<f32>(dot(a, t), dot(b, t), dot(c, t)));
+    out.tangent = vec4<f32>(along, vertex.tangent.w * side);
+    return out;
+}
+
 @vertex
-fn vs(vertex: Vertex) -> Point {
+fn vs(file: Vertex, @builtin(vertex_index) index: u32) -> Point {
+    let own = index - part.joints.w;
+    let vertex = jointed(morphed(file, own), own);
     let at = vec4<f32>(vertex.position, 1.0);
     let seen = vec3<f32>(dot(part.place[0], at), dot(part.place[1], at), dot(part.place[2], at));
     let ahead = -seen.z;
@@ -134,10 +241,6 @@ fn surface(in: Point) -> vec4<f32> {
 
 fn faced(rows: array<vec4<f32>, 3>, v: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(rows[0].xyz, v), dot(rows[1].xyz, v), dot(rows[2].xyz, v));
-}
-
-fn unit(v: vec3<f32>) -> vec3<f32> {
-    return v / max(length(v), 1e-20);
 }
 
 // The way light past what a screen shows is held in it. Up to KNEE nothing

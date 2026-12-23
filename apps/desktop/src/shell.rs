@@ -990,6 +990,8 @@ pub struct Shell {
     wake: Option<cutlass_agent::Wake>,
     /// The session revision the project folder holds, and when it was written.
     saved: Option<(u64, Instant)>,
+    /// The last write of the project failed.
+    save_failed: bool,
     path: Option<PathBuf>,
     playhead: Micros,
     playing: bool,
@@ -1281,6 +1283,7 @@ impl Shell {
             notice_since: Instant::now(),
             preview_black: true,
             saved: None,
+            save_failed: false,
             all_captions: true,
             next_id: 0,
             speech: idle::Loaned::none(),
@@ -2192,6 +2195,12 @@ impl Shell {
     }
 
     pub fn save(&mut self) -> Result<(), ShellError> {
+        let saved = self.save_now();
+        self.save_failed = saved.is_err();
+        saved
+    }
+
+    fn save_now(&mut self) -> Result<(), ShellError> {
         // A write already under way finishes first, so two never overlap.
         self.finish_background_save();
         let (path, folder, revision, history) = match self.save_snapshot() {
@@ -2275,6 +2284,7 @@ impl Shell {
         let error = match written {
             Ok(Ok(())) => {
                 cutlass_logger::debug!("autosaved revision {revision}");
+                self.save_failed = false;
                 self.saved = Some((revision, Instant::now()));
                 return;
             }
@@ -2288,6 +2298,7 @@ impl Shell {
     /// restarts so a failing disk is tried once per gap.
     fn autosave_failed(&mut self, error: &ShellError) {
         cutlass_logger::error!("autosave: {error}");
+        self.save_failed = true;
         if let Some((saved, _)) = self.saved {
             self.saved = Some((saved, Instant::now()));
         }
@@ -2349,6 +2360,27 @@ impl Shell {
                 session.revision() != saved || self.library_edits != self.library_saved
             }
             _ => false,
+        }
+    }
+
+    /// Whether edits are waiting that the last write could not put on the
+    /// disk, so quitting now would lose them.
+    #[must_use]
+    pub fn save_stuck(&self) -> bool {
+        self.save_failed && self.unsaved()
+    }
+
+    /// The app is ending: write what is not saved. When that fails, `retry`
+    /// is given the reason and says whether to try once more.
+    pub fn save_at_exit(&mut self, mut retry: impl FnMut(&str) -> bool) {
+        while self.unsaved() {
+            let Err(error) = self.save() else {
+                return;
+            };
+            cutlass_logger::error!("save on quit: {error}");
+            if !retry(&error.to_string()) {
+                return;
+            }
         }
     }
 
@@ -13958,6 +13990,39 @@ mod tests {
         std::thread::sleep(wait);
         assert_eq!(desktop.autosave(), Some(super::AUTOSAVE_GAP));
         assert!(desktop.unsaved());
+    }
+
+    #[test]
+    fn a_save_that_fails_at_exit_is_asked_about_until_it_works_or_is_given_up() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        // Nothing to save asks nothing.
+        desktop.save_at_exit(|_| panic!("nothing was unsaved"));
+        desktop.apply(red("one")).unwrap();
+        assert!(!desktop.save_stuck());
+        // A folder in the way of the file a save writes first.
+        let block = temp.path.join(".draft_info.json.saving");
+        std::fs::create_dir(&block).unwrap();
+        // Given up: the reason was told, once.
+        let mut told = Vec::new();
+        desktop.save_at_exit(|reason| {
+            told.push(reason.to_owned());
+            false
+        });
+        assert_eq!(told.len(), 1);
+        assert!(!told[0].is_empty());
+        assert!(desktop.save_stuck());
+        // There is room by the time it is tried again.
+        desktop.save_at_exit(|_| {
+            std::fs::remove_dir(&block).unwrap();
+            true
+        });
+        assert!(!desktop.unsaved() && !desktop.save_stuck());
+        drop(desktop);
+        let kept = Folder::read(&temp.path).unwrap();
+        assert_eq!(kept.draft.tracks[0].segments.len(), 1);
     }
 
     #[test]

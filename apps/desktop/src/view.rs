@@ -339,6 +339,10 @@ pub struct ViewState {
     quitting: bool,
     /// The question a quit during an export asks is up.
     asking_quit: bool,
+    /// Why the save a quit makes failed, while that question is up.
+    quit_unsaved: Option<String>,
+    /// The user chose to quit without the edits that cannot be saved.
+    pub(crate) quit_without_saving: bool,
     listed: Vec<ListedProject>,
     listed_stamp: String,
     /// The Templates tab, Save as template, and the fill sheet.
@@ -448,6 +452,8 @@ impl Default for ViewState {
             projects_root: None,
             quitting: false,
             asking_quit: false,
+            quit_unsaved: None,
+            quit_without_saving: false,
             listed: Vec::new(),
             recent: Vec::new(),
             recent_stamp: String::new(),
@@ -641,6 +647,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     if view.asking_quit {
         quit_prompt(shell, ui, view);
+    }
+    if view.quit_unsaved.is_some() {
+        quit_unsaved_prompt(shell, ui, view);
     }
     restart_for_update(shell, ui, view);
     let templates = template::templates_root(&projects_root(view));
@@ -1116,7 +1125,7 @@ fn utc_date(seconds: u64) -> String {
 /// to the projects, as leaving the editor does, instead of quitting. At the
 /// projects the button closes the app, asking first while an export runs.
 /// Quit from the Dock ends the app without asking the window, so it is
-/// never held here.
+/// never held here; [`Shell::save_at_exit`] is its last word.
 pub fn close_to_projects(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context) {
     if view.quitting || !ctx.input(|input| input.viewport().close_requested()) {
         return;
@@ -1133,16 +1142,76 @@ pub fn close_to_projects(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Co
     return_to_projects(shell, view);
 }
 
-/// Quit the app; while an export runs, ask first, on a window that can be
-/// seen.
-pub fn quit(shell: &Shell, view: &mut ViewState, ctx: &egui::Context) {
+/// Quit the app; while an export runs, or when the project cannot be
+/// saved, ask first, on a window that can be seen.
+pub fn quit(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context) {
     if shell.exporting() {
         view.asking_quit = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        show_window(ctx);
     } else {
+        save_and_quit(shell, view, ctx);
+    }
+}
+
+fn show_window(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+}
+
+/// Save what is not saved and close the app. When it cannot be saved the
+/// app stays, and says why.
+fn save_and_quit(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context) {
+    if shell.unsaved()
+        && let Err(error) = shell.save()
+    {
+        view.quit_unsaved = Some(error.to_string());
+        show_window(ctx);
+        return;
+    }
+    view.quitting = true;
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+}
+
+/// What a quit asks when the project cannot be saved. A save that gets
+/// through meanwhile takes the question with it.
+fn quit_unsaved_prompt(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
+    let Some(reason) = view.quit_unsaved.clone() else {
+        return;
+    };
+    if !shell.unsaved() {
+        view.quit_unsaved = None;
+        return;
+    }
+    let (leave, end) = widgets::sheet(ui, "Could not save", 460.0, "Try again", |ui| {
+        let line = |text: String, color| {
+            RichText::new(text)
+                .size(tokens::TYPE_SIZE + 1.0)
+                .color(color)
+        };
+        ui.label(line(
+            "Your latest edits are not saved. Quitting now loses them.".to_owned(),
+            tokens::TEXT,
+        ));
+        ui.add_space(8.0);
+        ui.label(line(reason, tokens::MUTED));
+        ui.add_space(14.0);
+        ui.add(ui::Button::new("Quit without saving")).clicked()
+    });
+    if leave {
+        cutlass_logger::warn!("quit without saving, as the user chose");
+        view.quit_unsaved = None;
+        view.quit_without_saving = true;
         view.quitting = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        return;
+    }
+    match end {
+        widgets::SheetEnd::Open => {}
+        widgets::SheetEnd::Cancel => view.quit_unsaved = None,
+        widgets::SheetEnd::Confirm => {
+            view.quit_unsaved = None;
+            save_and_quit(shell, view, ui.ctx());
+        }
     }
 }
 
@@ -1165,8 +1234,7 @@ fn quit_prompt(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         widgets::SheetEnd::Cancel => view.asking_quit = false,
         widgets::SheetEnd::Confirm => {
             view.asking_quit = false;
-            view.quitting = true;
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            save_and_quit(shell, view, ui.ctx());
         }
     }
 }
@@ -2414,11 +2482,20 @@ fn update_dialog(shell: &mut Shell, ui: &mut Ui) {
 }
 
 /// An update is in place: start the new version once this one quits, and
-/// close. The project is saved on the way out.
+/// close. The project is saved first: when it cannot be, the app stays.
 fn restart_for_update(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
     let Some(relaunch) = shell.take_restart() else {
         return;
     };
+    if shell.unsaved()
+        && let Err(error) = shell.save()
+    {
+        shell.notice_error(&format!(
+            "The update is installed, but your latest edits could not be saved ({error}). \
+             Cutlass stays open; quit and open it again to use the update."
+        ));
+        return;
+    }
     match relaunch.spawn() {
         Ok(()) => {
             cutlass_logger::info!("update installed; restarting");
@@ -22789,6 +22866,80 @@ mod tests {
         assert!(!painted.contains("Stop and quit"), "{painted}");
         let (_, commands) = pass(&mut shell, &mut view, true, Vec::new());
         assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn quitting_with_a_project_that_cannot_be_saved_asks_first() {
+        let (mut shell, temp) = blue_project("quit-unsaved");
+        shell
+            .apply(cutlass_session::Request::SetProjectName {
+                name: "Kept".to_owned(),
+            })
+            .unwrap();
+        // A folder in the way of the file a save writes first.
+        let block = temp.join(".draft_info.json.saving");
+        std::fs::create_dir(&block).unwrap();
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let pass = |shell: &mut Shell, view: &mut ViewState, asks: bool, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                if asks {
+                    quit(shell, view, ui.ctx());
+                }
+                show(shell, ui, view, None);
+            });
+            output.textures_delta.clear();
+            let closes = output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::Close);
+            (output, closes)
+        };
+        let settle = |shell: &mut Shell, view: &mut ViewState| {
+            pass(shell, view, false, Vec::new());
+            pass(shell, view, false, Vec::new())
+        };
+        // It stays open and says so.
+        let (_, closes) = pass(&mut shell, &mut view, true, Vec::new());
+        assert!(!closes);
+        let (output, _) = settle(&mut shell, &mut view);
+        let painted = painted_text(&output);
+        assert!(painted.contains("Quitting now loses them"), "{painted}");
+        assert!(shell.unsaved());
+        // Escape goes back to the project.
+        let escape = vec![key(egui::Key::Escape, egui::Modifiers::NONE)];
+        pass(&mut shell, &mut view, false, escape);
+        let (output, closes) = settle(&mut shell, &mut view);
+        assert!(!painted_text(&output).contains("Quitting now loses them"));
+        assert!(!closes && !view.quitting);
+        // Asked again, leaving the edits behind is the user's to choose.
+        pass(&mut shell, &mut view, true, Vec::new());
+        let (output, _) = settle(&mut shell, &mut view);
+        let at = text_pos(&output, "Quit without saving").expect("the button") + Vec2::splat(3.0);
+        let mut closed = false;
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let events = vec![egui::Event::PointerMoved(at), press];
+            closed |= pass(&mut shell, &mut view, false, events).1;
+        }
+        assert!(closed && view.quitting && view.quit_without_saving);
+        // Once a save gets through, a quit asks nothing.
+        std::fs::remove_dir(&block).unwrap();
+        let mut view = ViewState::new();
+        let (_, closes) = pass(&mut shell, &mut view, true, Vec::new());
+        assert!(closes && !shell.unsaved());
+        let kept = cutlass_store::Folder::read(&temp).unwrap();
+        assert_eq!(kept.draft.name, "Kept");
         let _ = std::fs::remove_dir_all(&temp);
     }
 

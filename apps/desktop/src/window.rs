@@ -254,9 +254,9 @@ impl eframe::App for DesktopWindow {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
         if let Some(bar) = self.menu_bar.as_mut() {
-            bar.ask_before_quit(self.shell.exporting());
+            bar.ask_before_quit(self.shell.exporting() || self.shell.save_stuck());
             if bar.quit_chosen() {
-                crate::view::quit(&self.shell, &mut self.view, ctx);
+                crate::view::quit(&mut self.shell, &mut self.view, ctx);
             }
         }
         fit_screen(&mut self.least, ctx);
@@ -315,11 +315,11 @@ impl eframe::App for DesktopWindow {
     }
 
     fn on_exit(&mut self) {
-        if self.shell.unsaved()
-            && let Err(error) = self.shell.save()
-        {
-            cutlass_logger::error!("save on quit: {error}");
-        }
+        // The Dock's Quit, and a computer shutting down, end the app without
+        // asking the window, so what cannot be saved is asked about here.
+        let decided = self.view.quit_without_saving;
+        self.shell
+            .save_at_exit(|reason| !decided && crate::dialogs::save_again(reason));
         self.shell.stop_job(QUIT_WAIT);
     }
 }

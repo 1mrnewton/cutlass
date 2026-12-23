@@ -329,6 +329,28 @@ fn with_extension(path: &std::path::Path, extension: &str) -> PathBuf {
     }
 }
 
+/// Ask, as the app ends, whether to try a failed save once more. The
+/// window is gone by now, so the system's own box asks.
+pub(crate) fn save_again(reason: &str) -> bool {
+    const AGAIN: &str = "Try Again";
+    let answer = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("Could not save")
+        .set_description(format!(
+            "Your latest edits are not saved. Quitting now loses them.\n\n{reason}"
+        ))
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            AGAIN.to_owned(),
+            "Quit Without Saving".to_owned(),
+        ))
+        .show();
+    match answer {
+        rfd::MessageDialogResult::Ok => true,
+        rfd::MessageDialogResult::Custom(chosen) => chosen == AGAIN,
+        _ => false,
+    }
+}
+
 fn dialog(parent: Option<&eframe::Frame>) -> rfd::AsyncFileDialog {
     match parent {
         Some(parent) => rfd::AsyncFileDialog::new().set_parent(parent),

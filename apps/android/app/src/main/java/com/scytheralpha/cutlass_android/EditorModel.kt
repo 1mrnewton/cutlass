@@ -803,7 +803,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** Change how `clip` looks. Changes while `live` join one undo step and are saved when the last one, not live, arrives. */
     fun styleText(clip: String, change: TextStyleChange, live: Boolean) =
-        edit(save = !live) { it.styleText(clip, change, live) }
+        edit(save = !live, rows = !live) { it.styleText(clip, change, live) }
 
     /** Hand `then` the faces whose names have every word of `query`, as Rust matches them; all of them for no words. */
     fun fontsMatching(query: String, then: (List<FaceInfo>) -> Unit) {
@@ -846,7 +846,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** Move the face of `clip` along one axis. Changes while `live` join one undo step and are saved when the last one, not live, arrives. */
     fun setTextFontAxis(clip: String, tag: String, value: Double, live: Boolean) =
-        edit(save = !live) { it.setTextFontAxis(clip, tag, value, live) }
+        edit(save = !live, rows = !live) { it.setTextFontAxis(clip, tag, value, live) }
 
     fun deleteClip() {
         val clip = deleteTarget
@@ -1341,7 +1341,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val clip = selectedClip ?: return
         val index = maskIndex.toUInt()
         val at = playheadUs
-        edit(save = !live) { it.editMask(clip, false, index, at, mask, live) }
+        edit(save = !live, rows = !live) { it.editMask(clip, false, index, at, mask, live) }
     }
 
     fun removeMask() {
@@ -1480,9 +1480,14 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * and leaves the project as it was. `read` hears, in the same main-thread
      * step that redraws the rows, that the project was read again, refused or
      * not. Returns at once.
+     *
+     * `rows` false is for a step of a slider still held, whose change shows
+     * on the preview and not on the timeline: the rows and cuts of the whole
+     * project are not read for it. The last step reads them.
      */
     internal fun <T> edit(
         save: Boolean = true,
+        rows: Boolean = true,
         then: (T) -> Unit = {},
         read: () -> Unit = {},
         change: (EditorInterface) -> T,
@@ -1495,7 +1500,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 if (save) editor.save()
                 answer
             }.recoverCatching { throw it.rustError }
-            done to runCatching { editor.snapshot() }
+            done to if (rows) runCatching { editor.snapshot() } else null
         }) { sent ->
             try {
                 val (done, snapshot) = sent.getOrElse {
@@ -1503,7 +1508,12 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                     return@send
                 }
                 done.onFailure { show(it) }
-                applySnapshot(snapshot)
+                if (snapshot != null) {
+                    applySnapshot(snapshot)
+                } else {
+                    edits += 1
+                    refreshStage(thenDraw = true)
+                }
                 done.onSuccess { then(it) }
             } finally {
                 read()

@@ -24,9 +24,21 @@ pub fn split(
     {
         return Err(EditError::duplicate_segment(right_id.as_str()));
     }
-    if window_contains(draft, track_index, at) {
+    if in_window(&windows(draft, track_index), at) {
         return Err(EditError::TransitionWindow);
     }
+    cut_at(draft, track_index, segment_index, at, right_id)
+}
+
+/// [`split`] for a clip already found on a row that is not locked, at a
+/// time no transition covers, with an id no clip has.
+pub(super) fn cut_at(
+    draft: &mut Draft,
+    track_index: usize,
+    segment_index: usize,
+    at: Micros,
+    right_id: &SegmentId,
+) -> Result<(), EditError> {
     let current = draft.tracks[track_index].segments[segment_index].clone();
     let start = current.target.start.0;
     let end = start
@@ -161,9 +173,10 @@ fn share_source(
     Ok(())
 }
 
-fn window_contains(draft: &Draft, track_index: usize, at: Micros) -> bool {
-    let track = &draft.tracks[track_index];
-    for segment in &track.segments {
+/// The stretches of a row its transitions blend over.
+pub(super) fn windows(draft: &Draft, track_index: usize) -> Vec<(Micros, Micros)> {
+    let mut windows = Vec::new();
+    for segment in &draft.tracks[track_index].segments {
         let Some(cut) = segment
             .target
             .start
@@ -173,22 +186,25 @@ fn window_contains(draft: &Draft, track_index: usize, at: Micros) -> bool {
             continue;
         };
         for material_id in &segment.extra_material_refs {
-            let Some(MaterialRef::Transition(transition)) =
+            if let Some(MaterialRef::Transition(transition)) =
                 draft.materials.get(material_id.as_str())
-            else {
-                continue;
-            };
-            let Some((start, end)) =
-                blend_window(Micros(cut), transition.duration, transition.is_overlap)
-            else {
-                continue;
-            };
-            if at.0 >= start.0 && at.0 < end.0 {
-                return true;
+            {
+                windows.extend(blend_window(
+                    Micros(cut),
+                    transition.duration,
+                    transition.is_overlap,
+                ));
             }
         }
     }
-    false
+    windows
+}
+
+/// Whether `at` is inside one of `windows`.
+pub(super) fn in_window(windows: &[(Micros, Micros)], at: Micros) -> bool {
+    windows
+        .iter()
+        .any(|(start, end)| at.0 >= start.0 && at.0 < end.0)
 }
 
 fn transition_ids(draft: &Draft, segment: &Segment) -> Vec<MaterialId> {

@@ -545,13 +545,20 @@ impl PhoneHost {
     }
 
     /// Move a playing playhead by `elapsed` microseconds with the heard
-    /// sound, and return it. Play stops at the end of the cut. An edit made
-    /// while playing is heard from the playhead on.
+    /// sound, and return it. Play stops at the end of the cut, and the
+    /// strip's pictures and waveforms are read again, as after
+    /// [`Self::pause`]. An edit made while playing is heard from the
+    /// playhead on.
     pub fn tick(&mut self, elapsed: i64) -> Micros {
+        let was = self.player.is_playing();
         let end = self.draft().duration;
         let gain_db = self.play_gain_db();
         let program = program(&self.commands, &self.project, &self.preview, gain_db);
-        self.player.tick(program, elapsed, end)
+        let playhead = self.player.tick(program, elapsed, end);
+        if was && !self.player.is_playing() {
+            self.strip.set_paused(false);
+        }
+        playhead
     }
 
     /// The playhead, in microseconds.
@@ -4607,6 +4614,57 @@ mod tests {
                 .is_empty()
         );
         assert!(host.film(Micros(0), Micros(1), 0.0, 40.0).is_empty());
+    }
+
+    #[test]
+    fn play_that_reaches_the_end_lets_the_strip_read_again() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        for (name, picture) in [("one.wav", "pattern.png"), ("two.wav", "pattern.jpg")] {
+            let sound = temp.path.join(name);
+            tone(&sound, 1);
+            for id in [
+                host.import_probed(&fixture(picture), still(1_000_000)),
+                host.import(&sound),
+            ] {
+                host.append(&id.unwrap()).unwrap();
+            }
+        }
+        // The tiles and the waveforms of the clips that meet `from` to `to`.
+        let missing = |host: &mut PhoneHost, from: i64, to: i64| {
+            let (from, to, size) = (Micros(from), Micros(to), 0.000_05);
+            let tiles = host.film(from, to, size, 40.0);
+            let waves = host.waves(from, to, size);
+            assert!(!tiles.is_empty() && !waves.is_empty());
+            tiles
+                .iter()
+                .flat_map(|film| &film.tiles)
+                .filter(|tile| !tile.ready)
+                .count()
+                + waves.iter().filter(|wave| !wave.ready).count()
+        };
+        let settled = |host: &mut PhoneHost, from: i64, to: i64, wait: u64| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait);
+            while missing(host, from, to) > 0 {
+                if std::time::Instant::now() > deadline {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            true
+        };
+        assert!(settled(&mut host, 0, 900_000, 10_000));
+
+        // Playing, what comes into sight waits.
+        host.play().unwrap();
+        host.tick(40_000);
+        assert!(!settled(&mut host, 0, 2_000_000, 300));
+        // The end, with no pause.
+        while host.is_playing() {
+            host.tick(500_000);
+        }
+        assert!(settled(&mut host, 0, 2_000_000, 10_000));
     }
 
     #[test]

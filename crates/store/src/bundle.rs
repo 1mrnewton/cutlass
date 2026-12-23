@@ -179,6 +179,10 @@ pub fn install_bundle(file: &Path, root: &Path) -> Result<PathBuf, StoreError> {
         let info = info.ok_or_else(|| refused("the bundle is empty"))?;
         let listed = listed_template(&aside)
             .ok_or_else(|| refused("the bundle's folder is not a template"))?;
+        // The draft inside is as untrusted as the member names: a file it
+        // plays is one of the bundle's own, never one of this computer's.
+        crate::templates::names_only_own_files(&aside)
+            .map_err(|_| refused("the bundle's template names a file outside its folder"))?;
         let name = if listed.name.trim().is_empty() {
             info.name
         } else {
@@ -416,9 +420,9 @@ mod tests {
         Draft, MaterialVideo, MetaType, Segment, SlotTakes, TemplateMark, TimeRange,
     };
 
-    use super::{BLOCK, export_template, install_bundle, is_bundle, write_member};
-    use crate::Folder;
+    use super::{BLOCK, collect, export_template, install_bundle, is_bundle, write_member};
     use crate::templates::{list_templates, save_as_template};
+    use crate::{Folder, StoreError};
 
     struct Temp {
         path: PathBuf,
@@ -665,6 +669,65 @@ mod tests {
             })
             .count();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_bundle_whose_draft_names_a_file_outside_it_is_refused() {
+        let temp = Temp::new();
+        let private = temp.path.join("private");
+        fs::create_dir_all(&private).unwrap();
+        fs::write(private.join("diary.mov"), b"PRIVATE").unwrap();
+        let absolute = private.join("diary.mov").to_string_lossy().into_owned();
+        let made = template(&temp);
+        let good = r#"{"format_version":1,"kind":"template","name":"X"}"#;
+        for (at, path) in ["../../private/diary.mov", absolute.as_str()]
+            .into_iter()
+            .enumerate()
+        {
+            // The template as someone else could pack it by hand: one more
+            // video material, on no clip, whose file is not the bundle's.
+            let hostile = temp.path.join(format!("hostile-{at}"));
+            fs::create_dir_all(&hostile).unwrap();
+            crate::projects::copy_tree(&made, &hostile).unwrap();
+            let mut folder = Folder::read(&hostile).unwrap();
+            let mut video = MaterialVideo::new("hidden");
+            video.kind = MetaType::Video.as_str().to_owned();
+            video.path = path.to_owned();
+            folder.draft.materials.videos.push(video);
+            folder.save(&hostile).unwrap();
+            let mut files = Vec::new();
+            collect(&hostile, &hostile, &mut files).unwrap();
+            let bytes: Vec<(String, Vec<u8>)> = files
+                .iter()
+                .map(|(name, file)| (format!("template/{name}"), fs::read(file).unwrap()))
+                .collect();
+            let members: Vec<(&str, &[u8])> = bytes
+                .iter()
+                .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+                .collect();
+            let file = temp.path.join(format!("hostile-{at}.cutlassb"));
+            bundle(&file, good, &members);
+            let root = temp.path.join(format!("Installed-{at}"));
+            let refused = install_bundle(&file, &root);
+            assert!(
+                matches!(&refused, Err(StoreError::Io { message, .. }) if message.contains("outside")),
+                "{path}: {refused:?}"
+            );
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "{path}");
+            // The same bundle without that material installs.
+            let mut files = Vec::new();
+            collect(&made, &made, &mut files).unwrap();
+            let bytes: Vec<(String, Vec<u8>)> = files
+                .iter()
+                .map(|(name, file)| (format!("template/{name}"), fs::read(file).unwrap()))
+                .collect();
+            let members: Vec<(&str, &[u8])> = bytes
+                .iter()
+                .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+                .collect();
+            bundle(&file, good, &members);
+            assert!(install_bundle(&file, &root).is_ok(), "{path}");
+        }
     }
 
     #[test]

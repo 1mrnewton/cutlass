@@ -10,7 +10,7 @@
 //! template itself is never changed.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cutlass_model::{
@@ -302,15 +302,17 @@ pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside
     let carried = (|| {
         let mut carried: Vec<(String, String)> = Vec::new();
         for path in media_paths(&mut draft) {
-            if path.is_empty() || Path::new(path.as_str()).is_absolute() {
+            if path.is_empty() {
                 continue;
             }
             if let Some((_, stored)) = carried.iter().find(|(from, _)| from == path) {
                 path.clone_from(stored);
                 continue;
             }
-            let source = template.join(path.as_str());
-            let Some(file_name) = source.file_name().filter(|_| source.is_file()) else {
+            // The template's draft came from someone else: a file it names
+            // is taken only from the template's own folder.
+            let source = own_file(template, path.as_str())?;
+            let Some(file_name) = source.file_name() else {
                 return Err(StoreError::MissingMedia { path: source });
             };
             fs::create_dir_all(&resources).map_err(|error| io(&resources, &error))?;
@@ -401,6 +403,61 @@ fn set_slot_sound(draft: &mut Draft, sound: bool) {
         if let Some(TemplateMark::Slot { muted, .. }) = segment.template_mark.as_mut() {
             *muted = !sound;
         }
+    }
+}
+
+/// Whether `stored` is a path of plain parts: not absolute, with no `..`,
+/// drive or server name, so joined to a folder it stays under it.
+fn plain_relative(stored: &str) -> bool {
+    !stored.contains('\0')
+        && Path::new(stored)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+}
+
+fn outside(template: &Path) -> StoreError {
+    StoreError::Io {
+        path: template.to_path_buf(),
+        message: "the template names a file outside its own folder".to_owned(),
+    }
+}
+
+/// The file a template's draft names as `stored`, inside the template's
+/// folder. A template is someone else's file, so a path that is absolute,
+/// climbs out with `..` or leaves through a link is refused: nothing of
+/// the user's own is ever read for a template. A file that is not there
+/// is missing media.
+fn own_file(template: &Path, stored: &str) -> Result<PathBuf, StoreError> {
+    if !plain_relative(stored) {
+        return Err(outside(template));
+    }
+    let source = template.join(stored);
+    if !source.is_file() {
+        return Err(StoreError::MissingMedia { path: source });
+    }
+    let root = template
+        .canonicalize()
+        .map_err(|error| io(template, &error))?;
+    let real = source.canonicalize().map_err(|error| io(&source, &error))?;
+    if real.starts_with(&root) {
+        Ok(source)
+    } else {
+        Err(outside(template))
+    }
+}
+
+/// Refuse the template at `template` if its draft names a video or sound
+/// file outside its own folder, at any depth of compound clips. A file
+/// that is merely missing is not looked for here.
+pub(crate) fn names_only_own_files(template: &Path) -> Result<(), StoreError> {
+    let mut draft = Folder::read(template)?.draft;
+    if media_paths(&mut draft)
+        .iter()
+        .all(|path| plain_relative(path.as_str()))
+    {
+        Ok(())
+    } else {
+        Err(outside(template))
     }
 }
 
@@ -1044,6 +1101,83 @@ mod tests {
             Err(StoreError::MissingMedia { .. })
         ));
         assert!(!other.join("Resources").join("beach.mp4").exists());
+    }
+
+    /// The saved template with one more video material, used by no clip,
+    /// whose file is `path`: what a template made by someone else can say.
+    fn template_naming(temp: &Temp, path: &str) -> PathBuf {
+        let project = project(&temp.path, true, None);
+        let template =
+            save_as_template(&project, &temp.path.join("Templates"), "Beach day", "").unwrap();
+        let mut folder = Folder::read(&template).unwrap();
+        let mut video = MaterialVideo::new("hidden");
+        video.kind = MetaType::Video.as_str().to_owned();
+        video.path = path.to_owned();
+        folder.draft.materials.videos.push(video);
+        folder.save(&template).unwrap();
+        template
+    }
+
+    #[test]
+    fn a_template_cannot_take_a_file_from_outside_its_own_folder() {
+        let temp = Temp::new();
+        let private = temp.path.join("private");
+        fs::create_dir_all(&private).unwrap();
+        let diary = private.join("diary.mov");
+        fs::write(&diary, b"PRIVATE").unwrap();
+        let absolute = diary.to_string_lossy().into_owned();
+        // From Templates/Beach day, two steps up is the temporary folder.
+        for path in [
+            "../../private/diary.mov",
+            "Resources/../../../private/diary.mov",
+            absolute.as_str(),
+        ] {
+            let template = template_naming(&temp, path);
+            let projects = temp.path.join("Projects");
+            let refused = use_template(&template, &projects);
+            assert!(
+                matches!(&refused, Err(StoreError::Io { message, .. }) if message.contains("outside")),
+                "{path}: {refused:?}"
+            );
+            assert_eq!(
+                fs::read_dir(&projects).map_or(0, Iterator::count),
+                0,
+                "{path}: no project is left"
+            );
+            // Placed into a project that exists, it is refused too and
+            // the project gains no file.
+            let project = temp.path.join("Trip");
+            let before = files_under(&project);
+            assert!(template_inside(&template, &project).is_err(), "{path}");
+            assert_eq!(files_under(&project), before, "{path}");
+            assert!(
+                files_under(&temp.path)
+                    .iter()
+                    .filter(|(_, bytes)| bytes == b"PRIVATE")
+                    .count()
+                    == 1,
+                "{path}: the private file was copied"
+            );
+            fs::remove_dir_all(&template).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_template_cannot_take_a_file_through_a_link() {
+        let temp = Temp::new();
+        let diary = temp.path.join("diary.mov");
+        fs::write(&diary, b"PRIVATE").unwrap();
+        let template = template_naming(&temp, "Resources/link.mov");
+        std::os::unix::fs::symlink(&diary, template.join("Resources").join("link.mov")).unwrap();
+        let project = temp.path.join("Trip");
+        let before = files_under(&project);
+        let refused = template_inside(&template, &project);
+        assert!(
+            matches!(&refused, Err(StoreError::Io { message, .. }) if message.contains("outside")),
+            "{refused:?}"
+        );
+        assert_eq!(files_under(&project), before);
     }
 
     #[test]

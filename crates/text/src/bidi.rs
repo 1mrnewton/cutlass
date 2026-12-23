@@ -123,13 +123,32 @@ fn resolve_from(text: &str, base: Option<u8>) -> Levels {
     }
 }
 
-/// Whether `text` has a letter that runs right to left, so that its words
-/// may be seen in another order than they are stored in.
+/// Whether `text` has anything of a script that runs right to left, so that
+/// it may be seen in another order than it is stored in. Its digits count
+/// without any letter: a number is read from the left, but a shaper that is
+/// handed one alone takes it for a word of its script and turns it round.
 #[must_use]
 pub fn has_right_to_left(text: &str) -> bool {
     // Every such character, and nothing in Latin, Greek or Cyrillic but its
     // punctuation, starts with a byte this high.
-    text.bytes().any(|byte| byte >= 0xD6) && text.chars().any(is_right_to_left)
+    text.bytes().any(|byte| byte >= 0xD6)
+        && text
+            .chars()
+            .any(|character| character == '\u{200F}' || of_right_to_left_script(character))
+}
+
+/// Whether `character` is of a script that runs right to left: a letter, a
+/// mark, a digit or a sign that a face for such a script has.
+#[must_use]
+pub fn of_right_to_left_script(character: char) -> bool {
+    matches!(
+        character,
+        '\u{590}'..='\u{8FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFE}'
+            | '\u{10800}'..='\u{10FFF}'
+            | '\u{1E800}'..='\u{1EFFF}'
+    )
 }
 
 /// Whether `character` is a letter that runs right to left, or a mark that
@@ -674,7 +693,7 @@ pub(crate) fn visual_order(levels: &[u8]) -> Vec<usize> {
 mod tests {
     use super::{
         has_right_to_left, is_attached, is_right_to_left, line_order, line_orders, mirrored,
-        resolve, visual_order,
+        of_right_to_left_script, resolve, visual_order,
     };
 
     /// The levels of `text` as one line, a digit each.
@@ -848,7 +867,7 @@ mod tests {
     }
 
     #[test]
-    fn only_letters_that_run_right_to_left_ask_for_an_order() {
+    fn only_scripts_that_run_right_to_left_ask_for_an_order() {
         for text in [
             "",
             "Save…",
@@ -857,7 +876,8 @@ mod tests {
             "設定",
             "सेटिंग",
             "🎬 clip",
-            "\u{661}\u{662}",
+            "\u{FEFF}clip",
+            "१२३",
         ] {
             assert!(!has_right_to_left(text), "{text}");
         }
@@ -868,9 +888,19 @@ mod tests {
             "\u{FEFB}",
             "\u{1E900}",
             "\u{200F}",
+            // Numbers alone, Arabic's and Persian's.
+            "\u{661}\u{662}",
+            "clip \u{6F1}\u{6F2}.mp4",
         ] {
             assert!(has_right_to_left(text), "{text}");
         }
+        for character in '\0'..=char::MAX {
+            let class = crate::unicode::props(character).bidi();
+            if is_right_to_left(character) || class == crate::unicode::bidi::AN {
+                assert!(has_right_to_left(&character.to_string()), "{character:?}");
+            }
+        }
+        assert!(of_right_to_left_script('،') && !of_right_to_left_script('1'));
         for (character, turned) in "()[]{}<>«»‹›≤".chars().zip(")(][}{><»«›‹≥".chars())
         {
             assert_eq!(mirrored(character), turned);

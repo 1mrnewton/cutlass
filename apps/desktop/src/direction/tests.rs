@@ -136,6 +136,39 @@ fn numbers_names_and_files_keep_their_own_way() {
 }
 
 #[test]
+fn a_number_without_a_letter_is_read_from_the_left() {
+    for text in [
+        "١٢٣",
+        "١٢٣.mp4",
+        "a ١٢٣",
+        "١٢:٣٠",
+        "clip (٤٥)",
+        "۱۲۳",
+        "۱۲:۳۰ b",
+    ] {
+        assert_eq!(line(text), text);
+        within(language("ar"), || assert_eq!(line("١٢٣"), "١٢٣"));
+        // Each digit of it takes the caret where it is seen.
+        let mut typing = Typing::new(text, false);
+        let shown = typing.frame(vec![]);
+        let letters = letters(&shown);
+        assert_eq!(letters.len(), text.chars().count());
+        for (index, (middle, start)) in letters.iter().enumerate() {
+            assert!(index == 0 || *start > letters[index - 1].1, "{text}");
+            let shown = typing.click(middle.lerp(pos2(*start, middle.y), 0.6));
+            assert_eq!(shown.range, Some((index, index)), "{text}, {index}");
+        }
+        // A double click takes a word.
+        let middle = letters[0].0;
+        typing.click(middle);
+        typing.press(middle, true);
+        typing.press(middle, false);
+        let (from, to) = typing.frame(vec![]).range.unwrap();
+        assert!(from < to && to <= letters.len(), "{text}: {from} {to}");
+    }
+}
+
+#[test]
 fn brackets_are_turned_with_the_words_around_them() {
     assert_eq!(line("صوت (جديد)"), "(ديدج) توص");
     assert_eq!(line("صوت [جديد]"), "[ديدج] توص");
@@ -321,7 +354,7 @@ fn any_other_text_is_the_very_galley_that_went_in() {
         "क्षि कि",
         "水 (2)",
         "Ünïcode Ωμέγα Экспорт",
-        "١٢٣",
+        "१२३",
         "🎬",
         "",
     ] {

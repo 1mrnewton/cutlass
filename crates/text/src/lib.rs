@@ -31,6 +31,7 @@ mod unicode;
 pub use atlas::{Atlas, AtlasRoute, GlyphImage, paint_bytes, route};
 pub use bidi::{
     has_right_to_left, is_attached, is_right_to_left, line_order, line_orders, mirrored,
+    of_right_to_left_script,
 };
 pub use cache::TextCache;
 pub use faces::{FaceSource, MAX_FALLBACK_FACES, NoFaces, StyledFace};

@@ -8,7 +8,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use cutlass_text::{is_attached, is_right_to_left, line_orders, mirrored};
+use cutlass_text::{is_attached, is_right_to_left, line_orders, mirrored, of_right_to_left_script};
 use egui::epaint::text::{Glyph, PlacedRow, Row};
 use egui::text::{ByteIndex, Galley, LayoutJob, LayoutSection, TextWrapping};
 use egui::{Align, Rect, emath::GuiRounding as _};
@@ -190,7 +190,12 @@ fn order_paragraph(
     let last = own.len().saturating_sub(1);
     for (index, placed) in own.iter().enumerate() {
         let order = orders.get(index)?;
-        let turned = runs_left || order.iter().any(|(_, level)| level % 2 == 1);
+        // egui turns a number in such a script's digits round, though it runs
+        // to the right.
+        let turned = runs_left
+            || order.iter().any(|(index, level)| {
+                level % 2 == 1 || of_right_to_left_script(lines.character(*index).0)
+            });
         if placed.row.glyphs.is_empty() || !(turned || (cut && index == last)) {
             rows.push(placed.clone());
             continue;
@@ -510,7 +515,8 @@ impl Lines<'_> {
         } else {
             character
         };
-        let alone = of_their_faces(character);
+        // A face for such a script could take it in with a word.
+        let alone = of_right_to_left_script(character);
         if let Some(last) = pieces.last_mut()
             && !last.word
             && last.section == section
@@ -626,19 +632,6 @@ impl Lines<'_> {
         keep_colors(&mut carets, &row.glyphs);
         Some(carets)
     }
-}
-
-/// Whether a face for a script that runs right to left could take
-/// `character` in with its letters.
-fn of_their_faces(character: char) -> bool {
-    matches!(
-        character,
-        '\u{590}'..='\u{8FF}'
-            | '\u{FB1D}'..='\u{FDFF}'
-            | '\u{FE70}'..='\u{FEFF}'
-            | '\u{10800}'..='\u{10FFF}'
-            | '\u{1E800}'..='\u{1EFFF}'
-    )
 }
 
 /// Where each character of a piece stands, left and right, from the glyphs

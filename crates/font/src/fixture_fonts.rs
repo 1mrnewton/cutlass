@@ -1109,7 +1109,7 @@ pub(crate) fn kern_only() -> Vec<u8> {
 
 /// A face for the order words are read in, nothing joined: every Hebrew
 /// and Arabic letter, their vowel marks, which stand on nothing, and
-/// Arabic's digits, comma and question mark. Each letter is a box of a
+/// Arabic's and Persian's digits, comma and question mark. Each is a box of a
 /// width of its own.
 pub(crate) fn right_to_left() -> Vec<u8> {
     let letters = ('\u{5D0}'..='\u{5EA}').chain('\u{621}'..='\u{63A}');
@@ -1117,7 +1117,10 @@ pub(crate) fn right_to_left() -> Vec<u8> {
     let marks = ('\u{5B0}'..='\u{5BC}').chain('\u{64B}'..='\u{652}');
     let mut glyphs = vec![boxed(500)];
     let mut map = Vec::new();
-    for (character, glyph) in letters.chain(others).chain(['\u{60C}', '\u{61F}']).zip(1..) {
+    let signs = ['\u{60C}', '\u{61F}']
+        .into_iter()
+        .chain('\u{6F0}'..='\u{6F9}');
+    for (character, glyph) in letters.chain(others).chain(signs).zip(1..) {
         glyphs.push(boxed(400 + 5 * glyph));
         map.push((character, glyph));
     }

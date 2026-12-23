@@ -22,6 +22,7 @@ mod freeze;
 mod grade;
 mod group;
 mod import;
+mod in_place;
 mod keyframe;
 mod lane;
 mod layer;
@@ -2004,12 +2005,30 @@ pub fn apply_all(
     let mut held = BTreeSet::new();
     note_held_lanes(draft, &mut held);
     let blended = transition::on_cuts(draft);
+    // Whether the main lane is packed as it stands.
+    let mut packed = false;
     for request in requests {
+        if in_place::keeps_every_clip_in_place(request) {
+            // No clip moved, came or went: nothing follows, no lane's
+            // clips changed, and a packed lane is still packed. The walk
+            // of every clip is left out, as a look change for every
+            // caption would make it once a caption.
+            let named = name_record(draft, request);
+            apply_request(draft, named.as_ref().unwrap_or(request))?;
+            if !packed {
+                magnet::pack(draft, linkage)?;
+                packed = true;
+            }
+            continue;
+        }
+        #[cfg(test)]
+        in_place::count_walk();
         let before = linkage::segments_of(draft);
         let named = name_record(draft, request);
         apply_request(draft, named.as_ref().unwrap_or(request))?;
         linkage::after_request(draft, &before, linkage)?;
         magnet::pack(draft, linkage)?;
+        packed = true;
         note_held_lanes(draft, &mut held);
     }
     // A blend whose two clips no longer meet goes with the edit that

@@ -84,6 +84,9 @@ pub struct Stream {
     /// Where the next sample reads, in source frames from the clip's first.
     read: f64,
     overlap: Option<Overlap>,
+    /// The last window's sound at the mix's rate: the next window reads
+    /// much of it again, and a resampled sample is not made twice.
+    sound: Option<Sound>,
 }
 
 /// Grain length for a kept pitch: about 20 ms, even.
@@ -127,6 +130,9 @@ pub fn reach(
     let step = speed * ratio;
     let taps = (RADIUS + 2) as f64;
     let span = f64::from(frames) * step;
+    // The read head is carried from window to window, and may sit this far
+    // from where a window's own time puts it.
+    let slack = 2.0 * step + 2.0;
     let (low, high) = if keep_pitch && speed != 1.0 {
         let grain = grain_len(rate) as f64;
         // A grain is read up to a quarter of its length either side of
@@ -134,9 +140,11 @@ pub fn reach(
         // is moved back to end there: a whole grain before the window.
         let before = (grain + 2.0) * ratio;
         let after = (grain * 1.25 + 2.0) * ratio;
-        (start - before - taps, start + span + after + taps)
+        (
+            start - before - slack - taps,
+            start + span + after + slack + taps,
+        )
     } else {
-        let slack = 2.0 * step + 2.0;
         (start - slack - taps, start + span + slack + taps)
     };
     let first = as_i64(low.floor()).ok_or(Error::TooLong)?;
@@ -179,6 +187,9 @@ impl Stream {
             self.overlap = None;
             self.read = on_grid(take.start, ratio);
         }
+        if self.shape != Some(shape) {
+            self.sound = None;
+        }
         self.shape = Some(shape);
         let frames = usize::try_from(take.frames).map_err(|_| Error::TooLong)?;
         let len = frames.checked_mul(input.channels).ok_or(Error::TooLong)?;
@@ -198,6 +209,18 @@ impl Stream {
         Pcm::from_f32(take.rate, input.layout.clone(), out).map_err(|_| Error::Layout)
     }
 
+    /// Source frames per sample of this window, with the read head put
+    /// back on the window's own time when it has come away from it. That
+    /// time is good to a sample or so; a read head further off belongs to
+    /// another stretch of the clip.
+    fn step(&mut self, take: &StreamWindow<'_>, ratio: f64) -> f64 {
+        let step = take.speed * ratio;
+        if (self.read - take.start).abs() > 2.0 * step + 1.0 {
+            self.read = on_grid(take.start, ratio);
+        }
+        step
+    }
+
     /// A resample whose read head carries on from the last window.
     fn glide(
         &mut self,
@@ -207,12 +230,7 @@ impl Stream {
         frames: usize,
         out: &mut Vec<f32>,
     ) {
-        let step = take.speed * ratio;
-        // The window's time is good to a sample or so. A read head further
-        // from it than that belongs to another stretch of the clip.
-        if (self.read - take.start).abs() > 2.0 * step + 1.0 {
-            self.read = on_grid(take.start, ratio);
-        }
+        let step = self.step(take, ratio);
         let cutoff = if step > 1.0 { 1.0 / step } else { 1.0 };
         let norm = i0_beta();
         let first = take.first as f64;
@@ -236,9 +254,20 @@ impl Stream {
         let channels = input.channels;
         let grain = grain_len(take.rate);
         let hop = grain / 2;
-        let origin = take.start / ratio;
-        let sound = Sound::around(input, take, ratio, origin, frames, grain)?;
-        self.read = take.start + frames as f64 * take.speed * ratio;
+        // Grains are placed from the carried read head, not from each
+        // window's own time, so where the windows are cut does not move
+        // them.
+        let step = self.step(take, ratio);
+        let origin = self.read / ratio;
+        let sound = Sound::around(
+            input,
+            take,
+            ratio,
+            origin,
+            (frames, grain),
+            self.sound.take(),
+        )?;
+        self.read += frames as f64 * step;
         if sound.frames() < grain || hop == 0 {
             // Less than one grain of sound: the nearest frame, as a
             // stretch of a buffer that short gives.
@@ -249,6 +278,7 @@ impl Stream {
                     out.push(sound.held(at, channel));
                 }
             }
+            self.sound = Some(sound);
             return Ok(());
         }
         let total = frames.checked_add(grain).ok_or(Error::TooLong)?;
@@ -308,6 +338,7 @@ impl Stream {
             weight: weight.split_off(frames),
             follows,
         });
+        self.sound = Some(sound);
         Ok(())
     }
 }
@@ -319,8 +350,11 @@ fn on_grid(start: f64, ratio: f64) -> f64 {
     (start / ratio).round() * ratio
 }
 
+/// The nearest whole sample, a half going up. A position a rounding error
+/// under a half goes up with it, so two runs that add the same steps in
+/// another order land on the same sample.
 fn nearest(position: f64) -> i64 {
-    as_i64(position.round()).unwrap_or(0)
+    as_i64((position + 0.5 + 1.0e-6).floor()).unwrap_or(0)
 }
 
 /// One frame read at `center`, a position in `input`'s frames. A center on
@@ -353,11 +387,17 @@ fn read_frame(input: &Input<'_>, center: f64, cutoff: f64, norm: f64, out: &mut 
 /// The clip's sound at the mix's rate around one window, each sample at a
 /// whole count of the mix's samples from the clip's first frame, so two
 /// windows hold the same samples where they overlap.
+#[derive(Clone, Debug)]
 struct Sound {
     /// The sample `samples` starts at.
     first: i64,
     channels: usize,
     samples: Vec<f32>,
+    /// The samples from here up to `whole_past` had every filter tap
+    /// inside the sound they were made from, so more sound around them
+    /// would not change them.
+    whole_first: i64,
+    whole_past: i64,
 }
 
 impl Sound {
@@ -366,8 +406,8 @@ impl Sound {
         take: &StreamWindow<'_>,
         ratio: f64,
         origin: f64,
-        frames: usize,
-        grain: usize,
+        (frames, grain): (usize, usize),
+        last: Option<Self>,
     ) -> Result<Self, Error> {
         let channels = input.channels;
         let held = i64::try_from(input.frames).map_err(|_| Error::TooLong)?;
@@ -375,6 +415,8 @@ impl Sound {
             first: 0,
             channels,
             samples: Vec::new(),
+            whole_first: 0,
+            whole_past: 0,
         };
         if held == 0 {
             return Ok(empty);
@@ -398,11 +440,27 @@ impl Sound {
         let same_rate = input.rate == take.rate;
         let cutoff = if ratio > 1.0 { 1.0 / ratio } else { 1.0 };
         let norm = i0_beta();
+        let last = last.filter(|last| !same_rate && last.channels == channels);
+        let taps = RADIUS as f64 + 1.0;
+        let (mut whole_first, mut whole_past) = (low, low);
         for sample in low..high {
             if same_rate {
                 let frame = usize::try_from(sample - take.first).unwrap_or(usize::MAX);
                 for channel in 0..channels {
                     samples.push(input.sample(frame, channel));
+                }
+                continue;
+            }
+            if let Some(made) = last
+                .as_ref()
+                .filter(|last| last.whole_first <= sample && sample < last.whole_past)
+                .and_then(|last| last.frame(sample))
+            {
+                samples.extend_from_slice(made);
+                if whole_past == sample {
+                    whole_past = sample + 1;
+                } else if whole_past <= whole_first {
+                    (whole_first, whole_past) = (sample, sample + 1);
                 }
                 continue;
             }
@@ -414,11 +472,20 @@ impl Sound {
             let rest = product.rem_euclid(den) as f64 / f64::from(take.rate);
             let center = whole as f64 + rest;
             read_frame(input, center, cutoff, norm, &mut samples);
+            if center - taps >= 0.0 && center + taps <= (held - 1) as f64 {
+                if whole_past == sample {
+                    whole_past = sample + 1;
+                } else if whole_past <= whole_first {
+                    (whole_first, whole_past) = (sample, sample + 1);
+                }
+            }
         }
         Ok(Self {
             first: low,
             channels,
             samples,
+            whole_first,
+            whole_past,
         })
     }
 
@@ -671,6 +738,21 @@ mod tests {
         let old = resample(&source, 48_000).unwrap();
         let old = old.as_f32().unwrap();
         assert!(worst(&old[..whole.len() - 64], &whole[..whole.len() - 64]) < 1.0e-6);
+    }
+
+    /// A file at another rate is resampled around each window for the
+    /// grains to read; what two windows share is made once and is the
+    /// same sound either way.
+    #[test]
+    fn a_kept_pitch_from_another_rate_joins_its_windows() {
+        let source = mono(tone(1_000.0, 44_100, 88_200), 44_100);
+        for speed in [1.5, 0.8] {
+            let whole = played(&source, 48_000, speed, true, &[u32::MAX]);
+            let cut = played(&source, 48_000, speed, true, &[1_601, 1_602]);
+            assert!(worst(&whole, &cut) < 1.0e-5, "speed {speed}");
+            let off = off_a_sine(&cut[4_800..cut.len() - 4_800], 1_000.0, 48_000);
+            assert!(off < -70.0, "speed {speed}: {off:.1} dB off the tone");
+        }
     }
 
     #[test]

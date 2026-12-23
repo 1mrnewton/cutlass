@@ -438,7 +438,8 @@ fn the_shipped_caps_are_the_ones_agreed() {
     );
 
     // Triangles with no normals share no vertex, and there is still room for
-    // as many of them as a model may have: five parts of a third of a million.
+    // as many of them as a model may have: five parts of a third of a million
+    // pass every cap, and are refused only for having no size.
     let mut glb = Glb::new();
     let count = 1_000_000;
     let view = glb.view(&vec![0; count * 4]);
@@ -450,7 +451,7 @@ fn the_shipped_caps_are_the_ones_agreed() {
     let part = json!({"attributes": {"POSITION": places}});
     glb.mesh(json!(vec![part; 5]));
     glb.root(json!({"mesh": 0}));
-    assert_eq!(refusal(&glb), None);
+    assert_eq!(refusal(&glb), Some(GlbError::Nothing));
     assert_eq!(
         GlbError::Limit(Cap::Vertices, 6_000_000).to_string(),
         "this model has too many vertices; the most is 6,000,000"

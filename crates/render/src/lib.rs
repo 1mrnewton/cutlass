@@ -424,8 +424,10 @@ impl Renderer {
     }
 
     /// Clear `canvas` and draw `layers`, laid out for a `full` sized
-    /// canvas, shrunk to fit it: a preview drawn at a lower quality. A
-    /// `full` of the canvas's own size is [`Self::draw`].
+    /// canvas, scaled to fit it: a preview drawn at a lower quality, or an
+    /// export larger than the project, whose pictures then show the detail
+    /// the project's canvas has no pixels for. A `full` of the canvas's own
+    /// size is [`Self::draw`].
     pub fn draw_scaled(
         &self,
         canvas: &Canvas,
@@ -457,7 +459,7 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         let (device, queue) = (&self.device, &self.queue);
         // Each layer is placed on the `full` canvas; the target may be
-        // smaller, so its pixel centres map back by the ratio.
+        // another size, so its pixel centres map back by the ratio.
         let scale = (
             f64::from(size.0) / f64::from(full.0.max(1)),
             f64::from(size.1) / f64::from(full.1.max(1)),
@@ -562,12 +564,20 @@ impl Renderer {
                             height: inner.1,
                         });
                     }
-                    // A compound's own canvas is drawn whole, then shrunk.
-                    let view = blur::scratch(&self.pool, device, *inner);
-                    self.draw_into(encoder, &view, *inner, layers, *inner)?;
+                    // A compound's own canvas is drawn whole, then shrunk;
+                    // on a larger target it is drawn larger too, as far as
+                    // the target has pixels to show it with.
+                    let drawn = grown(*inner, size, scale, limit);
+                    let view = blur::scratch(&self.pool, device, drawn);
+                    self.draw_into(encoder, &view, drawn, layers, *inner)?;
+                    let times = (
+                        f64::from(drawn.0) / f64::from(inner.0),
+                        f64::from(drawn.1) / f64::from(inner.1),
+                    );
+                    let fit = |placement: Placement| fit(placement.denser(times));
                     let uploaded = layer::Uploaded {
                         views: [view.clone(), view.clone(), view],
-                        size: *inner,
+                        size: drawn,
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
                         layout: cutlass_gpu::YuvLayout::YUV420,
@@ -666,15 +676,19 @@ impl Renderer {
                     incoming,
                 } => {
                     // Each side whole on its own canvas, as a compound is,
-                    // then the mix is shrunk.
+                    // then the mix is shrunk. On a larger target the sides
+                    // are the target's size, as sharp as before the cut.
+                    let larger = size.0 > full.0 && size.1 > full.1;
+                    let whole = if larger { size } else { full };
                     let mut side = |layers: &[Layer<'_>]| {
-                        let view = blur::scratch(&self.pool, device, full);
-                        self.draw_into(encoder, &view, full, layers, full)?;
-                        Ok::<_, RenderError>(canvas_picture(view, full))
+                        let view = blur::scratch(&self.pool, device, whole);
+                        self.draw_into(encoder, &view, whole, layers, full)?;
+                        Ok::<_, RenderError>(canvas_picture(view, whole))
                     };
                     let (outgoing, incoming) = (side(outgoing)?, side(incoming)?);
-                    let mixed = self.blended(encoder, (*kind, *t), outgoing, incoming, full);
-                    let placement = fit(Placement::canvas(full.0, full.1));
+                    let mixed = self.blended(encoder, (*kind, *t), outgoing, incoming, whole);
+                    let placement = Placement::canvas(whole.0, whole.1);
+                    let placement = if larger { placement } else { fit(placement) };
                     bound.push(
                         self.layers
                             .bind(&self.pool, device, queue, &mixed, placement),
@@ -1342,6 +1356,18 @@ fn canvas_picture(view: wgpu::TextureView, size: (u32, u32)) -> layer::Uploaded 
         layout: cutlass_gpu::YuvLayout::YUV420,
         interleaved: false,
     }
+}
+
+/// The size a canvas `inner` is drawn at on a target `size` that is `scale`
+/// times its own full canvas, on a GPU whose textures reach `limit`.
+fn grown(inner: (u32, u32), size: (u32, u32), scale: (f64, f64), limit: u32) -> (u32, u32) {
+    let shown = (f64::from(size.0), f64::from(size.1));
+    let times = cutlass_gpu::grown_by(scale.0.min(scale.1), shown, inner);
+    if times <= 1.0 {
+        return inner;
+    }
+    let most = f64::from(limit) / f64::from(inner.0.max(inner.1));
+    preview_size(inner, times.min(most))
 }
 
 /// A blur `radius` in full-canvas pixels on a canvas `scale` times the size.

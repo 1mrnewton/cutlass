@@ -17,9 +17,9 @@ impl Renderer {
         self.draw(canvas, &layers_of(frame)?)
     }
 
-    /// Clear `canvas` and draw `frame` shrunk to fit it: the preview at a
-    /// lower quality, every layer laid out as on the full canvas and
-    /// sampled once per smaller pixel.
+    /// Clear `canvas` and draw `frame` scaled to fit it: the preview at a
+    /// lower quality, or an export larger than the project, every layer
+    /// laid out as on the full canvas and sampled once per canvas pixel.
     pub fn draw_frame_scaled(
         &self,
         canvas: &Canvas,

@@ -224,7 +224,7 @@ fn a_transition_between_compounds_matches_on_the_gpu() {
 }
 
 #[test]
-fn a_transition_at_a_lower_preview_quality_is_laid_out_the_same() {
+fn a_transition_at_another_size_is_laid_out_the_same() {
     let Some(renderer) = Renderer::for_test().expect("a GPU is required") else {
         eprintln!("skipped: no GPU");
         return;
@@ -238,12 +238,20 @@ fn a_transition_at_a_lower_preview_quality_is_laid_out_the_same() {
         let at = ((y * width + x) * 4) as usize;
         [rgba[at], rgba[at + 1], rgba[at + 2]]
     };
+    let canvas = renderer.canvas(WIDTH * 2, HEIGHT * 2).expect("canvas");
+    renderer.draw_frame_scaled(&canvas, &layers).expect("draw");
+    let double = renderer.read(&canvas).expect("read");
     // Inside each clip and on the canvas, away from every edge.
     for (x, y) in [(16, 20), (40, 20), (2, 2), (60, 36)] {
         let (a, b) = (at(&full, WIDTH, x, y), at(&half, WIDTH / 2, x / 2, y / 2));
         assert!(
             a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3),
             "({x}, {y}): {a:?} whole, {b:?} at half"
+        );
+        let b = at(&double, WIDTH * 2, x * 2, y * 2);
+        assert!(
+            a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3),
+            "({x}, {y}): {a:?} whole, {b:?} at twice the size"
         );
     }
 }

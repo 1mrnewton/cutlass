@@ -43,11 +43,10 @@ final class EditorModel {
     private(set) var allRowsHeight: CGFloat = 0
     /// How far the rows after main are scrolled up: 0 or less.
     private(set) var scrollY: CGFloat = 0
-    /// While a clip is held to move, the rows stay as they are, so the
-    /// finger keeps its place; the focus catches up when it lets go.
-    var holdingRows = false {
-        didSet { if !holdingRows && oldValue { followSelection() } }
-    }
+    /// The clip or edge held on the strip (see `StripHold.swift`), and how
+    /// near a target it is pulled to it.
+    var held: HeldClip?
+    @ObservationIgnored var holdSnapUs: Int64 = 0
     /// The cuts between touching main clips, with their transitions.
     private(set) var cuts: [Cut] = []
     /// The cut whose transition the panel edits, by the clip before it.
@@ -56,6 +55,8 @@ final class EditorModel {
     private(set) var playheadUs: Int64 = 0 {
         didSet {
             guard playheadUs != oldValue else { return }
+            // Time sliding under a held clip or edge moves it too.
+            lookHeld()
             refreshStrip(halfWidth: lastHalfWidth)
             if selectedClip != nil { refreshAtPlayhead() }
         }
@@ -259,10 +260,8 @@ final class EditorModel {
     private var playback: Task<Void, Never>?
     /// The strip sliding on after a swipe.
     private var coasting: Task<Void, Never>?
-    /// Time sliding under a clip or edge held near a side of the strip, and
-    /// how fast, in points a second.
+    /// Time sliding under a clip or edge held near a side of the strip.
     private var edgeSliding: Task<Void, Never>?
-    private var edgeSpeed: Double = 0
     /// The window the ticks and tiles cover, and the edit they were read for.
     private var stripWindow: (from: Int64, to: Int64, pixelSize: Double, edit: Int)?
     /// The tiles of the window last read, and the zoom and cut `films` and
@@ -374,12 +373,10 @@ final class EditorModel {
         }
     }
 
-    /// While a dragged clip or edge is held near a side of the strip, slide
-    /// time under it at `speed` points a second, later in time when
-    /// positive. 0 stops. A new speed takes over the running slide.
-    func edgeSlide(_ speed: Double) {
-        edgeSpeed = speed
-        guard speed != 0 else {
+    /// While a held clip or edge is near a side of the strip, slide time
+    /// under it, as fast as Rust says at each frame.
+    func slideEdge(_ on: Bool) {
+        guard on else {
             edgeSliding?.cancel()
             edgeSliding = nil
             return
@@ -398,7 +395,12 @@ final class EditorModel {
                 let elapsed = (now - last).components
                 last = now
                 let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-                seek(playheadUs + Int64(edgeSpeed * seconds / pixelSize))
+                let tick = strip.tick(seconds: seconds, playheadUs: playheadUs)
+                if let time = tick.seekUs { seek(time) }
+                guard tick.going else {
+                    edgeSliding = nil
+                    return
+                }
             }
         }
     }
@@ -814,20 +816,6 @@ final class EditorModel {
                 clipId: clip, row: spot.row, between: spot.between,
                 startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
         } then: { _ in } read: { landed() }
-    }
-
-    /// Where `clip` would land if let go there, as `moveClip` reads it:
-    /// `nil` when it would miss the rows or Rust refused.
-    func moveLanding(
-        _ clip: String, to spot: DropSpot, startUs: Int64, snapUs: Int64,
-        then: @escaping @MainActor (MoveLanding?) -> Void
-    ) {
-        let at = playheadUs
-        ask({
-            try $0.moveLanding(
-                clipId: clip, row: spot.row, between: spot.between,
-                startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
-        }, then: { then((try? $0.get()) ?? nil) })
     }
 
     /// Snapping for a timeline drag starting now: of the whole clip when
@@ -1763,6 +1751,7 @@ final class EditorModel {
             if lanes != read.lanes {
                 lanes = read.lanes
                 lay(strip.setLanes(lanes: lanes, focus: rowFocus))
+                heldLanesChanged()
             }
             if cuts != read.cuts { cuts = read.cuts }
             durationUs = read.durationUs
@@ -2266,9 +2255,9 @@ struct ShownRow: Equatable {
 }
 
 extension EditorModel {
-    /// The focus the selection leaves, as Rust decides it.
-    fileprivate func followSelection() {
-        guard !holdingRows else { return }
+    /// The focus the selection leaves, as Rust decides it. While a clip is
+    /// held to move it stays as it is, so the finger keeps its place.
+    func followSelection() {
         let next = strip.focusAfter(clipId: selectedClip)
         if next != rowFocus { rowFocus = next }
     }
@@ -2296,6 +2285,7 @@ extension EditorModel {
     func measureStrip(width: CGFloat, shown: CGFloat) {
         let kept = strip.setView(width: width, shown: shown, pixelSize: pixelSize)
         if kept != scrollY { scrollY = kept }
+        lookHeld()
     }
 
     /// Scroll the rows after main to `y`, as far as they go.

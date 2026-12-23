@@ -379,11 +379,11 @@ struct ExportSheet: View {
         }
     }
 
-    /// See whether Remove BG still has mattes to make: make them first,
-    /// asking before their model downloads, or go straight to the frames.
+    /// See whether Remove BG still has mattes to make, or AI remove photos
+    /// to fill: make them first, asking before their model downloads, or go straight to the frames.
     private func checkMattes() {
         guard let editor = exporting else { return }
-        phase = .cleaning("Checking Remove BG", nil)
+        phase = .cleaning("Checking AI edits", nil)
         Task {
             let due = await Task.detached(priority: .userInitiated) {
                 try? editor.mattesDue(forExport: true)
@@ -403,14 +403,14 @@ struct ExportSheet: View {
         }
     }
 
-    /// Download the Remove BG models in `download`, or with none make the
-    /// missing mattes; then write the movie.
+    /// Download the models in `download`, or with none make the missing
+    /// mattes and fills; then write the movie.
     private func cutOut(download: [PickFeature]) {
         question = nil
         needs = []
         guard let editor = exporting else { return }
         let downloading = !download.isEmpty
-        phase = .cleaning(downloading ? "Downloading the model" : "Removing backgrounds", 0)
+        phase = .cleaning(downloading ? "Downloading the model" : "Finishing AI edits", 0)
         let listener = AIListener { _, share in
             Task { @MainActor in
                 guard case let .cleaning(was, shown) = phase else { return }

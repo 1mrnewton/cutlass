@@ -149,14 +149,14 @@ extension EditorModel {
     }
 
     /// The banner's name for [`sweepMattes`].
-    static let cutTool = "Remove BG"
+    static let cutTool = "AI edits"
 
     /// After new media goes in a template's places, make the mattes its
-    /// Remove BG clips lack, in the background with the banner's share and
-    /// Stop: a clip inside a template has no Remove BG panel to make one
-    /// from, and without it the place shows its background. Nothing is
-    /// downloaded for it: without the model it waits for the export,
-    /// which asks.
+    /// Remove BG clips lack and fill its AI remove photos, in the
+    /// background with the banner's share and Stop: a clip inside a
+    /// template has no panel to make one from, and without it the place
+    /// shows its background, or what was to go. Nothing is downloaded for
+    /// it: without the model it waits for the export, which asks.
     func sweepMattes() {
         guard let editor, ai == nil, aiAsk == nil, !exporting else { return }
         Task.detached(priority: .utility) {
@@ -166,7 +166,7 @@ extension EditorModel {
             await MainActor.run {
                 guard self.ai == nil, self.aiAsk == nil, !self.exporting else { return }
                 self.ai = AIWork(
-                    tool: Self.cutTool, clip: "", stage: "Removing backgrounds", fraction: 0)
+                    tool: Self.cutTool, clip: "", stage: "Finishing AI edits", fraction: 0)
                 let listener = self.picksListener()
                 self.aiListener = listener
                 StayAwake.keep("mattes", true)

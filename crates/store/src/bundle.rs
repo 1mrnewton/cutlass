@@ -680,9 +680,16 @@ mod tests {
         let absolute = private.join("diary.mov").to_string_lossy().into_owned();
         let made = template(&temp);
         let good = r#"{"format_version":1,"kind":"template","name":"X"}"#;
-        for (at, path) in ["../../private/diary.mov", absolute.as_str()]
-            .into_iter()
-            .enumerate()
+        for (at, path) in [
+            "../../private/diary.mov",
+            absolute.as_str(),
+            // Another system's absolute paths, refused on this one too.
+            r"\\203.0.113.9\share\a.mp4",
+            "//203.0.113.9/share/a.mp4",
+            r"C:\private\diary.mov",
+        ]
+        .into_iter()
+        .enumerate()
         {
             // The template as someone else could pack it by hand: one more
             // video material, on no clip, whose file is not the bundle's.

@@ -45,7 +45,8 @@ pub fn card_is_stale(project: &Path) -> bool {
 /// the compositor does; a timeline with nothing on it at all is black too.
 /// A template's card is drawn at the cover time its author picked, and its
 /// moving preview is drawn after it. `sources` carries everything but the
-/// draft and the folder, which are read from `project`.
+/// draft and the folder, which are read from `project`. A template that
+/// plays a file outside its own folder is refused before any is opened.
 pub fn write_card(
     project: &Path,
     readers: &cutlass_eval::ReaderFactory,
@@ -58,6 +59,13 @@ pub fn write_card(
         .map_err(|error| ExportError::Io(error.to_string()))?
         .draft;
     let template = cutlass_store::listed_template(project);
+    // A card is drawn before anyone picks the template, so nothing it says
+    // about files elsewhere on this computer or the network is followed.
+    if template.is_some() && !cutlass_store::plays_only_own_files(&draft) {
+        return Err(ExportError::Io(
+            "the template names a file outside its own folder".to_owned(),
+        ));
+    }
     // A template plays all its clips, whatever length its file kept.
     let length = template
         .as_ref()

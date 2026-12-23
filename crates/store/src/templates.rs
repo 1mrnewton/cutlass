@@ -304,6 +304,11 @@ pub struct TemplateInside {
 pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside, StoreError> {
     let info = read_info(template)?;
     let mut draft = Folder::read(template)?.draft;
+    if !plays_only_own_files(&draft) {
+        return Err(outside(template));
+    }
+    // Where a freeze or a cover came from is a file outside the template too.
+    crate::author_paths::forget_in_draft(&mut draft, &[], 0);
     let resources = project.join(crate::folder::RESOURCES_DIR);
     let mut copied: Vec<PathBuf> = Vec::new();
     let carried = (|| {
@@ -453,19 +458,43 @@ fn own_file(template: &Path, stored: &str) -> Result<PathBuf, StoreError> {
     }
 }
 
-/// Refuse the template at `template` if its draft names a video or sound
-/// file outside its own folder, at any depth of compound clips. A file
-/// that is merely missing is not looked for here.
+/// Refuse the template at `template` if its draft names a file to play
+/// outside its own folder; see [`plays_only_own_files`].
 pub(crate) fn names_only_own_files(template: &Path) -> Result<(), StoreError> {
-    let mut draft = Folder::read(template)?.draft;
-    if media_paths(&mut draft)
-        .iter()
-        .all(|path| plain_relative(path.as_str()))
-    {
+    if plays_only_own_files(&Folder::read(template)?.draft) {
         Ok(())
     } else {
         Err(outside(template))
     }
+}
+
+/// Whether every file `draft` plays, at any depth of compound clips, is
+/// named by a path that stays in the draft's own folder: its videos and
+/// sounds, a clip's file for playing backward, and a background picture.
+///
+/// A template is someone else's file, and drawing its card opens what it
+/// plays, so this is asked before any of it is opened: on Windows only to
+/// open `\\server\share\a.mp4` signs the user in to that server. A path that
+/// is absolute on any system is refused on all of them. A file that is
+/// merely missing is not looked for here.
+#[must_use]
+pub fn plays_only_own_files(draft: &Draft) -> bool {
+    let own = |path: &String| !crate::author_paths::on_a_disk(path) && plain_relative(path);
+    let materials = &draft.materials;
+    materials
+        .videos
+        .iter()
+        .all(|video| own(&video.path) && own(&video.reverse_path))
+        && materials.audios.iter().all(|audio| own(&audio.path))
+        && materials
+            .canvases
+            .iter()
+            .all(|canvas| own(&canvas.image) && own(&canvas.album_image))
+        && materials
+            .drafts
+            .iter()
+            .filter_map(|compound| compound.draft.as_deref())
+            .all(plays_only_own_files)
 }
 
 /// Every video and sound file path `draft` plays, at any depth of
@@ -617,7 +646,8 @@ mod tests {
 
     use super::{
         TEMPLATE_FILE, TemplateSave, delete_template, list_templates, listed_template,
-        save_as_template, save_as_template_with, template_inside, use_template,
+        plays_only_own_files, save_as_template, save_as_template_with, template_inside,
+        use_template,
     };
     use crate::{Folder, StoreError};
 
@@ -1313,6 +1343,54 @@ mod tests {
             );
             fs::remove_dir_all(&template).unwrap();
         }
+    }
+
+    #[test]
+    fn every_file_a_draft_plays_is_looked_at() {
+        let server = r"\\203.0.113.9\share\a.mp4";
+        let video = |path: &str, reverse: &str| {
+            let mut draft = Draft::empty("d");
+            let mut video = MaterialVideo::new("v");
+            video.path = path.to_owned();
+            video.reverse_path = reverse.to_owned();
+            draft.materials.videos.push(video);
+            draft
+        };
+        let own = video("Resources/a.mp4", "Resources/b.mp4");
+        assert!(plays_only_own_files(&own));
+        assert!(!plays_only_own_files(&video(server, "")));
+        assert!(!plays_only_own_files(&video("Resources/a.mp4", server)));
+        let mut backdrop = own.clone();
+        backdrop
+            .materials
+            .canvases
+            .push(cutlass_model::MaterialCanvas {
+                image: server.to_owned(),
+                ..cutlass_model::MaterialCanvas::default()
+            });
+        assert!(!plays_only_own_files(&backdrop));
+        // Inside a compound clip as well.
+        let mut outer = own;
+        outer.materials.drafts.push(cutlass_model::MaterialDraft {
+            draft: Some(Box::new(backdrop)),
+            ..cutlass_model::MaterialDraft::default()
+        });
+        assert!(!plays_only_own_files(&outer));
+    }
+
+    #[test]
+    fn a_used_template_forgets_where_its_freezes_came_from() {
+        let temp = Temp::new();
+        let template = template_naming(&temp, "Resources/beach.mp4");
+        let mut folder = Folder::read(&template).unwrap();
+        folder.draft.materials.videos[0].freeze = Some(cutlass_model::FreezeInfo {
+            source_material_path: r"\\203.0.113.9\share\a.mp4".to_owned(),
+            ..cutlass_model::FreezeInfo::default()
+        });
+        folder.save(&template).unwrap();
+        let inside = template_inside(&template, &temp.path.join("Trip")).unwrap();
+        let freeze = inside.draft.materials.videos[0].freeze.as_ref().unwrap();
+        assert_eq!(freeze.source_material_path, "");
     }
 
     #[cfg(unix)]

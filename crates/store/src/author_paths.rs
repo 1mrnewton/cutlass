@@ -52,7 +52,7 @@ pub(crate) fn forget_author_paths(folder: &mut Folder, carried: &[(String, Strin
     folder.set_proxies(&ProjectProxies { files, ..before });
 }
 
-fn forget_in_draft(draft: &mut Draft, carried: &[(String, String)], depth: usize) {
+pub(crate) fn forget_in_draft(draft: &mut Draft, carried: &[(String, String)], depth: usize) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -84,7 +84,7 @@ fn forget(path: &mut String, carried: &[(String, String)]) {
 
 /// Whether `path` is absolute on any system, as a project moves between
 /// them: `/…`, `\\server\…` or `C:…`.
-fn on_a_disk(path: &str) -> bool {
+pub(crate) fn on_a_disk(path: &str) -> bool {
     path.starts_with(['/', '\\']) || path.as_bytes().get(1) == Some(&b':')
 }
 

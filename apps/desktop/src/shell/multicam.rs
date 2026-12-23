@@ -721,12 +721,47 @@ impl Shell {
                 missing.when()
             ));
         }
+        if let Some(words) = view.as_ref().and_then(|view| self.no_picture_words(view)) {
+            said.push_str(&words);
+        }
         match left_out {
             0 => {}
             1 => said.push_str("; 1 clip that cannot be an angle stayed"),
             more => said.push_str(&format!("; {more} clips that cannot be angles stayed")),
         }
         said
+    }
+
+    /// When the angle the clip `view` shows has no picture in it, and which
+    /// other angles have one then. `None` when it has one all through.
+    fn no_picture_words(&self, view: &MulticamView) -> Option<String> {
+        let shown = view.pictures().find(|angle| angle.id == view.shown)?;
+        let missing = shown.missing.as_ref()?;
+        let draft = self.draft()?;
+        let (segment, _) = locate(draft, &view.segment_id)?;
+        let (_, multicam, inside) = cameras(draft, segment)?;
+        let all = TimeRange::new(0, segment.target.duration.0);
+        let plays = segment.source_range.as_ref().unwrap_or(&all);
+        let gaps = multicam.gaps(inside, &shown.id, plays);
+        let films = |id: &str, gap: &TimeRange| {
+            let dark = multicam.gaps(inside, id, gap);
+            let dark: i64 = dark.iter().map(|range| range.duration.0).sum();
+            gap.duration.0 - dark >= Missing::LEAST
+        };
+        let others: Vec<&str> = view
+            .pictures()
+            .filter(|angle| gaps.iter().any(|gap| films(&angle.id, gap)))
+            .map(|angle| angle.name.as_str())
+            .collect();
+        let mut words = format!(
+            "; {} is shown all through, and it has no picture {}",
+            shown.name,
+            missing.when()
+        );
+        if !others.is_empty() {
+            words.push_str(&format!(", so cut to {} there", list(&others)));
+        }
+        Some(words)
     }
 
     /// The picked multi-camera clip, or `None` when one other clip or any

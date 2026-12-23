@@ -1101,6 +1101,27 @@ fn a_camera_moved_later_by_a_recorder_that_began_first_is_said() {
     );
 }
 
+#[test]
+fn a_new_clip_that_is_black_for_part_of_it_says_when() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &["close", "mic"]);
+    desktop.start_multicam().unwrap();
+    land_job(&mut desktop);
+    let said = desktop.notice();
+    let black = "; Camera 1 is shown all through, and it has no picture for the first 4.2 s and the last 7.8 s;";
+    assert!(said.contains(black), "{said}");
+    // Filmed by another camera, that one is named.
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    assert!(!desktop.notice().contains("no picture"));
+    assert_eq!(desktop.no_picture_words(&view(&desktop)), None);
+    desktop.set_angle("angle-2").unwrap();
+    let said = desktop.no_picture_words(&view(&desktop)).unwrap();
+    assert!(said.contains("Camera 2 is shown"), "{said}");
+    assert!(said.ends_with(", so cut to Camera 1 there"), "{said}");
+}
+
 /// Open the picked multi-camera clip, make `edits` inside, and go Back.
 fn edit_inside(desktop: &mut Shell, edits: &[Request]) -> String {
     desktop.open_compound().unwrap();

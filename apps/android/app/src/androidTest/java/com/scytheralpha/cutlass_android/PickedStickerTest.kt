@@ -106,4 +106,13 @@ class PickedStickerTest {
 
     @Test
     fun a_png_its_provider_gives_no_name_is_kept() = keeps(null)
+
+    @Test
+    fun a_png_whose_name_has_a_dot_but_no_extension_is_kept() = keeps("logo v1.2")
+
+    @Test
+    fun a_png_named_by_a_date_is_kept() = keeps("Screenshot 2026.12.23")
+
+    @Test
+    fun a_png_named_by_a_dot_alone_is_kept() = keeps(".")
 }

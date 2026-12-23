@@ -1171,9 +1171,9 @@ internal suspend fun copyPicked(context: Context, uri: Uri): Result<File> {
 private fun copyOut(context: Context, uri: Uri, folder: File): File {
     val called = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-    val name = pickedName(called) {
-        context.contentResolver.getType(uri)
-            ?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+    val types = android.webkit.MimeTypeMap.getSingleton()
+    val name = pickedName(called, types::hasExtension) {
+        context.contentResolver.getType(uri)?.let { types.getExtensionFromMimeType(it) }
     }
     val file = File(folder.apply { mkdirs() }, name)
     val input = context.contentResolver.openInputStream(uri)
@@ -1184,13 +1184,19 @@ private fun copyOut(context: Context, uri: Uri, folder: File): File {
 
 /**
  * The file name for a picked item its provider calls `name`. With no name,
- * or one without an extension, as a file in the cloud may have, it gets the
- * `extension` of the item's type: Rust tells a sticker's kind by it.
+ * or one that ends in no extension Android has a type for, as a file in the
+ * cloud may have, it gets the `extension` of the item's type: Rust tells a
+ * sticker's kind by it. What follows a dot is not always an extension:
+ * "logo v1.2" and "Screenshot 2026.12.23" end in none, which `known` tells.
+ * A name of dots alone is no name, and one that is only an extension
+ * (".png") gets a stem, as Rust reads such a name as having none.
  */
-internal fun pickedName(name: String?, extension: () -> String?): String {
-    val own = name?.replace('/', '_')?.ifBlank { null } ?: "picked"
-    if (File(own).extension.isNotEmpty()) return own
-    return extension()?.let { "${own.trimEnd('.')}.$it" } ?: own
+internal fun pickedName(name: String?, known: (String) -> Boolean, extension: () -> String?): String {
+    val given = name?.replace('/', '_')?.trim()?.trimEnd('.')?.ifBlank { null } ?: "picked"
+    val own = if (given.startsWith('.')) "picked$given" else given
+    val ending = own.substringAfterLast('.', "")
+    if (ending.isNotEmpty() && known(ending.lowercase())) return own
+    return extension()?.let { "$own.$it" } ?: own
 }
 
 /** The [EditorModel.jobRunning] of picked files still being copied in. */

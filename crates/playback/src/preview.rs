@@ -307,6 +307,95 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A compound clip at 1.5x with its pitch kept was stretched anew in
+    /// every 20 ms buffer the preview queues. The reader now keeps what
+    /// the mix follows of it from one buffer to the next, for as long as
+    /// the draft stays as it is.
+    #[test]
+    fn a_compound_clip_at_another_speed_plays_without_a_jump_at_each_buffer() {
+        let path =
+            std::env::temp_dir().join(format!("cutlass-preview-group-{}", std::process::id()));
+        // Two seconds of a 1 kHz sine in place of the flat tone.
+        write_tone_of(&path, 96_000);
+        let mut bytes = std::fs::read(&path).expect("wav");
+        for (index, sample) in bytes[44..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let turn = std::f64::consts::TAU * 1_000.0 * index as f64 / 48_000.0;
+            *sample = ((turn.sin() * 16_000.0) as i16).to_le_bytes();
+        }
+        std::fs::write(&path, bytes).expect("wav");
+        let mut inner = draft(&path);
+        inner.id = "inner".into();
+        inner.duration = Micros(2_000_000);
+        inner.materials.audios[0].duration = Micros(2_000_000);
+        inner.tracks[0].segments[0].volume = 1.0;
+        inner.tracks[0].segments[0].target = TimeRange::new(0, 2_000_000);
+        inner.tracks[0].segments[0].source_range = Some(TimeRange::new(0, 2_000_000));
+        let mut outer = Draft::empty("outer");
+        outer.duration = Micros(1_000_000);
+        outer.materials.drafts.push(cutlass_model::MaterialDraft {
+            id: MaterialId::new("inside"),
+            draft: Some(Box::new(inner)),
+            ..cutlass_model::MaterialDraft::default()
+        });
+        let mut track = Track::main("groups");
+        track.kind = TrackType::Audio;
+        let mut group = Segment::new("group", "inside", TimeRange::new(0, 1_000_000));
+        group.source_range = Some(TimeRange::new(0, 1_500_000));
+        group.speed = 1.5;
+        track.segments.push(group);
+        outer.tracks = vec![track];
+        let readers = readers();
+        let played = {
+            let mut heard = cutlass_eval::Heard::new();
+            let mut left = Vec::new();
+            for buffer in 0..50 {
+                let bytes = window_bytes(
+                    PreviewMix {
+                        draft: &outer,
+                        revision: 1,
+                        time: Micros(buffer * 20_000),
+                        frames: 960,
+                        readers: &readers,
+                        heard: &mut heard,
+                        root: None,
+                        mastering: crate::PlayMastering::NONE,
+                    },
+                    960,
+                );
+                left.extend(samples(&bytes).chunks(2).map(|frame| frame[0]));
+            }
+            assert_eq!(left.len(), 48_000);
+            off_the_tone(&left[4_800..43_200])
+        };
+        assert!(played < -60.0, "{played:.1} dB off the tone");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// How far `samples` are from the best 1 kHz sine laid over them, in dB
+    /// under that sine.
+    fn off_the_tone(samples: &[f32]) -> f64 {
+        let (mut ss, mut sc, mut cc, mut ys, mut yc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let turn = |n: usize| std::f64::consts::TAU * 1_000.0 * n as f64 / 48_000.0;
+        for (n, y) in samples.iter().enumerate() {
+            let (s, c) = turn(n).sin_cos();
+            ss += s * s;
+            sc += s * c;
+            cc += c * c;
+            ys += f64::from(*y) * s;
+            yc += f64::from(*y) * c;
+        }
+        let det = ss * cc - sc * sc;
+        let (a, b) = ((ys * cc - yc * sc) / det, (yc * ss - ys * sc) / det);
+        let (mut signal, mut error) = (0.0, 0.0);
+        for (n, y) in samples.iter().enumerate() {
+            let (s, c) = turn(n).sin_cos();
+            let fit = a * s + b * c;
+            signal += fit * fit;
+            error += (f64::from(*y) - fit).powi(2);
+        }
+        10.0 * (error.max(1.0e-30) / signal).log10()
+    }
+
     #[test]
     fn a_mix_past_full_scale_is_clipped_for_the_device_and_metered_whole() {
         let path =

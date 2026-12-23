@@ -30,6 +30,7 @@ mod linkage;
 mod materials;
 mod matte;
 mod meta;
+mod model_look;
 mod paint;
 mod relationship;
 mod search;
@@ -115,6 +116,9 @@ pub use materials::{
 };
 pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, matte_sources};
 pub use meta::MetaType;
+pub use model_look::{
+    MAX_MODEL_LIGHT_ANGLE, MAX_MODEL_LIGHT_HEIGHT, MODEL_LIGHTS, ModelAnimation, ModelLook,
+};
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
 pub use search::{Rank, Search, Words};

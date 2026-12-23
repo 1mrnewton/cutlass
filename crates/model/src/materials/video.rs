@@ -493,6 +493,36 @@ impl MaterialVideo {
     pub fn is_still(&self) -> bool {
         self.kind == crate::MetaType::Photo.as_str() || self.kind == crate::MetaType::Image.as_str()
     }
+
+    /// The `kind` a 3D model's material is written with. What tells is its
+    /// file, see [`Self::is_model`].
+    pub const MODEL: &str = "model";
+
+    /// The material is a 3D model: its file is a `.glb`, in either case.
+    /// Its file decides and not its kind, as for a Lottie, so a model
+    /// reads the same whoever wrote the draft.
+    #[must_use]
+    pub fn is_model(&self) -> bool {
+        std::path::Path::new(&self.path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
+    }
+
+    /// The material has no length of its own, so its clip can be any
+    /// length and has no stretch of media to slip or run out of: a still,
+    /// or a 3D model, whose animation starts over or holds.
+    #[must_use]
+    pub fn is_endless(&self) -> bool {
+        self.is_still() || self.is_model()
+    }
+
+    /// The material is filmed footage or a moving picture, whose frames a
+    /// tool can read from its file: not a photo and not a 3D model. An
+    /// `image` counts, as it always has for these tools.
+    #[must_use]
+    pub fn has_frames(&self) -> bool {
+        self.kind != crate::MetaType::Photo.as_str() && !self.is_model()
+    }
 }
 
 impl Default for MaterialVideo {
@@ -568,6 +598,27 @@ mod tests {
         };
         assert!(kind("photo").is_still() && kind("image").is_still());
         assert!(!kind("video").is_still() && !kind("gif").is_still() && !kind("").is_still());
+    }
+
+    #[test]
+    fn a_model_is_told_by_its_file_and_has_no_length_of_its_own() {
+        let video = |kind: &str, path: &str| MaterialVideo {
+            kind: kind.to_owned(),
+            path: path.to_owned(),
+            ..MaterialVideo::new("m")
+        };
+        for kind in [MaterialVideo::MODEL, "video", "photo", ""] {
+            for path in ["media/car.glb", "/a b/CAR.GLB"] {
+                let model = video(kind, path);
+                assert!(model.is_model() && model.is_endless() && !model.has_frames());
+            }
+        }
+        for path in ["car.gltf", "glb", ".glb", "car.glb.mp4", ""] {
+            assert!(!video(MaterialVideo::MODEL, path).is_model(), "{path}");
+        }
+        assert!(video("photo", "a.png").is_endless() && !video("photo", "a.png").has_frames());
+        assert!(video("image", "a.png").is_endless() && video("image", "a.png").has_frames());
+        assert!(!video("video", "a.mp4").is_endless() && video("video", "a.mp4").has_frames());
     }
 
     #[test]

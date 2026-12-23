@@ -11,15 +11,22 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use cutlass_audio::{NoMatch, match_sound};
+use cutlass_audio::{NoMatch, Sketch, SoundScreen, match_sound};
 use cutlass_engine::ReaderFactory;
 use cutlass_model::TimeRange;
+use cutlass_pool::Pool;
 
 use super::{Heard, SoundMiss, hear};
 use crate::MediaSource;
 
 /// The most clips lined up at once.
 const MOST: usize = 64;
+/// With more clips than this, a pair is only compared in full when a quick
+/// look does not rule it out, but for those with the reference: a day's worth
+/// of clips that do not match is two thousand pairs.
+const FEW: usize = 8;
+/// Pairs looked at between two reports of how far it is.
+const AT_ONCE: usize = 16;
 /// How sure a place by timecode is at most: two clocks may be set wrong, or
 /// run only while recording.
 const TIMECODE: f32 = 0.8;
@@ -178,8 +185,11 @@ impl std::error::Error for LineUpMiss {}
 /// What [`line_up`] is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineUpStage {
-    /// Reading the clips' sound, which takes nearly all of the time.
+    /// Reading the clips' sound. For clips that match, this is nearly all of
+    /// the time.
     Listening,
+    /// Comparing them two by two. Clips that match nothing are each tried
+    /// against every other, which can take longer than reading them.
     Matching,
 }
 
@@ -338,6 +348,17 @@ fn place(
         placed: Vec::new(),
         waiting: order,
         tried: HashSet::new(),
+        looked: HashSet::new(),
+        reference,
+        sketches: None,
+    };
+    let pairs = table.pairs_left().max(1) as f32;
+    let mut done = 0.0_f32;
+    // Of all the pairs there are, how many need no more comparing. One
+    // whose clips are both placed is done with too.
+    let mut progress = |left: usize| {
+        done = done.max(1.0 - left as f32 / pairs);
+        progress(LineUpStage::Matching, done);
     };
     table.put(
         reference,
@@ -351,9 +372,7 @@ fn place(
         },
     );
     while !table.waiting.is_empty() {
-        let done = table.placed.len() as f32 / table.clips.len() as f32;
-        progress(LineUpStage::Matching, done);
-        if table.by_sound(cancelled)? {
+        if table.by_sound(&mut progress, cancelled)? {
             continue;
         }
         table.read_clocks(source);
@@ -362,7 +381,7 @@ fn place(
         }
         table.at_the_start();
     }
-    progress(LineUpStage::Matching, 1.0);
+    progress(0);
     Ok(LineUp {
         reference,
         clips: table.lined_up(),
@@ -377,6 +396,11 @@ struct Table {
     waiting: Vec<usize>,
     /// Pairs whose sound was compared and did not match.
     tried: HashSet<(usize, usize)>,
+    /// Pairs a quick look did not rule out.
+    looked: HashSet<(usize, usize)>,
+    reference: usize,
+    /// What the quick look needs of each clip, once it is used.
+    sketches: Option<(SoundScreen, Vec<Sketch>)>,
 }
 
 impl Table {
@@ -386,10 +410,114 @@ impl Table {
         self.clips[clip].placed = Some(place);
     }
 
-    /// Place one clip by its sound. False when none can be.
-    fn by_sound(&mut self, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<bool, LineUpMiss> {
+    /// The pairs that may still have to be compared: those of a waiting clip
+    /// and any other, both with sound.
+    fn pairs_left(&self) -> usize {
+        let sounds = |clip: &&usize| self.clips[**clip].sound().is_some();
+        let waiting = self.waiting.iter().filter(sounds).count();
+        let untried = self.waiting.iter().filter(sounds).map(|clip| {
+            let placed = self.placed.iter().filter(sounds);
+            placed
+                .filter(|other| !self.tried.contains(&(*clip, **other)))
+                .count()
+        });
+        waiting * waiting.saturating_sub(1) / 2 + untried.sum::<usize>()
+    }
+
+    /// Note why `clip` was not placed by the sound of `other`.
+    fn did_not_match(&mut self, clip: usize, other: usize, why: NoMatch) {
+        self.tried.insert((clip, other));
+        // Sound that fits twice says more than sound that fits nowhere,
+        // whichever clip it was tried on.
+        let missed = &mut self.clips[clip].missed;
+        if missed.is_none() || why == NoMatch::NotSure {
+            *missed = Some(SoundMiss::Match(why));
+        }
+    }
+
+    /// Rule out the pairs that share no sound with a quick look at each.
+    fn rule_out(
+        &mut self,
+        progress: &mut dyn FnMut(usize),
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(), LineUpMiss> {
+        let mut pairs = Vec::new();
         for &clip in &self.waiting {
             for &other in &self.placed {
+                let pair = (clip, other);
+                if other != self.reference
+                    && !self.tried.contains(&pair)
+                    && !self.looked.contains(&pair)
+                    && self.clips[clip].sound().is_some()
+                    && self.clips[other].sound().is_some()
+                {
+                    pairs.push(pair);
+                }
+            }
+        }
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let pool = Pool::shared();
+        if self.sketches.is_none() {
+            let screen = SoundScreen::default();
+            let sketches = pool.slices(self.clips.len(), |clip| {
+                let heard = self.clips.get(clip).and_then(Clip::sound);
+                heard
+                    .filter(|_| !cancelled())
+                    .map(|heard| screen.sketch(&heard.recording))
+                    .unwrap_or_default()
+            });
+            self.sketches = Some((screen, sketches));
+        }
+        let mut left = self.pairs_left();
+        for some in pairs.chunks(AT_ONCE) {
+            let Some((screen, sketches)) = &self.sketches else {
+                break;
+            };
+            let of = |clip: usize| {
+                let heard = self.clips.get(clip)?.sound()?;
+                Some((&heard.recording, sketches.get(clip)?))
+            };
+            let may = pool.slices(some.len(), |index| {
+                let (clip, other) = some.get(index)?;
+                Some(screen.may_match(of(*other)?, of(*clip)?, cancelled))
+            });
+            for (&(clip, other), may) in some.iter().zip(may) {
+                match may {
+                    Some(Err(_)) => return Err(LineUpMiss::Cancelled),
+                    Some(Ok(false)) => {
+                        self.did_not_match(clip, other, NoMatch::Unmatched);
+                        left = left.saturating_sub(1);
+                    }
+                    Some(Ok(true)) | None => {
+                        self.looked.insert((clip, other));
+                    }
+                }
+            }
+            progress(left);
+        }
+        // Sketches of nothing, made after a cancel, rule nothing out.
+        if cancelled() {
+            return Err(LineUpMiss::Cancelled);
+        }
+        Ok(())
+    }
+
+    /// Place one clip by its sound. False when none can be. `progress` is
+    /// given the pairs left to compare.
+    fn by_sound(
+        &mut self,
+        progress: &mut dyn FnMut(usize),
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<bool, LineUpMiss> {
+        if self.clips.len() > FEW {
+            self.rule_out(progress, cancelled)?;
+        }
+        let mut left = self.pairs_left();
+        progress(left);
+        for clip in self.waiting.clone() {
+            for other in self.placed.clone() {
                 if self.tried.contains(&(clip, other)) {
                     continue;
                 }
@@ -421,13 +549,9 @@ impl Table {
                     }
                     Err(NoMatch::Cancelled) => return Err(LineUpMiss::Cancelled),
                     Err(why) => {
-                        self.tried.insert((clip, other));
-                        // Sound that fits twice says more than sound that
-                        // fits nowhere, whichever clip it was tried on.
-                        let missed = &mut self.clips[clip].missed;
-                        if missed.is_none() || why == NoMatch::NotSure {
-                            *missed = Some(SoundMiss::Match(why));
-                        }
+                        self.did_not_match(clip, other, why);
+                        left = left.saturating_sub(1);
+                        progress(left);
                     }
                 }
             }

@@ -14,6 +14,7 @@
 //! as [`NoMatch::NotSure`], not guessed.
 
 mod listen;
+mod screen;
 
 use std::fmt;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use rustfft::{Fft, FftPlanner};
 
 use listen::RATE;
 pub use listen::{Listener, Recording};
+pub use screen::{Sketch, SoundScreen};
 
 /// The most probes cut from a recording.
 const PROBES: usize = 16;
@@ -209,22 +211,30 @@ pub fn match_sound(
     } else {
         (reference, other)
     };
-    let mut length = (short.length / 4).clamp(SHORTEST_PROBE, PROBE);
-    let mut found = match_probes(long, short, swapped, probes(short, length), cancelled);
-    // Under two minutes there are fewer than sixteen probes, as they do not
-    // share sound, and when only an end of the recording is shared too few
-    // of them lie in it. More, shorter ones have to agree just as well.
-    while found == Err(NoMatch::Unmatched)
-        && short.length / length < PROBES
-        && length / 2 >= LEAST_AGAIN
-    {
-        length /= 2;
+    let mut found = Err(NoMatch::Unmatched);
+    for (look, length) in looks(short.length).enumerate() {
         let again = match_probes(long, short, swapped, probes(short, length), cancelled);
-        if !matches!(again, Err(NoMatch::NoSound | NoMatch::TooShort)) {
+        if look == 0 || !matches!(again, Err(NoMatch::NoSound | NoMatch::TooShort)) {
             found = again;
+        }
+        if found != Err(NoMatch::Unmatched) {
+            break;
         }
     }
     found
+}
+
+/// The lengths probes are cut to from a recording this long, each tried when
+/// the one before it finds nothing.
+///
+/// Under two minutes there are fewer than sixteen probes, as they do not
+/// share sound, and when only an end of the recording is shared too few of
+/// them lie in it. More, shorter ones have to agree just as well.
+fn looks(short: usize) -> impl Iterator<Item = usize> {
+    let first = (short / 4).clamp(SHORTEST_PROBE, PROBE);
+    std::iter::successors(Some(first), move |length| {
+        (short / length < PROBES && length / 2 >= LEAST_AGAIN).then_some(length / 2)
+    })
 }
 
 /// [`match_sound`] with the probes cut from the shorter recording. `swapped`

@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::screen::STANDS_OUT;
 use super::*;
 
 /// A repeatable noise source.
@@ -418,4 +419,106 @@ fn probes_that_agree_early_save_the_rest_of_the_search() {
     // One pass over the recording and three looks at each probe, against
     // two passes.
     assert_eq!(short, full / 2 + 3 * PROBES);
+}
+
+/// How far one of two recordings stands out in the other at a quick look.
+fn stands_out(one: &Recording, two: &Recording) -> f32 {
+    let screen = SoundScreen::default();
+    let (long, short) = if one.length < two.length {
+        (two, one)
+    } else {
+        (one, two)
+    };
+    let sketch = screen.sketch(short);
+    let most = screen
+        .stands_out(long, short, &sketch, f32::MAX, &|| false)
+        .unwrap();
+    let its = screen.sketch(long);
+    let may = screen.may_match((long, &its), (short, &sketch), &|| false);
+    // Silence stands out nowhere, and is left to the search.
+    assert_eq!(may, Ok(most >= STANDS_OUT || most == 0.0));
+    most
+}
+
+#[test]
+fn a_quick_look_rules_out_other_rooms_and_nothing_that_matches() {
+    for seed in 0..12 {
+        let (one, two) = (hear(&room(50 + seed, 45)), hear(&room(500 + seed, 30)));
+        assert_eq!(go(&one, &two), Err(NoMatch::Unmatched));
+        let most = stands_out(&one, &two);
+        assert!(most < 6.5, "{seed}: {most}");
+    }
+    let whole = room(11, 150);
+    let camera = hear(&whole);
+    for (from, length) in [(0.0, 4.0), (23.4, 12.0), (61.0, 40.0), (20.0, 125.0)] {
+        let piece = seconds(&whole, from, length);
+        for (name, heard) in [
+            ("same", piece.clone()),
+            ("thin", thin(&piece)),
+            ("in a hall", echo(&piece)),
+            ("bad", with_noise(&echo(&thin(&piece)), 0.15, 5)),
+            ("fast", recorded(&piece, ROOM, 300.0)),
+        ] {
+            let heard = hear(&heard);
+            if go(&camera, &heard).is_ok() {
+                let most = stands_out(&camera, &heard);
+                assert!(most >= 6.5, "{length} s {name}: {most}");
+            }
+        }
+    }
+    // Two that share only an end.
+    let (one, two) = (
+        hear(&seconds(&whole, 0.0, 35.0)),
+        hear(&seconds(&whole, 20.0, 45.0)),
+    );
+    assert!(go(&one, &two).is_ok() && stands_out(&one, &two) >= 6.5);
+}
+
+#[test]
+fn a_quick_look_leaves_what_it_cannot_tell_to_the_search() {
+    let screen = SoundScreen::default();
+    let may = |a: &[f32], b: &[f32], cancelled: bool| {
+        let (a, b) = (hear(a), hear(b));
+        let (its, others) = (screen.sketch(&a), screen.sketch(&b));
+        screen.may_match((&a, &its), (&b, &others), &|| cancelled)
+    };
+    let long = room(3, 20);
+    assert_eq!(may(&long, &room(4, 1), false), Ok(true), "too short");
+    assert_eq!(may(&long, &[0.0; 80_000], false), Ok(true), "silent");
+    assert_eq!(may(&[], &[], false), Ok(true));
+    assert_eq!(may(&long, &room(4, 20), false), Ok(false));
+    assert_eq!(may(&long, &room(4, 20), true), Err(NoMatch::Cancelled));
+}
+
+/// By hand: `CUTLASS_SOUNDS` is a folder of raw 16-bit mono sound at 8 kHz.
+/// Files whose names are the same up to the first `-` are of one moment.
+/// Prints how far each pair stands out, and whether the search matches it.
+#[test]
+#[ignore = "needs a folder of sounds"]
+fn measure_the_quick_look_on_real_sounds() {
+    let folder = std::env::var("CUTLASS_SOUNDS").unwrap();
+    let mut heard: Vec<(String, Recording)> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = std::fs::read(&path).unwrap();
+            let sound: Vec<f32> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32_768.0)
+                .collect();
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            (name, hear(&sound))
+        })
+        .collect();
+    heard.sort_by(|a, b| a.0.cmp(&b.0));
+    for (index, (name, one)) in heard.iter().enumerate() {
+        for (other, two) in &heard[index + 1..] {
+            let same = name.split('-').next() == other.split('-').next();
+            let found = go(one, two).map(|found| (found.lag, found.confidence));
+            let most = stands_out(one, two);
+            println!("same={same} out={most:.1} {name} {other} {found:?}");
+        }
+    }
 }

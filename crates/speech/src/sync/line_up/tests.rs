@@ -449,6 +449,109 @@ fn a_recording_says_how_loud_it_is_and_whether_it_clips() {
     assert_eq!(clips, [false, false, false, true]);
 }
 
+/// Clips lined up, with each step of the matching reported and how often it
+/// asked whether to stop, which is once for each stretch searched.
+fn counted(clips: &[Made]) -> (LineUp, Vec<f32>, usize) {
+    let mut room = Room {
+        clips: clips.to_vec(),
+        asked: Vec::new(),
+    };
+    let lengths: Vec<i64> = clips.iter().map(|clip| clip.seconds * SECOND).collect();
+    let (searched, mut steps) = (AtomicUsize::new(0), Vec::new());
+    let mut heard = 0;
+    let up = place(
+        &lengths,
+        &mut room,
+        &mut |stage, done| match stage {
+            LineUpStage::Listening => heard = searched.load(Ordering::Relaxed),
+            LineUpStage::Matching => steps.push(done),
+        },
+        &|| {
+            searched.fetch_add(1, Ordering::Relaxed);
+            false
+        },
+    )
+    .unwrap();
+    (up, steps, searched.into_inner() - heard)
+}
+
+#[test]
+fn clips_that_match_nothing_are_ruled_out_quickly_and_the_bar_moves() {
+    let count = 20;
+    let clips: Vec<Made> = (0..count)
+        .map(|n| Made::sound(room(100 + n * 17, 20)))
+        .collect();
+    let (up, steps, searched) = counted(&clips);
+    let unmatched = Some(SoundMiss::Match(NoMatch::Unmatched));
+    for (index, clip) in up.clips.iter().enumerate() {
+        if index == up.reference {
+            continue;
+        }
+        assert_eq!((clip.method, clip.start), (Method::Start, 0));
+        assert_eq!(clip.missed, unmatched);
+    }
+    // 190 pairs, 19 of them with the reference and searched in full, which
+    // takes eight stretches. A quick look at another takes one.
+    assert!(searched < 19 * 10 + 171 * 2, "{searched} stretches");
+    // It moves within the first pass, and never far at once.
+    assert!(steps.is_sorted(), "{steps:?}");
+    assert_eq!(steps.last(), Some(&1.0));
+    let most = steps.windows(2).map(|pair| pair[1] - pair[0]);
+    assert!(most.fold(0.0, f32::max) < 0.1, "{steps:?}");
+}
+
+/// By hand, in release under `/usr/bin/time -l`: `CUTLASS_CLIPS` minutes of
+/// unrelated noise, a clip each.
+#[test]
+#[ignore = "a measurement"]
+fn measure_clips_that_match_nothing() {
+    let count: u64 = std::env::var("CUTLASS_CLIPS").unwrap().parse().unwrap();
+    let clips: Vec<Made> = (0..count)
+        .map(|n| Made::sound(room(100 + n * 17, 60)))
+        .collect();
+    let started = std::time::Instant::now();
+    let (up, steps, searched) = counted(&clips);
+    let by_start = up.clips.iter().filter(|clip| clip.method == Method::Start);
+    println!(
+        "{count} clips, {} at the start, {searched} stretches, {} steps, {:.1} s",
+        by_start.count(),
+        steps.len(),
+        started.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+fn many_clips_of_two_moments_find_each_other_past_the_quick_look() {
+    // The first is the reference and of neither. The others were heard by
+    // microphones of different kinds, at their own levels, with noise.
+    let (one, two) = (room(11, 60), room(23, 60));
+    let mut clips = vec![Made::sound(room(5, 50))];
+    for n in 0..5_u32 {
+        for (which, stage) in [&one, &two].into_iter().enumerate() {
+            let mut noise = Noise(900 + u64::from(n) * 2 + which as u64);
+            let (mut low, level) = (0.0_f32, 0.4 / (n + 1) as f32);
+            let heard = part(stage, n * 6, 30)
+                .iter()
+                .map(|sample| {
+                    low += (sample + noise.next() * 0.15 - low) * (1.0 - n as f32 * 0.12);
+                    low * level
+                })
+                .collect();
+            clips.push(Made::sound(heard));
+        }
+    }
+    let (up, ..) = counted(&clips);
+    assert_eq!(up.reference, 0);
+    for n in 0..5 {
+        for which in 0..2 {
+            let clip = 1 + n * 2 + which;
+            let after = up.surely_after(1 + which, clip);
+            assert!(near(after.unwrap(), n as i64 * 6), "{clip}: {after:?}");
+        }
+    }
+    assert_eq!(up.surely_after(1, 2), None);
+}
+
 fn open_wav(
     path: &std::path::Path,
 ) -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError> {

@@ -41,7 +41,7 @@ pub use limit::{LOSSY_HEADROOM_DB, Limiter, MAX_CEILING_DB, MIN_CEILING_DB, limi
 pub use meter::{Levels, Meter, channel_weight};
 pub use resample::resample;
 pub use stretch::stretch;
-pub use sync::{Listener, NoMatch, Recording, SoundMatch, match_sound};
+pub use sync::{Listener, NoMatch, Recording, Sketch, SoundMatch, SoundScreen, match_sound};
 pub use voice::{
     VOICE_CHARACTERS, VOICE_FILTERS, VOICE_LEAD_SECONDS, Voice, VoicePreset, voice_preset,
 };

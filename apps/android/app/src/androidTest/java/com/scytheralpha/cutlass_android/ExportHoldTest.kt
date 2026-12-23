@@ -2,6 +2,7 @@ package com.scytheralpha.cutlass_android
 
 import android.Manifest
 import android.app.ActivityManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.view.View
@@ -17,6 +18,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -96,11 +98,15 @@ class ExportHoldTest {
     }
 
     /** Show the sheet over `sounds` and tap Export. The view whose screen-on flag the sheet sets. */
-    private fun export(model: EditorModel, sounds: ExportSounds): View {
+    private fun export(
+        model: EditorModel,
+        sounds: ExportSounds,
+        save: suspend (Context, File, suspend () -> Boolean) -> ExportSheetSave = ::saveExportToMovies,
+    ): View {
         lateinit var view: View
         compose.setContent {
             view = LocalView.current
-            ExportSheet(model, "Test", sounds) {}
+            ExportSheet(model, "Test", sounds, save) {}
         }
         compose.waitForIdle()
         assertFalse("nothing holds the app before the tap", foreground())
@@ -164,6 +170,35 @@ class ExportHoldTest {
         waitFor("the service is gone") { !foreground() }
         compose.waitForIdle()
         assertTrue(compose.onAllNodes(hasText("Download the model?")).fetchSemanticsNodes().isEmpty())
+        compose.runOnUiThread { model.close() }
+    }
+
+    @Test
+    fun the_app_is_held_up_until_the_movie_is_in_movies() {
+        val model = project()
+        val clean = object : ExportSounds {
+            override fun due(editor: Editor): UInt = 0u
+            override fun ready(root: String) = true
+            override fun question() = ""
+            override fun download(root: String, progress: AiProgress) = Unit
+            override fun clean(editor: Editor, progress: AiProgress) = Unit
+        }
+        val copying = CompletableDeferred<Unit>()
+        val copied = CompletableDeferred<Unit>()
+        val view = export(model, clean) { _, _, _ ->
+            copying.complete(Unit)
+            copied.await()
+            ExportSheetSave.Failed
+        }
+        compose.waitUntil(120_000) { copying.isCompleted }
+        // Longer than a service that was let go takes to leave.
+        Thread.sleep(2_000)
+        assertTrue("the service holds the app while the movie is copied", foreground())
+        assertTrue("the screen stays on while the movie is copied", view.keepScreenOn)
+
+        copied.complete(Unit)
+        compose.waitForIdle()
+        waitFor("the service is gone") { !foreground() }
         compose.runOnUiThread { model.close() }
     }
 }

@@ -8,6 +8,10 @@ fn one() -> f64 {
     1.0
 }
 
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
 fn free_crop() -> String {
     "free".to_owned()
 }
@@ -60,6 +64,12 @@ pub struct MaterialVideo {
     /// else, and absent from the file then.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub library_id: String,
+    /// When that library item was last changed there, as the library said
+    /// before the file was copied, in milliseconds since 1970. Only an item
+    /// still of that date looks as this file does. Cutlass's own key; 0
+    /// when unknown, and absent from the file then.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub library_modified: i64,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -515,6 +525,7 @@ impl Default for MaterialVideo {
             stable: None,
             video_algorithm: None,
             library_id: String::new(),
+            library_modified: 0,
             rest: Map::new(),
         }
     }
@@ -553,11 +564,15 @@ mod tests {
         let mut video = MaterialVideo::new("m");
         let plain = serde_json::to_value(&video).unwrap();
         assert!(plain.get("library_id").is_none());
+        assert!(plain.get("library_modified").is_none());
         video.library_id = "ABC/L0/001".to_owned();
+        video.library_modified = 1_700_000_000_123;
         let text = serde_json::to_string(&video).unwrap();
         let back: MaterialVideo = serde_json::from_str(&text).unwrap();
         assert_eq!(back.library_id, "ABC/L0/001");
+        assert_eq!(back.library_modified, 1_700_000_000_123);
         assert!(back.rest.get("library_id").is_none());
+        assert!(back.rest.get("library_modified").is_none());
     }
 
     #[test]

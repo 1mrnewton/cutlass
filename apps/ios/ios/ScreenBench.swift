@@ -29,13 +29,15 @@ import UIKit
 ///   over it, is two clips with a file each, and a write to a name in use
 ///   leaves the file there. Needs a video in the photo library and leave to
 ///   read it.
+/// - `again`: a library video, then a photo, brought in a second time is a
+///   second clip and no second file. Needs both in the photo library.
 /// - `captions`: a subtitle file in Windows-1252 comes in with its letters.
 /// - `missing`: with the second clip's file gone, Export says which it is and
 ///   writes no movie.
 /// - `sticker`: a small PNG file of 144 megapixels is refused as a sticker,
 ///   and one kept by an earlier build is not decoded for its tile.
 ///
-/// All but `replace`, `notice`, `twins`, `captions` and `sticker` read the accessibility tree, which the system builds only
+/// All but `replace`, `notice`, `twins`, `again`, `captions` and `sticker` read the accessibility tree, which the system builds only
 /// when asked. In the simulator, before the launch:
 /// `simctl spawn <device> defaults write com.apple.Accessibility
 /// ApplicationAccessibilityEnabled -bool true`.
@@ -47,6 +49,8 @@ enum ScreenBench {
         let export: (Bool) -> Void
         /// Tap Replace on the selected clip and pick these.
         let replace: ([PickedMedia]) -> Void
+        /// Pick these for the main row.
+        let add: ([PickedMedia]) -> Void
         /// The preview's and the strip's heights as laid out.
         let heights: () -> (preview: CGFloat, strip: CGFloat)
     }
@@ -114,6 +118,7 @@ enum ScreenBench {
             case "notice": await notice(model)
             case "importing": await importing(model)
             case "twins": await twins(model)
+            case "again": await again(model, hands)
             case "captions": await captions(model)
             case "sticker": await sticker(model)
             case "missing": await missing(hands)
@@ -220,6 +225,27 @@ enum ScreenBench {
         expect(refused, "a write to a name in use is refused")
         expect((try? Data(contentsOf: taken)) == Data("another item".utf8), "the file under that name stays")
         try? FileManager.default.removeItem(at: taken)
+    }
+
+    private static func again(_ model: EditorModel, _ hands: Hands) async {
+        for kind in [PHAssetMediaType.video, .image] {
+            let name = kind == .video ? "video" : "photo"
+            guard let asset = PHAsset.fetchAssets(with: kind, options: nil).firstObject
+            else { return expect(false, "a \(name) in the photo library") }
+            let before = files()
+            let clipsBefore = clips(model).count
+            for _ in 0..<2 {
+                hands.add([.library(asset, nil)])
+                await nap(0.2)
+                while model.isImporting { await nap(0.1) }
+                await nap(0.5)
+            }
+            let brought = files().subtracting(before)
+            say("\(name) files \(brought.sorted())")
+            expect(clips(model).count == clipsBefore + 2, "two clips of the \(name) came in")
+            expect(brought.count == 1, "they play one file")
+        }
+        await picture("again")
     }
 
     private static func captions(_ model: EditorModel) async {

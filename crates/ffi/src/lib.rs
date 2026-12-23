@@ -35,6 +35,7 @@ mod keys;
 mod layer;
 mod leftover;
 mod library_pick;
+mod library_reuse;
 mod link;
 mod look;
 mod mask;
@@ -314,6 +315,9 @@ pub struct PhoneHost {
     /// Paths in `Resources` the phone was given to write to and has not
     /// imported yet: Clear undo history leaves them.
     awaited: std::collections::HashSet<PathBuf>,
+    /// When each photo library item asked about was last changed there, by
+    /// its library id: see [`Self::library_file`].
+    library_dates: std::collections::HashMap<String, i64>,
 }
 
 impl PhoneHost {
@@ -385,6 +389,7 @@ impl PhoneHost {
             play_gain: cutlass_export::PlayGain::default(),
             voices_held: std::collections::HashSet::new(),
             awaited: std::collections::HashSet::new(),
+            library_dates: std::collections::HashMap::new(),
         })
     }
 
@@ -602,14 +607,16 @@ impl PhoneHost {
     /// then written once, not twice. The material keeps `library_id`. A
     /// file anywhere but directly in the project's `Resources` folder is
     /// refused and left alone; a refused file in that folder is removed, as
-    /// an import leaves no copy behind.
+    /// an import leaves no copy behind, unless the project already has it:
+    /// a path from [`Self::library_file`] is brought in again this way.
     pub fn import_in_place(&mut self, file: &Path, library_id: &str) -> Result<String, FfiError> {
         let stored = media::stored_in(self.root(), file).ok_or_else(|| FfiError::Refused {
             reason: "the file is not in the project's Resources folder".to_owned(),
         })?;
+        let kept = self.names_file(&stored);
         let result = self.import_placed(file, stored, library_id);
         self.awaited.remove(file);
-        if result.is_err() {
+        if result.is_err() && !kept {
             let _ = std::fs::remove_file(file);
         }
         result
@@ -627,7 +634,7 @@ impl PhoneHost {
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
         let request = Request::Import {
-            medium: media::from_library(media::imported(&id, stored, probed), library_id),
+            medium: self.library_medium(media::imported(&id, stored, probed), library_id),
         };
         self.apply(self.revision(), &[request])?;
         Ok(id)
@@ -647,7 +654,7 @@ impl PhoneHost {
         let id = media::fresh(&media::ids(self.draft()), "mat");
         let (stored, copy) = media::copy_in(self.root(), source, &self.awaited)?;
         let request = Request::Import {
-            medium: media::from_library(media::imported(&id, stored, probed), library_id),
+            medium: self.library_medium(media::imported(&id, stored, probed), library_id),
         };
         if let Err(error) = self.apply(self.revision(), &[request]) {
             let _ = std::fs::remove_file(copy);
@@ -696,7 +703,7 @@ impl PhoneHost {
         let (stored, copy) = media::copy_in(self.root(), source, &self.awaited)?;
         let requests = [
             Request::Import {
-                medium: media::from_library(media::imported(&id, stored, probed), library_id),
+                medium: self.library_medium(media::imported(&id, stored, probed), library_id),
             },
             Request::ReplaceMedia {
                 segment_id: segment_id.clone(),

@@ -325,6 +325,8 @@ pub fn link_media(
         if length.is_some() {
             video.duration = duration;
         }
+        // Another file is no longer what the photo library item was.
+        video.library_modified = 0;
         // A reversed copy was made from the file that is gone.
         video.reverse_path.clear();
         video.reverse_intensifies_path.clear();
@@ -627,6 +629,23 @@ mod tests {
                 .unwrap_err(),
             EditError::LockedTrack
         );
+    }
+
+    #[test]
+    fn a_material_linked_to_another_file_is_no_longer_the_library_items() {
+        let mut draft = session().draft().clone();
+        draft.materials.videos[0].library_id = "item".to_owned();
+        draft.materials.videos[0].library_modified = 1_000;
+        let mut session = Session::open(draft);
+        let link = Request::LinkMedia {
+            material_id: "old".into(),
+            path: "Resources/moved.mp4".to_owned(),
+            width: 1280,
+            height: 720,
+            duration: Micros(5_000_000),
+        };
+        session.apply(0, &[link]).unwrap();
+        assert_eq!(session.draft().materials.videos[0].library_modified, 0);
     }
 
     #[test]

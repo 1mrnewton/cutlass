@@ -1298,8 +1298,9 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     
     /**
      * Import the library item the phone wrote at `path`, a path from
-     * `library_destination`, without copying it, keeping `library_id`.
-     * A refused file there is removed. Returns the material id.
+     * `library_destination` or `library_file`, without copying it, keeping
+     * `library_id`. A refused new file there is removed. Returns the
+     * material id.
      */
     func importInPlace(path: String, libraryId: String) throws  -> String
     
@@ -1349,6 +1350,15 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * the project, for `import_in_place`; nothing is written.
      */
     func libraryDestination(name: String) throws  -> String
+    
+    /**
+     * The project's file of the photo library item `library_id`, last
+     * changed there at `modified_ms`, for `import_in_place` to bring in
+     * again with no second copy. `None` when it has none that is still
+     * what the item looks like: then write the item as a new one. Ask
+     * before writing, as the date asked with is kept with what is written.
+     */
+    func libraryFile(libraryId: String, modifiedMs: Int64) throws  -> String?
     
     /**
      * The phone library ids of the photos and videos the project's clips
@@ -3415,8 +3425,9 @@ nonisolated open func importFromLibrary(path: String, libraryId: String)throws  
     
     /**
      * Import the library item the phone wrote at `path`, a path from
-     * `library_destination`, without copying it, keeping `library_id`.
-     * A refused file there is removed. Returns the material id.
+     * `library_destination` or `library_file`, without copying it, keeping
+     * `library_id`. A refused new file there is removed. Returns the
+     * material id.
      */
 nonisolated open func importInPlace(path: String, libraryId: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -3534,6 +3545,24 @@ nonisolated open func libraryDestination(name: String)throws  -> String  {
     uniffi_cutlass_ffi_bindings_fn_method_editor_library_destination(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The project's file of the photo library item `library_id`, last
+     * changed there at `modified_ms`, for `import_in_place` to bring in
+     * again with no second copy. `None` when it has none that is still
+     * what the item looks like: then write the item as a new one. Ask
+     * before writing, as the date asked with is kept with what is written.
+     */
+nonisolated open func libraryFile(libraryId: String, modifiedMs: Int64)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_library_file(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(libraryId),
+        FfiConverterInt64.lower(modifiedMs),uniffiCallStatus
     )
 })
 }
@@ -25720,7 +25749,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_from_library() != 11513) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place() != 39136) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place() != 50322) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_own_sticker() != 47172) {
@@ -25745,6 +25774,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_destination() != 28588) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_file() != 50900) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_ids_in_use() != 35833) {

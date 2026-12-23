@@ -2437,9 +2437,24 @@ impl Editor {
         Ok(path.to_string_lossy().into_owned())
     }
 
+    /// The project's file of the photo library item `library_id`, last
+    /// changed there at `modified_ms`, for `import_in_place` to bring in
+    /// again with no second copy. `None` when it has none that is still
+    /// what the item looks like: then write the item as a new one. Ask
+    /// before writing, as the date asked with is kept with what is written.
+    pub fn library_file(
+        &self,
+        library_id: String,
+        modified_ms: i64,
+    ) -> Result<Option<String>, EditorError> {
+        let path = self.run(move |host| host.library_file(&library_id, modified_ms))?;
+        Ok(path.map(|path| path.to_string_lossy().into_owned()))
+    }
+
     /// Import the library item the phone wrote at `path`, a path from
-    /// `library_destination`, without copying it, keeping `library_id`.
-    /// A refused file there is removed. Returns the material id.
+    /// `library_destination` or `library_file`, without copying it, keeping
+    /// `library_id`. A refused new file there is removed. Returns the
+    /// material id.
     pub fn import_in_place(&self, path: String, library_id: String) -> Result<String, EditorError> {
         self.run(move |host| host.import_in_place(&PathBuf::from(path), &library_id))?
             .map_err(EditorError::from)

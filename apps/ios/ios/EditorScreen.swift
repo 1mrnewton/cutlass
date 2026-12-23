@@ -147,6 +147,7 @@ struct EditorScreen: View {
                             pickingReplace = false
                             replace(with: $0)
                         },
+                        add: { importEach($0, inPlace: .main) { model.importFile(at: $0, libraryId: $1) } },
                         heights: { (previewShown, timelineShown) }))
                 }
             }
@@ -904,7 +905,8 @@ struct EditorScreen: View {
     /// Write each picked item to a file and hand it to `use`, in pick
     /// order, then drop the copy once Rust has read it. With `inPlace`, a
     /// library video is instead written straight into the project and
-    /// placed there, with no copy.
+    /// placed there, with no copy, and a library item the project already
+    /// has is placed from its file.
     private func importEach(
         _ items: [PickedMedia], inPlace: EditorModel.Placement? = nil,
         then done: @escaping () -> Void = {},
@@ -923,6 +925,8 @@ struct EditorScreen: View {
                     continue
                 }
                 do {
+                    if let inPlace, case let .library(asset, part) = item,
+                       try await model.placeAgain(asset, inPlace, part: part) { continue }
                     let file = try await item.load()
                     use(file, item.libraryId)
                     // Rust reads the copy off the main thread: drop it after.

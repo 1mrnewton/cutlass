@@ -229,8 +229,10 @@ extension EditorModel {
     }
 
     /// Bring in a library video by writing it straight into the project,
-    /// where Rust imports it without a copy, and place it.
+    /// where Rust imports it without a copy, and place it. One the project
+    /// already has is not written again.
     func placeLibraryVideo(_ asset: PHAsset, _ placement: Placement, part: ClipPart?) async throws {
+        if try await placeAgain(asset, placement, part: part) { return }
         let resource = try LibraryFile.resource(of: asset)
         let id = asset.localIdentifier
         let name = resource.originalFilename
@@ -248,6 +250,25 @@ extension EditorModel {
             try? FileManager.default.removeItem(atPath: path)
             throw ImportFailure("The project is busy")
         }
+        place(path, libraryId: id, placement, part: part)
+    }
+
+    /// Place a library item from the file the project has of it, when it
+    /// has one and the item was not changed in the library since. Ask this
+    /// before writing any library item: Rust keeps the item's date from here.
+    func placeAgain(_ asset: PHAsset, _ placement: Placement, part: ClipPart?) async throws -> Bool {
+        let id = asset.localIdentifier
+        // The picked one may have been read before a change in Photos.
+        let now = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
+        let modified = Int64((now?.modificationDate?.timeIntervalSince1970 ?? 0) * 1000)
+        guard let path = try await answer({ try $0.libraryFile(libraryId: id, modifiedMs: modified) })
+        else { return false }
+        place(path, libraryId: id, placement, part: part)
+        return true
+    }
+
+    /// Import the file at `path`, inside the project, and place it.
+    private func place(_ path: String, libraryId id: String, _ placement: Placement, part: ClipPart?) {
         let at = playheadUs
         edit {
             let material = try $0.importInPlace(path: path, libraryId: id)

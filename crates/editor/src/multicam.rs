@@ -314,7 +314,7 @@ pub fn multicam_angles(plan: &MulticamPlan, placed: &[PlacedTake]) -> Option<Pla
         })
         .collect();
     let longest = sounding.iter().copied().max().unwrap_or_default();
-    let mut best: Option<(usize, (bool, bool, bool, bool, f32))> = None;
+    let mut best = None;
     for (index, group) in members.iter().enumerate() {
         let Some(loudness) = group
             .iter()
@@ -330,7 +330,7 @@ pub fn multicam_angles(plan: &MulticamPlan, placed: &[PlacedTake]) -> Option<Pla
             !group.iter().any(|&one| placed[one].clips),
             loudness,
         );
-        if best.is_none_or(|(_, than)| rank > than) {
+        if best.as_ref().is_none_or(|(_, than)| rank > *than) {
             best = Some((index, rank));
         }
     }
@@ -391,7 +391,8 @@ mod tests {
         let mut over = Track::main("over");
         over.flag = cutlass_model::TrackFlag::SubVideo;
         over.segments = vec![clip("c1", "c", 0, 9)];
-        draft.tracks.push(over);
+        // The top row is the first.
+        draft.tracks.insert(0, over);
         let mut sound = sounds("sound");
         sound.segments = vec![clip("r1", "r", 0, 20)];
         draft.tracks.push(sound);
@@ -444,11 +445,11 @@ mod tests {
     fn a_clip_that_cannot_keep_step_is_left_out() {
         let mut draft = draft();
         draft.materials.videos[0].kind = "photo".to_owned();
-        draft.tracks[0].segments[1].speed = 2.0;
-        draft.tracks[1].segments[0].reverse = true;
+        draft.tracks[1].segments[1].speed = 2.0;
+        draft.tracks[0].segments[0].reverse = true;
         let all = ids(&["a1", "b1", "c1", "r1"]);
         assert_eq!(multicam_plan(&draft, &all), Err(MulticamMiss::TooFew));
-        draft.tracks[1].segments[0].reverse = false;
+        draft.tracks[0].segments[0].reverse = false;
         let plan = multicam_plan(&draft, &all).unwrap();
         assert_eq!(named(&plan.takes), ["c1", "r1"]);
         assert_eq!(plan.left_out, ids(&["a1", "b1"]));
@@ -459,7 +460,7 @@ mod tests {
         let mut draft = draft();
         let mut material = MaterialDraft::compound("nest".into(), "Nest", Draft::empty("in"));
         draft.materials.drafts.push(material.clone());
-        draft.tracks[0].segments[0].material_id = "nest".into();
+        draft.tracks[1].segments[0].material_id = "nest".into();
         let picked = ids(&["a1", "c1"]);
         let plan = multicam_plan(&draft, &picked).unwrap();
         assert_eq!(plan.takes[0].path, "");
@@ -495,7 +496,7 @@ mod tests {
         let made = multicam_angles(&plan, &[at(0), guess, at(0)]).unwrap();
         assert_eq!(made.angles.len(), 3);
         // Nor does a row that has every clip.
-        draft.tracks[1].segments.clear();
+        draft.tracks[0].segments.clear();
         let plan = multicam_plan(&draft, &ids(&["a1", "b1"])).unwrap();
         let made = multicam_angles(&plan, &[at(0), at(11 * SECOND)]).unwrap();
         assert_eq!(made.angles.len(), 2);
